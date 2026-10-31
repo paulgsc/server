@@ -762,9 +762,10 @@ nowhere is marked as such and belongs to review.
     (paulgsc/some-ui `apps/www/src/lib/jobs`): every event,
     as the phone recorded it, checked and re-serialised (picks taken, passed
     or archived and why, postings read, why the owner fits one taken, how
-    applying went, outcomes, postings found by hand, and what the owner
-    answered of an outcome that waits on them), when the phone recorded
-    it and when it reached home. An answer (`answered`, call C1955) names an
+    applying went, outcomes, postings found by hand (and, when the owner
+    gives them, where each is and the day its page says it went up, or that
+    the page shows none), and what the owner answered of an outcome that
+    waits on them), when the phone recorded it and when it reached home. An answer (`answered`, call C1955) names an
     outcome, or a reply waiting on the owner from mail, the record holds, of
     its own subject, by id
     (`jobs_repo::put_event` refuses `outcomeId` otherwise), and says `done`,
@@ -3383,7 +3384,9 @@ the way `CLAUDE.md`'s "Drift is loud" asks.
 - **The Jobs record and its times.** The events say which jobs the owner
   looked at, passed on and applied to, why, how applying went and what came
   of it, in the owner's own words, each with when the phone recorded it and
-  when it reached home. Companies and job titles are in it, by design. Voice
+  when it reached home. Companies and job titles are in it, by design, and
+  for a posting found by hand, where it is and when it went up as its page
+  shows. Voice
   notes are not: an event names them by id, and their audio is the next
   item's. Deleting the account removes it; nothing else does.
 - **Clock's phone ids.** Each alarm reading and usage stretch names the
