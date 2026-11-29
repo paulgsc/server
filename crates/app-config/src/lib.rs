@@ -80,8 +80,9 @@ pub struct OtelArgs {
 	/// The OTLP (gRPC) collector traces are exported to, e.g.
 	/// `http://otel-collector:4317`. Unset, they are not exported at all:
 	/// nothing in the compose stack runs a collector, and metrics go through
-	/// Prometheus (#139, #407). `make preflight` refuses one whose host is no
-	/// compose service: every export to it would fail DNS (#1281).
+	/// Prometheus (#139, #407). `make preflight` refuses one whose host is a
+	/// single name no compose container answers to, which no export reaches
+	/// (#1281).
 	#[arg(long, env = "OTEL_EXPORTER_OTLP_ENDPOINT")]
 	pub otel_exporter_otlp_endpoint: Option<String>,
 
