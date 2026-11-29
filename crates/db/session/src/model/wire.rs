@@ -28,7 +28,7 @@ pub enum SessionStatus {
 /// (`nudge::propose::materialize_provisioned_session`, `#279`/`#282`).
 ///
 /// `Momentum` reads this to decide whether a `paused` transition is a real
-/// abandonment (see [`super::session_abandonment_is_real`]): a proposal nobody
+/// abandonment (see `session_abandonment_is_real`): a proposal nobody
 /// opened was never abandoned, it was offered and not taken, and crediting
 /// that as abandonment would drain momentum for a person who has not
 /// actually studied. Two values, not an inferred boolean derived from
@@ -65,7 +65,7 @@ pub struct SessionRecord {
 	/// Opaque to this crate; the client owns the shape.
 	pub activities: Vec<serde_json::Value>,
 	/// Opaque except for `start_time` and `duration`, which
-	/// [`super::total_duration_of`] reads.
+	/// `total_duration_of` reads.
 	pub scenes: Vec<serde_json::Value>,
 	pub layout_mode: LayoutMode,
 	#[cfg_attr(feature = "ts", ts(optional))]

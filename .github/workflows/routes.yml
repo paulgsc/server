@@ -62,8 +62,11 @@ on:
     paths:
       - 'apps/servers/file_host/**'
       # The payload types `dump-types` prints live in the repo crates
-      # (session_repo's SessionRecord first), so a change there is a new snapshot.
+      # (session_repo's SessionRecord first), so a change there is a new snapshot,
+      # and so is a dependency bump (ts-rs's included).
       - 'crates/**'
+      - 'Cargo.toml'
+      - 'Cargo.lock'
       - '.github/workflows/routes.yml'
   workflow_dispatch:
 
