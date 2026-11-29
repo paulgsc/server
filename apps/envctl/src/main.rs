@@ -23,6 +23,7 @@ mod dotenv;
 mod import;
 mod mounts;
 mod nix;
+mod peers;
 mod preflight;
 mod prune;
 mod release;

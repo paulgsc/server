@@ -5,7 +5,7 @@
 
 use crate::{
 	compose::{self, ComposeVariables},
-	dotenv, release,
+	dotenv, peers, release,
 	schema::Schema,
 	sops::{self, Plain},
 	values::{bound_refusal, refusal},
@@ -98,6 +98,7 @@ pub(crate) fn preflight(schemas: &[Schema], compose_variables: &ComposeVariables
 		}
 	}
 	let mut seen = BTreeSet::new();
+	let peers = peers::names(raw);
 	for (name, service) in compose::services(raw) {
 		let Some(binary) = compose::labels(service).get(compose::LABEL).cloned() else {
 			continue;
@@ -145,6 +146,7 @@ pub(crate) fn preflight(schemas: &[Schema], compose_variables: &ComposeVariables
 				report.invalid.push(gap(&variable.name, &reader, &variable.help, &problem));
 			}
 		}
+		report.invalid.extend(unreachable(schema, &environment, &peers, &reader));
 		if !seen.insert(binary.clone()) {
 			continue;
 		}
@@ -170,6 +172,20 @@ pub(crate) fn preflight(schemas: &[Schema], compose_variables: &ComposeVariables
 		}
 	}
 	report
+}
+
+/// Each endpoint variable a container gets that names a host no container
+/// answers to ([`peers::refusal`]). The SDK reads them whether or not a
+/// `Config` declares them, so every one the container gets is checked.
+fn unreachable(schema: &Schema, environment: &IndexMap<String, String>, peers: &BTreeSet<String>, reader: &str) -> Vec<Gap> {
+	environment
+		.iter()
+		.filter_map(|(variable, value)| {
+			let problem = peers::refusal(variable, value, peers)?;
+			let help = schema.variable(variable).map(|declared| declared.help.clone()).unwrap_or_default();
+			Some(gap(variable, reader, &help, &problem))
+		})
+		.collect()
 }
 
 /// The first sentence of `text`'s first paragraph, at most 100 characters.
@@ -382,6 +398,32 @@ mod tests {
 		assert!(shown.contains("deploy/home/probe.sops.env sets OLD, which probe does not read"), "{shown}");
 		assert!(shown.contains("sets TOKEN, and compose's own environment:"), "{shown}");
 		assert!(!shown.contains("OTEL_BSP"), "the OTel SDK's own variables reach the container: {shown}");
+	}
+
+	/// Home's `file_host` exported to a collector nothing ran, every five
+	/// seconds, for weeks (#1281): an endpoint naming no service is refused.
+	#[test]
+	fn an_endpoint_naming_no_service_is_refused() {
+		let deployment = Deployment {
+			role: "home".into(),
+			compose: plain(&[("ENV_DIR", "/run"), ("STORAGE", "/s"), ("BARE", "")]),
+			apps: IndexMap::from([(
+				"probe".to_owned(),
+				Some(plain(&[("DB", "x"), ("AUTH", "false"), ("OTEL_EXPORTER_OTLP_ENDPOINT", "http://otel-collector:4317")])),
+			)]),
+		};
+		let report = preflight(&[probe()], &compose(), &raw(), &deployment);
+		assert!(report.failed());
+		let names: Vec<_> = report.invalid.iter().map(|gap| gap.name.as_str()).collect();
+		assert_eq!(names, ["OTEL_EXPORTER_OTLP_ENDPOINT"]);
+		let shown = render(&report, "home");
+		assert!(!shown.contains("otel-collector"), "the preflight printed a value: {shown}");
+		let mut reachable = deployment;
+		reachable.apps["probe"]
+			.as_mut()
+			.unwrap()
+			.insert("OTEL_EXPORTER_OTLP_ENDPOINT".into(), "http://db:4317".into());
+		assert!(!preflight(&[probe()], &compose(), &raw(), &reachable).failed(), "db is a service");
 	}
 
 	#[test]
