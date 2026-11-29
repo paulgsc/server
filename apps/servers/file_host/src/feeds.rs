@@ -80,19 +80,25 @@ pub(crate) struct FoldersHeld {
 /// held.
 pub(crate) async fn hold_folders() -> std::io::Result<FoldersHeld> {
 	let here = FOLDERS.lock().await;
-	let path = folders_lock();
+	let across = lock_across(&folders_lock()).await?;
+	Ok(FoldersHeld { _here: here, _across: across })
+}
+
+/// The exclusive advisory lock on `path`, taken once no other handle holds it,
+/// and released when the returned file is dropped or closed (a panic
+/// included).
+async fn lock_across(path: &std::path::Path) -> std::io::Result<std::fs::File> {
 	if let Some(parent) = path.parent() {
 		std::fs::create_dir_all(parent)?;
 	}
-	let across = std::fs::OpenOptions::new().create(true).truncate(false).write(true).open(&path)?;
+	let across = std::fs::OpenOptions::new().create(true).truncate(false).write(true).open(path)?;
 	loop {
 		match across.try_lock() {
-			Ok(()) => break,
+			Ok(()) => return Ok(across),
 			Err(std::fs::TryLockError::WouldBlock) => tokio::time::sleep(FOLDERS_RETRY).await,
 			Err(std::fs::TryLockError::Error(err)) => return Err(err),
 		}
 	}
-	Ok(FoldersHeld { _here: here, _across: across })
 }
 
 #[cfg(not(test))]
@@ -472,5 +478,37 @@ mod tests {
 		assert_eq!(day_taken("2026-11-11T05:30:00.000Z").as_deref(), Some("2026-11-10"));
 		assert_eq!(day_taken("2026-11-10T20:00:00.000Z").as_deref(), Some("2026-11-10"));
 		assert_eq!(day_taken("yesterday"), None);
+	}
+}
+
+#[cfg(test)]
+mod folders_lock {
+	use super::lock_across;
+
+	/// The lock the intake and file-host share holds across handles, which is
+	/// what two processes are: another open of the same file cannot take it
+	/// while it is held, and can once it is dropped. A waiter gets it then.
+	#[tokio::test]
+	async fn the_folders_lock_excludes_another_handle_until_it_is_dropped() {
+		let dir = tempfile::tempdir().unwrap();
+		let path = dir.path().join("renders").join("folders.lock");
+		let held = lock_across(&path).await.unwrap();
+
+		let other = std::fs::OpenOptions::new().write(true).open(&path).unwrap();
+		assert!(
+			matches!(other.try_lock(), Err(std::fs::TryLockError::WouldBlock)),
+			"a second handle waits while one holds it"
+		);
+
+		let waiter = tokio::spawn({
+			let path = path.clone();
+			async move { lock_across(&path).await.map(drop) }
+		});
+		tokio::time::sleep(super::FOLDERS_RETRY * 3).await;
+		assert!(!waiter.is_finished(), "a holder that waits keeps waiting");
+
+		drop(held);
+		waiter.await.unwrap().unwrap();
+		other.try_lock().unwrap();
 	}
 }
