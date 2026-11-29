@@ -130,7 +130,7 @@ fn first_try(guard: &Guard<(String, String)>, note: &transcript::Waiting) -> boo
 	note.urgency == Urgency::FastTrack && !excused
 }
 
-/// [`run_once`], calling `heard` as soon as each note heard is kept, and
+/// `run_once`, calling `heard` as soon as each note heard is kept, and
 /// with the phrase shelf's index beside the model, looking each heard hunch
 /// up (the module doc).
 ///
@@ -139,7 +139,7 @@ fn first_try(guard: &Guard<(String, String)>, note: &transcript::Waiting) -> boo
 /// later note's storage failure to end the pass (MBP2).
 ///
 /// # Errors
-/// As [`run_once`].
+/// As `run_once`.
 #[allow(clippy::too_many_arguments)] // run_once's, and whom to tell of each note heard
 pub(crate) async fn run_once_telling<H: Hear>(
 	db: &SqlitePool,
