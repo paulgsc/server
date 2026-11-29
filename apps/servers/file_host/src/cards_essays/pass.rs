@@ -584,23 +584,7 @@ async fn export(db: &SqlitePool, given: &Given, clock: &(dyn Fn() -> DateTime<Ut
 		let mut conn = db.acquire().await?;
 		(cards_essay_repo::held(&mut conn).await?, cards_essay_repo::gone(&mut conn).await?)
 	};
-	// A withdrawn essay is never given again, nor one a later essay of its
-	// slug replaces ([`super::supersede`]): what it was refused for is cleared.
-	let replaced = super::supersede::superseded(held.iter().map(|essay| essay.key.as_str()));
-	let mut missing = Vec::new();
-	for essay in held {
-		if gone.contains(&essay.key) || folder.join(String::from(&essay.key) + ".json").exists() {
-			continue;
-		}
-		if replaced.contains(&essay.key) {
-			if given.status.join(String::from(&essay.key) + ".refused").exists() {
-				pass.superseded += 1;
-			}
-			clear_refused(&given.status, &essay.key).await;
-			continue;
-		}
-		missing.push(essay);
-	}
+	let missing = still_to_give(held, &gone, folder, &given.status, pass).await;
 	if missing.is_empty() {
 		return Ok(());
 	}
@@ -691,6 +675,28 @@ async fn export(db: &SqlitePool, given: &Given, clock: &(dyn Fn() -> DateTime<Ut
 		}
 	}
 	Ok(())
+}
+
+/// The essays held that the worker's folder lacks, less those withdrawn,
+/// which are never given again, and those a later essay of their slug
+/// replaces ([`super::supersede`]), whose refusal is cleared.
+async fn still_to_give(held: Vec<cards_essay_repo::HeldEssay>, gone: &[String], folder: &Path, status: &Path, pass: &mut Pass) -> Vec<cards_essay_repo::HeldEssay> {
+	let replaced = super::supersede::superseded(held.iter().map(|essay| essay.key.as_str()));
+	let mut missing = Vec::new();
+	for essay in held {
+		if gone.contains(&essay.key) || folder.join(String::from(&essay.key) + ".json").exists() {
+			continue;
+		}
+		if replaced.contains(&essay.key) {
+			if status.join(String::from(&essay.key) + ".refused").exists() {
+				pass.superseded += 1;
+			}
+			clear_refused(status, &essay.key).await;
+			continue;
+		}
+		missing.push(essay);
+	}
+	missing
 }
 
 /// The most items a `.refused` names, as the worker's `REFUSED_SCENES`
