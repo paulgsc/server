@@ -1,6 +1,7 @@
 # promtool test rules slack-red.test.yml: slack:red is 1 exactly while
 # something that reaches Slack fires, and SlackRedBudgetSpent fires once
-# that has been more than 1% of 30 days (SR1).
+# that has been more than 1% of 30 days (SR1). Every group runs at 5m here
+# (see below), so slack:red's own 1m group is not what these exercise.
 rule_files:
   - slack-red.yml
 # promtool evaluates every group at this interval, whatever its own, so 5m:
@@ -58,7 +59,7 @@ tests:
         values: '3x80'
     promql_expr_test:
       - expr: slack:red
-        eval_time: 18m
+        eval_time: 15m
         exp_samples:
           - labels: 'slack:red'
             value: 0
@@ -85,7 +86,7 @@ tests:
       - series: 'ALERTS{alertname="FileHostDown", alertstate="firing"}'
         values: '_x43200 1x479'
     alert_rule_test:
-      # A week in, red for 6 of its hours (3.6%) and Slack is quiet: the
+      # Day 6, red for 6 of its hours (4.2%) and Slack is quiet: the
       # share is not judged on less than 7 days.
       - eval_time: 6d
         alertname: SlackRedBudgetSpent

@@ -78,7 +78,10 @@ the 1% it may be. `SlackRedBudgetSpent` fires once the share passes 1%, and
 its own route here sends it once a day, not every 4 hours, and leaves it out
 of the share. The Grafana path's condition is restated in that rule file:
 change one, change both. Prometheus keeps 32 days for it
-(`infra/compose/monitoring.yml`).
+(`infra/compose/monitoring.yml`); DAYS MEASURED says how many it holds. The
+share reads low by red Slack shows that Prometheus cannot see: Grafana's own
+datasource errors while Prometheus is down, and each alert's minutes between
+resolving and its resolved message.
 
 **Delivery is not tested by CI.** Whether a message reaches the owner depends
 on the webhook set on home. Test it once after deploying, and again whenever

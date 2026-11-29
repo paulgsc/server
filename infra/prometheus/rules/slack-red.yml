@@ -12,8 +12,14 @@
 # SlackRedBudgetSpent, the alert on this share, is left out of it: counting
 # it would keep the share red because the share was red.
 #
-# What it does not see: a minute Prometheus was not running is not in any
-# average, red or not. FileHostDown is red, so a dead file_host counts.
+# What it does not see, so the share reads low by it:
+#   - a minute Prometheus was not running or answering is in no average.
+#     Grafana then posts its own DatasourceError (execErrState: Error) to
+#     Slack, which is red this share never counts. FileHostDown is red, so a
+#     dead file_host does count.
+#   - Slack shows an alert red until its resolved message, which waits for
+#     the next 5-minute group flush (and Grafana's missing-series wait), so
+#     each incident is red there some minutes longer than it fires here.
 #
 # The 30-day share needs 30 days of slack:red:ratio1h, so Prometheus keeps
 # more than that (--storage.tsdb.retention.time, infra/compose/monitoring.yml).
@@ -72,6 +78,10 @@ groups:
         expr: |
           slack:red:ratio30d > 0.01
           and on() count_over_time(slack:red:ratio1h[30d]) >= 2016
+        # A share hovering at 1% would resolve and fire again at each
+        # crossing, a message each time: held a day once it fires, so it
+        # speaks at most daily.
+        keep_firing_for: 24h
         labels:
           objective: SR1
           says: "Slack has been red for more than 1% of the last 30 days: PIPELINES shows the share (SLACK RED), and its red steps are what spent it."

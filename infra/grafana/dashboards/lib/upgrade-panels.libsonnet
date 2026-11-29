@@ -259,7 +259,7 @@ local link(field, title, url) = {
 
   timeline: {
     title: 'VERDICT AND CHECKS, NIGHT BY NIGHT',
-    description: 'Each lane holds the last run\'s value until the next run replaces it, so a band is a night. Gaps are not measured (box or scrape down). Prometheus keeps about 8 days here; the long record is the dotfiles repo\'s Deployments page (environment nixos).',
+    description: 'Each lane holds the last run\'s value until the next run replaces it, so a band is a night. Gaps are not measured (box or scrape down). Prometheus keeps 32 days here; the long record is the dotfiles repo\'s Deployments page (environment nixos).',
     type: 'state-timeline',
     datasource: ds,
     targets: [
