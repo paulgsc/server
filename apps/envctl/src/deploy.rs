@@ -634,7 +634,9 @@ pub(crate) fn apply(host: &mut dyn Host, target: &Target, options: &Options, clo
 pub(crate) fn backup_from(lines: &[String]) -> Option<String> {
 	let mut found = None;
 	for line in lines {
-		if line.contains(STARTED_LINE) {
+		// An image from before `migrate: started` ends a run with this line
+		// when it found nothing to apply.
+		if line.contains(STARTED_LINE) || line.contains(CURRENT_LINE) {
 			found = None;
 		} else if let Some(at) = line.find(BACKUP_LINE) {
 			let rest = line[at + BACKUP_LINE.len()..].trim();
@@ -651,6 +653,7 @@ pub(crate) fn backup_from(lines: &[String]) -> Option<String> {
 /// (`main.rs`), and where a failed migration names the backup it took
 /// (`migrate::backup_note`).
 const STARTED_LINE: &str = "migrate: started";
+const CURRENT_LINE: &str = "migrate: current, nothing to apply";
 const REFUSED_LINE: &str = "migrate: refused: ";
 const BEFORE_THIS_RUN: &str = "the database as it was before this run is ";
 

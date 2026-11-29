@@ -83,11 +83,14 @@ says what holds it, or **Planned** with its issue where nothing does yet.
    lane: half a core (`cpus: 0.5`) and the lowest disk-IO weight
    (`blkio_config` 10), so on a contended disk interactive work's reads and
    writes go first. On cgroup v2, runc writes it to `io.bfq.weight` (default
-   100) where the disk runs the BFQ scheduler, and otherwise converts it to
-   `io.weight` (1, against a default of 100), which acts only while the
-   iocost controller is on; where neither applies, Docker drops it with a
-   warning and Litestream runs at the default. Which of these home's disk
-   has is not recorded in this repository. The owner's, 2026-11-29: "go ahead and
+   100) whenever the kernel has BFQ, where it acts only on disks BFQ
+   schedules, and otherwise converts it to `io.weight` (1, against a default
+   of 100), which acts only while the iocost controller is on. Where Docker
+   has no io controller it drops the weight with a warning and Litestream
+   runs at the default; where the cgroup offers neither file, runc fails the
+   container's start, which is why home runs `docker run --rm --blkio-weight
+   10 <any image> true` before the first deploy with it. Which of these
+   home has is not recorded in this repository. The owner's, 2026-11-29: "go ahead and
    implement the recommended fixes" (raised on #1277; C1625).
 7. **Nothing does work it does not need: a failure that would come out the
    same is not tried again.** A video the render policy refused (too long,

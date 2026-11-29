@@ -111,7 +111,7 @@ fn answer_before_config() -> std::io::Result<()> {
 		writeln!(std::io::stdout(), "{}", file_host::contract::CONTRACT_EPOCH)?;
 		std::process::exit(0);
 	}
-	if std::env::args().skip(1).any(|arg| arg == "--migrate") {
+	if std::env::args().skip(1).any(|arg| arg == "--migrate" || arg.starts_with("--migrate=")) {
 		writeln!(std::io::stdout(), "migrate: started")?;
 	}
 	Ok(())

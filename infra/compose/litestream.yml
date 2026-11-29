@@ -41,15 +41,19 @@ services:
     cpus: 0.5
     # Its snapshots and compactions start on its own timer, outside the lane:
     # a protected service's upkeep, not batch work (docs/home-compute.md,
-    # invariant 6). The lowest disk-IO weight, so interactive work's reads
-    # and writes go first on a contended disk. 10, not a fraction of some
-    # default: runc writes it as is to cgroup v2's io.bfq.weight (default
-    # 100) where the disk runs BFQ, and otherwise converts it to io.weight
-    # (1 + (w - 10) * 9999 / 990, default 100), so 10 is the lowest on every
-    # path (v1's blkio.weight too, default 500), where 100 would read 910
-    # without BFQ, nine times the default (opencontainers/cgroups v0.1.2,
-    # fs2/io.go). io.weight acts only with the iocost controller on; Docker
-    # drops the weight with a warning where neither applies.
+    # invariant 6). The lowest disk-IO weight Docker takes, so interactive
+    # work's reads and writes go first on a contended disk. 10, not a
+    # fraction of some default: on cgroup v2, runc writes it as is to
+    # io.bfq.weight (default 100) whenever the kernel has BFQ, and then it
+    # acts only on disks BFQ schedules; otherwise it converts it to io.weight
+    # (1 + (w - 10) * 9999 / 990, default 100), which acts only with the
+    # iocost controller on. So 10 is the lowest on every path (v1's
+    # blkio.weight too, default 500), where 100 would read 910 without BFQ
+    # (opencontainers/cgroups v0.1.2, fs2/io.go). Where Docker has no io
+    # controller it drops the weight with a warning; where it has one but
+    # the cgroup offers neither file, runc fails the start, so home checks
+    # `docker run --rm --blkio-weight 10 <any image> true` before the first
+    # deploy with this line (#1277).
     blkio_config:
       weight: 10
     pids_limit: 50
