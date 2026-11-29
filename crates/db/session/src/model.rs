@@ -1,4 +1,4 @@
-use serde::{Deserialize, Deserializer, Serialize};
+use serde::{Deserialize, Deserializer};
 
 /// `session-<uuid>`, mirroring the client's `generateId("session")`.
 ///
@@ -25,19 +25,6 @@ pub fn is_session_id(text: &str) -> bool {
 	text
 		.strip_prefix("session-")
 		.is_some_and(|rest| (16..=56).contains(&rest.len()) && rest.bytes().all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_')))
-}
-
-/// The five statuses `SessionStatus` admits in the client. Not four, not six —
-/// the vocabulary is fixed, and the policy's candidate ranking is written
-/// against exactly these names.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum SessionStatus {
-	Draft,
-	Scheduled,
-	Active,
-	Paused,
-	Completed,
 }
 
 impl SessionStatus {
@@ -70,23 +57,6 @@ impl SessionStatus {
 	}
 }
 
-/// Whether a session was composed by a person or proposed by the waker
-/// (`nudge::propose::materialize_provisioned_session`, `#279`/`#282`).
-///
-/// `Momentum` reads this to decide whether a `paused` transition is a real
-/// abandonment (see [`session_abandonment_is_real`]): a proposal nobody
-/// opened was never abandoned, it was offered and not taken, and crediting
-/// that as abandonment would drain momentum for a person who has not
-/// actually studied. Two values, not an inferred boolean derived from
-/// `name`/`started_at` — see `SessionOrigin::parse`'s own doc comment for
-/// why an unrecognised value is refused rather than guessed.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum SessionOrigin {
-	User,
-	System,
-}
-
 impl SessionOrigin {
 	#[must_use]
 	pub const fn as_str(self) -> &'static str {
@@ -113,13 +83,6 @@ impl SessionOrigin {
 			_ => None,
 		}
 	}
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum LayoutMode {
-	Basic,
-	Advanced,
 }
 
 impl LayoutMode {
@@ -157,35 +120,10 @@ where
 	serde_json::Value::deserialize(deserializer).map(Some)
 }
 
-/// The server's copy of `SessionRecord`.
-///
-/// Field names are `camelCase` on the wire because the client's type is the
-/// contract and this is the side that moved.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct SessionRecord {
-	pub id: String,
-	pub name: String,
-	pub status: SessionStatus,
-	pub origin: SessionOrigin,
-	/// Opaque to this crate; the client owns the shape.
-	pub activities: Vec<serde_json::Value>,
-	/// Opaque except for `start_time` and `duration`, which
-	/// [`total_duration_of`] reads.
-	pub scenes: Vec<serde_json::Value>,
-	pub layout_mode: LayoutMode,
-	#[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "deserialize_explicit_null")]
-	pub layout: Option<serde_json::Value>,
-	pub total_duration_ms: i64,
-	pub created_at: String,
-	pub updated_at: String,
-	#[serde(default, skip_serializing_if = "Option::is_none")]
-	pub started_at: Option<String>,
-	#[serde(default, skip_serializing_if = "Option::is_none")]
-	pub completed_at: Option<String>,
-	#[serde(default, skip_serializing_if = "Option::is_none")]
-	pub final_elapsed_ms: Option<i64>,
-}
+// The wire types, in their own module: `ts-rs`'s derive (`dump-types`, U11)
+// expands to `format!`, and the module's allow holds only their definitions.
+mod wire;
+pub use wire::{LayoutMode, SessionOrigin, SessionRecord, SessionStatus};
 
 /// What `SessionsRepository.create(input)` sends.
 ///
