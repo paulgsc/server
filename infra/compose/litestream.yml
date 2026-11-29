@@ -39,6 +39,14 @@ services:
     # killed mid-snapshot starts it again, and a migrating deploy waits on it.
     mem_limit: 1G
     cpus: 0.5
+    # Its snapshots and compactions start on its own timer, outside the lane:
+    # a protected service's upkeep, not batch work (docs/home-compute.md,
+    # invariant 6). A fifth of the default disk-IO weight, so interactive
+    # work's reads and writes go first on a contended disk. Applied only
+    # where the kernel supports it (cgroup v2 io.weight, with BFQ); Docker
+    # drops it with a warning elsewhere.
+    blkio_config:
+      weight: 100
     pids_limit: 50
     deploy:
       resources:

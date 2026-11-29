@@ -74,6 +74,20 @@ says what holds it, or **Planned** with its issue where nothing does yet.
    missing or stale decision" cases.
    A request written once a time has passed (a week ended, as `report_weeks`
    writes one) only makes work available; the lane still starts it.
+   **A protected service's own upkeep is not batch work.** Litestream
+   (`infra/compose/litestream.yml`) writes a whole snapshot of file_host's
+   database every 24 hours and compacts its replica every 30 s, 5 minutes and
+   an hour, on its own timer, outside the lane: it is the backup of home's
+   state, and a backup that waits for room is one that may never be taken.
+   What keeps it from crowding out interactive work is its weight, not the
+   lane: half a core (`cpus: 0.5`) and a disk-IO weight of 100
+   (`blkio_config`, a fifth of the default 500), so on a contended disk
+   interactive work's reads and writes go first. The IO weight holds only
+   where the kernel can apply it (cgroup v2's `io.weight`, which needs the
+   BFQ scheduler on the disk); elsewhere Docker drops it with a warning and
+   Litestream runs at the default. Whether home's disk runs BFQ is not
+   recorded in this repository. The owner's, 2026-11-29: "go ahead and
+   implement the recommended fixes" (raised on #1277).
 7. **Nothing does work it does not need: a failure that would come out the
    same is not tried again.** A video the render policy refused (too long,
    too large, or scenes past the frame, #975: the recorder's own refusal,
