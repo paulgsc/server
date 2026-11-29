@@ -623,19 +623,23 @@ pub(crate) fn apply(host: &mut dyn Host, target: &Target, options: &Options, clo
 ///
 /// The step's container is started again by every `up` while its image
 /// stays, and its log keeps every run's lines, so only the last run counts:
-/// a run that found nothing to apply (`migrate: current`), or was refused
-/// before it backed up, forgets an earlier run's backup. A failed migration
-/// names its backup in its own error (`migrate::Refused::Apply`), which is
-/// read instead.
+/// each run says `migrate: started` first, before anything can refuse it
+/// (`main.rs`, `answer_before_config`), and everything after the last one is
+/// that run's. A run that found nothing to apply, was refused before it
+/// backed up, or died saying nothing more names no backup. A failed
+/// migration names the backup it took in its refusal
+/// (`migrate::Refused::Apply`), which is read instead. Only stdout's lines
+/// are read: [`Host::logs`] gives stdout's before stderr's, and the
+/// process's own `Error: …` on stderr says nothing stdout does not.
 pub(crate) fn backup_from(lines: &[String]) -> Option<String> {
 	let mut found = None;
 	for line in lines {
-		if let Some(at) = line.find(BACKUP_LINE) {
+		if line.contains(STARTED_LINE) {
+			found = None;
+		} else if let Some(at) = line.find(BACKUP_LINE) {
 			let rest = line[at + BACKUP_LINE.len()..].trim();
 			let rest = rest.strip_suffix(" (verified)").or_else(|| rest.strip_suffix(" (sealed)")).unwrap_or(rest);
 			found = Some(rest.trim().to_owned());
-		} else if line.contains(CURRENT_LINE) {
-			found = None;
 		} else if line.contains(REFUSED_LINE) {
 			found = line.find(BEFORE_THIS_RUN).map(|at| line[at + BEFORE_THIS_RUN.len()..].trim().to_owned());
 		}
@@ -643,11 +647,11 @@ pub(crate) fn backup_from(lines: &[String]) -> Option<String> {
 	found
 }
 
-/// What the migrate step prints when nothing was pending, and how a run it
-/// refused or failed begins (`main.rs`, `migrate_step`), and where a failed
-/// migration names the backup it took (`migrate::backup_note`).
-const CURRENT_LINE: &str = "migrate: current, nothing to apply";
-const REFUSED_LINE: &str = "Error: migrate: ";
+/// How each migrate run begins, and how it says a refusal, on stdout
+/// (`main.rs`), and where a failed migration names the backup it took
+/// (`migrate::backup_note`).
+const STARTED_LINE: &str = "migrate: started";
+const REFUSED_LINE: &str = "migrate: refused: ";
 const BEFORE_THIS_RUN: &str = "the database as it was before this run is ";
 
 pub(crate) const DATABASE_NOTE: &str = "The database stays where the migrations put it: the old image serves a database ahead of it \
@@ -1884,23 +1888,56 @@ mod tests {
 		assert!(stuck_note(Some(&backup)).contains("litestream restore -txid 0000000000001234"));
 	}
 
-	/// The step's log keeps every run's lines: a later run that took no
-	/// backup forgets an earlier run's, and a failed migration's own error
-	/// names the backup it took.
+	/// The step's log keeps every run's lines: only what follows the last
+	/// `migrate: started` counts, a failed migration's refusal names the
+	/// backup it took, and stderr (given after all of stdout) is not read.
 	#[test]
 	fn backup_from_reads_only_the_last_run() {
-		let backed = "migrate: backed up to Litestream's replica at TXID 0000000000000007, sealed for the run that started 2026-11-27T00:00:00Z (restore: litestream restore -txid 0000000000000007) (sealed)";
-		let lines = |more: &[&str]| -> Vec<String> { std::iter::once(backed).chain(more.iter().copied()).map(str::to_owned).collect() };
-		assert!(backup_from(&lines(&[])).unwrap().ends_with("-txid 0000000000000007)"));
-		assert_eq!(backup_from(&lines(&["migrate: current, nothing to apply"])), None);
+		let backed = |txid: &str| {
+			[
+				"migrate: backed up to Litestream's replica at TXID ",
+				txid,
+				", sealed for the run that started 2026-11-27T00:00:00Z (restore: litestream restore -txid ",
+				txid,
+				") (sealed)",
+			]
+			.concat()
+		};
+		let log = |lines: &[&str]| -> Vec<String> { lines.iter().map(|line| (*line).to_owned()).collect() };
+		let seven = backed("0000000000000007");
+		let nine = backed("0000000000000009");
+
+		// One run that backed up.
+		let found = backup_from(&log(&["migrate: started", &seven, "migrate: applied 1 (…)"])).unwrap();
+		assert!(found.ends_with("-txid 0000000000000007)"), "{found}");
+		// A later run that found nothing, or died saying nothing, names none.
 		assert_eq!(
-			backup_from(&lines(&[
-				"Error: migrate: Litestream's replica (its control socket /run/litestream/control.sock) holds no restorable TXID"
-			])),
+			backup_from(&log(&["migrate: started", &seven, "migrate: started", "migrate: current, nothing to apply"])),
 			None
 		);
-		let failed = "Error: migrate: applying migrations failed: boom. The ones before it stay applied; the database as it was before this run is Litestream's replica at TXID 0000000000000009, sealed for the run that started 2026-11-28T00:00:00Z (restore: litestream restore -txid 0000000000000009)";
-		assert!(backup_from(&lines(&[failed])).unwrap().contains("TXID 0000000000000009"));
+		assert_eq!(backup_from(&log(&["migrate: started", &seven, "migrate: started"])), None);
+		// An earlier run refused (its stderr after all of stdout), a later
+		// one backed up: the later one's backup.
+		let found = backup_from(&log(&[
+			"migrate: started",
+			"migrate: refused: Litestream's replica (its control socket /run/litestream/control.sock) holds no restorable TXID",
+			"migrate: started",
+			&nine,
+			"Error: migrate: Litestream's replica (its control socket /run/litestream/control.sock) holds no restorable TXID",
+		]))
+		.unwrap();
+		assert!(found.contains("TXID 0000000000000009"), "{found}");
+		// A failed migration names its own backup.
+		let failed = "migrate: refused: applying migrations failed: boom. The ones before it stay applied; the database as it was before this run is Litestream's replica at TXID 000000000000000a, sealed for the run that started 2026-11-28T00:00:00Z (restore: litestream restore -txid 000000000000000a)";
+		let found = backup_from(&log(&[
+			"migrate: started",
+			&seven,
+			"migrate: started",
+			failed,
+			"Error: migrate: applying migrations failed",
+		]))
+		.unwrap();
+		assert!(found.contains("TXID 000000000000000a"), "{found}");
 	}
 
 	/// The migrate step asks for the database at the path Litestream's
@@ -1915,7 +1952,13 @@ mod tests {
 		let replica = regex::Regex::new(r"(?m)^      path: (\S+)$").unwrap().captures(&config).unwrap()[1].to_owned();
 		let database = regex::Regex::new(r"(?m)^  - path: (\S+)$").unwrap().captures(&config).unwrap()[1].to_owned();
 		assert!(compose.contains(&["'--replica-dir', '", &replica, "'"].concat()), "{replica}");
-		assert!(compose.contains(&["DATABASE_URL=sqlite://", &database].concat()), "{database}");
+		let step = regex::Regex::new(&["(?m)^  ", &regex::escape(MIGRATE), ":\n((?:    .*\n|[ \t]*\n)+)"].concat())
+			.unwrap()
+			.captures(&compose)
+			.unwrap()[1]
+			.to_owned();
+		assert!(step.contains(&["DATABASE_URL=sqlite://", &database].concat()), "{database}");
+		assert!(step.contains(&["'--replica-dir', '", &replica, "'"].concat()), "{replica}");
 		assert!(compose.contains("'--replica-socket', '/run/litestream/control.sock'") && config.contains("path: /run/litestream/control.sock"));
 	}
 

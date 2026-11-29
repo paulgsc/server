@@ -80,13 +80,14 @@ says what holds it, or **Planned** with its issue where nothing does yet.
    an hour, on its own timer, outside the lane: it is the backup of home's
    state, and a backup that waits for room is one that may never be taken.
    What keeps it from crowding out interactive work is its weight, not the
-   lane: half a core (`cpus: 0.5`) and a disk-IO weight of 100
-   (`blkio_config`, a fifth of the default 500), so on a contended disk
-   interactive work's reads and writes go first. The IO weight holds only
-   where the kernel can apply it (cgroup v2's `io.weight`, which needs the
-   BFQ scheduler on the disk); elsewhere Docker drops it with a warning and
-   Litestream runs at the default. Whether home's disk runs BFQ is not
-   recorded in this repository. The owner's, 2026-11-29: "go ahead and
+   lane: half a core (`cpus: 0.5`) and the lowest disk-IO weight
+   (`blkio_config` 10), so on a contended disk interactive work's reads and
+   writes go first. On cgroup v2, runc writes it to `io.bfq.weight` (default
+   100) where the disk runs the BFQ scheduler, and otherwise converts it to
+   `io.weight` (1, against a default of 100), which acts only while the
+   iocost controller is on; where neither applies, Docker drops it with a
+   warning and Litestream runs at the default. Which of these home's disk
+   has is not recorded in this repository. The owner's, 2026-11-29: "go ahead and
    implement the recommended fixes" (raised on #1277).
 7. **Nothing does work it does not need: a failure that would come out the
    same is not tried again.** A video the render policy refused (too long,

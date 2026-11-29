@@ -41,12 +41,17 @@ services:
     cpus: 0.5
     # Its snapshots and compactions start on its own timer, outside the lane:
     # a protected service's upkeep, not batch work (docs/home-compute.md,
-    # invariant 6). A fifth of the default disk-IO weight, so interactive
-    # work's reads and writes go first on a contended disk. Applied only
-    # where the kernel supports it (cgroup v2 io.weight, with BFQ); Docker
-    # drops it with a warning elsewhere.
+    # invariant 6). The lowest disk-IO weight, so interactive work's reads
+    # and writes go first on a contended disk. 10, not a fraction of some
+    # default: runc writes it as is to cgroup v2's io.bfq.weight (default
+    # 100) where the disk runs BFQ, and otherwise converts it to io.weight
+    # (1 + (w - 10) * 9999 / 990, default 100), so 10 is the lowest on every
+    # path (v1's blkio.weight too, default 500), where 100 would read 910
+    # without BFQ, nine times the default (opencontainers/cgroups v0.1.2,
+    # fs2/io.go). io.weight acts only with the iocost controller on; Docker
+    # drops the weight with a warning where neither applies.
     blkio_config:
-      weight: 100
+      weight: 10
     pids_limit: 50
     deploy:
       resources:

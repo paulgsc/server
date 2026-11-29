@@ -74,27 +74,46 @@ async fn migrate_step(config: &Config) -> Result<()> {
 		keep: usize::from(DEFAULT_KEEP_BACKUPS),
 		init: config.init_database,
 	};
-	let outcome = bring_current(&options, &file_host::schema::MIGRATOR)
-		.await
-		.map_err(|refused| anyhow::anyhow!("migrate: {refused}"))?;
 	let mut out = std::io::stdout().lock();
+	// A refusal is said on stdout too, after `migrate: started`, so the
+	// deploy reads one stream in order (`envctl deploy`'s `backup_from`):
+	// the process's own error goes to stderr, which docker's log keeps apart.
+	let outcome = match bring_current(&options, &file_host::schema::MIGRATOR).await {
+		Ok(outcome) => outcome,
+		Err(refused) => {
+			writeln!(out, "migrate: refused: {refused}")?;
+			anyhow::bail!("migrate: {refused}");
+		}
+	};
 	for line in outcome.lines() {
 		writeln!(out, "migrate: {line}")?;
 	}
 	Ok(())
 }
 
-/// `file_host --contract-epoch`: print the contract epoch this build serves,
-/// and exit. Home's deploy reads a pulled image's with `docker run …
+/// What is said before `Config` is parsed.
+///
+/// `file_host --contract-epoch` prints the contract epoch this build serves,
+/// and exits. Home's deploy reads a pulled image's with `docker run …
 /// file_host --contract-epoch` before it starts it (`envctl deploy`), with
 /// no configuration at all, so this answers before `Config` is parsed
 /// (`file_host::contract`), and exits before anything has started.
-fn exit_if_asked_for_contract_epoch() {
+///
+/// A `--migrate` run says `migrate: started` first, before anything can
+/// refuse it, a configuration that does not parse included: the deploy
+/// reads the step's log, which keeps every run's lines, from the last
+/// `migrate: started` on (`envctl deploy`'s `backup_from`), so a run that
+/// dies saying nothing else still ends an earlier run's backup.
+fn answer_before_config() -> std::io::Result<()> {
 	use std::io::Write as _;
 	if std::env::args().skip(1).eq(["--contract-epoch"]) {
-		let _ = writeln!(std::io::stdout(), "{}", file_host::contract::CONTRACT_EPOCH);
+		writeln!(std::io::stdout(), "{}", file_host::contract::CONTRACT_EPOCH)?;
 		std::process::exit(0);
 	}
+	if std::env::args().skip(1).any(|arg| arg == "--migrate") {
+		writeln!(std::io::stdout(), "migrate: started")?;
+	}
+	Ok(())
 }
 
 /// The versioned and unversioned halves of what `main` serves.
@@ -126,7 +145,7 @@ async fn main() -> Result<()> {
 	// Its whole environment is what it was started with: compose's env_file
 	// for the container, or `make dev`'s decrypted deploy/dev/ file. No
 	// `.env` is read (#614): every value lives encrypted (#613).
-	exit_if_asked_for_contract_epoch();
+	answer_before_config()?;
 	let (config, held): (Config, _) = app_config::schema::parse_then_hold(&file_host::RULES);
 
 	// Before the rules: a health check is a separate process, run by the
