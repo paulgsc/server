@@ -1263,11 +1263,6 @@
         "app_state.realtime.transport.client().flush().await.ok();": 1,
         "held.unwrap_or_else(|err| err.exit());": 1
       }
-    },
-    "clippy::let_underscore_must_use": {
-      "fn exit_if_asked_for_contract_epoch": {
-        "let _ = writeln!(std::io::stdout(), \"{}\", file_host::contract::CONTRACT_EPOCH);": 1
-      }
     }
   },
   "apps/servers/file_host/src/meaning.rs": {
