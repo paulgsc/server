@@ -11,7 +11,7 @@ pub mod model;
 pub mod repository;
 
 pub use model::OutcomeKind;
-pub use repository::{ActivityStats, OutcomeRecord, OutcomeRepository, Recorded, StatsError, ACTIVITY_OUTCOME_READ_DAYS, STATS_CEILING};
+pub use repository::{read_since, ActivityStats, OutcomeRecord, OutcomeRepository, Recorded, StatsError, ACTIVITY_OUTCOME_READ_DAYS, STATS_CEILING};
 
 #[cfg(test)]
 mod tests {
@@ -188,6 +188,24 @@ mod tests {
 		insert(&pool, "session-a", 0, "completed", Some(0.8)).await.unwrap();
 		let rewrite = sqlx::query!("UPDATE activity_outcome SET outcome = 'abandoned'").execute(&pool).await;
 		assert!(rewrite.is_err(), "the append-only trigger aborts it");
+	}
+
+	/// 20261129000100's undo drops the append-only trigger and nothing else,
+	/// and running it again puts the trigger back.
+	#[tokio::test]
+	async fn the_append_only_migration_round_trips() {
+		const BEFORE_IT: i64 = 20_261_127_000_200;
+		let pool = pool().await;
+		insert(&pool, "session-a", 0, "completed", None).await.unwrap();
+		MIGRATOR.undo(&pool, BEFORE_IT).await.unwrap();
+		sqlx::query!("UPDATE activity_outcome SET outcome = 'abandoned'").execute(&pool).await.unwrap();
+		MIGRATOR.run(&pool).await.unwrap();
+		assert!(
+			sqlx::query!("UPDATE activity_outcome SET outcome = 'completed'").execute(&pool).await.is_err(),
+			"the trigger is back"
+		);
+		let kept: i64 = sqlx::query_scalar!(r#"SELECT COUNT(*) AS "n!: i64" FROM activity_outcome"#).fetch_one(&pool).await.unwrap();
+		assert_eq!(kept, 1, "neither direction discards a row");
 	}
 
 	/// Over the ceiling is refused, never a silent prefix (from a

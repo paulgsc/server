@@ -74,7 +74,7 @@ pub async fn stats(State(state): State<AppState>, subject: SubjectId) -> Result<
 /// without the NATS connection `AppState::build` needs.
 pub(crate) async fn subject_stats(db: &SqlitePool, subject_id: &str) -> Result<SubjectStats, FileHostError> {
 	let stats = OutcomeRepository::new(db.clone())
-		.stats(subject_id, &crate::nudge::propose::read_since(chrono::Utc::now()))
+		.stats(subject_id, &outcome_repo::read_since(chrono::Utc::now()))
 		.await
 		.map_err(|err| match err {
 			StatsError::OverCeiling => FileHostError::MaxRecordLimitExceeded,

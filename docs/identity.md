@@ -3122,10 +3122,10 @@ the way `CLAUDE.md`'s "Drift is loud" asks.
   removes it from the mailbox. For a file the mailbox had already let go, only
   its row remains (name, size, hash and dates, invariant 21): its bytes were
   home's, and went with the account.
-- **Retention that runs only sometimes.** The waker sweeps `intervention_log`
-  (90 days) and `activity_outcome` (365 days) on each pass, so those horizons
-  hold only while `NUDGE_ENABLED` is on. `tabs` has a 30-day prune behind
+- **Retention that runs only sometimes.** `tabs` has a 30-day prune behind
   `POST /tabs/prune`, which nothing calls. Expired `auth_session` rows are
   deleted when someone next signs in, not on a timer. `engagement_*`,
-  `sessions`, the shelf, the aph and Jobs records, the LeetType session log
-  and the mailbox copy have no horizon.
+  `sessions`, the shelf, the aph and Jobs records, the LeetType session log,
+  the mailbox copy, `intervention_log` and `activity_outcome` have no horizon:
+  the waker's sweep of the last two is gone (S12 call 1, #492; the owner,
+  2026-11-29: "Stop deleting, keep all").

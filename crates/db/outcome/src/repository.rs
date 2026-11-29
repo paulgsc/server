@@ -14,6 +14,16 @@ use sqlx::SqlitePool;
 /// ranking on. A window on the read, not a delete, so the history stays.
 pub const ACTIVITY_OUTCOME_READ_DAYS: i64 = 365;
 
+/// The earliest `ended_at` the reads count: [`ACTIVITY_OUTCOME_READ_DAYS`]
+/// before `now`.
+///
+/// In the format `record`'s callers write (`to_rfc3339`). The table keeps
+/// every row; only what is read is windowed.
+#[must_use]
+pub fn read_since(now: chrono::DateTime<chrono::Utc>) -> String {
+	(now - chrono::Duration::days(ACTIVITY_OUTCOME_READ_DAYS)).to_rfc3339()
+}
+
 /// One block's outcome, as written — and as read back on a replay.
 ///
 /// `outcome` is the parsed [`OutcomeKind`], never the raw text: the schema's

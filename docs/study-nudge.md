@@ -1948,7 +1948,7 @@ any delete: **"Stop deleting, keep all."** Both sweeps are gone.
   sweep kept nothing older: someone back after a summer away still reads as
   having played what they played in spring, and a play fourteen months ago is
   closer to never than to a signal. The window is on the read
-  (`nudge::propose::read_since`), so the history stays.
+  (`outcome_repo::read_since`), so the history stays.
 - **`intervention_log` keeps every row** but one kind: a claim no subscription
   received is still deleted by `release`, as it always was, since nothing was
   sent. `actuated_at` is filled once.
