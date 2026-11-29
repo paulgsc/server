@@ -28,41 +28,41 @@ use voice_repo::transcript::Outcome;
 use voice_repo::verdict::{Kind, Signals, Verdict};
 
 /// The thresholds below, as one name kept beside each verdict.
-pub const RULE: &str = "heard-1";
+pub(crate) const RULE: &str = "heard-1";
 
 /// A segment Whisper heard with a mean token log-probability below this is
 /// one it was unsure of: Whisper's own `log_prob_threshold`, past which it
 /// decodes the window again.
-pub const LOGPROB_FLOOR: f64 = -1.0;
+pub(crate) const LOGPROB_FLOOR: f64 = -1.0;
 
 /// A segment whose text is more repetitive than this (its length over its
 /// zlib length) is a decoding loop, not speech: Whisper's own
 /// `compression_ratio_threshold`.
-pub const COMPRESSION_CEILING: f64 = 2.4;
+pub(crate) const COMPRESSION_CEILING: f64 = 2.4;
 
 /// The no-speech probability past which an unsure segment is silence.
 ///
 /// A segment more likely than this to hold no speech, heard with a log-prob
 /// below [`LOGPROB_FLOOR`] too, is words made of silence: Whisper's own
 /// `no_speech_threshold`, which it pairs with the log-prob the same way.
-pub const NO_SPEECH_CEILING: f64 = 0.6;
+pub(crate) const NO_SPEECH_CEILING: f64 = 0.6;
 
 /// A word the model gave a probability below this is one it was unsure of.
 /// Half: below it, the model thought another word likelier than not.
-pub const WORD_P_FLOOR: f64 = 0.5;
+pub(crate) const WORD_P_FLOOR: f64 = 0.5;
 
 /// A take with at least this share of its words below [`WORD_P_FLOOR`] is
 /// garbled: fine takes held at most 0.24 on 2026-11-16, the garbled w46 ones
 /// 0.47 and 0.61, and this sits between them.
-pub const UNSURE_WORD_SHARE: f64 = 0.4;
+pub(crate) const UNSURE_WORD_SHARE: f64 = 0.4;
 
 /// A take with this much speech or more...
-pub const SPARSE_MIN_SPEECH_MS: i64 = 10_000;
+pub(crate) const SPARSE_MIN_SPEECH_MS: i64 = 10_000;
 
 /// ...and fewer words a second of it than this was not heard: speech runs
 /// at two to three words a second (fine takes on 2026-11-16: 1.6 to 3.1),
 /// so under one, most of what was said is missing.
-pub const SPARSE_WORDS_PER_SECOND: f64 = 1.0;
+pub(crate) const SPARSE_WORDS_PER_SECOND: f64 = 1.0;
 
 /// What home made of `outcome`.
 ///
@@ -73,7 +73,7 @@ pub const SPARSE_WORDS_PER_SECOND: f64 = 1.0;
 ///
 /// None for a failure that will be retried: it says nothing final.
 #[must_use]
-pub fn judge(outcome: &Outcome, measures: Option<&Measures>, expected: Option<&str>, last: bool) -> Option<Verdict> {
+pub(crate) fn judge(outcome: &Outcome, measures: Option<&Measures>, expected: Option<&str>, last: bool) -> Option<Verdict> {
 	let verdict = |kind, reasons: Vec<&str>, signals| Verdict {
 		kind,
 		reasons: reasons.into_iter().map(str::to_owned).collect(),

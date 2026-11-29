@@ -24,7 +24,7 @@ use tracing::instrument;
 /// The body: the hunch's words, and the phone's name for the hunch.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct Asked {
+pub(crate) struct Asked {
 	words: String,
 	hunch: String,
 }
@@ -44,7 +44,7 @@ pub struct Asked {
 /// and then nothing was kept.
 #[axum::debug_handler(state = crate::AppState)]
 #[instrument(name = "phrases_lookup", skip_all, fields(otel.kind = "server"))]
-pub async fn post_lookup(
+pub(crate) async fn post_lookup(
 	paired: Paired,
 	State(db): State<SqlitePool>,
 	State(meaning): State<Option<MeaningContext>>,

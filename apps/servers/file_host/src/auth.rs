@@ -33,13 +33,13 @@
 //! per the convention docs/identity.md records: the auth routes and their tests
 //! need a pool and this context, never the NATS connection `AppState` holds.
 
-pub mod ceremony;
-pub mod cookie;
-pub mod csrf;
-pub mod operator;
-pub mod owner;
-pub mod pairing;
-pub mod passkey;
+pub(crate) mod ceremony;
+pub(crate) mod cookie;
+pub(crate) mod csrf;
+pub(crate) mod operator;
+pub(crate) mod owner;
+pub(crate) mod pairing;
+pub(crate) mod passkey;
 
 use crate::{Config, FileHostError};
 use auth_repo::{Accounts, Admission, AuthRepository, SessionRow};
@@ -57,7 +57,7 @@ use webauthn_rs::prelude::{Url, Webauthn, WebauthnBuilder};
 /// Also the fixed `user.name` a passkey is saved under: a name a person typed
 /// would travel to their authenticator and, from there, to anything that syncs
 /// it.
-pub const PRODUCT_NAME: &str = "Some UI";
+pub(crate) const PRODUCT_NAME: &str = "Some UI";
 
 /// Everything the auth routes and the [`crate::subject::SubjectId`] extractor
 /// need, and nothing else.
@@ -516,7 +516,7 @@ const QUIET_BELOW_WARN: [&str; 3] = ["webauthn_rs", "hyper_util::client", "reqwe
 /// its own, so turning on debug logging to chase something else cannot put a
 /// credential id or a push endpoint's host in a log line.
 #[must_use]
-pub fn loggable(metadata: &tracing::Metadata<'_>) -> bool {
+pub(crate) fn loggable(metadata: &tracing::Metadata<'_>) -> bool {
 	!QUIET_BELOW_WARN.iter().any(|quiet| metadata.target().starts_with(quiet)) || *metadata.level() <= tracing::Level::WARN
 }
 

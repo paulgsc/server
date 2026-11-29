@@ -31,28 +31,28 @@ use std::path::{Path, PathBuf};
 /// Where the clips are: `paulgsc/testing` on `main`, public, served without
 /// a token. The index is `clips/index.json`; a frame or a sample is named by
 /// its path from here.
-pub const SOURCE: &str = "https://raw.githubusercontent.com/paulgsc/testing/main/";
+pub(crate) const SOURCE: &str = "https://raw.githubusercontent.com/paulgsc/testing/main/";
 
 /// What `clips/index.json` may be: the first, and the second, which adds a
 /// walk side's `walk` and an optional `sha256` per snip.
-pub const INDEX_SCHEMAS: [&str; 2] = ["some-ui.clip-index/1", "some-ui.clip-index/2"];
+pub(crate) const INDEX_SCHEMAS: [&str; 2] = ["some-ui.clip-index/1", "some-ui.clip-index/2"];
 
 /// What a walk leaves beside its snips (`@some-ui/video-motion`'s `run.ts`).
-pub const WALK_SCHEMA: &str = "some-ui.walk/1";
+pub(crate) const WALK_SCHEMA: &str = "some-ui.walk/1";
 
 /// The most bytes home takes for the index, a sample, a `walk.json` or a
 /// frame.
-pub const MAX_FRAME: usize = 1_048_576;
+pub(crate) const MAX_FRAME: usize = 1_048_576;
 
 /// The most snips a walk side may have.
-pub const MAX_SNIPS: usize = 12;
+pub(crate) const MAX_SNIPS: usize = 12;
 
 /// The six frames taken by sessions before testing kept no media.
 ///
 /// Each by its path in the repository and the SHA-256 it is held to: testing's
 /// `scripts/guard.py`, `LEGACY_MEDIA`, copied. Home keeps these and no other
 /// session-taken frame (the owner's decision, 2026-11-11).
-pub const LEGACY: [(&str, &str); 6] = [
+pub(crate) const LEGACY: [(&str, &str); 6] = [
 	(
 		"clips/rust-essay-recorded/after/01-intro.png",
 		"ef959543984d9fb4aa0390919c74a5b399e5703b5ee041c8aeaa74dad31a7847",
@@ -85,7 +85,7 @@ const PNG: [u8; 8] = [0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a];
 /// The folders a pass reads and writes: the server's (`clips`), or a
 /// temporary one in tests.
 #[derive(Debug, Clone)]
-pub struct Folders {
+pub(crate) struct Folders {
 	/// What home keeps: `<clip>/<side>/<file>`.
 	pub frames: PathBuf,
 	/// Each walk given to the render worker: `<clip>-<side>/{sample.json,app}`.
@@ -97,7 +97,7 @@ pub struct Folders {
 
 /// What a pass did.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
-pub struct Pass {
+pub(crate) struct Pass {
 	/// Frames kept this pass.
 	pub kept: usize,
 	/// Frames the index names that home already held.
@@ -192,14 +192,14 @@ fn frame_names(side: &Side) -> Option<Vec<&str>> {
 
 /// The key a walk side goes by in the render worker's folders.
 #[must_use]
-pub fn walk_key(clip: &str, side: &str) -> String {
+pub(crate) fn walk_key(clip: &str, side: &str) -> String {
 	String::from(clip) + "-" + side
 }
 
 /// Whether `bytes` is a PNG home keeps: its magic first, at most
 /// [`MAX_FRAME`].
 #[must_use]
-pub fn is_frame(bytes: &[u8]) -> bool {
+pub(crate) fn is_frame(bytes: &[u8]) -> bool {
 	bytes.len() <= MAX_FRAME && bytes.starts_with(&PNG)
 }
 
@@ -207,7 +207,7 @@ pub fn is_frame(bytes: &[u8]) -> bool {
 ///
 /// # Errors
 /// A storage failure, which ends the pass.
-pub async fn run_once<F: Fetch>(db: &SqlitePool, fetch: &F, folders: &Folders, clock: &(dyn Fn() -> DateTime<Utc> + Sync)) -> Result<Pass, sqlx::Error> {
+pub(crate) async fn run_once<F: Fetch>(db: &SqlitePool, fetch: &F, folders: &Folders, clock: &(dyn Fn() -> DateTime<Utc> + Sync)) -> Result<Pass, sqlx::Error> {
 	run_pinned(db, fetch, folders, clock, &LEGACY).await
 }
 

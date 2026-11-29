@@ -88,7 +88,7 @@ use voice_repo::{
 
 /// `PUT /voice-notes/:id`'s query: what the phone says the note is.
 #[derive(Debug, Deserialize)]
-pub struct NoteQuery {
+pub(crate) struct NoteQuery {
 	of: Option<String>,
 	#[serde(rename = "ref")]
 	of_ref: Option<String>,
@@ -112,7 +112,7 @@ pub struct NoteQuery {
 
 /// `PUT /voice-notes/:id`
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-pub struct NoteWritten {
+pub(crate) struct NoteWritten {
 	/// `added` or `unchanged` — `voice_repo::Change`.
 	pub change: &'static str,
 	/// The note as home holds it, its SHA-256 included, which the phone
@@ -157,7 +157,7 @@ fn refusal(err: VoiceError) -> FileHostError {
 /// a storage failure.
 #[axum::debug_handler(state = crate::AppState)]
 #[instrument(name = "voice_note_put", skip_all, fields(otel.kind = "server"))]
-pub async fn put_note(
+pub(crate) async fn put_note(
 	subject: SubjectId,
 	State(db): State<SqlitePool>,
 	headers: HeaderMap,
@@ -200,7 +200,7 @@ pub async fn put_note(
 /// One take home knows Drive holds too.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub struct TakeOnDrive {
+pub(crate) struct TakeOnDrive {
 	/// The phone's id for the take.
 	pub note: String,
 	/// When the build-journal session that first listed it there looked.
@@ -210,7 +210,7 @@ pub struct TakeOnDrive {
 /// `GET /voice-notes/on-drive`
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub struct TakesOnDrive {
+pub(crate) struct TakesOnDrive {
 	/// Each asked-about take home knows Drive holds, in the order asked.
 	pub on_drive: Vec<TakeOnDrive>,
 }
@@ -234,7 +234,7 @@ pub struct TakesOnDrive {
 /// `ids` said more than once, and 500 for a storage failure.
 #[axum::debug_handler(state = crate::AppState)]
 #[instrument(name = "voice_on_drive_get", skip_all, fields(otel.kind = "server"))]
-pub async fn get_on_drive(subject: SubjectId, State(db): State<SqlitePool>, Query(query): Query<Vec<(String, String)>>) -> Result<Json<TakesOnDrive>, FileHostError> {
+pub(crate) async fn get_on_drive(subject: SubjectId, State(db): State<SqlitePool>, Query(query): Query<Vec<(String, String)>>) -> Result<Json<TakesOnDrive>, FileHostError> {
 	let mut said = query.iter().filter(|(key, _)| key == "ids").map(|(_, value)| value.as_str());
 	let asked = said.next().unwrap_or_default();
 	let ids: Vec<&str> = asked.split(',').filter(|id| !id.is_empty()).collect();
@@ -258,7 +258,7 @@ pub async fn get_on_drive(subject: SubjectId, State(db): State<SqlitePool>, Quer
 
 /// `GET /voice-notes/:id/heard`
 #[derive(Debug, Clone, PartialEq, Serialize)]
-pub struct NoteHeard {
+pub(crate) struct NoteHeard {
 	/// Null while home holds the note and has not heard it yet.
 	pub heard: Option<Transcript>,
 	/// What home made of it (paulgsc/server#908, HEARD1): the verdict of the
@@ -287,7 +287,7 @@ pub struct NoteHeard {
 /// a storage failure.
 #[axum::debug_handler(state = crate::AppState)]
 #[instrument(name = "voice_heard_get", skip_all, fields(otel.kind = "server"))]
-pub async fn get_heard(subject: SubjectId, State(db): State<SqlitePool>, Path(id): Path<String>) -> Result<Json<NoteHeard>, FileHostError> {
+pub(crate) async fn get_heard(subject: SubjectId, State(db): State<SqlitePool>, Path(id): Path<String>) -> Result<Json<NoteHeard>, FileHostError> {
 	// One snapshot, so each transcript and its verdict (HEARD1) are read together.
 	let mut conn = db.begin().await?;
 	let heard = match voice_repo::transcript::heard(&mut conn, subject.as_str(), &id).await.map_err(refusal)? {
@@ -302,7 +302,7 @@ pub async fn get_heard(subject: SubjectId, State(db): State<SqlitePool>, Path(id
 /// `GET /voice-notes/:id/audio`
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub struct NoteAudio {
+pub(crate) struct NoteAudio {
 	/// The phone's id for the note.
 	pub id: String,
 	/// Its container, one of `voice_repo::CONTENT_TYPES`.
@@ -335,7 +335,7 @@ pub struct NoteAudio {
 /// `voice_repo::PLAYED_BACK` (none today), and 500 for a storage failure.
 #[axum::debug_handler(state = crate::AppState)]
 #[instrument(name = "voice_audio_get", skip_all, fields(otel.kind = "server"))]
-pub async fn get_audio(paired: Paired, State(db): State<SqlitePool>, headers: HeaderMap, Path(id): Path<String>) -> Result<Response, FileHostError> {
+pub(crate) async fn get_audio(paired: Paired, State(db): State<SqlitePool>, headers: HeaderMap, Path(id): Path<String>) -> Result<Response, FileHostError> {
 	let mut conn = db.acquire().await?;
 	let subject = paired.subject.as_str();
 	let mut found = None;
@@ -368,7 +368,7 @@ pub async fn get_audio(paired: Paired, State(db): State<SqlitePool>, headers: He
 
 /// `GET /voice-notes/kept`
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-pub struct Kept {
+pub(crate) struct Kept {
 	/// What home keeps of each kind, in `voice_repo::Of`'s order; a kind it
 	/// holds none of is not listed.
 	pub kinds: Vec<KindKept>,
@@ -402,7 +402,7 @@ pub struct Kept {
 /// `of`, and 500 for a storage failure.
 #[axum::debug_handler(state = crate::AppState)]
 #[instrument(name = "voice_kept_get", skip_all, fields(otel.kind = "server"))]
-pub async fn get_kept(
+pub(crate) async fn get_kept(
 	paired: Paired,
 	State(from): State<crate::take_uses::UsesFrom>,
 	State(db): State<SqlitePool>,
@@ -469,7 +469,7 @@ pub async fn get_kept(
 /// `after` a search ranked by meaning no longer finds, and 500 for a storage failure.
 #[axum::debug_handler(state = crate::AppState)]
 #[instrument(name = "voice_takes_get", skip_all, fields(otel.kind = "server"))]
-pub async fn get_takes(
+pub(crate) async fn get_takes(
 	paired: Paired,
 	State(from): State<crate::take_uses::UsesFrom>,
 	State(db): State<SqlitePool>,
@@ -507,7 +507,7 @@ pub async fn get_takes(
 }
 /// `PUT /voice-notes/:id/set-aside`'s query: when the owner let the note go.
 #[derive(Debug, Deserialize)]
-pub struct SetAsideQuery {
+pub(crate) struct SetAsideQuery {
 	at: Option<String>,
 }
 
@@ -534,7 +534,12 @@ pub struct SetAsideQuery {
 /// failure.
 #[axum::debug_handler(state = crate::AppState)]
 #[instrument(name = "voice_set_aside_put", skip_all, fields(otel.kind = "server"))]
-pub async fn put_set_aside(subject: SubjectId, State(db): State<SqlitePool>, Path(id): Path<String>, Query(query): Query<SetAsideQuery>) -> Result<StatusCode, FileHostError> {
+pub(crate) async fn put_set_aside(
+	subject: SubjectId,
+	State(db): State<SqlitePool>,
+	Path(id): Path<String>,
+	Query(query): Query<SetAsideQuery>,
+) -> Result<StatusCode, FileHostError> {
 	let Some(at) = query.at.as_deref().and_then(voice_repo::set_aside::when) else {
 		return Err(FileHostError::unprocessable_entity([("at", "not an RFC 3339 instant")]));
 	};
@@ -560,7 +565,7 @@ pub async fn put_set_aside(subject: SubjectId, State(db): State<SqlitePool>, Pat
 /// back.
 #[axum::debug_handler(state = crate::AppState)]
 #[instrument(name = "voice_station_get", skip_all, fields(otel.kind = "server"))]
-pub async fn get_station(subject: SubjectId, State(db): State<SqlitePool>, Path(id): Path<String>) -> Result<Json<TakeStation>, FileHostError> {
+pub(crate) async fn get_station(subject: SubjectId, State(db): State<SqlitePool>, Path(id): Path<String>) -> Result<Json<TakeStation>, FileHostError> {
 	// One transaction, so whether the take is held and its moves agree.
 	let mut tx = db.begin().await?;
 	let held = voice_repo::conveyor::station(&mut tx, subject.as_str(), &id).await.map_err(refusal)?;
@@ -570,13 +575,13 @@ pub async fn get_station(subject: SubjectId, State(db): State<SqlitePool>, Path(
 
 /// `GET /voice-notes/conveyor`'s query: which station.
 #[derive(Debug, Deserialize)]
-pub struct ConveyorQuery {
+pub(crate) struct ConveyorQuery {
 	station: Option<String>,
 }
 
 /// `GET /voice-notes/conveyor?station=`
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-pub struct Conveyor {
+pub(crate) struct Conveyor {
 	/// The station read.
 	pub station: Station,
 	/// Its takes, newest move first, at most `voice_repo::conveyor::AT_STATION`.
@@ -597,7 +602,7 @@ pub struct Conveyor {
 /// station, and 500 for a storage failure or labels that do not read back.
 #[axum::debug_handler(state = crate::AppState)]
 #[instrument(name = "voice_conveyor_get", skip_all, fields(otel.kind = "server"))]
-pub async fn get_conveyor(subject: SubjectId, State(db): State<SqlitePool>, Query(query): Query<ConveyorQuery>) -> Result<Json<Conveyor>, FileHostError> {
+pub(crate) async fn get_conveyor(subject: SubjectId, State(db): State<SqlitePool>, Query(query): Query<ConveyorQuery>) -> Result<Json<Conveyor>, FileHostError> {
 	let Some(station) = query.station.as_deref().and_then(Station::parse) else {
 		return Err(FileHostError::unprocessable_entity([("station", "not a station")]));
 	};
@@ -609,7 +614,7 @@ pub async fn get_conveyor(subject: SubjectId, State(db): State<SqlitePool>, Quer
 
 /// `POST /voice-notes/:id/station`'s body: the move.
 #[derive(Debug, Deserialize)]
-pub struct MoveBody {
+pub(crate) struct MoveBody {
 	seq: i64,
 	from: String,
 	to: String,
@@ -621,7 +626,7 @@ pub struct MoveBody {
 
 /// `POST /voice-notes/:id/station`
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-pub struct TakeMoved {
+pub(crate) struct TakeMoved {
 	/// `moved`, or `unchanged` when the take's newest move is this one.
 	pub change: &'static str,
 	/// Where the take is now, and every move.
@@ -661,7 +666,7 @@ const STALE: &str = "the take has moved since this move's mover saw it";
 /// station, and 500 for a storage failure.
 #[axum::debug_handler(state = crate::AppState)]
 #[instrument(name = "voice_station_post", skip_all, fields(otel.kind = "server"))]
-pub async fn post_station(
+pub(crate) async fn post_station(
 	subject: SubjectId,
 	State(db): State<SqlitePool>,
 	State(outbox): State<crate::mailbox::Outbox>,
@@ -714,7 +719,7 @@ pub async fn post_station(
 
 /// `DELETE /voice-notes/:id`
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-pub struct NoteDeleted {
+pub(crate) struct NoteDeleted {
 	/// What home keeps of the note now: its receipt.
 	pub receipt: Receipt,
 }
@@ -749,7 +754,7 @@ const KEPT_FOR_GOOD: &str = "this voice note is kept for good";
 /// switched off, or kept for good), and 500 for a storage failure.
 #[axum::debug_handler(state = crate::AppState)]
 #[instrument(name = "voice_note_delete", skip_all, fields(otel.kind = "server"))]
-pub async fn delete_note(paired: Paired, State(db): State<SqlitePool>, Path(id): Path<String>) -> Result<Json<NoteDeleted>, FileHostError> {
+pub(crate) async fn delete_note(paired: Paired, State(db): State<SqlitePool>, Path(id): Path<String>) -> Result<Json<NoteDeleted>, FileHostError> {
 	let mut tx = db.begin_with("BEGIN IMMEDIATE").await?;
 	let deleted = voice_repo::delete::delete(&mut tx, paired.subject.as_str(), &id, SWITCHED_ON, &now())
 		.await
@@ -765,7 +770,7 @@ pub async fn delete_note(paired: Paired, State(db): State<SqlitePool>, Path(id):
 
 /// `GET /voice-notes/deleted`
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-pub struct NotesDeleted {
+pub(crate) struct NotesDeleted {
 	/// The newest receipts, newest deleted first, at most
 	/// `voice_repo::delete::RECEIPTS`.
 	pub receipts: Vec<Receipt>,
@@ -788,7 +793,7 @@ pub struct NotesDeleted {
 /// it), and 500 for a storage failure or a receipt that does not read back.
 #[axum::debug_handler(state = crate::AppState)]
 #[instrument(name = "voice_deleted_get", skip_all, fields(otel.kind = "server"))]
-pub async fn get_deleted(paired: Paired, State(db): State<SqlitePool>) -> Result<Json<NotesDeleted>, FileHostError> {
+pub(crate) async fn get_deleted(paired: Paired, State(db): State<SqlitePool>) -> Result<Json<NotesDeleted>, FileHostError> {
 	let mut tx = db.begin().await?;
 	let (receipts, total) = voice_repo::delete::receipts(&mut tx, paired.subject.as_str()).await.map_err(refusal)?;
 	tx.commit().await?;
@@ -797,7 +802,7 @@ pub async fn get_deleted(paired: Paired, State(db): State<SqlitePool>) -> Result
 
 /// `GET /voice-notes/attention`
 #[derive(Debug, Clone, PartialEq, Serialize)]
-pub struct Attention {
+pub(crate) struct Attention {
 	/// The takes that need attention, newest recorded first, at most
 	/// `voice_repo::attention::LISTED`.
 	pub takes: Vec<TakeNeedingAttention>,
@@ -829,7 +834,7 @@ pub struct Attention {
 /// it), and 500 for a storage failure or a verdict that does not read back.
 #[axum::debug_handler(state = crate::AppState)]
 #[instrument(name = "voice_attention_get", skip_all, fields(otel.kind = "server"))]
-pub async fn get_attention(paired: Paired, State(db): State<SqlitePool>, State(Hears(hears)): State<Hears>) -> Result<Json<Attention>, FileHostError> {
+pub(crate) async fn get_attention(paired: Paired, State(db): State<SqlitePool>, State(Hears(hears)): State<Hears>) -> Result<Json<Attention>, FileHostError> {
 	let mut tx = db.begin().await?;
 	let (plain, verbatim) = crate::transcribe::keys();
 	let keys = voice_repo::transcript::Keys {
@@ -846,13 +851,13 @@ pub async fn get_attention(paired: Paired, State(db): State<SqlitePool>, State(H
 /// `POST /voice-notes/:id/attention`'s body: the act.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct AttentionBody {
+pub(crate) struct AttentionBody {
 	act: String,
 }
 
 /// `POST /voice-notes/:id/attention`
 #[derive(Debug, Clone, PartialEq, Serialize)]
-pub struct Reconciled {
+pub(crate) struct Reconciled {
 	/// `recorded`, or `unchanged` when this act already answers the verdict.
 	pub change: &'static str,
 	/// The act, as the phone sent it.
@@ -910,7 +915,7 @@ const SNOOZED: &str = "home was asked to hear this take again a short while ago:
 /// for a storage failure.
 #[axum::debug_handler(state = crate::AppState)]
 #[instrument(name = "voice_attention_post", skip_all, fields(otel.kind = "server"))]
-pub async fn post_attention(
+pub(crate) async fn post_attention(
 	paired: Paired,
 	State(db): State<SqlitePool>,
 	State(Hears(hears)): State<Hears>,
@@ -958,13 +963,13 @@ pub async fn post_attention(
 /// `POST /voice-notes/:id/fast-track`'s body: whether to put the take first.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct FastTrackBody {
+pub(crate) struct FastTrackBody {
 	fast: bool,
 }
 
 /// `POST /voice-notes/:id/fast-track`
 #[derive(Debug, Serialize)]
-pub struct FastTracked {
+pub(crate) struct FastTracked {
 	/// `recorded`, or `unchanged` when the take's newest act already says so.
 	pub change: &'static str,
 	/// Whether the take is fast-tracked now.
@@ -1004,7 +1009,7 @@ const NOT_WAITING: &str = "home won't hear this take as it stands (set aside, it
 /// change it), and 500 for a storage failure.
 #[axum::debug_handler(state = crate::AppState)]
 #[instrument(name = "voice_fast_track_post", skip_all, fields(otel.kind = "server"))]
-pub async fn post_fast_track(paired: Paired, State(db): State<SqlitePool>, Path(id): Path<String>, body: Bytes) -> Result<Response, FileHostError> {
+pub(crate) async fn post_fast_track(paired: Paired, State(db): State<SqlitePool>, Path(id): Path<String>, body: Bytes) -> Result<Response, FileHostError> {
 	let Some(FastTrackBody { fast }) = serde_json::from_slice::<FastTrackBody>(&body).ok() else {
 		return Err(FileHostError::unprocessable_entity([("fast", "true or false")]));
 	};

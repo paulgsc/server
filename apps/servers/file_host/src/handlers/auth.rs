@@ -47,20 +47,20 @@ use webauthn_rs::prelude::{CredentialID, DiscoverableKey, Passkey, PublicKeyCred
 
 /// A ceremony has begun: hand `options` to the browser, keep `ceremony`.
 #[derive(Debug, Serialize)]
-pub struct CeremonyStarted {
+pub(crate) struct CeremonyStarted {
 	pub ceremony: String,
 	pub options: Value,
 }
 
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub struct FinishRegistration {
+pub(crate) struct FinishRegistration {
 	pub ceremony: String,
 	pub credential: RegisterPublicKeyCredential,
 }
 
 #[derive(Debug, Deserialize)]
-pub struct FinishSignIn {
+pub(crate) struct FinishSignIn {
 	pub ceremony: String,
 	pub credential: PublicKeyCredential,
 }
@@ -68,7 +68,7 @@ pub struct FinishSignIn {
 /// A live session, as the client may see it: only when it ends.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub struct SessionView {
+pub(crate) struct SessionView {
 	/// ms since the epoch.
 	pub expires_at: i64,
 }
@@ -77,14 +77,14 @@ pub struct SessionView {
 /// code is a secret while it is open.
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
-pub struct PairingStarted {
+pub(crate) struct PairingStarted {
 	pub code: String,
 	/// ms since the epoch.
 	pub expires_at: i64,
 }
 
 #[derive(Deserialize)]
-pub struct FinishPairing {
+pub(crate) struct FinishPairing {
 	pub code: String,
 	/// The name the owner typed for this phone while pairing it, if any
 	/// ([`phone_label`]).
@@ -96,8 +96,9 @@ pub struct FinishPairing {
 /// blank) to clear it. `label` must be present: `{}` is refused rather than
 /// read as a clear.
 #[derive(Debug, Deserialize)]
-pub struct RenamePhone {
+pub(crate) struct RenamePhone {
 	#[serde(default, deserialize_with = "present")]
+	#[expect(clippy::option_option, reason = "three states on the wire: missing (refused), null (clear) and a name")]
 	pub label: Option<Option<String>>,
 }
 
@@ -112,14 +113,14 @@ where
 }
 
 /// The longest name a phone may have, in characters.
-pub const MAX_PHONE_LABEL_CHARS: usize = 40;
+pub(crate) const MAX_PHONE_LABEL_CHARS: usize = 40;
 
 /// A paired phone's session: the token it sends as `Authorization: Bearer`,
 /// when the session ends unless it is used, and the id its owner sees it by
 /// in `GET /auth/phones`. No `Debug`, for the token.
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
-pub struct DeviceSession {
+pub(crate) struct DeviceSession {
 	pub token: String,
 	/// ms since the epoch.
 	pub expires_at: i64,
@@ -133,7 +134,7 @@ pub struct DeviceSession {
 
 /// The account's paired phones, the earliest paired first.
 #[derive(Debug, Serialize)]
-pub struct PhonesView {
+pub(crate) struct PhonesView {
 	pub phones: Vec<PhoneView>,
 }
 
@@ -141,7 +142,7 @@ pub struct PhonesView {
 /// hash: what is here opens nothing.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub struct PhoneView {
+pub(crate) struct PhoneView {
 	/// base64url of 16 random bytes, made when it paired (or when home first
 	/// read a phone paired before it kept ids). `DELETE /auth/phones/:id`
 	/// takes it.
@@ -170,7 +171,7 @@ type WithCookie<T> = (AppendHeaders<[(HeaderName, HeaderValue); 1]>, Json<T>);
 /// `AUTH_OPEN_SIGNUP`; 503 when passkey auth is not configured, or when
 /// today's new-account cap or the open-ceremony cap is reached.
 #[instrument(name = "auth_register_start", skip_all, fields(otel.kind = "server"))]
-pub async fn start_registration(State(auth): State<AuthContext>) -> Result<Json<CeremonyStarted>, FileHostError> {
+pub(crate) async fn start_registration(State(auth): State<AuthContext>) -> Result<Json<CeremonyStarted>, FileHostError> {
 	let relying_party = auth.relying_party()?;
 	if !auth.signups_open().await? {
 		return Err(FileHostError::SignupClosed);
@@ -208,7 +209,7 @@ pub async fn start_registration(State(auth): State<AuthContext>) -> Result<Json<
 /// unless `AUTH_OPEN_SIGNUP`; 409 for a passkey already registered; 503 as
 /// for `start`.
 #[instrument(name = "auth_register_finish", skip_all, fields(otel.kind = "server"))]
-pub async fn finish_registration(State(auth): State<AuthContext>, Json(request): Json<FinishRegistration>) -> Result<WithCookie<SessionView>, FileHostError> {
+pub(crate) async fn finish_registration(State(auth): State<AuthContext>, Json(request): Json<FinishRegistration>) -> Result<WithCookie<SessionView>, FileHostError> {
 	let relying_party = auth.relying_party()?;
 	let Ceremony::Register {
 		state,
@@ -242,7 +243,7 @@ pub async fn finish_registration(State(auth): State<AuthContext>, Json(request):
 /// 503 when passkey auth is not configured or the open-ceremony cap is
 /// reached.
 #[instrument(name = "auth_sign_in_start", skip_all, fields(otel.kind = "server"))]
-pub async fn start_sign_in(State(auth): State<AuthContext>) -> Result<Json<CeremonyStarted>, FileHostError> {
+pub(crate) async fn start_sign_in(State(auth): State<AuthContext>) -> Result<Json<CeremonyStarted>, FileHostError> {
 	let (options, state) = auth.relying_party()?.start_discoverable_authentication().map_err(FileHostError::upstream)?;
 	open(&auth, Ceremony::SignIn { state }, passkey::sign_in_options(options)?)
 }
@@ -253,7 +254,7 @@ pub async fn start_sign_in(State(auth): State<AuthContext>) -> Result<Json<Cerem
 /// 401 when the passkey belongs to no account or does not verify; 422 for an
 /// unknown or expired ceremony.
 #[instrument(name = "auth_sign_in_finish", skip_all, fields(otel.kind = "server"))]
-pub async fn finish_sign_in(State(auth): State<AuthContext>, Json(request): Json<FinishSignIn>) -> Result<WithCookie<SessionView>, FileHostError> {
+pub(crate) async fn finish_sign_in(State(auth): State<AuthContext>, Json(request): Json<FinishSignIn>) -> Result<WithCookie<SessionView>, FileHostError> {
 	let relying_party = auth.relying_party()?;
 	let Ceremony::SignIn { state } = take(&auth, &request.ceremony)? else {
 		return Err(stale_ceremony());
@@ -292,7 +293,7 @@ pub async fn finish_sign_in(State(auth): State<AuthContext>, Json(request): Json
 /// 401 without a session; 409 when the account already holds the most
 /// passkeys it may; 503 as for sign-in.
 #[instrument(name = "auth_add_passkey_start", skip_all, fields(otel.kind = "server"))]
-pub async fn start_adding_passkey(State(auth): State<AuthContext>, BrowserSubject(subject): BrowserSubject) -> Result<Json<CeremonyStarted>, FileHostError> {
+pub(crate) async fn start_adding_passkey(State(auth): State<AuthContext>, BrowserSubject(subject): BrowserSubject) -> Result<Json<CeremonyStarted>, FileHostError> {
 	let relying_party = auth.relying_party()?;
 	let repository = auth.repository();
 	let user_handle = repository.user_handle(subject.as_str()).await?.ok_or(FileHostError::Unauthorized)?;
@@ -327,7 +328,7 @@ pub async fn start_adding_passkey(State(auth): State<AuthContext>, BrowserSubjec
 /// ceremony, or a passkey that does not verify; 409 for a passkey already
 /// registered or an account at its passkey cap.
 #[instrument(name = "auth_add_passkey_finish", skip_all, fields(otel.kind = "server"))]
-pub async fn finish_adding_passkey(
+pub(crate) async fn finish_adding_passkey(
 	State(auth): State<AuthContext>,
 	BrowserSubject(subject): BrowserSubject,
 	Json(request): Json<FinishRegistration>,
@@ -363,7 +364,7 @@ pub async fn finish_adding_passkey(
 /// 401 (clearing the cookie) without a live session, and for every session
 /// while sessions are off (`AuthContext::sessions_enabled`).
 #[instrument(name = "auth_session", skip_all, fields(otel.kind = "server"))]
-pub async fn session(State(auth): State<AuthContext>, headers: HeaderMap) -> Result<Response, FileHostError> {
+pub(crate) async fn session(State(auth): State<AuthContext>, headers: HeaderMap) -> Result<Response, FileHostError> {
 	let Some((token, carrier)) = SessionToken::from_headers(&headers).filter(|_| auth.sessions_enabled()) else {
 		return Ok(signed_out(FileHostError::Unauthorized));
 	};
@@ -398,7 +399,7 @@ pub async fn session(State(auth): State<AuthContext>, headers: HeaderMap) -> Res
 /// # Errors
 /// 403 from an untrusted origin (`auth::csrf`); 500 for a storage failure.
 #[instrument(name = "auth_sign_out", skip_all, fields(otel.kind = "server"))]
-pub async fn sign_out(State(auth): State<AuthContext>, method: Method, headers: HeaderMap) -> Result<Response, FileHostError> {
+pub(crate) async fn sign_out(State(auth): State<AuthContext>, method: Method, headers: HeaderMap) -> Result<Response, FileHostError> {
 	// No `SubjectId` here, so the origin check its extractor makes is made
 	// directly: a sibling page must not be able to sign this browser out.
 	auth.check_origin(&method, &headers)?;
@@ -418,7 +419,7 @@ pub async fn sign_out(State(auth): State<AuthContext>, method: Method, headers: 
 /// 401 without a session; 403 for a phone's token; 503 when too many codes
 /// are open.
 #[instrument(name = "auth_pairing_start", skip_all, fields(otel.kind = "server"))]
-pub async fn start_pairing(State(auth): State<AuthContext>, BrowserSubject(subject): BrowserSubject) -> Result<Json<PairingStarted>, FileHostError> {
+pub(crate) async fn start_pairing(State(auth): State<AuthContext>, BrowserSubject(subject): BrowserSubject) -> Result<Json<PairingStarted>, FileHostError> {
 	let code = auth.pairings().open(subject.as_str(), Instant::now()).ok_or(FileHostError::ServiceOverloaded)?;
 	Ok(Json(PairingStarted {
 		code: code.expose().to_owned(),
@@ -443,7 +444,7 @@ pub async fn start_pairing(State(auth): State<AuthContext>, BrowserSubject(subje
 /// (the code is used up: sign a phone out and ask for another); 503 while
 /// passkey auth is off, since no session could be used.
 #[instrument(name = "auth_pairing_finish", skip_all, fields(otel.kind = "server"))]
-pub async fn finish_pairing(State(auth): State<AuthContext>, headers: HeaderMap, Json(request): Json<FinishPairing>) -> Result<Json<DeviceSession>, FileHostError> {
+pub(crate) async fn finish_pairing(State(auth): State<AuthContext>, headers: HeaderMap, Json(request): Json<FinishPairing>) -> Result<Json<DeviceSession>, FileHostError> {
 	auth.relying_party()?;
 	if crate::auth::csrf::from_a_page(&headers) {
 		return Err(FileHostError::Forbidden);
@@ -493,7 +494,7 @@ pub async fn finish_pairing(State(auth): State<AuthContext>, headers: HeaderMap,
 /// # Errors
 /// 401 without a session; 403 for a phone's token.
 #[instrument(name = "auth_phones", skip_all, fields(otel.kind = "server"))]
-pub async fn phones(State(auth): State<AuthContext>, BrowserSubject(subject): BrowserSubject) -> Result<Json<PhonesView>, FileHostError> {
+pub(crate) async fn phones(State(auth): State<AuthContext>, BrowserSubject(subject): BrowserSubject) -> Result<Json<PhonesView>, FileHostError> {
 	let ttl = auth.session_ttl_seconds();
 	let now = now();
 	let phones = auth
@@ -521,7 +522,11 @@ pub async fn phones(State(auth): State<AuthContext>, BrowserSubject(subject): Br
 /// 401 without a session; 403 for a phone's token or from an untrusted
 /// origin; 404 for an id that names none of this account's phones.
 #[instrument(name = "auth_sign_out_phone", skip_all, fields(otel.kind = "server"))]
-pub async fn sign_out_phone(State(auth): State<AuthContext>, BrowserSubject(subject): BrowserSubject, Path(phone_id): Path<String>) -> Result<Json<Value>, FileHostError> {
+pub(crate) async fn sign_out_phone(
+	State(auth): State<AuthContext>,
+	BrowserSubject(subject): BrowserSubject,
+	Path(phone_id): Path<String>,
+) -> Result<Json<Value>, FileHostError> {
 	let Ok(pairing_id) = URL_SAFE_NO_PAD.decode(phone_id) else {
 		return Err(FileHostError::NotFound);
 	};
@@ -539,7 +544,7 @@ pub async fn sign_out_phone(State(auth): State<AuthContext>, BrowserSubject(subj
 /// origin; 404 for an id that names none of this account's phones; 422 for
 /// a name that is too long or holds a character [`unseen`] refuses.
 #[instrument(name = "auth_rename_phone", skip_all, fields(otel.kind = "server"))]
-pub async fn rename_phone(
+pub(crate) async fn rename_phone(
 	State(auth): State<AuthContext>,
 	BrowserSubject(subject): BrowserSubject,
 	Path(phone_id): Path<String>,
@@ -624,7 +629,7 @@ fn utc_day(unix_seconds: i64) -> String {
 /// # Errors
 /// 401 without a session.
 #[instrument(name = "auth_sign_out_everywhere", skip_all, fields(otel.kind = "server"))]
-pub async fn sign_out_everywhere(State(auth): State<AuthContext>, subject: SubjectId) -> Result<Response, FileHostError> {
+pub(crate) async fn sign_out_everywhere(State(auth): State<AuthContext>, subject: SubjectId) -> Result<Response, FileHostError> {
 	// This request's own hold goes first, or the exclusive hold below would
 	// wait for it forever.
 	let subject = subject.release();
@@ -644,7 +649,7 @@ pub async fn sign_out_everywhere(State(auth): State<AuthContext>, subject: Subje
 /// # Errors
 /// 401 without a session.
 #[instrument(name = "auth_delete_account", skip_all, fields(otel.kind = "server"))]
-pub async fn delete_account(State(auth): State<AuthContext>, BrowserSubject(subject): BrowserSubject) -> Result<Response, FileHostError> {
+pub(crate) async fn delete_account(State(auth): State<AuthContext>, BrowserSubject(subject): BrowserSubject) -> Result<Response, FileHostError> {
 	// This request's own hold goes first, or the exclusive hold below would
 	// wait for it forever.
 	let subject = subject.release();

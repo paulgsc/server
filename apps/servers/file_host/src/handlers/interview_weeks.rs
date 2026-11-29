@@ -56,7 +56,7 @@ use voice_repo::{delete::SWITCHED_ON, VoiceError};
 /// `GET /interview-weeks/:id`
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub struct HeldInterviewWeek {
+pub(crate) struct HeldInterviewWeek {
 	pub id: String,
 	pub sha256: String,
 	pub received_at: String,
@@ -66,7 +66,7 @@ pub struct HeldInterviewWeek {
 
 /// `PUT /interview-weeks/:id/sent`.
 #[derive(Debug, Serialize)]
-pub struct SentWritten {
+pub(crate) struct SentWritten {
 	/// `added`, `replaced`, `unchanged` or `superseded`.
 	pub change: &'static str,
 	/// The week's draft as home keeps it after this send: this send, or for
@@ -222,7 +222,7 @@ pub(crate) async fn finalize_at(conn: &mut SqliteConnection, subject: &str, week
 /// 401 without a session, 403 for a browser's, 500 for a storage failure.
 #[axum::debug_handler(state = crate::AppState)]
 #[instrument(name = "interview_weeks", skip_all, fields(otel.kind = "server"))]
-pub async fn list_weeks(paired: Paired, State(db): State<SqlitePool>) -> Result<Json<WeekList>, FileHostError> {
+pub(crate) async fn list_weeks(paired: Paired, State(db): State<SqlitePool>) -> Result<Json<WeekList>, FileHostError> {
 	let mut conn = db.acquire().await?;
 	let held = mailbox_repo::interview_weeks(&mut conn, paired.subject.as_str(), -1).await.map_err(mailbox_failure)?;
 	let weeks = held
@@ -247,7 +247,7 @@ pub async fn list_weeks(paired: Paired, State(db): State<SqlitePool>) -> Result<
 /// included), 500 for a storage failure.
 #[axum::debug_handler(state = crate::AppState)]
 #[instrument(name = "interview_week", skip_all, fields(otel.kind = "server"))]
-pub async fn get_week(paired: Paired, State(db): State<SqlitePool>, headers: HeaderMap, Path(id): Path<String>) -> Result<Response, FileHostError> {
+pub(crate) async fn get_week(paired: Paired, State(db): State<SqlitePool>, headers: HeaderMap, Path(id): Path<String>) -> Result<Response, FileHostError> {
 	let mut conn = db.acquire().await?;
 	let (week, held) = held_week(&mut conn, paired.subject.as_str(), &id).await?;
 	let text = String::from_utf8(held.body).map_err(|_| unreadable())?;
@@ -279,7 +279,7 @@ pub async fn get_week(paired: Paired, State(db): State<SqlitePool>, headers: Hea
 /// a storage failure.
 #[axum::debug_handler(state = crate::AppState)]
 #[instrument(name = "interview_week_sent_put", skip_all, fields(otel.kind = "server"))]
-pub async fn put_sent(paired: Paired, State(db): State<SqlitePool>, Path(id): Path<String>, body: Bytes) -> Result<Response, FileHostError> {
+pub(crate) async fn put_sent(paired: Paired, State(db): State<SqlitePool>, Path(id): Path<String>, body: Bytes) -> Result<Response, FileHostError> {
 	let subject = paired.subject.as_str();
 	let mut tx = db.begin_with("BEGIN IMMEDIATE").await?;
 	// Read once the write lock is held, as Rust Rounds' send does: a
@@ -319,7 +319,7 @@ pub async fn put_sent(paired: Paired, State(db): State<SqlitePool>, Path(id): Pa
 /// storage failure.
 #[axum::debug_handler(state = crate::AppState)]
 #[instrument(name = "interview_week_record", skip_all, fields(otel.kind = "server"))]
-pub async fn get_record(paired: Paired, State(db): State<SqlitePool>, Path(id): Path<String>) -> Result<Json<InterviewRecord>, FileHostError> {
+pub(crate) async fn get_record(paired: Paired, State(db): State<SqlitePool>, Path(id): Path<String>) -> Result<Json<InterviewRecord>, FileHostError> {
 	let subject = paired.subject.as_str();
 	let now = now();
 	let mut conn = db.acquire().await?;

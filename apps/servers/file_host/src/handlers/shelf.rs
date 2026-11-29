@@ -38,7 +38,7 @@ use tracing::instrument;
 
 /// `GET /shelf/:activity`
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-pub struct Listing {
+pub(crate) struct Listing {
 	/// Oldest kept first, then by key. Never a body.
 	pub items: Vec<ShelfEntry>,
 	/// [`SHELF_CAP`], so the client can say how much room is left without
@@ -48,7 +48,7 @@ pub struct Listing {
 
 /// `PUT /shelf/:activity/:key`
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-pub struct Written {
+pub(crate) struct Written {
 	/// `kept`, `replaced` or `unchanged` — `learner_shelf_repo::Change`.
 	pub change: &'static str,
 	pub item: ShelfEntry,
@@ -145,7 +145,7 @@ pub(crate) async fn remove(db: &SqlitePool, subject: &str, activity: &str, key: 
 /// 500 for a storage failure.
 #[axum::debug_handler(state = crate::AppState)]
 #[instrument(name = "shelf_list", skip_all, fields(otel.kind = "server"))]
-pub async fn list_items(subject: SubjectId, State(db): State<SqlitePool>, Path(activity): Path<String>) -> Result<Json<Listing>, FileHostError> {
+pub(crate) async fn list_items(subject: SubjectId, State(db): State<SqlitePool>, Path(activity): Path<String>) -> Result<Json<Listing>, FileHostError> {
 	listing(&db, subject.as_str(), &activity).await.map(Json)
 }
 
@@ -158,7 +158,7 @@ pub async fn list_items(subject: SubjectId, State(db): State<SqlitePool>, Path(a
 /// 401 without a session, 404 as above, and 500 for a storage failure.
 #[axum::debug_handler(state = crate::AppState)]
 #[instrument(name = "shelf_item", skip_all, fields(otel.kind = "server"))]
-pub async fn get_item(subject: SubjectId, State(db): State<SqlitePool>, Path((activity, key)): Path<(String, String)>) -> Result<Response, FileHostError> {
+pub(crate) async fn get_item(subject: SubjectId, State(db): State<SqlitePool>, Path((activity, key)): Path<(String, String)>) -> Result<Response, FileHostError> {
 	let body = item(&db, subject.as_str(), &activity, &key).await?;
 	let mut response = Response::new(Body::from(body));
 	response.headers_mut().insert(CONTENT_TYPE, HeaderValue::from_static("application/json"));
@@ -173,7 +173,12 @@ pub async fn get_item(subject: SubjectId, State(db): State<SqlitePool>, Path((ac
 /// failure.
 #[axum::debug_handler(state = crate::AppState)]
 #[instrument(name = "shelf_put", skip_all, fields(otel.kind = "server"))]
-pub async fn put_item(subject: SubjectId, State(db): State<SqlitePool>, Path((activity, key)): Path<(String, String)>, body: Bytes) -> Result<Json<Written>, FileHostError> {
+pub(crate) async fn put_item(
+	subject: SubjectId,
+	State(db): State<SqlitePool>,
+	Path((activity, key)): Path<(String, String)>,
+	body: Bytes,
+) -> Result<Json<Written>, FileHostError> {
 	keep(&db, subject.as_str(), &activity, &key, &body, &now()).await.map(Json)
 }
 
@@ -184,7 +189,7 @@ pub async fn put_item(subject: SubjectId, State(db): State<SqlitePool>, Path((ac
 /// activity or key, and 500 for a storage failure.
 #[axum::debug_handler(state = crate::AppState)]
 #[instrument(name = "shelf_delete", skip_all, fields(otel.kind = "server"))]
-pub async fn delete_item(subject: SubjectId, State(db): State<SqlitePool>, Path((activity, key)): Path<(String, String)>) -> Result<Response, FileHostError> {
+pub(crate) async fn delete_item(subject: SubjectId, State(db): State<SqlitePool>, Path((activity, key)): Path<(String, String)>) -> Result<Response, FileHostError> {
 	remove(&db, subject.as_str(), &activity, &key).await?;
 	Ok(StatusCode::NO_CONTENT.into_response())
 }

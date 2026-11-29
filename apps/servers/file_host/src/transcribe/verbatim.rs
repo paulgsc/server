@@ -32,7 +32,7 @@
 
 /// The prompt's name, the part of the key after the model's file name. A
 /// changed [`PROMPT`] or [`FILLERS`] takes the next number.
-pub const NAME: &str = "verbatim-1";
+pub(crate) const NAME: &str = "verbatim-1";
 
 // Copy of paulgsc/some-ui packages/ui/interview-week/src/lib/faults/fillers.json
 // (C265, #2934), which owns the list; change it there first.
@@ -43,20 +43,20 @@ pub const NAME: &str = "verbatim-1";
 /// [`PROMPT`] has them so their filler uses are kept, but each is also an
 /// ordinary word, and telling which is a judgment, not a count, so the essay
 /// leaves it to the model's half.
-pub const FILLERS: [&str; 14] = ["um", "umm", "uh", "uhh", "uhm", "er", "err", "erm", "ah", "ahh", "hm", "hmm", "mm", "mhm"];
+pub(crate) const FILLERS: [&str; 14] = ["um", "umm", "uh", "uhh", "uhm", "er", "err", "erm", "ah", "ahh", "hm", "hmm", "mm", "mhm"];
 
 /// What the decoder reads before an interview take's English speech: a
 /// verbatim transcript's style, with every one of [`FILLERS`] in it.
-pub const PROMPT: &str = "Um, so, uh, I was... I mean, like, you know, I was, umm, working on the, uhh, the server. Hmm. Er, erm, \
+pub(crate) const PROMPT: &str = "Um, so, uh, I was... I mean, like, you know, I was, umm, working on the, uhh, the server. Hmm. Er, erm, \
                           mm, ah, well, uhm, so yeah, I, I think, ahh, hm, mhm, err, uh, that was it.";
 
 /// The language [`PROMPT`] is written in, and the only one it is given to.
-pub const LANGUAGE: &str = "en";
+pub(crate) const LANGUAGE: &str = "en";
 
 /// What a verbatim transcription by `model` is kept under:
 /// `ggml-small-q5_1.bin+verbatim-1`.
 #[must_use]
-pub fn key(model: &str) -> String {
+pub(crate) fn key(model: &str) -> String {
 	[model, "+", NAME].concat()
 }
 
@@ -67,8 +67,12 @@ pub fn key(model: &str) -> String {
 /// apostrophes dropped, split into runs of letters and digits, and a filler
 /// when any run is one of [`FILLERS`]. "Um," and "uh..." are fillers, and so
 /// are "Mm-hmm" and "uh-huh", once each.
+#[cfg_attr(
+	not(test),
+	expect(dead_code, reason = "a copy of some-ui's list, kept so the tests can hold PROMPT to every filler the essay counts")
+)]
 #[must_use]
-pub fn is_filler(word: &str) -> bool {
+pub(crate) fn is_filler(word: &str) -> bool {
 	runs(word).iter().any(|run| FILLERS.contains(&run.as_str()))
 }
 

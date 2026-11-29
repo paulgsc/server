@@ -27,7 +27,7 @@ use tracing::instrument;
 
 /// `PUT /studio/videos/:video/queued/:rev`
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-pub struct QueuedWritten {
+pub(crate) struct QueuedWritten {
 	/// `added` or `unchanged` — `studio_video_repo::Change`.
 	pub change: &'static str,
 	/// The video as home now lists it, its stage included.
@@ -57,7 +57,7 @@ fn refusal(err: DnaError) -> FileHostError {
 /// 401 without a session, and 500 for a storage failure.
 #[axum::debug_handler(state = crate::AppState)]
 #[instrument(name = "studio_videos_get", skip_all, fields(otel.kind = "server"))]
-pub async fn get_videos(subject: SubjectId, State(db): State<SqlitePool>) -> Result<Json<Videos>, FileHostError> {
+pub(crate) async fn get_videos(subject: SubjectId, State(db): State<SqlitePool>) -> Result<Json<Videos>, FileHostError> {
 	let mut conn = db.acquire().await?;
 	Ok(Json(studio_video_repo::videos(&mut conn, subject.as_str()).await?))
 }
@@ -76,7 +76,7 @@ pub async fn get_videos(subject: SubjectId, State(db): State<SqlitePool>) -> Res
 /// `DefaultBodyLimit`), and 500 for a storage failure.
 #[axum::debug_handler(state = crate::AppState)]
 #[instrument(name = "studio_video_queued_put", skip_all, fields(otel.kind = "server"))]
-pub async fn put_queued(
+pub(crate) async fn put_queued(
 	subject: SubjectId,
 	State(db): State<SqlitePool>,
 	Path((video, rev)): Path<(String, String)>,

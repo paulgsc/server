@@ -35,14 +35,14 @@ fn drive(err: &std::io::Error) -> FileHostError {
 
 /// `POST /previews/:template`
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-pub struct Asking {
+pub(crate) struct Asking {
 	pub id: String,
 	pub state: State,
 }
 
 /// `GET /previews/:template`
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-pub struct Current {
+pub(crate) struct Current {
 	/// The template's newest preview, or `null` when it has none, or its
 	/// newest is past its day.
 	pub preview: Option<Preview>,
@@ -77,7 +77,7 @@ async fn asked(folders: &Folders, template: &str, now: SystemTime) -> Result<(St
 /// no preview of, and 500 when the drive refuses.
 #[axum::debug_handler(state = crate::AppState)]
 #[instrument(name = "previews_post", skip_all, fields(otel.kind = "server"))]
-pub async fn post_preview(_paired: Paired, Path(template): Path<String>) -> Result<(StatusCode, Json<Asking>), FileHostError> {
+pub(crate) async fn post_preview(_paired: Paired, Path(template): Path<String>) -> Result<(StatusCode, Json<Asking>), FileHostError> {
 	let template = template_of(&template)?;
 	asked(&Folders::home(), template, SystemTime::now()).await
 }
@@ -89,7 +89,7 @@ pub async fn post_preview(_paired: Paired, Path(template): Path<String>) -> Resu
 /// no preview of, and 500 when the drive refuses.
 #[axum::debug_handler(state = crate::AppState)]
 #[instrument(name = "previews_get", skip_all, fields(otel.kind = "server"))]
-pub async fn get_preview(_paired: Paired, Path(template): Path<String>) -> Result<Json<Current>, FileHostError> {
+pub(crate) async fn get_preview(_paired: Paired, Path(template): Path<String>) -> Result<Json<Current>, FileHostError> {
 	let template = template_of(&template)?;
 	let preview = previews::current(&Folders::home(), template, SystemTime::now()).await.map_err(|err| drive(&err))?;
 	Ok(Json(Current { preview }))
@@ -114,7 +114,7 @@ async fn video_file(folders: &Folders, template: &str, id: &str, now: SystemTime
 /// preview, and 500 when the drive refuses.
 #[axum::debug_handler(state = crate::AppState)]
 #[instrument(name = "previews_video", skip_all, fields(otel.kind = "server"))]
-pub async fn get_video(_paired: Paired, Path((template, id)): Path<(String, String)>, request: Request) -> Result<Response, FileHostError> {
+pub(crate) async fn get_video(_paired: Paired, Path((template, id)): Path<(String, String)>, request: Request) -> Result<Response, FileHostError> {
 	let template = template_of(&template)?;
 	let file = video_file(&Folders::home(), template, &id, SystemTime::now()).await?;
 	let served = match ServeFile::new(file).oneshot(request).await {
