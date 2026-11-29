@@ -444,18 +444,46 @@ mod tests {
 			.await
 			.unwrap()
 		};
+		// The table and every trigger naming it, as SQLite keeps them: a rename
+		// quotes the table's new name, so quotes are not compared.
+		let schema = |pool: SqlitePool| async move {
+			sqlx::query_as::<_, (String, String, String)>(
+				"SELECT type, name, sql FROM sqlite_master WHERE type IN ('table', 'trigger') AND (tbl_name = 'cards_essay_video_deletion' OR sql LIKE '%cards_essay_video_deletion%') ORDER BY type, name",
+			)
+			.fetch_all(&pool)
+			.await
+			.unwrap()
+			.into_iter()
+			.map(|(kind, name, sql)| (kind, name, sql.replace('"', "")))
+			.collect::<Vec<_>>()
+		};
 		let before = rows(pool.clone()).await;
 		assert_eq!(before.len(), 2);
+		let widened = schema(pool.clone()).await;
+		assert_eq!(widened.iter().filter(|(kind, ..)| kind == "trigger").count(), 5, "every trigger stands");
 		MIGRATOR.undo(&pool, BEFORE).await.unwrap();
 		assert_eq!(rows(pool.clone()).await, before, "down keeps every row");
+		let narrowed = schema(pool.clone()).await;
+		assert_eq!(narrowed.len(), widened.len(), "down keeps every trigger");
+		assert!(narrowed.iter().all(|(.., sql)| !sql.contains("superseded")), "down is the original's CHECK");
 		MIGRATOR.run(&pool).await.unwrap();
 		assert_eq!(rows(pool.clone()).await, before, "up keeps every row, as it was");
+		assert_eq!(schema(pool.clone()).await, widened, "up again is the same schema");
 		let update = sqlx::query("UPDATE cards_essay_video_deletion SET size = 0").execute(&pool).await;
 		assert!(update.is_err(), "still append-only");
-		let rest_first = sqlx::query("INSERT INTO cards_essay_video_deletion (essay_key, step, cause, size, deleted_at) VALUES ('zfs-2026-11-02', 'rest', 'superseded', 0, 't')")
+		let mut conn = pool.acquire().await.unwrap();
+		keep(&mut conn, &essay("ext4-2026-11-04", b"{}", "2026-11-14T08:00:00.000Z")).await.unwrap();
+		drop(conn);
+		let rest_first = sqlx::query("INSERT INTO cards_essay_video_deletion (essay_key, step, cause, size, deleted_at) VALUES ('ext4-2026-11-04', 'rest', 'superseded', 0, 't')")
 			.execute(&pool)
 			.await;
-		assert!(rest_first.is_err(), "rest still only after its video (the primary key or the trigger)");
+		assert!(rest_first.is_err(), "rest still only after its video");
+		let unlinked = sqlx::query(
+			"INSERT INTO cards_essay_video_deletion (essay_key, step, cause, youtube_id, size, deleted_at) VALUES ('ext4-2026-11-04', 'video', 'let-go', 'dQw4w9WgXcQ', 0, 't')",
+		)
+		.execute(&pool)
+		.await;
+		assert!(unlinked.is_err(), "a let-go still needs its link");
 		sqlx::query("DELETE FROM account WHERE subject_id = 's'").execute(&pool).await.unwrap();
 		assert!(rows(pool.clone()).await.is_empty(), "a take-deleted receipt still leaves with its account");
 

@@ -340,9 +340,9 @@ pub async fn observe(db: &SqlitePool, renders: &Path, status: &Path) -> Result<R
 	Ok(tally(&held, &[], renders, status, VIDEO).await)
 }
 
-/// Each essay home holds and has not withdrawn, with when it took it,
-/// oldest day first: a withdrawn one has no video, and none is coming
-/// (`pass::tidy`).
+/// Each essay home holds and has not let go (withdrawn, or superseded by a
+/// later essay of its slug), with when it took it, oldest day first: one let
+/// go has no video, and none is coming (`pass::tidy`).
 ///
 /// # Errors
 /// A storage failure reading `cards_essay`.

@@ -579,17 +579,39 @@ async fn take_new<F: Fetch>(db: &SqlitePool, fetch: &F, clock: &(dyn Fn() -> Dat
 /// Lets go, for good, each essay a later essay of its slug replaces that has
 /// no video (`super::supersede`; the module doc): its receipts, then its
 /// refusal. Read over the essays not gone, so each is let go once.
+///
+/// It is irreversible, so it holds back on any doubt: an essay with a
+/// recorded link, a video, or a render under way (its work folder) is not
+/// let go, and neither is one whose folders can't be read (`try_exists`
+/// failing reads as "maybe", never as "none"); a later pass looks again.
+///
+/// Cost: two indexed reads a pass, and a `stat` or two per essay a later
+/// one replaces that is not gone yet; each let go costs a walk of its
+/// renders folder and one write, once.
 async fn retire(db: &SqlitePool, given: &Given, clock: &(dyn Fn() -> DateTime<Utc> + Sync), pass: &mut Pass) -> Result<(), sqlx::Error> {
 	let (held, gone) = {
 		let mut conn = db.acquire().await?;
 		(cards_essay_repo::held(&mut conn).await?, cards_essay_repo::gone(&mut conn).await?)
 	};
-	let live = held.iter().map(|essay| essay.key.as_str()).filter(|key| !gone.iter().any(|gone| gone == key));
+	let gone: HashSet<&str> = gone.iter().map(String::as_str).collect();
+	let live = held.iter().map(|essay| essay.key.as_str()).filter(|key| !gone.contains(key));
 	let mut replaced: Vec<String> = super::supersede::superseded(live).into_iter().collect();
+	if replaced.is_empty() {
+		return Ok(());
+	}
 	replaced.sort();
+	let linked: HashSet<String> = {
+		let mut conn = db.acquire().await?;
+		cards_essay_repo::links(&mut conn).await?.into_iter().map(|link| link.key).collect()
+	};
 	for key in replaced {
 		let render = given.renders.join(&key);
-		if render.join(super::VIDEO).exists() {
+		let mut held_back = linked.contains(&key);
+		for path in [render.join(super::VIDEO), given.work.join(&key)] {
+			// Only a sure "not there" lets it go: there, or unreadable, holds it.
+			held_back |= !matches!(tokio::fs::try_exists(&path).await, Ok(false));
+		}
+		if held_back {
 			continue;
 		}
 		let now = clock().to_rfc3339_opts(SecondsFormat::Millis, true);
@@ -610,7 +632,7 @@ async fn retire(db: &SqlitePool, given: &Given, clock: &(dyn Fn() -> DateTime<Ut
 /// home never rewrites a kept essay, so neither does this. An essay that
 /// names media is written only after every kind of it (`essay_media`), and is
 /// held back, refused or, for a take deleted, withdrawn, as the module doc
-/// says. A withdrawn essay is never written.
+/// says. A withdrawn or superseded essay is never written.
 async fn export(db: &SqlitePool, given: &Given, clock: &(dyn Fn() -> DateTime<Utc> + Sync), pass: &mut Pass) -> Result<(), sqlx::Error> {
 	let folder = given.essays.as_path();
 	let (held, gone) = {
@@ -1674,6 +1696,37 @@ mod tests {
 
 		let again = run_once(&pool, &fake, &mine, &clock).await.unwrap();
 		assert_eq!((again.exported, again.refused, again.superseded), (0, 0, 0), "let go once, never given again");
+	}
+
+	/// A let-go can't be undone, so retire holds back on any doubt: an essay
+	/// with a render under way, or with a recorded link, is not superseded.
+	#[tokio::test]
+	async fn an_essay_rendering_or_linked_is_never_superseded() {
+		let (pool, dir) = (pool().await, tempfile::tempdir().unwrap());
+		let fake = Fake::default();
+		let (rendering, linked) = ("rendering-2026-11-01", "linked-2026-11-01");
+		let later = ["rendering-2026-11-28", "linked-2026-11-28"];
+		fake.ok("index.json", &index(&[rendering, linked, later[0], later[1]]));
+		for key in [rendering, linked, later[0], later[1]] {
+			fake.ok(&(String::from(key) + ".json"), &essay(&key[key.len() - 10..]));
+		}
+		let mine = given(dir.path());
+		std::fs::create_dir_all(mine.work.join(rendering)).unwrap();
+		cards_essay_repo::keep(
+			&mut pool.acquire().await.unwrap(),
+			&cards_essay_repo::Essay {
+				key: linked,
+				day: "2026-11-01",
+				body: &essay("2026-11-01"),
+				taken_at: NOW,
+			},
+		)
+		.await
+		.unwrap();
+		cards_essay_repo::record_link(&mut pool.acquire().await.unwrap(), linked, "dQw4w9WgXcQ", NOW).await.unwrap();
+		let done = run_once(&pool, &fake, &mine, &clock).await.unwrap();
+		assert_eq!(done.superseded, 0);
+		assert!(cards_essay_repo::gone(&mut pool.acquire().await.unwrap()).await.unwrap().is_empty());
 	}
 
 	/// An essay never given, waiting for a take to be heard, is withdrawn by

@@ -4,8 +4,9 @@
 //!
 //! **A paired phone's only.** Every handler takes [`Paired`], so a request
 //! without a session is `401` and a browser's session `403`. A key that is
-//! not an essay's, an essay with no video yet, or one withdrawn because a
-//! take it plays was deleted (`cards_essay_repo::gone`, paulgsc/server#1055)
+//! not an essay's, an essay with no video yet, or one gone for good
+//! (`cards_essay_repo::gone`: withdrawn because a take it plays was deleted,
+//! paulgsc/server#1055, or superseded by a later essay of its slug, #1285)
 //! is `404`: a render under way when it was withdrawn may write a video the
 //! next minute's tidy has not removed yet, and that is never served.
 
