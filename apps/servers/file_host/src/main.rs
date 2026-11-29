@@ -187,6 +187,8 @@ async fn main() -> Result<()> {
 	// startup so a restart shows as a discontinuity rather than an inference
 	// from a gap in an unrelated series.
 	file_host::metrics::build_info::record();
+	// Before a job hands off too: its failures page from their first count.
+	register_zero_series();
 
 	// A job that runs alone (`file_host::job`, S15 #1280) is its own
 	// process: none of what follows, which is serving's, is built for it.
@@ -194,8 +196,6 @@ async fn main() -> Result<()> {
 		return file_host::job::run(job, &config, metrics_handle).await;
 	}
 	file_host::metrics::stage::record_started();
-
-	register_zero_series();
 
 	// #227 (C2): the configured ceiling `ws_connection_guard_occupancy` is
 	// measured against, stamped once for the same reason build info is —

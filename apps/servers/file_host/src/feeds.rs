@@ -51,8 +51,61 @@ use std::path::Path;
 /// `pd_fills::render::export`), by an episode's let go for a whole step
 /// ([`videos::let_go`]), and by each essay tidy (`rust_essays::tidy`,
 /// `cards_essays::pass::tidy`), so none writes or removes an episode's files
-/// in the middle of another.
-pub(crate) static FOLDERS: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+/// in the middle of another. Taken only through [`hold_folders`].
+static FOLDERS: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+/// The same exclusion across processes: an exclusive advisory lock on
+/// [`FOLDERS_LOCK`], on the drive every holder mounts (`${STORAGE}`). The
+/// renders intake runs alone (`job`, S15 #1280) and writes the folders file-host
+/// lets an episode go from, so an in-process lock alone no longer orders them.
+#[cfg(not(test))]
+const FOLDERS_LOCK: &str = "/app/dbs/renders/folders.lock";
+
+/// How often a holder waiting on another process tries the lock again.
+const FOLDERS_RETRY: std::time::Duration = std::time::Duration::from_millis(50);
+
+/// [`FOLDERS`] and the lock on [`FOLDERS_LOCK`], both, until dropped.
+pub(crate) struct FoldersHeld {
+	_here: tokio::sync::MutexGuard<'static, ()>,
+	_across: std::fs::File,
+}
+
+/// Take the export folders' exclusion, in this process and across every
+/// process on the drive: in-process first, so a process's own holders queue
+/// fairly, then the file, tried again every [`FOLDERS_RETRY`] while another
+/// process holds it.
+///
+/// # Errors
+/// The lock file that does not open, or a lock that fails other than by being
+/// held.
+pub(crate) async fn hold_folders() -> std::io::Result<FoldersHeld> {
+	let here = FOLDERS.lock().await;
+	let path = folders_lock();
+	if let Some(parent) = path.parent() {
+		std::fs::create_dir_all(parent)?;
+	}
+	let across = std::fs::OpenOptions::new().create(true).truncate(false).write(true).open(&path)?;
+	loop {
+		match across.try_lock() {
+			Ok(()) => break,
+			Err(std::fs::TryLockError::WouldBlock) => tokio::time::sleep(FOLDERS_RETRY).await,
+			Err(std::fs::TryLockError::Error(err)) => return Err(err),
+		}
+	}
+	Ok(FoldersHeld { _here: here, _across: across })
+}
+
+#[cfg(not(test))]
+fn folders_lock() -> std::path::PathBuf {
+	std::path::PathBuf::from(FOLDERS_LOCK)
+}
+
+/// Tests run in one process, so the in-process mutex already orders them; the
+/// file is this process's own.
+#[cfg(test)]
+fn folders_lock() -> std::path::PathBuf {
+	std::env::temp_dir().join(["file-host-folders-", &std::process::id().to_string(), ".lock"].concat())
+}
 
 /// A feed home renders.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

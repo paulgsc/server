@@ -78,7 +78,7 @@ enum Command {
 		#[arg(long, default_value = "home")]
 		role: String,
 	},
-	/// The preflight, then `docker compose up -d` with each service's file
+	/// The preflight, then `docker compose up -d --remove-orphans` with each service's file
 	/// decrypted to tmpfs, removed once compose has started it.
 	Up {
 		#[arg(long, default_value = "home")]
@@ -462,7 +462,13 @@ fn run(cli: Cli) -> Result<ExitCode> {
 				return Ok(ExitCode::FAILURE);
 			}
 			warn_caps(&raw, &deployment, &shell);
-			compose_on(&repo, &deployment, &env_dir, &["up".to_owned(), "-d".to_owned()], &shell, project.as_deref())
+			// `--remove-orphans`: a service the release's tree no longer has is
+			// stopped and removed, not left running beside the one that took its
+			// job. A rollback to a release from before a job left file_host (S15,
+			// #1280) restarts that job inside file-host, so the job's own service
+			// must go, or the job would run twice.
+			let up = ["up".to_owned(), "-d".to_owned(), "--remove-orphans".to_owned()];
+			compose_on(&repo, &deployment, &env_dir, &up, &shell, project.as_deref())
 		}
 		Command::Compose { role, env_dir, args } => {
 			let env_dir = deliver::env_dir(env_dir.as_deref(), &shell)?;

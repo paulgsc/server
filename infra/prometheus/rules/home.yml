@@ -941,11 +941,13 @@ groups:
         # listens) can land back at the count from before the restart, which
         # increase() reads as no change: so for a quarter hour after a boot,
         # any step above 0 is told, since a count after a boot is that boot's.
+        # Each failure against its own process's start (`on (job)`): file_host's
+        # jobs that run alone (S15, #1280) restart on their own.
         expr: |
           max by (process, step) (
             increase(failures_total[15m]) > 0
             or
-            (failures_total > 0 and on () (time() - max(process_start_time_seconds{job="file_host"}) < 900))
+            (failures_total > 0 and on (job) (time() - process_start_time_seconds{job=~"file_host|file_host_.+"} < 900))
           )
         labels:
           objective: OA8

@@ -2106,6 +2106,25 @@ tests:
         alertname: HomeFailures
         exp_alerts: []
 
+  - name: a job that runs alone is told after its own restart, not file_host's (OA8, S15)
+    interval: 1m
+    input_series:
+      - series: 'process_start_time_seconds{job="file_host"}'
+        values: '0x40'
+      - series: 'process_start_time_seconds{job="file_host_renders_intake"}'
+        values: '0x20 _ 1260x20'
+      - series: 'failures_total{job="file_host_renders_intake",process="clips",step="walk"}'
+        values: '1x20 _ 1x20'
+    alert_rule_test:
+      - eval_time: 23m
+        alertname: HomeFailures
+        exp_alerts:
+          - exp_labels:
+              process: clips
+              step: walk
+              objective: OA8
+              says: "Home's clips failed at walk in the last 15 minutes; each failure is logged at error with its cause."
+
   - name: a gap in Prometheus's own samples is no failure (OA8)
     interval: 1m
     input_series:

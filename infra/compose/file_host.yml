@@ -213,6 +213,9 @@ services:
     env_file:
       - path: ${ENV_DIR:?make sets ENV_DIR, so run compose through make up or make compose}/file_host.env
         required: true
+    # The job reads only DATABASE_URL of these. The rest are here because
+    # file_host's Config requires them (REDIS_URL) or checks them
+    # (TRUSTED_PROXIES), and a job parses the same Config.
     environment:
       - RUST_BACKTRACE=1
       - TRUSTED_PROXIES=gateway

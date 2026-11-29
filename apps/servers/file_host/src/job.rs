@@ -16,7 +16,8 @@
 //! only `GET /metrics` (Prometheus scrapes it as its own job) and
 //! `GET /ready`, which the container's healthcheck reads through
 //! `--health-check`, as file-host's does. `/ready` is 200 while every worker
-//! the job started is running, and 503 naming the one that ended.
+//! the job started is running, and 503 naming the one that ended; a worker
+//! that ends also ends the process, which compose starts again.
 //!
 //! **What may become a case.** A job that holds no in-process tie to
 //! serving: `auth::DeletionLock` (docs/identity.md invariant 9) and the
@@ -126,7 +127,7 @@ fn ready(workers: &[Worker]) -> impl IntoResponse {
 pub async fn run(job: Job, config: &Config, metrics: MetricsHandle) -> anyhow::Result<()> {
 	crate::migrate::require_current(&config.database_url, &crate::schema::MIGRATOR)
 		.await
-		.map_err(|refused| anyhow::anyhow!("{}: {refused}", job.name()))?;
+		.map_err(|refused| anyhow::Error::msg([job.name(), ": ", &refused.to_string()].concat()))?;
 	let _otel = crate::metrics::OtelGuard::new(&config.otel, &config.log.rust_log)?;
 	let db = sqlx::sqlite::SqlitePoolOptions::new()
 		.max_connections(JOB_POOL_CONNECTIONS)
@@ -149,14 +150,45 @@ pub async fn run(job: Job, config: &Config, metrics: MetricsHandle) -> anyhow::R
 	});
 	let listener = tokio::net::TcpListener::bind((crate::listen::BIND, crate::listen::PORT)).await?;
 	let stop = cancel.clone();
+	let watched = Arc::clone(&workers);
+	// The process ends when the container is stopped, or when a worker ends
+	// on its own: a job whose worker died is not this job any more, and its
+	// `/metrics` would go on answering, so `up` would never say so. Exiting
+	// lets compose's `restart: unless-stopped` start it again, and the gap in
+	// its scrape is what `RendersIntakeDown` reads.
+	let ended: Arc<tokio::sync::Mutex<Option<&'static str>>> = Arc::default();
+	let said = Arc::clone(&ended);
 	axum::serve(listener, app)
 		.with_graceful_shutdown(async move {
-			some_shutdown::shutdown_signal().await;
+			tokio::select! {
+				() = some_shutdown::shutdown_signal() => {}
+				name = first_to_end(&watched) => {
+					tracing::error!(job = job.name(), worker = name, "a worker ended on its own; the job stops so it is started again");
+					*said.lock().await = Some(name);
+				}
+			}
 			stop.cancel();
 		})
 		.await?;
+	let ended = *ended.lock().await;
+	if let Some(name) = ended {
+		return Err(anyhow::Error::msg([job.name(), ": its ", name, " worker ended"].concat()));
+	}
 	tracing::info!(job = job.name(), "job stopped");
 	Ok(())
+}
+
+/// How often a job looks whether each of its workers still runs.
+const WATCH_EVERY: std::time::Duration = std::time::Duration::from_secs(5);
+
+/// The name of the first of `workers` to end, once one has.
+async fn first_to_end(workers: &[Worker]) -> &'static str {
+	loop {
+		if let Some(worker) = workers.iter().find(|worker| worker.handle.is_finished()) {
+			return worker.name;
+		}
+		tokio::time::sleep(WATCH_EVERY).await;
+	}
 }
 
 /// A job's pool: its workers run one pass at a time each, so a few
@@ -192,6 +224,12 @@ mod tests {
 			assert!(
 				image.starts_with("${IMAGE_FILE_HOST_"),
 				"{} runs file-host's image, set per service by release.json: {image}",
+				job.service()
+			);
+			let migrate = lines.iter().position(|line| *line == "file-host-migrate:");
+			assert!(
+				migrate.is_some_and(|at| lines.get(at + 1) == Some(&"condition: service_completed_successfully")),
+				"{} starts only once file-host-migrate has completed, so it never reads a schema behind its build",
 				job.service()
 			);
 		}

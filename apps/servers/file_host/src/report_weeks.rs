@@ -329,7 +329,7 @@ fn storage(err: app_event_repo::EventError) -> sqlx::Error {
 async fn export(db: &SqlitePool, subject: &str, folders: &Folders) -> Result<(usize, usize, usize), sqlx::Error> {
 	// Held for the whole export, as every feed's export holds it, so a step
 	// that removes a week's files never runs between a read and a write.
-	let _folders = crate::feeds::FOLDERS.lock().await;
+	let _folders = crate::feeds::hold_folders().await.map_err(sqlx::Error::Io)?;
 	let mut conn = db.acquire().await?;
 	let held = report::held(&mut conn, subject).await?;
 	let let_go = app_event_repo::report_video::let_go(&mut conn, subject).await?;
@@ -391,7 +391,7 @@ pub struct Tidied {
 pub async fn tidy(db: &SqlitePool, owner: &Owner, folders: &Folders) -> Result<Tidied, sqlx::Error> {
 	// The weeks held are read under the lock, so a week an export writes
 	// between the read and the removal is never taken for one not held.
-	let _folders = crate::feeds::FOLDERS.lock().await;
+	let _folders = crate::feeds::hold_folders().await.map_err(sqlx::Error::Io)?;
 	let held = match owner {
 		Owner::Subject(subject) => report::held(&mut *db.acquire().await?, subject).await?,
 		Owner::NoAccount => Vec::new(),

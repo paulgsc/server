@@ -304,7 +304,11 @@ fn up_decrypts_to_tmpfs_for_compose_alone_then_removes_it() {
 	let shown = printed(&up);
 	assert!(up.status.success(), "{shown}\n{}", fixture.log());
 	no_secret_in(&shown, "up's output");
-	assert!(fixture.log().contains("compose up -d: file ok"), "{}", fixture.log());
+	assert!(
+		fixture.log().contains("compose up -d --remove-orphans: file ok"),
+		"every up removes services the release no longer has: {}",
+		fixture.log()
+	);
 	assert!(
 		fs::read_dir(&env_dir).map_or(true, |mut entries| entries.next().is_none()),
 		"the decrypted file outlived compose"
@@ -730,7 +734,11 @@ fn home_restarts_the_release_last_applied_from_its_tree() {
 	let up = run(&["up", "--role", "home", "--env-dir", env]);
 	assert!(up.status.success(), "{}\n{}", printed(&up), fixture.log());
 	assert!(printed(&up).contains("the release last applied"), "{}", printed(&up));
-	assert!(fixture.log().contains("compose up -d: file ok"), "{}", fixture.log());
+	assert!(
+		fixture.log().contains("compose up -d --remove-orphans: file ok"),
+		"every up removes services the release no longer has: {}",
+		fixture.log()
+	);
 	assert!(fixture.log().contains("compose up: project stand-in-project"), "{}", fixture.log());
 	// While a deploy holds the lock, a change is refused and a read is not.
 	let lock = fs::OpenOptions::new().create(true).truncate(false).write(true).open(state.join(".lock")).unwrap();
