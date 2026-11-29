@@ -28,7 +28,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: .github/scripts/detect/target/release/detect
-          key: ${{ runner.os }}-detector-${{ hashFiles('.github/scripts/detect/Cargo.lock', '.github/scripts/detect/Cargo.toml', '.github/scripts/detect/src/**') }}
+          key: ${{ runner.os }}-detector-${{ hashFiles('rust-toolchain.toml', '.github/scripts/detect/Cargo.lock', '.github/scripts/detect/Cargo.toml', '.github/scripts/detect/src/**') }}
       - name: Build detector
         if: steps.cache-detector.outputs.cache-hit != 'true'
         run: cargo build --release
