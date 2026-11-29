@@ -519,7 +519,10 @@ too (the replica of the history you restored away from: a later migrating
 run must not take a TXID from it as its backup), and `make up`, which starts
 the release last applied (the one `make home-deploy` printed as serving),
 not the checkout's; Litestream then replicates the restored database into a
-new replica. A copy the server
+new replica. Once the restored database is confirmed good, delete the
+moved-aside replica: nothing prunes it, and it holds whole copies of the
+database, a deleted account's rows included, past the retention
+(`infra/litestream/litestream.yml`, a discard site; the owner, 2026-11-29). A copy the server
 took before 2026-11-28 (`${STORAGE}/backups/hopium-<UTC>-before-<version>.db`)
 restores the same way, copied to `${STORAGE}/hopium.db` instead. When a run
 ends with exit 3 it names the backup its migrate step took.

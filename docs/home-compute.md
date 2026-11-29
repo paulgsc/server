@@ -88,7 +88,7 @@ says what holds it, or **Planned** with its issue where nothing does yet.
    iocost controller is on; where neither applies, Docker drops it with a
    warning and Litestream runs at the default. Which of these home's disk
    has is not recorded in this repository. The owner's, 2026-11-29: "go ahead and
-   implement the recommended fixes" (raised on #1277).
+   implement the recommended fixes" (raised on #1277; C1625).
 7. **Nothing does work it does not need: a failure that would come out the
    same is not tried again.** A video the render policy refused (too long,
    too large, or scenes past the frame, #975: the recorder's own refusal,

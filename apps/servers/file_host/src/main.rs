@@ -74,11 +74,12 @@ async fn migrate_step(config: &Config) -> Result<()> {
 		keep: usize::from(DEFAULT_KEEP_BACKUPS),
 		init: config.init_database,
 	};
+	let result = bring_current(&options, &file_host::schema::MIGRATOR).await;
 	let mut out = std::io::stdout().lock();
 	// A refusal is said on stdout too, after `migrate: started`, so the
 	// deploy reads one stream in order (`envctl deploy`'s `backup_from`):
 	// the process's own error goes to stderr, which docker's log keeps apart.
-	let outcome = match bring_current(&options, &file_host::schema::MIGRATOR).await {
+	let outcome = match result {
 		Ok(outcome) => outcome,
 		Err(refused) => {
 			writeln!(out, "migrate: refused: {refused}")?;
