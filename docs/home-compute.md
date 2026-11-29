@@ -74,6 +74,24 @@ says what holds it, or **Planned** with its issue where nothing does yet.
    missing or stale decision" cases.
    A request written once a time has passed (a week ended, as `report_weeks`
    writes one) only makes work available; the lane still starts it.
+   **A protected service's own upkeep is not batch work.** Litestream
+   (`infra/compose/litestream.yml`) writes a whole snapshot of file_host's
+   database every 24 hours and compacts its replica every 30 s, 5 minutes and
+   an hour, on its own timer, outside the lane: it is the backup of home's
+   state, and a backup that waits for room is one that may never be taken.
+   What keeps it from crowding out interactive work is its weight, not the
+   lane: half a core (`cpus: 0.5`) and the lowest disk-IO weight
+   (`blkio_config` 10), so on a contended disk interactive work's reads and
+   writes go first. On cgroup v2, runc writes it to `io.bfq.weight` (default
+   100) whenever the kernel has BFQ, where it acts only on disks BFQ
+   schedules, and otherwise converts it to `io.weight` (1, against a default
+   of 100), which acts only while the iocost controller is on. Where Docker
+   has no io controller it drops the weight with a warning and Litestream
+   runs at the default; where the cgroup offers neither file, runc fails the
+   container's start, which is why home runs `docker run --rm --blkio-weight
+   10 <any image> true` before the first deploy with it. Which of these
+   home has is not recorded in this repository. The owner's, 2026-11-29: "go ahead and
+   implement the recommended fixes" (raised on #1277; C1625).
 7. **Nothing does work it does not need: a failure that would come out the
    same is not tried again.** A video the render policy refused (too long,
    too large, or scenes past the frame, #975: the recorder's own refusal,
@@ -171,7 +189,7 @@ that adds it.
 
 | Class | Services | What it means today |
 |---|---|---|
-| **Protected** | `file-host`, `nats`, `redis`, `prometheus`, `grafana`, `node_exporter`, `cadvisor` | Home's state, and the path that tells the owner what happened: Prometheus evaluates the alerts, Grafana delivers them, node_exporter and cAdvisor count the kills. Killed last. |
+| **Protected** | `file-host`, `file-host-migrate`, `litestream`, `nats`, `redis`, `prometheus`, `grafana`, `node_exporter`, `cadvisor` | Home's state, and the path that tells the owner what happened: Prometheus evaluates the alerts, Grafana delivers them, node_exporter and cAdvisor count the kills. `litestream` replicates file_host's database to its backup, and `file-host-migrate` is file-host's own migrate step, a one-shot run before it on every `up` (C1620). Killed last. |
 | **Interactive** | `rust-runner`, `orchestrator`, `www`, `resume-render`, `home-deploy` | Short work someone may be waiting on. The default. `www` serves every page of the web app and each call it proxies to file_host while someone is on it; `resume-render` renders a résumé while the owner waits, and does nothing between. Anything that runs inside `file-host` takes its class and adds no service: the voice-note transcriber, which would be interactive on its own, and every worker loop file_host runs. `home-deploy` is a host systemd unit, not a container (`nix/modules/home-deploy.nix`): it runs for minutes, only when a client needs a newer server (README.md, "Deploying to home"), and a client is waiting on it. |
 | **Tooling** | `metabase`, `redisinsight`, `dashboard-builder`, `redis-exporter`, `nats-exporter`, `process-exporter`, `blackbox-exporter` | For looking at home; nothing is owed by them. |
 | **Batch**, the lowest | `render`, `kokoro` | Long work with deadlines in days, and nobody waiting by the minute. Killed first. `render` and `kokoro` take a quarter of the default CPU weight (`cpu_shares: 256`), so any other service gets the CPU first when it is contended. |
@@ -558,9 +576,10 @@ How much to reserve for them is decided with the refusal below, from home's
 published facts.
 
 It warns and never refuses. **Planned** (#709): a refusal, once home's
-facts are published nightly (part 1). The caps total 23.63 GiB (www's
-256 MiB and resume-render's 1 GiB joined with R8, #853); `ollama`'s 8 GiB
-left with it (#705, D3).
+facts are published nightly (part 1). The caps total 25.63 GiB (www's
+256 MiB and resume-render's 1 GiB joined with R8, #853; Litestream's
+1 GiB and `file-host-migrate`'s 1 GiB with C1620, though the step has
+exited before `file-host` starts); `ollama`'s 8 GiB left with it (#705, D3).
 
 ## What a kill costs
 
