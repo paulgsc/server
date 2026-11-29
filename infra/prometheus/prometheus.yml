@@ -6,6 +6,8 @@ global:
 # (infra/grafana/provisioning/alerting/home-alerts.yml).
 rule_files:
   - /etc/prometheus/rules/home.yml
+  # How long Slack is red, and its 30-day budget (SR1).
+  - /etc/prometheus/rules/slack-red.yml
 scrape_configs:
   # Prometheus itself
   - job_name: 'prometheus'
