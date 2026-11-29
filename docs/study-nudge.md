@@ -89,7 +89,7 @@ section, not by accretion.
 **Where each stage lives** (S9, #489). `nudge/waker.rs` is the pass: `spawn`,
 `run_pass` and `consider`, and the only module that reads `BATCH`.
 `nudge/deadline.rs` is the pass deadline (invariant 4's other bound).
-`nudge/sweep.rs` holds catch-up and the retention sweep, `nudge/propose.rs` the
+`nudge/sweep.rs` holds catch-up, `nudge/propose.rs` the
 proposed session, `nudge/actuate.rs` the claim and its deliveries, and
 `nudge/observe.rs` the fold a signal makes (invariant 1's write). The waker's
 tests are `nudge/waker/tests.rs`. The split moved code and changed none of the
@@ -1932,38 +1932,29 @@ The NUDGE row's *Waker Pass Duration* panel draws the last pass against the
 configured deadline; `nudge_waker_pass_deadline_exceeded_total` counts passes
 that ran out, and its healthy value is zero.
 
-### History has a horizon (#265, SLI4)
+### History is kept (S12 call 1, #492)
 
-`intervention_log` exists to answer "why did I get that notification?" — and
-**that answer expires after 90 days**
-(`engagement_repo::INTERVENTION_LOG_RETENTION_DAYS`). Confusion about a nudge
-arrives late, so the horizon is long; at one row per intervention it costs
-almost nothing to keep. Past it, the row is gone and the question can no longer
-be answered from this table.
+The waker's pass deletes no history. Until 2026-11-29 it swept `intervention_log`
+after 90 days and `activity_outcome` after a year (#265 SLI4, #286), at most 500
+rows a pass. The owner, asked on #492 whether a durable copy should come before
+any delete: **"Stop deleting, keep all."** Both sweeps are gone.
 
-The rule, stated so the next history table can cite it rather than re-derive
-it — #286's `activity_outcome` is the first that does, with its own horizon of
-**one year** (`outcome_repo::ACTIVITY_OUTCOME_RETENTION_DAYS`; a person's study
-history answers "have they played this" across a summer away, which ninety days
-would not):
-
-1. **Time-based, on the row's own event timestamp** (`decided_at` here). Not
-   count-based: "the last N" answers *how many*, and the question is *when*.
-2. **An index on that timestamp** (`idx_intervention_log_decided_at`), so the
-   sweep is a range read — one index probe on a day with nothing to delete.
-3. **A bounded delete** (`RETENTION_SWEEP_LIMIT`, 500 rows, oldest first), so a
-   first run against a table that has grown since launch drains over several
-   passes instead of becoming the long pole in one.
-4. **Run from the waker's pass**, after the subjects it had to handle and only
-   if the pass deadline (above) has not run out — not from a second scheduled
-   task. The waker is already a bounded, cancellable loop; the sweep inherits
-   both. A sweep failure is logged and does not fail the pass.
-
-Rows with `actuated_at IS NULL` — claimed but never confirmed: a crash between
-claim and send, or a timed-out delivery — are **not exempt**. That window
-matters for minutes; nothing reads those rows to recover anything, because the
-claim is deliberately final. Exempting them would make them the only rows with
-no horizon at all.
+- **`activity_outcome` is append-only** (`activity_outcome_is_append_only`, a
+  trigger that aborts every `UPDATE`): first report wins, and a row leaves only
+  with its account. `POST /outcomes` refuses no block for its age.
+- **What is read is still a year.** The recommender's inputs and
+  `GET /subjects/:id/stats` count outcomes that ended within
+  `outcome_repo::ACTIVITY_OUTCOME_READ_DAYS` (365) of now, as they did while the
+  sweep kept nothing older: someone back after a summer away still reads as
+  having played what they played in spring, and a play fourteen months ago is
+  closer to never than to a signal. The window is on the read
+  (`nudge::propose::read_since`), so the history stays.
+- **`intervention_log` keeps every row** but one kind: a claim no subscription
+  received is still deleted by `release`, as it always was, since nothing was
+  sent. `actuated_at` is filled once.
+- **Its cost** is one small row per nudge (at most one per subject per
+  `REFRACTORY`) and one per block played: a few thousand rows a year for a daily
+  learner. `docs/storage.md`'s daily sample shows each table's size.
 
 `engagement_charge` deliberately has **no** time-based horizon. It is bounded by
 construction (one row per subject × class), and its rows are current state, not

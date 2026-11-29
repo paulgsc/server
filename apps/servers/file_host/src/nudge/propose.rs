@@ -71,6 +71,13 @@ impl RankingInputs {
 	}
 }
 
+/// The earliest `ended_at` the outcome reads count, given `now`:
+/// [`outcome_repo::ACTIVITY_OUTCOME_READ_DAYS`] before it. The table keeps
+/// every row; only what is read is windowed.
+pub(crate) fn read_since(now: chrono::DateTime<chrono::Utc>) -> String {
+	(now - chrono::Duration::days(outcome_repo::ACTIVITY_OUTCOME_READ_DAYS)).to_rfc3339()
+}
+
 /// This subject's ranking inputs, behind the #289 flag.
 ///
 /// With the flag on, a stats read that fails — a storage error, or a subject
@@ -84,7 +91,7 @@ pub(super) async fn ranking_inputs(db: &SqlitePool, nudge: &NudgeContext, subjec
 	if !nudge.recommender_uses_outcomes {
 		return Some(RankingInputs::default());
 	}
-	match OutcomeRepository::new(db.clone()).stats(subject_id).await {
+	match OutcomeRepository::new(db.clone()).stats(subject_id, &read_since(chrono::Utc::now())).await {
 		Ok(stats) => Some(RankingInputs::from_stats(&stats)),
 		Err(err) => {
 			error!(subject = %subject_id, error = %err, "could not read outcome stats; composing nothing rather than ranking this subject as though nothing had been played");

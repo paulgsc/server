@@ -3,7 +3,7 @@
 //! One row per activity block a subject played — see
 //! `20260924001100_create_activity_outcome.up.sql` for the grain decision and
 //! why each column is what it is. This crate is storage only: the model the
-//! table round-trips through, and the retention sweep #265's rule requires.
+//! table round-trips through, and the year-windowed read of it (`stats`).
 //! Ingestion (`POST /outcomes`, deriving `ScoredBelowTarget`) is #287 (TEL2);
 //! reads for the recommender are #289 (TEL4).
 
@@ -11,7 +11,7 @@ pub mod model;
 pub mod repository;
 
 pub use model::OutcomeKind;
-pub use repository::{ActivityStats, OutcomeRecord, OutcomeRepository, Recorded, StatsError, ACTIVITY_OUTCOME_RETENTION_DAYS, STATS_CEILING};
+pub use repository::{ActivityStats, OutcomeRecord, OutcomeRepository, Recorded, StatsError, ACTIVITY_OUTCOME_READ_DAYS, STATS_CEILING};
 
 #[cfg(test)]
 mod tests {
@@ -134,7 +134,10 @@ mod tests {
 				.is_some()
 		);
 		insert(&pool, "session-a", 0, "skipped", None).await.unwrap();
-		assert_eq!(OutcomeRepository::new(pool.clone()).prune("9999-01-01T00:00:00+00:00", 10).await.unwrap(), 1);
+		assert_eq!(
+			sqlx::query_scalar!(r#"SELECT COUNT(*) AS "n!: i64" FROM activity_outcome"#).fetch_one(&pool).await.unwrap(),
+			1
+		);
 	}
 
 	/// #289: counts per activity, skipped blocks excluded from plays, and the
@@ -149,7 +152,7 @@ mod tests {
 		insert(&pool, "session-b", 1, "abandoned", None).await.unwrap();
 		insert(&pool, "session-c", 0, "skipped", None).await.unwrap();
 
-		let stats = OutcomeRepository::new(pool.clone()).stats("subject-local").await.unwrap();
+		let stats = OutcomeRepository::new(pool.clone()).stats("subject-local", "").await.unwrap();
 		assert_eq!(stats.len(), 1, "every fixture row is honeycomb");
 		let honeycomb = &stats[0];
 		assert_eq!((honeycomb.plays, honeycomb.completed, honeycomb.abandoned, honeycomb.skipped), (4, 3, 1, 1));
@@ -158,7 +161,33 @@ mod tests {
 		assert_eq!(honeycomb.completion_rate(), Some(0.75));
 		assert_eq!(honeycomb.abandonment_rate(), Some(0.25));
 
-		assert!(OutcomeRepository::new(pool.clone()).stats("subject-nobody").await.unwrap().is_empty());
+		assert!(OutcomeRepository::new(pool.clone()).stats("subject-nobody", "").await.unwrap().is_empty());
+	}
+
+	/// S12 call 1 (#492): the table keeps every row, and `since` windows only
+	/// what is counted. The fixture's rows all end on 2026-09-24.
+	#[tokio::test]
+	async fn stats_count_only_what_ended_since_and_keep_the_rest() {
+		let pool = pool().await;
+		insert(&pool, "session-a", 0, "completed", Some(0.8)).await.unwrap();
+
+		let repository = OutcomeRepository::new(pool.clone());
+		assert_eq!(repository.stats("subject-local", "2026-09-24T00:00:00+00:00").await.unwrap().len(), 1, "inside the window");
+		assert!(
+			repository.stats("subject-local", "2026-09-25T00:00:00+00:00").await.unwrap().is_empty(),
+			"before the window is not counted"
+		);
+		let kept: i64 = sqlx::query_scalar!(r#"SELECT COUNT(*) AS "n!: i64" FROM activity_outcome"#).fetch_one(&pool).await.unwrap();
+		assert_eq!(kept, 1, "and is still kept");
+	}
+
+	/// The table refuses a rewrite of a block's outcome.
+	#[tokio::test]
+	async fn an_outcome_is_never_rewritten() {
+		let pool = pool().await;
+		insert(&pool, "session-a", 0, "completed", Some(0.8)).await.unwrap();
+		let rewrite = sqlx::query!("UPDATE activity_outcome SET outcome = 'abandoned'").execute(&pool).await;
+		assert!(rewrite.is_err(), "the append-only trigger aborts it");
 	}
 
 	/// Over the ceiling is refused, never a silent prefix (from a
@@ -181,7 +210,7 @@ mod tests {
 			.unwrap();
 		}
 		assert!(matches!(
-			OutcomeRepository::new(pool.clone()).stats("subject-local").await,
+			OutcomeRepository::new(pool.clone()).stats("subject-local", "").await,
 			Err(super::StatsError::OverCeiling)
 		));
 	}

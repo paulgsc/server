@@ -2,26 +2,17 @@ use crate::model::OutcomeKind;
 use serde::Serialize;
 use sqlx::SqlitePool;
 
-/// How long `activity_outcome` keeps a row: one year from `ended_at` (#286,
-/// applying #265's rule).
+/// How far back the reads of a subject's outcomes look: a year from
+/// `ended_at` (#286).
 ///
-/// Longer than `intervention_log`'s ninety days because the question is
-/// different. That log answers "why did I get that notification?", which is
-/// asked soon or never. This table is a person's own study history, and the
-/// questions the recommender asks of it — has this activity ever been played,
-/// was it abandoned, is it landing — are about the recent past but not only
-/// the last quarter: someone returning after a summer away should still read
-/// as having played the thing they played in spring. A year covers every
-/// realistic gap of that kind; past it, "you played this once, fourteen months
-/// ago" is honestly closer to "never played" than to a signal worth ranking
-/// on. At one row per block this is still small — a daily learner writes a
-/// few thousand rows a year.
-///
-/// Everything else is #265's rule unchanged: time-based on the row's own event
-/// timestamp, indexed (`idx_activity_outcome_ended_at`), deleted in bounded,
-/// oldest-first bites from the waker's pass — see `docs/study-nudge.md`,
-/// "History has a horizon".
-pub const ACTIVITY_OUTCOME_RETENTION_DAYS: i64 = 365;
+/// The table keeps every row (S12 call 1, paulgsc/server#492; the owner,
+/// 2026-11-29: "Stop deleting, keep all"). What the recommender and
+/// `GET /subjects/:id/stats` count is still the last year, as it was while a
+/// sweep deleted older rows: someone returning after a summer away still reads
+/// as having played what they played in spring, and "you played this once,
+/// fourteen months ago" is closer to "never played" than to a signal worth
+/// ranking on. A window on the read, not a delete, so the history stays.
+pub const ACTIVITY_OUTCOME_READ_DAYS: i64 = 365;
 
 /// One block's outcome, as written — and as read back on a replay.
 ///
@@ -280,8 +271,9 @@ impl OutcomeRepository {
 		.map(Some)
 	}
 
-	/// Every activity this subject has an outcome for, with its counts, mean
-	/// assessed score, and last play (#289).
+	/// Every activity this subject has an outcome for that ended at or after
+	/// `since`, with its counts, mean assessed score, and last play (#289).
+	/// Callers pass [`ACTIVITY_OUTCOME_READ_DAYS`] before now.
 	///
 	/// One grouped query over `idx_activity_outcome_subject_activity`, bounded
 	/// by [`STATS_CEILING`] — and a subject over it is refused
@@ -292,7 +284,7 @@ impl OutcomeRepository {
 	///
 	/// # Errors
 	/// Propagates any `sqlx` failure.
-	pub async fn stats(&self, subject_id: &str) -> Result<Vec<ActivityStats>, StatsError> {
+	pub async fn stats(&self, subject_id: &str, since: &str) -> Result<Vec<ActivityStats>, StatsError> {
 		// One past the ceiling, so "more than it" is observable without a
 		// second COUNT query.
 		let fetch_limit = STATS_CEILING + 1;
@@ -307,13 +299,14 @@ impl OutcomeRepository {
 			    AVG(CASE WHEN outcome = 'completed' THEN score END) AS "mean_score: f64",
 			    MAX(CASE WHEN outcome != 'skipped' THEN ended_at END) AS "last_played_at: String"
 			FROM activity_outcome
-			WHERE subject_id = ?1
+			WHERE subject_id = ?1 AND ended_at >= ?3
 			GROUP BY activity_id
 			ORDER BY activity_id
 			LIMIT ?2
 			"#,
 			subject_id,
 			fetch_limit,
+			since,
 		)
 		.fetch_all(&self.pool)
 		.await?;
@@ -339,29 +332,5 @@ impl OutcomeRepository {
 				})
 				.collect(),
 		)
-	}
-
-	/// Delete up to `limit` rows that ended before `horizon`, oldest first,
-	/// and return how many went — #265's bounded sweep, applied to this table.
-	///
-	/// # Errors
-	/// Propagates any `sqlx` failure.
-	pub async fn prune(&self, horizon: &str, limit: i64) -> Result<u64, sqlx::Error> {
-		let deleted = sqlx::query!(
-			r#"
-			DELETE FROM activity_outcome
-			WHERE id IN (
-			    SELECT id FROM activity_outcome
-			    WHERE ended_at < ?1
-			    ORDER BY ended_at ASC
-			    LIMIT ?2
-			)
-			"#,
-			horizon,
-			limit,
-		)
-		.execute(&self.pool)
-		.await?;
-		Ok(deleted.rows_affected())
 	}
 }

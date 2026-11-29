@@ -83,8 +83,8 @@ const TABLE_LIFECYCLE: &[(&str, Lifecycle, &str)] = &[
 	),
 	(
 		"activity_outcome",
-		Ephemeral,
-		"per-block outcomes, appended and never updated, swept after 365 days (ACTIVITY_OUTCOME_RETENTION_DAYS; the owner kept that horizon, #541); whether a durable copy comes first is S12 (#492) call 1",
+		AppendOnly,
+		"per-block outcomes, first report wins; kept for good (the owner, 2026-11-29, S12 call 1 #492: \"Stop deleting, keep all\"); reads count the last ACTIVITY_OUTCOME_READ_DAYS",
 	),
 	("admin_setting", AppendOnly, "every revision of the operator's admin levers (ADMIN1); never deleted"),
 	("aph_entry", AppendOnly, "every revision of every aph entry"),
@@ -137,8 +137,8 @@ const TABLE_LIFECYCLE: &[(&str, Lifecycle, &str)] = &[
 	("idea_set_aside", AppendOnly, "each idea set aside; kept, never deleted by it (ST26)"),
 	(
 		"intervention_log",
-		Ephemeral,
-		"what the waker decided: actuated_at filled in once, a claim no subscription received deleted (release), swept after 90 days; keep, export or serve is S12 (#492) call 1",
+		State,
+		"what the waker decided: actuated_at filled in once, a claim no subscription received deleted (release); otherwise kept for good (the owner, 2026-11-29, S12 call 1 #492: \"Stop deleting, keep all\")",
 	),
 	("interview_essay_video_deletion", AppendOnly, "a receipt per step of a mock interview essay's video going; deleted only with its account"),
 	("interview_essay_video_link", AppendOnly, "each mock interview essay's YouTube link"),

@@ -73,10 +73,13 @@ pub async fn stats(State(state): State<AppState>, subject: SubjectId) -> Result<
 /// The handler's body, over a pool rather than `AppState`, so it is testable
 /// without the NATS connection `AppState::build` needs.
 pub(crate) async fn subject_stats(db: &SqlitePool, subject_id: &str) -> Result<SubjectStats, FileHostError> {
-	let stats = OutcomeRepository::new(db.clone()).stats(subject_id).await.map_err(|err| match err {
-		StatsError::OverCeiling => FileHostError::MaxRecordLimitExceeded,
-		StatsError::Storage(err) => FileHostError::Sqlite(err),
-	})?;
+	let stats = OutcomeRepository::new(db.clone())
+		.stats(subject_id, &crate::nudge::propose::read_since(chrono::Utc::now()))
+		.await
+		.map_err(|err| match err {
+			StatsError::OverCeiling => FileHostError::MaxRecordLimitExceeded,
+			StatsError::Storage(err) => FileHostError::Sqlite(err),
+		})?;
 
 	let history = stats
 		.iter()
