@@ -142,7 +142,27 @@ pub struct ReadinessResponse {
 #[axum::debug_handler]
 #[instrument(name = "readiness", skip_all)]
 pub async fn readiness(State(state): State<AppState>) -> (StatusCode, Json<ReadinessResponse>) {
-	let dependencies = check_every_dependency(&state).await;
+	answer(check_every_dependency(&state).await)
+}
+
+/// A job's `/ready` (`crate::job`): each of its workers a critical
+/// dependency, down once it has ended.
+pub(crate) fn of_workers(workers: &[(&'static str, bool)]) -> (StatusCode, Json<ReadinessResponse>) {
+	answer(
+		workers
+			.iter()
+			.map(|&(name, running)| {
+				if running {
+					DependencyStatus::up(name)
+				} else {
+					DependencyStatus::down_critical(name, "ended".to_owned())
+				}
+			})
+			.collect(),
+	)
+}
+
+fn answer(dependencies: Vec<DependencyStatus>) -> (StatusCode, Json<ReadinessResponse>) {
 	let verdict = Verdict::of(&dependencies);
 	let ready = verdict == Verdict::Ready;
 	let status = if ready { StatusCode::OK } else { StatusCode::SERVICE_UNAVAILABLE };

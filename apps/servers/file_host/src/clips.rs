@@ -54,7 +54,6 @@
 
 pub mod pass;
 
-use crate::AppState;
 use std::path::Path;
 use std::time::Duration;
 use tracing::{error, info, warn};
@@ -102,15 +101,15 @@ pub const WALK_FILE: &str = "walk.json";
 /// Its folders are made first, as this server's uid, before the server
 /// answers its health check, so the render worker never finds one missing
 /// and never makes one Docker's.
-pub fn start(state: &AppState) {
+pub(crate) fn start(intake: &crate::job::Intake) -> tokio::task::JoinHandle<()> {
 	for folder in [FRAMES_FOLDER, WALKS_FOLDER, WALK_RENDERS_FOLDER, WALK_STATUS_FOLDER, WALK_WORK_FOLDER] {
 		if std::fs::create_dir_all(folder).is_err() {
 			error!(error = "folder", "clips worker cannot make its folders");
 		}
 	}
-	let cancel = state.core.cancel_token.clone();
-	let db = state.core.shared_db.clone();
-	let fetch = state.call_weeks.fetch.clone();
+	let cancel = intake.cancel.clone();
+	let db = intake.db.clone();
+	let fetch = intake.fetch.clone();
 
 	tokio::spawn(async move {
 		info!(interval_secs = INTERVAL.as_secs(), "clips worker started");
@@ -144,7 +143,7 @@ pub fn start(state: &AppState) {
 				}
 			}
 		}
-	});
+	})
 }
 
 /// What a pass could not take, held open until a pass takes it (#809): every

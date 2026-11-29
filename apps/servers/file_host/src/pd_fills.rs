@@ -28,7 +28,6 @@
 pub mod pass;
 pub mod render;
 
-use crate::AppState;
 use std::time::Duration;
 use tracing::{error, info, warn};
 
@@ -53,15 +52,15 @@ const _: () = assert!(RETRY.as_secs() <= INTERVAL.as_secs() && TICK.as_secs() <=
 /// Its folders and the render worker's are made first, before the server
 /// answers its health check, by this server's uid, which the worker runs as
 /// too, so the worker never finds one missing or not its own.
-pub fn start(state: &AppState) {
+pub(crate) fn start(intake: &crate::job::Intake) -> tokio::task::JoinHandle<()> {
 	for folder in [render::EPISODES_FOLDER, render::RENDERS_FOLDER, render::WORK_FOLDER, render::STATUS_FOLDER] {
 		if std::fs::create_dir_all(folder).is_err() {
 			error!(error = "render folder", "playoff delta fills worker cannot make the render worker's folders");
 		}
 	}
-	let cancel = state.core.cancel_token.clone();
-	let db = state.core.shared_db.clone();
-	let fetch = state.call_weeks.fetch.clone();
+	let cancel = intake.cancel.clone();
+	let db = intake.db.clone();
+	let fetch = intake.fetch.clone();
 
 	tokio::spawn(async move {
 		info!(interval_secs = INTERVAL.as_secs(), "playoff delta fills worker started");
@@ -93,7 +92,7 @@ pub fn start(state: &AppState) {
 				}
 			}
 		}
-	});
+	})
 }
 
 /// One pass ([`pass::run_once`]), then the render worker's folder written

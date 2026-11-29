@@ -115,6 +115,8 @@ SOURCES: dict[str, Changesets | Hub] = {
     # so it follows the same changesets and always lands on the same
     # reference (envctl check refuses a release where the two differ).
     "file-host-migrate": Changesets("server"),
+    # file_host's jobs that run alone (S15, #1280): file-host's image too.
+    "file-host-renders-intake": Changesets("server"),
     "kokoro": Changesets("kokoro"),
     "orchestrator": Changesets("orchestrator"),
     # Since R4 (#793): file-host is pinned by digest, so the release pull

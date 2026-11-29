@@ -660,6 +660,24 @@ tests:
               objective: MI3 NW2 GA4 RR2 AV2
               says: "Home's server has not answered for 2 minutes, so nothing on it is being watched."
 
+  - name: the renders intake, which runs alone, is down
+    interval: 1m
+    input_series:
+      - series: 'up{job="file_host_renders_intake"}'
+        values: '0x10'
+      - series: 'up{job="file_host"}'
+        values: '1x10'
+    alert_rule_test:
+      - eval_time: 3m
+        alertname: RendersIntakeDown
+        exp_alerts:
+          - exp_labels:
+              objective: CW2
+              says: "Home's renders intake has not answered for 2 minutes, so no new week, fill or clip reaches the render worker."
+      - eval_time: 3m
+        alertname: FileHostDown
+        exp_alerts: []
+
   - name: a file_host Prometheus has no target for is down too
     interval: 1m
     input_series:
