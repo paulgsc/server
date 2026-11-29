@@ -336,28 +336,24 @@ async fn tidy_tick(db: &SqlitePool, configured: Option<&str>, fetching: bool, de
 /// # Errors
 /// A storage failure reading `cards_essay`.
 pub async fn observe(db: &SqlitePool, renders: &Path, status: &Path) -> Result<Renders, sqlx::Error> {
-	let held = held(db, renders).await?;
+	let held = held(db).await?;
 	Ok(tally(&held, &[], renders, status, VIDEO).await)
 }
 
 /// Each essay home holds and has not withdrawn, with when it took it,
 /// oldest day first: a withdrawn one has no video, and none is coming
-/// (`pass::tidy`). Nor is one a later essay of its slug replaces while it
-/// has no video in `renders` (`supersede`): the pass never gives it
-/// again.
+/// (`pass::tidy`).
 ///
 /// # Errors
 /// A storage failure reading `cards_essay`.
-pub(crate) async fn held(db: &SqlitePool, renders: &Path) -> Result<Vec<Held>, sqlx::Error> {
+pub(crate) async fn held(db: &SqlitePool) -> Result<Vec<Held>, sqlx::Error> {
 	let mut conn = db.acquire().await?;
 	let gone = cards_essay_repo::gone(&mut conn).await?;
-	let held = cards_essay_repo::held(&mut conn).await?;
-	let replaced = supersede::superseded(held.iter().map(|essay| essay.key.as_str()));
 	Ok(
-		held
+		cards_essay_repo::held(&mut conn)
+			.await?
 			.into_iter()
 			.filter(|essay| !gone.contains(&essay.key))
-			.filter(|essay| !replaced.contains(&essay.key) || renders.join(&essay.key).join(VIDEO).exists())
 			.map(|essay| Held {
 				key: essay.key,
 				taken_at: essay.taken_at,
@@ -408,6 +404,8 @@ fn log_pass(result: &Result<pass::Pass, sqlx::Error>) {
 			exported = done.exported,
 			waiting = done.waiting,
 			refused = done.refused,
+			withdrawn = done.withdrawn,
+			superseded = done.superseded,
 			failures = ?done.failures,
 			"cards essays pass"
 		),

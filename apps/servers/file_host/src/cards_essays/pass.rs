@@ -44,12 +44,16 @@
 //!   `snip-missing`, `snip-gone`, `clip-missing`, `page-missing`, `page-gone`,
 //!   `walk-missing` or `walk-gone`) in [`super::STATUS_FOLDER`], both gone
 //!   once the essay is given. Every pass looks again at an essay not given.
-//! - **A later essay of the same slug replaces one not made** (CE1, the
-//!   owner 2026-11-29: "New key, retire old"; [`super::supersede`]). An essay
-//!   kept as first served can't be put right in place, so it is written
-//!   again under a new day; the older is never given again, its refusal is
-//!   cleared, and while it has no video it is off Studio › Renders and the
-//!   alerts. A video it already has stays.
+//! - **A later essay of the same slug replaces one not made** (CE1,
+//!   server#1285; the owner 2026-11-29, "New key, retire old", C1642).
+//!   Home keeps an essay as first served, so one that can never render as
+//!   kept (a page whose capture run expired, `page-gone`) is written again
+//!   under a new day. Once home holds the newer, [`retire`] lets the older
+//!   go for good if it has no video: both receipts in
+//!   `cards_essay_video_deletion`, cause `superseded`, naming no one, so
+//!   `cards_essay_repo::gone` keeps it off every list and from the worker,
+//!   its refusal goes, and the minute's [`tidy`] removes what of it the
+//!   worker held. An essay with a video is never superseded.
 //! - **No copy outlives its need** ([`tidy`], each minute, as
 //!   `rust_essays::tidy`): once an essay's video is made its media folders
 //!   go, and before then an essay given with an item home no longer holds
@@ -122,8 +126,8 @@ pub struct Pass {
 	/// Essays not given yet withdrawn for good: a take a spoken card names
 	/// was deleted from My data or let go (paulgsc/server#1055).
 	pub withdrawn: usize,
-	/// Refused essays let go this pass because a later essay of their slug
-	/// is held ([`super::supersede`]).
+	/// Essays let go for good because a later essay of their slug is held
+	/// and they have no video ([`retire`], server#1285).
 	pub superseded: usize,
 	/// Each failure, by kind: `timeout`, `connect`, `transport`, `refused`
 	/// (a status other than 200), `too_big`, `unreadable`, and `export`
@@ -221,6 +225,7 @@ async fn fetched<F: Fetch>(fetch: &F, url: &str, pass: &mut Pass) -> Option<Vec<
 pub async fn run_once<F: Fetch>(db: &SqlitePool, fetch: &F, given: &Given, clock: &(dyn Fn() -> DateTime<Utc> + Sync)) -> Result<Pass, sqlx::Error> {
 	let mut pass = Pass::default();
 	take_new(db, fetch, clock, &mut pass).await?;
+	retire(db, given, clock, &mut pass).await?;
 	export(db, given, clock, &mut pass).await?;
 	if want(db, given, &pass).await.is_err() {
 		// What the essays wait on orders the transcriber, nothing more: the
@@ -571,6 +576,34 @@ async fn take_new<F: Fetch>(db: &SqlitePool, fetch: &F, clock: &(dyn Fn() -> Dat
 	Ok(())
 }
 
+/// Lets go, for good, each essay a later essay of its slug replaces that has
+/// no video (`super::supersede`; the module doc): its receipts, then its
+/// refusal. Read over the essays not gone, so each is let go once.
+async fn retire(db: &SqlitePool, given: &Given, clock: &(dyn Fn() -> DateTime<Utc> + Sync), pass: &mut Pass) -> Result<(), sqlx::Error> {
+	let (held, gone) = {
+		let mut conn = db.acquire().await?;
+		(cards_essay_repo::held(&mut conn).await?, cards_essay_repo::gone(&mut conn).await?)
+	};
+	let live = held.iter().map(|essay| essay.key.as_str()).filter(|key| !gone.iter().any(|gone| gone == key));
+	let mut replaced: Vec<String> = super::supersede::superseded(live).into_iter().collect();
+	replaced.sort();
+	for key in replaced {
+		let render = given.renders.join(&key);
+		if render.join(super::VIDEO).exists() {
+			continue;
+		}
+		let now = clock().to_rfc3339_opts(SecondsFormat::Millis, true);
+		// Bytes past what a receipt counts are its most: a clamp, not a failure.
+		let size = 0_i64.saturating_add_unsigned(crate::call_weeks::render::bytes_under(&render).await);
+		let mut tx = db.begin_with("BEGIN IMMEDIATE").await?;
+		let let_go = cards_essay_repo::supersede(&mut tx, &key, size, &now).await?;
+		tx.commit().await?;
+		pass.superseded += usize::from(let_go);
+		clear_refused(&given.status, &key).await;
+	}
+	Ok(())
+}
+
 /// Writes each essay home holds that the essays' folder has no file of, as
 /// `<key>.json`, byte for byte, through a temporary name so the render
 /// worker never reads half a file. An essay already written is left alone:
@@ -584,7 +617,11 @@ async fn export(db: &SqlitePool, given: &Given, clock: &(dyn Fn() -> DateTime<Ut
 		let mut conn = db.acquire().await?;
 		(cards_essay_repo::held(&mut conn).await?, cards_essay_repo::gone(&mut conn).await?)
 	};
-	let missing = still_to_give(held, &gone, folder, &given.status, pass).await;
+	// A withdrawn essay is never given again.
+	let missing: Vec<_> = held
+		.into_iter()
+		.filter(|essay| !gone.contains(&essay.key) && !folder.join(String::from(&essay.key) + ".json").exists())
+		.collect();
 	if missing.is_empty() {
 		return Ok(());
 	}
@@ -675,28 +712,6 @@ async fn export(db: &SqlitePool, given: &Given, clock: &(dyn Fn() -> DateTime<Ut
 		}
 	}
 	Ok(())
-}
-
-/// The essays held that the worker's folder lacks, less those withdrawn,
-/// which are never given again, and those a later essay of their slug
-/// replaces ([`super::supersede`]), whose refusal is cleared.
-async fn still_to_give(held: Vec<cards_essay_repo::HeldEssay>, gone: &[String], folder: &Path, status: &Path, pass: &mut Pass) -> Vec<cards_essay_repo::HeldEssay> {
-	let replaced = super::supersede::superseded(held.iter().map(|essay| essay.key.as_str()));
-	let mut missing = Vec::new();
-	for essay in held {
-		if gone.contains(&essay.key) || folder.join(String::from(&essay.key) + ".json").exists() {
-			continue;
-		}
-		if replaced.contains(&essay.key) {
-			if status.join(String::from(&essay.key) + ".refused").exists() {
-				pass.superseded += 1;
-			}
-			clear_refused(status, &essay.key).await;
-			continue;
-		}
-		missing.push(essay);
-	}
-	missing
 }
 
 /// The most items a `.refused` names, as the worker's `REFUSED_SCENES`
@@ -1305,45 +1320,6 @@ mod tests {
 	/// A take a spoken card names that home doesn't hold, or couldn't hear,
 	/// refuses the essay: a failed log and a `.refused` its Renders row reads,
 	/// said once, and gone once the essay is given.
-	/// CE1 (the owner, 2026-11-29: "New key, retire old"): an essay home
-	/// refused, kept as first served, is written again under a new day; the
-	/// old one's refusal goes, it is never given, and it is off Studio ›
-	/// Renders, so it no longer counts as failed. A made video stays listed.
-	#[tokio::test]
-	async fn a_refused_essay_is_let_go_once_a_later_essay_of_its_slug_is_held() {
-		let (pool, dir) = (pool().await, tempfile::tempdir().unwrap());
-		let fake = Fake::default();
-		let (old, new, made) = ("merge-queue-2026-11-23", "merge-queue-2026-11-29", "rebase-2026-11-01");
-		fake.ok("index.json", &index(&[old, made]));
-		fake.ok(&(String::from(old) + ".json"), &spoken_essay("2026-11-23", &["nope"]));
-		fake.ok(&(String::from(made) + ".json"), &essay("2026-11-01"));
-		let mut mine = given(dir.path());
-		mine.subject = Some(String::from(ME));
-		let first = run_once(&pool, &fake, &mine, &clock).await.unwrap();
-		assert_eq!((first.exported, first.refused, first.superseded), (1, 1, 0));
-		assert!(mine.status.join(String::from(old) + ".failed.log").exists());
-
-		fake.ok("index.json", &index(&[old, new, made]));
-		fake.ok(&(String::from(new) + ".json"), &essay("2026-11-29"));
-		let next = run_once(&pool, &fake, &mine, &clock).await.unwrap();
-		assert_eq!((next.added, next.exported, next.refused, next.superseded), (1, 1, 0, 1));
-		for name in [String::from(old) + ".failed.log", String::from(old) + ".refused", String::from(old) + ".json"] {
-			assert!(!mine.status.join(&name).exists() && !dir.path().join(&name).exists(), "{name}");
-		}
-		let held: Vec<_> = crate::cards_essays::held(&pool, &mine.renders).await.unwrap().into_iter().map(|held| held.key).collect();
-		assert_eq!(held, [made, new], "off Studio › Renders, so no longer failed");
-
-		// An essay already made keeps its video and its row.
-		std::fs::create_dir_all(mine.renders.join(made)).unwrap();
-		std::fs::write(mine.renders.join(made).join(crate::cards_essays::VIDEO), b"mp4").unwrap();
-		fake.ok("index.json", &index(&[old, new, made, "rebase-2026-11-30"]));
-		fake.ok("rebase-2026-11-30.json", &essay("2026-11-30"));
-		let again = run_once(&pool, &fake, &mine, &clock).await.unwrap();
-		assert_eq!((again.refused, again.superseded), (0, 0), "said once");
-		let held: Vec<_> = crate::cards_essays::held(&pool, &mine.renders).await.unwrap().into_iter().map(|held| held.key).collect();
-		assert_eq!(held, [made, new, "rebase-2026-11-30"]);
-	}
-
 	#[tokio::test]
 	async fn a_spoken_card_whose_take_is_missing_or_unheard_is_refused_and_said() {
 		let (pool, dir) = (pool().await, tempfile::tempdir().unwrap());
@@ -1645,7 +1621,7 @@ mod tests {
 		assert_eq!((next.exported, next.refused, next.waiting), (0, 0, 0), "{stage:?}: never given again, nor said refused");
 		assert!(!essays.join(String::from(key) + ".json").exists());
 		assert!(!mine.status.join(String::from(key) + ".refused").exists());
-		let held: Vec<_> = crate::cards_essays::held(&pool, &mine.renders).await.unwrap().into_iter().map(|held| held.key).collect();
+		let held: Vec<_> = crate::cards_essays::held(&pool).await.unwrap().into_iter().map(|held| held.key).collect();
 		assert_eq!(held, [other], "{stage:?}: off Studio › Renders");
 		let mut conn = pool.acquire().await.unwrap();
 		let feed: Vec<_> = crate::feeds::Feed::CardsEssay.held(&mut conn, ME).await.unwrap().into_iter().map(|held| held.key).collect();
@@ -1654,6 +1630,50 @@ mod tests {
 			!crate::feeds::Feed::CardsEssay.holds(&mut conn, ME, key).await.unwrap(),
 			"{stage:?}: its video is no one's to fetch"
 		);
+	}
+
+	/// CE1 (server#1285; the owner, "New key, retire old"): once home holds a
+	/// later essay of a slug, an older one with no video is let go for good,
+	/// refused or given: its refusal goes, it is never given again, it is off
+	/// every list, and the minute's tidy takes back what the worker held. A
+	/// made video is never let go.
+	#[tokio::test]
+	async fn a_later_essay_of_its_slug_lets_an_unmade_one_go_for_good() {
+		let (pool, dir) = (pool().await, tempfile::tempdir().unwrap());
+		let fake = Fake::default();
+		let (refused, given_old, made) = ("merge-queue-2026-11-23", "rebase-2026-11-01", "squash-2026-11-02");
+		fake.ok("index.json", &index(&[refused, given_old, made]));
+		fake.ok(&(String::from(refused) + ".json"), &spoken_essay("2026-11-23", &["nope"]));
+		fake.ok(&(String::from(given_old) + ".json"), &essay("2026-11-01"));
+		fake.ok(&(String::from(made) + ".json"), &essay("2026-11-02"));
+		let mut mine = given(dir.path());
+		mine.subject = Some(String::from(ME));
+		let first = run_once(&pool, &fake, &mine, &clock).await.unwrap();
+		assert_eq!((first.exported, first.refused, first.superseded), (2, 1, 0));
+		std::fs::create_dir_all(mine.renders.join(made)).unwrap();
+		std::fs::write(mine.renders.join(made).join(crate::cards_essays::VIDEO), b"mp4").unwrap();
+
+		let later = ["merge-queue-2026-11-29", "rebase-2026-11-28", "squash-2026-11-28"];
+		fake.ok("index.json", &index(&[refused, given_old, made, later[0], later[1], later[2]]));
+		for key in later {
+			fake.ok(&(String::from(key) + ".json"), &essay(&key[key.len() - 10..]));
+		}
+		let next = run_once(&pool, &fake, &mine, &clock).await.unwrap();
+		assert_eq!((next.added, next.exported, next.refused, next.superseded), (3, 3, 0, 2), "the made one stays");
+		for name in [String::from(refused) + ".failed.log", String::from(refused) + ".refused"] {
+			assert!(!mine.status.join(&name).exists(), "{name}");
+		}
+		let mut conn = pool.acquire().await.unwrap();
+		assert_eq!(cards_essay_repo::gone(&mut conn).await.unwrap(), [refused, given_old], "by key");
+		drop(conn);
+		assert!(dir.path().join(String::from(given_old) + ".json").exists(), "until the tidy");
+		tidy(&pool, &mine, NOW).await.unwrap();
+		assert!(!dir.path().join(String::from(given_old) + ".json").exists(), "taken back from the worker");
+		let held: Vec<_> = crate::cards_essays::held(&pool).await.unwrap().into_iter().map(|held| held.key).collect();
+		assert_eq!(held, [made, later[1], later[2], later[0]], "off Studio › Renders and the alerts; a made video stays");
+
+		let again = run_once(&pool, &fake, &mine, &clock).await.unwrap();
+		assert_eq!((again.exported, again.refused, again.superseded), (0, 0, 0), "let go once, never given again");
 	}
 
 	/// An essay never given, waiting for a take to be heard, is withdrawn by
@@ -1686,7 +1706,7 @@ mod tests {
 			[(key, "take-1", 0)]
 		);
 		drop(conn);
-		assert!(crate::cards_essays::held(&pool, &mine.renders).await.unwrap().is_empty(), "off Studio › Renders");
+		assert!(crate::cards_essays::held(&pool).await.unwrap().is_empty(), "off Studio › Renders");
 		let again = run_once(&pool, &fake, &mine, &clock).await.unwrap();
 		assert_eq!((again.exported, again.refused, again.withdrawn), (0, 0, 0), "never looked at again");
 		assert_eq!(tidy(&pool, &mine, NOW).await.unwrap(), Tidied::default());

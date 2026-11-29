@@ -5,11 +5,10 @@
 //! new essay under a new day (`cards_essay`'s migration), and home keeps an
 //! essay as first served (`super::pass`). So an essay that can never render
 //! as kept (a page whose capture run expired, `page-gone`) is put right by
-//! writing it again under a new day, and the old one is let go: the pass
-//! never gives it to the worker again and clears its refusal, and while it
-//! has no video it is off Studio › Renders and out of the `CardsEssay*`
-//! alerts (`super::held`). Derived from the keys alone, so it needs no record
-//! of its own; a video already made stays, as every other.
+//! writing it again under a new day. This says which keys a later one
+//! replaces; the pass's `retire` lets each go for good while it has no
+//! video, with a `superseded` receipt (`cards_essay_repo::supersede`), and
+//! `cards_essay_repo::gone` then keeps it off every list.
 
 use super::pass::day_of;
 use std::collections::{HashMap, HashSet};

@@ -535,7 +535,7 @@ pub async fn seen_of(db: &SqlitePool, folders: &Folders, subject: &str, shelf: S
 		}
 		Shelf::CardsEssay => {
 			let Some((renders, status)) = &folders.cards_essays else { return Ok(None) };
-			let held = crate::cards_essays::held(db, renders).await?;
+			let held = crate::cards_essays::held(db).await?;
 			let mut seen = seen(shelf, &held, &[], renders, status).await;
 			name_failures(db, &mut seen).await?;
 			(seen, renders, status)
