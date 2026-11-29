@@ -88,40 +88,68 @@ enum Answer {
 /// asking again cannot change.
 pub(super) async fn sealed(socket: &Path, database: &Path, replica: &Path, within: Duration) -> Result<u64, String> {
 	let deadline = Instant::now() + within;
-	let level_one = replica.join("ltx").join("1");
+	// The first TXID the replica caught up to, held while level 1 catches
+	// up to it. The old server keeps serving and writing while the step
+	// waits, so asking again would answer a newer TXID each time, ahead of
+	// the last compaction for as long as writes go on: a target that moved
+	// would never be sealed. A later seal past it still holds it (Codex on
+	// #1277).
+	let mut target = None;
 	loop {
 		let left = deadline.saturating_duration_since(Instant::now());
-		let why = match tokio::time::timeout(left, ask(socket, database, left)).await {
-			Ok(Answer::CaughtUp(txid)) => match (level_one_end(&level_one), has_snapshot(&replica.join("ltx").join("9"))) {
-				(Err(why), _) | (_, Err(why)) => why,
-				(Ok(Some(end)), Ok(true)) if end >= txid => return Ok(end),
-				(Ok(Some(end)), Ok(false)) if end >= txid => [
-					"the replica's level 1 seals TXID ",
-					&Txid(end).to_string(),
-					" but it holds no snapshot to restore it from yet (",
-					&replica.join("ltx").join("9").display().to_string(),
-					")",
-				]
-				.concat(),
-				(Ok(end), _) => [
-					"the replica caught up to TXID ",
-					&Txid(txid).to_string(),
-					", and its level 1 (",
-					&level_one.display().to_string(),
-					") ends ",
-					&end.map_or_else(|| String::from("nowhere yet"), |end| ["at ", &Txid(end).to_string()].concat()),
-					": its next compaction seals it",
-				]
-				.concat(),
+		let why = match target {
+			Some(txid) => seal(replica, txid),
+			None => match tokio::time::timeout(left, ask(socket, database, left)).await {
+				Ok(Answer::CaughtUp(txid)) => {
+					target = Some(txid);
+					seal(replica, txid)
+				}
+				Ok(Answer::Never(why)) => return Err(why),
+				Ok(Answer::NotYet(why)) => Err(why),
+				Err(elapsed) => Err(["it had not answered when the wait ended (", &elapsed.to_string(), ")"].concat()),
 			},
-			Ok(Answer::Never(why)) => return Err(why),
-			Ok(Answer::NotYet(why)) => why,
-			Err(elapsed) => ["it had not answered when the wait ended (", &elapsed.to_string(), ")"].concat(),
+		};
+		let why = match why {
+			Ok(end) => return Ok(end),
+			Err(why) => why,
 		};
 		if Instant::now() + AGAIN >= deadline {
 			return Err(["not within ", &within.as_secs().to_string(), " s; its last answer: ", &why].concat());
 		}
 		tokio::time::sleep(AGAIN).await;
+	}
+}
+
+/// The end of a level-1 file at or after `txid`, with a snapshot behind
+/// it, read from `replica`'s `ltx/`; why not, when there is none yet.
+fn seal(replica: &Path, txid: u64) -> Result<u64, String> {
+	let level_one = replica.join("ltx").join("1");
+	let snapshots = replica.join("ltx").join("9");
+	match (level_one_end(&level_one), has_snapshot(&snapshots)) {
+		(Err(why), _) | (_, Err(why)) => Err(why),
+		(Ok(Some(end)), Ok(true)) if end >= txid => Ok(end),
+		(Ok(Some(end)), Ok(false)) if end >= txid => Err(
+			[
+				"the replica's level 1 seals TXID ",
+				&Txid(end).to_string(),
+				" but it holds no snapshot to restore it from yet (",
+				&snapshots.display().to_string(),
+				")",
+			]
+			.concat(),
+		),
+		(Ok(end), _) => Err(
+			[
+				"the replica caught up to TXID ",
+				&Txid(txid).to_string(),
+				", and its level 1 (",
+				&level_one.display().to_string(),
+				") ends ",
+				&end.map_or_else(|| String::from("nowhere yet"), |end| ["at ", &Txid(end).to_string()].concat()),
+				": its next compaction seals it",
+			]
+			.concat(),
+		),
 	}
 }
 
@@ -365,6 +393,32 @@ mod tests {
 		let asked = server.await.unwrap();
 		assert!(asked.starts_with("POST /sync HTTP/1.0\r\n"), "{asked}");
 		assert!(asked.contains(r#""path":"/app/dbs/hopium.db""#) && asked.contains(r#""wait":true"#), "{asked}");
+	}
+
+	/// Writes go on while the step waits (the old server serves): every
+	/// ask would answer a newer TXID than the last compaction sealed. The
+	/// first caught-up TXID is held, so its seal ends the wait.
+	#[tokio::test]
+	async fn the_first_caught_up_txid_is_held_while_writes_go_on() {
+		let dir = tempfile::tempdir().unwrap();
+		let socket = dir.path().join("control.sock");
+		let replica = replica(dir.path(), &[(1, 4)]);
+		let answers = (5..100)
+			.map(|txid| {
+				http(
+					"200 OK",
+					&["{\"status\":\"synced\",\"txid\":", &txid.to_string(), ",\"replicated_txid\":", &txid.to_string(), "}"].concat(),
+				)
+			})
+			.collect();
+		let _server = litestream(&socket, answers);
+		let level_one = replica.join("ltx").join("1");
+		let compaction = tokio::spawn(async move {
+			tokio::time::sleep(Duration::from_millis(2500)).await;
+			std::fs::write(level_one.join("0000000000000005-0000000000000006.ltx"), "ltx").unwrap();
+		});
+		assert_eq!(sealed(&socket, Path::new("/app/dbs/hopium.db"), &replica, Duration::from_secs(10)).await, Ok(6));
+		compaction.await.unwrap();
 	}
 
 	#[tokio::test]
