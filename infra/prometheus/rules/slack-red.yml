@@ -1,0 +1,87 @@
+# How long Slack is red (the owner, 2026-11-29: "no red Slack events 99% of
+# the time"). Its promise is SR1 in paulgsc/some-ui's assurance ledger:
+# Slack's #all-maishatu is red less than 1% of a rolling 30 days (#1282).
+#
+# Red is any alert that reaches Slack firing. Two paths do
+# (infra/grafana/README.md, "Alerts"), and both count:
+#   - every Prometheus alert firing (ALERTS): home-alerts.yml forwards each
+#     one, unfiltered, so ALERTS{alertstate="firing"} is exactly that path;
+#   - Grafana's own "file_host reported ERROR-level events"
+#     (file-host-errors.yml). Grafana's alerts are not in ALERTS, so its
+#     condition is restated here, word for word. Change one, change both.
+# SlackRedBudgetSpent, the alert on this share, is left out of it: counting
+# it would keep the share red because the share was red.
+#
+# What it does not see, so the share reads low by it:
+#   - a minute Prometheus was not running or answering is in no average.
+#     Grafana then posts its own DatasourceError (execErrState: Error) to
+#     Slack, which is red this share never counts. FileHostDown is red, so a
+#     dead file_host does count.
+#   - Slack shows an alert red until its resolved message, which waits for
+#     the next 5-minute group flush (and Grafana's missing-series wait), so
+#     each incident is red there some minutes longer than it fires here.
+#
+# The 30-day share needs 30 days of slack:red:ratio1h, so Prometheus keeps
+# more than that (--storage.tsdb.retention.time, infra/compose/monitoring.yml).
+# Until home has run 30 days with this rule, the share is over what it has,
+# and the alert waits for 7 of them.
+#
+# Cost: one instant query a minute over ALERTS and file_host's error series,
+# and every 5 minutes an hour's average (60 points) and a 30-day average of
+# those (8,640 points).
+groups:
+  - name: slack-red
+    interval: 1m
+    rules:
+      - record: slack:red
+        # 1 while anything that reaches Slack is firing, else 0.
+        expr: |
+          clamp_max(
+            (count(ALERTS{alertstate="firing", alertname!="SlackRedBudgetSpent"}) or vector(0))
+            +
+            (
+              count(
+                (
+                  (
+                    sum by (target) (tracing_events_total{level="error"})
+                    unless
+                    sum by (target) (tracing_events_total{level="error"} offset 15m)
+                  )
+                  or
+                  sum by (target) (increase(tracing_events_total{level="error"}[15m]))
+                ) > 0
+              )
+              or vector(0)
+            ),
+            1
+          )
+
+  # Every 5 minutes, so 30 days of the hour's share is 8,640 points: under
+  # promtool's 10,000-sample cap, and a small read on home.
+  - name: slack-red-30d
+    interval: 5m
+    rules:
+      - record: slack:red:ratio1h
+        expr: avg_over_time(slack:red[1h])
+
+      - record: slack:red:ratio30d
+        # The share of the last 30 days Slack was red, 0 to 1.
+        expr: avg_over_time(slack:red:ratio1h[30d])
+
+      - alert: SlackRedBudgetSpent
+        # SR1: red for more than 1% of the last 30 days (7.2 hours). It is
+        # delivered once a day while it holds, not every 4 hours as the
+        # others are (file-host-errors.yml's policies), so it is not itself
+        # the steady red; and it is not in slack:red above.
+        # Not on less than 7 days of the share (2,016 points), so a fresh
+        # home's first red hours are not read as its month.
+        expr: |
+          slack:red:ratio30d > 0.01
+          and on() count_over_time(slack:red:ratio1h[30d]) >= 2016
+        # A share hovering at 1% would resolve and fire again at each
+        # crossing, a message each time: held a day once it fires, so it
+        # speaks at most daily.
+        keep_firing_for: 24h
+        labels:
+          objective: SR1
+          says: "Slack has been red for more than 1% of the last 30 days: PIPELINES shows the share (SLACK RED), and its red steps are what spent it."

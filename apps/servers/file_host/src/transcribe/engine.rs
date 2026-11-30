@@ -100,7 +100,7 @@ use voice_repo::transcript::{Outcome, Word};
 use whisper_rs::{FullParams, SamplingStrategy, WhisperContext, WhisperContextParameters, WhisperVadContext, WhisperVadContextParams, WhisperVadParams};
 
 /// Whisper hears 16 kHz mono.
-pub const SAMPLE_RATE: usize = 16_000;
+pub(crate) const SAMPLE_RATE: usize = 16_000;
 
 /// The longest note the worker hears: ten minutes.
 ///
@@ -108,7 +108,7 @@ pub const SAMPLE_RATE: usize = 16_000;
 /// `voice_repo::NOTE_CEILING` holds at its bitrate. Longer is
 /// [`Outcome::TooLong`], so a note encoded at a tiny bitrate cannot decode to
 /// hours of samples.
-pub const MAX_SECONDS: usize = 600;
+pub(crate) const MAX_SECONDS: usize = 600;
 
 /// [`MAX_SECONDS`] and one more, as ffmpeg's `-t` takes it: a note decodes
 /// that far at most, so one longer reads as too long without decoding all of
@@ -133,7 +133,7 @@ const FETCH: &str = "nix develop .#whisper -c whisper fetch";
 /// How a note was heard, how long its audio is when it decoded, and what
 /// the transcriber's own signals said of its speech when it found some.
 #[derive(Debug, Clone, PartialEq)]
-pub struct Heard {
+pub(crate) struct Heard {
 	pub outcome: Outcome,
 	pub duration_ms: Option<i64>,
 	/// What `super::verdict` judges a heard note on (HEARD1); none when no
@@ -158,7 +158,7 @@ impl Heard {
 /// how long it took, so a slow hearing tells which part was slow. Counts and
 /// a length only, never what was said.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Work {
+pub(crate) struct Work {
 	/// How long the speech the VAD found is, once Whisper is run on it.
 	pub speech_ms: Option<i64>,
 	/// Language detections asked for: an encoder pass each, unless the cut's
@@ -173,7 +173,7 @@ impl Work {
 	/// No work counted: the audio did not decode, or the VAD found no speech
 	/// or could not run, so no detection or run was made.
 	#[must_use]
-	pub const fn none() -> Self {
+	pub(crate) const fn none() -> Self {
 		Self {
 			speech_ms: None,
 			detections: 0,
@@ -185,7 +185,7 @@ impl Work {
 /// What the transcriber said of a note's speech beside its words
 /// (paulgsc/server#908, HEARD1): its own signals, never what was said.
 #[derive(Debug, Clone, PartialEq)]
-pub struct Measures {
+pub(crate) struct Measures {
 	/// Each segment Whisper decoded, in the order heard.
 	pub segments: Vec<Segment>,
 	/// How long the speech the VAD found is.
@@ -201,7 +201,7 @@ pub struct Measures {
 
 /// One segment Whisper decoded, as its signals read.
 #[derive(Debug, Clone, PartialEq)]
-pub struct Segment {
+pub(crate) struct Segment {
 	/// How long it is, as whisper.cpp timed it.
 	pub ms: i64,
 	/// The mean of its text tokens' log-probabilities: Whisper's
@@ -268,7 +268,7 @@ fn avg_logprob(tokens: &[Token]) -> f64 {
 
 /// How a note's speech is decoded.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Decode {
+pub(crate) enum Decode {
 	/// As every note always was.
 	Plain,
 	/// With [`super::verbatim::PROMPT`] before each English run, so fillers
@@ -281,7 +281,7 @@ impl Decode {
 	/// English runs only, since the prompt is English
 	/// ([`super::verbatim::LANGUAGE`]).
 	#[must_use]
-	pub fn prompts(self, language: &str) -> bool {
+	pub(crate) fn prompts(self, language: &str) -> bool {
 		self == Self::Verbatim && language == super::verbatim::LANGUAGE
 	}
 }
@@ -289,10 +289,10 @@ impl Decode {
 /// The server is shutting down: the attempt is abandoned, and nothing about
 /// it is kept, since it says nothing about the note.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Cancelled;
+pub(crate) struct Cancelled;
 
 /// Something that hears notes. [`Whisper`] in the server; a fake in tests.
-pub trait Hear: Send + Sync + 'static {
+pub(crate) trait Hear: Send + Sync + 'static {
 	/// The model file it hears with (`ggml-small-q5_1.bin`).
 	fn model(&self) -> &str;
 

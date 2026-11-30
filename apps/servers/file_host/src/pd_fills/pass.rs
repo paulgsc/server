@@ -30,17 +30,17 @@ use std::collections::{BTreeMap, HashSet};
 
 /// Where the fills are: `paulgsc/testing`'s `playoff-delta/` folder on
 /// `main`, public, served without a token.
-pub const SOURCE: &str = "https://raw.githubusercontent.com/paulgsc/testing/main/playoff-delta/";
+pub(crate) const SOURCE: &str = "https://raw.githubusercontent.com/paulgsc/testing/main/playoff-delta/";
 
 /// What `playoff-delta/index.json` is.
-pub const INDEX_SCHEMA: &str = "some-ui.pd-narration-index/1";
+pub(crate) const INDEX_SCHEMA: &str = "some-ui.pd-narration-index/1";
 
 /// What a fill's file is.
-pub const FILL_SCHEMA: &str = "some-ui.pd-narration/1";
+pub(crate) const FILL_SCHEMA: &str = "some-ui.pd-narration/1";
 
 /// The most bytes home takes for the index, a fill or a season: a fill is
 /// about 5 KB and a season about 60 KB today.
-pub const MAX_BODY: usize = 1_048_576;
+pub(crate) const MAX_BODY: usize = 1_048_576;
 
 /// What a pass did: the fills it added, and each thing that went wrong, by
 /// kind.
@@ -62,7 +62,7 @@ pub struct Pass {
 
 /// A fill the index lists.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
-pub struct Listed {
+pub(crate) struct Listed {
 	pub season: String,
 	pub team: String,
 	pub week: i64,
@@ -114,7 +114,7 @@ fn listed(entry: &Value) -> Option<Listed> {
 /// The fills `playoff-delta/index.json` lists, or `None` when it does not
 /// read as `some-ui.pd-narration-index/1`.
 #[must_use]
-pub fn read_index(body: &[u8]) -> Option<Vec<Listed>> {
+pub(crate) fn read_index(body: &[u8]) -> Option<Vec<Listed>> {
 	let index: Value = serde_json::from_slice(body).ok()?;
 	if index.get("schema")?.as_str()? != INDEX_SCHEMA {
 		return None;
@@ -125,7 +125,7 @@ pub fn read_index(body: &[u8]) -> Option<Vec<Listed>> {
 /// The format version of a fill's file, when it hashes to what the index
 /// says and reads as `some-ui.pd-narration/1` for exactly the listed episode.
 #[must_use]
-pub fn fill_version(body: &[u8], listed: &Listed) -> Option<i64> {
+pub(crate) fn fill_version(body: &[u8], listed: &Listed) -> Option<i64> {
 	if hex::encode(Sha256::digest(body)) != listed.sha256 {
 		return None;
 	}
@@ -140,7 +140,7 @@ pub fn fill_version(body: &[u8], listed: &Listed) -> Option<i64> {
 
 /// Whether a season file reads as the listed season and team's.
 #[must_use]
-pub fn is_season_of(body: &[u8], listed: &Listed) -> bool {
+pub(crate) fn is_season_of(body: &[u8], listed: &Listed) -> bool {
 	let Ok(season) = serde_json::from_slice::<Value>(body) else {
 		return false;
 	};
@@ -164,7 +164,7 @@ async fn fetched<F: Fetch>(fetch: &F, path: &str, pass: &mut Pass) -> Option<Vec
 ///
 /// # Errors
 /// A storage failure, which ends the pass.
-pub async fn run_once<F: Fetch>(db: &SqlitePool, fetch: &F, clock: &(dyn Fn() -> DateTime<Utc> + Sync)) -> Result<Pass, sqlx::Error> {
+pub(crate) async fn run_once<F: Fetch>(db: &SqlitePool, fetch: &F, clock: &(dyn Fn() -> DateTime<Utc> + Sync)) -> Result<Pass, sqlx::Error> {
 	let mut pass = Pass::default();
 	let Some(body) = fetched(fetch, "index.json", &mut pass).await else {
 		return Ok(pass);

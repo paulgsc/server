@@ -20,7 +20,7 @@ use ws_events::UnifiedEvent;
 /// the broadcast fails, NATS being down, say.
 #[axum::debug_handler]
 #[instrument(name = "utterance", skip_all)]
-pub async fn utterance(State(state): State<AppState>, Json(payload): Json<UtterancePrompt>) -> Result<StatusCode, FileHostError> {
+pub(crate) async fn utterance(State(state): State<AppState>, Json(payload): Json<UtterancePrompt>) -> Result<StatusCode, FileHostError> {
 	broadcast(&state.realtime.ws, state.realtime.transport.clone(), payload).await
 }
 

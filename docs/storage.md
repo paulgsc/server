@@ -103,7 +103,7 @@ enough.
 
 ## How the figures reach Grafana
 
-Grafana has only the Prometheus datasource, and Prometheus keeps 200 hours.
+Grafana has only the Prometheus datasource, and Prometheus keeps 32 days.
 A 90-day window can't be read from it, so the server reads the windows from
 `storage_sample` and exports the results. The panels only divide. There is no
 SQLite datasource (the epic decided against one).
