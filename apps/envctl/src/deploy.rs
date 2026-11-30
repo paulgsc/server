@@ -29,12 +29,15 @@
 //!    when the key changed (so the worktree is a new path), every service
 //!    that mounts from `${REPO_ROOT}`. Untracked state (`file_host`'s data,
 //!    logs and config, Grafana's built dashboards) is mounted from the
-//!    owner's checkout, `STATE_ROOT` (C344; RL10). Compose runs
+//!    owner's checkout, `STATE_ROOT` (C344; RL10). First, alone,
 //!    `file-host-migrate` (`file_host --migrate`, a one-shot on `file-host`'s
-//!    own image) to completion before it starts `file-host`: it applies the
-//!    migrations once Litestream's replica has caught up to the database,
-//!    its backup (AS16; C1620). A migrate step that refuses or fails exits
-//!    non-zero, `up` fails, and the step is named below.
+//!    own image): `up -d file-host-migrate`, which starts it and Litestream
+//!    and replaces nothing else, waited on until it exits (C1626). It applies
+//!    the migrations once Litestream's replica has caught up to the
+//!    database, its backup (AS16; C1620), while the old `file-host` serves.
+//!    One that refuses or fails is named, and the pass ends with exit 1:
+//!    nothing else was replaced. Then the full `up`, where the step finds
+//!    nothing to apply and compose starts `file-host` once it has exited.
 //! 6. **Gates every service, up to `--ready-timeout` seconds**: `healthy`
 //!    where it has a healthcheck, a one-shot (restart policy `no`) once it
 //!    has exited 0, otherwise running with no restart for
@@ -52,8 +55,10 @@
 //! Exit status:
 //!
 //! - 0 deployed, or nothing to deploy
-//! - 1 not deployed: main's release could not be read, a pull failed, or the
-//!   set does not fit together; nothing was replaced
+//! - 1 not deployed: main's release could not be read, a pull failed, the
+//!   set does not fit together, or its migrate step refused or failed;
+//!   nothing was replaced (but the step, and Litestream if it was not
+//!   running)
 //! - 2 rolled back: the release did not come up; the previous one serves
 //! - 3 nothing ready: the owner has to look (the message says what is known)
 //!
@@ -300,6 +305,10 @@ pub(crate) trait Host {
 	/// The release's tree and images up: `docker compose up -d`, which
 	/// recreates the services whose image or configuration changed.
 	fn up(&mut self, target: &Target) -> bool;
+	/// The migrate step alone, on the release's tree and images:
+	/// `docker compose up -d file-host-migrate`, which starts it and what it
+	/// depends on (Litestream), and replaces nothing that depends on it.
+	fn step(&mut self, target: &Target) -> bool;
 	fn logs(&mut self, service: &str) -> Vec<String>;
 	/// The keys ([`Target::key`]) of releases that failed here.
 	fn failed_releases(&mut self) -> Vec<String>;
@@ -526,6 +535,60 @@ pub(crate) fn apply(host: &mut dyn Host, target: &Target, options: &Options, clo
 		say(&format!("deploy: main's key is the one applied; bringing up its tree ({})", applied.name()));
 		target = applied.clone();
 	}
+	// The migrate step first, on its own, while every other container stays
+	// as it is (C1626). `up` stops a service it recreates before it starts
+	// the new one, so a file-host whose start waits on the step
+	// (`service_completed_successfully`) is already down while the step
+	// waits for its backup: release 191's first deploy had home down for the
+	// step's whole 15 minutes. Asked for alone, compose starts the step and
+	// what it depends on (Litestream) and nothing that depends on it, so the
+	// old file-host serves until the step has exited 0. The migrations then
+	// run under the old binary, which serves a database ahead of it
+	// (schema.rs). The full `up` after it runs the step again, which finds
+	// nothing to apply. A step that refuses or fails has replaced nothing but
+	// itself and Litestream, so nothing is rolled back.
+	let mut backup = None;
+	if let Some(step) = ids.get(MIGRATE) {
+		say("deploy: running file-host-migrate on its own first; nothing else is replaced until it has exited 0");
+		let failure = if host.step(&target) {
+			wait_step(step, &mut |service| host.reading(service), clock, options.poll)
+		} else {
+			Some(String::from("envctl up file-host-migrate failed (its reason is above)"))
+		};
+		let lines = host.logs(MIGRATE);
+		backup = backup_from(&lines);
+		if let Some(reason) = failure {
+			say(&format!("deploy: {MIGRATE} did not complete: {reason}"));
+			for line in &lines[lines.len().saturating_sub(5)..] {
+				say(&format!("deploy: its log: {line}"));
+			}
+			// A replica not sealed yet is Litestream still writing, not the
+			// release failing: it applied nothing, so the next pass tries the
+			// same release again. Anything else skips it, as a rollback does.
+			let not_yet = replica_not_yet(&lines);
+			if !not_yet && previous.as_ref().is_some_and(|previous| previous.key != target.key) {
+				host.remember_failed(&target.key);
+			}
+			say(
+				"deploy: NOT DEPLOYED: nothing else was replaced, so the release that served still serves. \
+				 Litestream, if this release started it, keeps running.",
+			);
+			if not_yet {
+				say(NOT_YET_NOTE);
+			} else {
+				say(&format!("deploy: release {} is skipped until a newer release forms.", target.name()));
+			}
+			// A failed migration names the backup it took; a refusal took none.
+			if backup.is_some() {
+				say(DATABASE_NOTE);
+				say(&stuck_note(backup.as_deref()));
+			}
+			return not_deployed(&previous);
+		}
+		if let Some(backup) = &backup {
+			say(&format!("deploy: the migrate step backed the database up to {backup}"));
+		}
+	}
 	let (failure, took) = if host.up(&target) {
 		say(&format!("deploy: waiting up to {:.0} s for every service to be ready", options.ready_timeout));
 		wait_all(&judged, &mut |service| host.reading(service), clock, options.ready_timeout, options.poll)
@@ -562,7 +625,6 @@ pub(crate) fn apply(host: &mut dyn Host, target: &Target, options: &Options, clo
 	let unreadable_record = recorded.is_some() && previous.is_none();
 	say(&format!("deploy: {service} did not come up: {reason}"));
 	let lines = host.logs(&service);
-	let backup = backup_from(&host.logs(MIGRATE));
 	for line in &lines[lines.len().saturating_sub(5)..] {
 		say(&format!("deploy: its log: {line}"));
 	}
@@ -619,6 +681,26 @@ pub(crate) fn apply(host: &mut dyn Host, target: &Target, options: &Options, clo
 	}
 }
 
+/// Waits for the migrate step, started alone ([`Host::step`]), to exit 0 on
+/// the release's image (`image`). None once it has; else why not. Nothing
+/// bounds it but the step's own end (C1624): its wait for the replica is
+/// bounded inside it (`REPLICA_WITHIN`, `migrate.rs`), and a migration runs
+/// until it succeeds or fails, with the old file-host serving meanwhile.
+pub(crate) fn wait_step(image: &str, read: &mut dyn FnMut(&str) -> Reading, clock: &dyn Clock, poll: f64) -> Option<String> {
+	let baseline = read(MIGRATE).restarts;
+	loop {
+		let reading = read(MIGRATE);
+		if reading.container.is_some() && reading.image.as_deref() != Some(image) {
+			return Some(format!("it is on {}, not the release's image", reading.image.as_deref().unwrap_or("an unknown image")));
+		}
+		match judge_service(&reading, baseline, 0.0) {
+			Verdict::Ready => return None,
+			Verdict::Failed(reason) | Verdict::Unjudgeable(reason) => return Some(reason),
+			Verdict::Wait => clock.sleep(poll),
+		}
+	}
+}
+
 /// The backup the migrate step took this pass, from its log, if it took one.
 ///
 /// The step's container is started again by every `up` while its image
@@ -648,6 +730,24 @@ pub(crate) fn backup_from(lines: &[String]) -> Option<String> {
 	}
 	found
 }
+
+/// Whether the step's last run refused because Litestream's replica held no
+/// restorable TXID in time (`migrate::Refused::Replica`): nothing applied,
+/// and a replica that is still being written, which a later pass finds
+/// sealed. Only the last run's lines count, as in [`backup_from`].
+pub(crate) fn replica_not_yet(lines: &[String]) -> bool {
+	let last = lines.iter().rposition(|line| line.contains(STARTED_LINE)).map_or(0, |at| at + 1);
+	lines[last..].iter().any(|line| line.contains(REPLICA_REFUSED_LINE))
+}
+
+/// What a step refused for its replica is told to do (C1626).
+pub(crate) const NOT_YET_NOTE: &str = "deploy: Litestream's replica had no restorable point in time, and nothing was applied. \
+	A replica it has only just started first writes the whole database, three times (levels 0, 1 and 9), \
+	which took about 30 minutes on home on 2026-11-29. This release is not skipped: run `make home-deploy` again \
+	once ${STORAGE}/litestream/hopium/ltx/1 and ltx/9 each hold an .ltx file and no .ltx.tmp.";
+
+/// How the step says it refused for the replica (`migrate::Refused::Replica`).
+const REPLICA_REFUSED_LINE: &str = "migrate: refused: Litestream's replica";
 
 /// How each migrate run begins, and how it says a refusal, on stdout
 /// (`main.rs`), and where a failed migration names the backup it took
@@ -996,6 +1096,41 @@ fn read_json(path: &Path) -> Option<Value> {
 }
 
 impl RealHost {
+	/// envctl's own `up` on the release's tree, of `services` (none: all of
+	/// them): its preflight, then `docker compose up -d`, which recreates what
+	/// changed among them and starts what they depend on. Untracked state is
+	/// mounted from the owner's checkout (`STATE_ROOT`, C344).
+	fn up_on(&self, target: &Target, services: &[&str]) -> bool {
+		let tree = match self.tree(&target.commit) {
+			Ok(tree) => tree,
+			Err(err) => {
+				println!("deploy: the release's tree could not be made: {err}");
+				return false;
+			}
+		};
+		let project = format!("COMPOSE_PROJECT_NAME={}", self.project);
+		let mut words: Vec<String> = self.as_user.clone();
+		if words.is_empty() {
+			words.push("env".to_owned());
+		}
+		words.push(project);
+		words.extend([
+			self.envctl.display().to_string(),
+			"--repo".to_owned(),
+			tree.display().to_string(),
+			"--state-root".to_owned(),
+			self.checkout.display().to_string(),
+			"--release-state".to_owned(),
+			self.state.display().to_string(),
+			"up".to_owned(),
+			"--role".to_owned(),
+			self.role.clone(),
+		]);
+		words.extend(services.iter().map(|service| (*service).to_owned()));
+		let (program, rest) = words.split_first().map_or(("env", &[][..]), |(first, rest)| (first.as_str(), rest));
+		Command::new(program).args(rest).current_dir(&tree).status().is_ok_and(|status| status.success())
+	}
+
 	pub(crate) fn new(checkout: PathBuf, state_dir: &Path, role: &str, owner: Option<String>, as_user: Vec<String>) -> Result<Self> {
 		let envctl = std::env::current_exe().context("finding envctl's own binary")?;
 		let mut host = Self {
@@ -1256,36 +1391,11 @@ impl Host for RealHost {
 	}
 
 	fn up(&mut self, target: &Target) -> bool {
-		let tree = match self.tree(&target.commit) {
-			Ok(tree) => tree,
-			Err(err) => {
-				println!("deploy: the release's tree could not be made: {err}");
-				return false;
-			}
-		};
-		// envctl's own `up` on the release's tree: its preflight, then
-		// `docker compose up -d`, which recreates what changed. Untracked
-		// state is mounted from the owner's checkout (STATE_ROOT, C344).
-		let project = format!("COMPOSE_PROJECT_NAME={}", self.project);
-		let mut words: Vec<String> = self.as_user.clone();
-		if words.is_empty() {
-			words.push("env".to_owned());
-		}
-		words.push(project);
-		words.extend([
-			self.envctl.display().to_string(),
-			"--repo".to_owned(),
-			tree.display().to_string(),
-			"--state-root".to_owned(),
-			self.checkout.display().to_string(),
-			"--release-state".to_owned(),
-			self.state.display().to_string(),
-			"up".to_owned(),
-			"--role".to_owned(),
-			self.role.clone(),
-		]);
-		let (program, rest) = words.split_first().map_or(("env", &[][..]), |(first, rest)| (first.as_str(), rest));
-		Command::new(program).args(rest).current_dir(&tree).status().is_ok_and(|status| status.success())
+		self.up_on(target, &[])
+	}
+
+	fn step(&mut self, target: &Target) -> bool {
+		self.up_on(target, &[MIGRATE])
 	}
 
 	fn logs(&mut self, service: &str) -> Vec<String> {
@@ -1676,6 +1786,19 @@ mod tests {
 				self.clock.sleep(1.0);
 			}
 			!one_shots.iter().any(|service| look(self, service).3 != Some(0))
+		}
+
+		fn step(&mut self, target: &Target) -> bool {
+			self.calls.push(format!("step {}", target.release.serial));
+			if self.up_fails || self.up_fails_for == Some(target.release.serial) || self.up_fails_for_key.as_ref() == Some(&target.key) {
+				return false;
+			}
+			// compose starts the step alone (and Litestream, which it depends
+			// on and this fake does not model); `-d` waits for nothing.
+			let mut only = target.clone();
+			only.release.services.retain(|service, _| service == MIGRATE);
+			self.bring_up(&only);
+			true
 		}
 
 		fn logs(&mut self, service: &str) -> Vec<String> {
@@ -2087,30 +2210,94 @@ mod tests {
 		spec
 	}
 
-	/// C1620: a migrate step that refuses (a replica not caught up) or fails
-	/// is named, its log shown, and the release put back whole; the database
-	/// note still says it stays where the migrations put it.
+	/// C1620, C1626: a migrate step that refuses (a replica not caught up) or
+	/// fails is named and its log shown, and nothing else is replaced: it
+	/// runs alone, before the full `up`, so the old file-host still serves
+	/// and there is nothing to roll back.
 	#[test]
-	fn a_migrate_step_that_fails_rolls_back_whole_and_names_it() {
+	fn a_migrate_step_that_fails_replaces_nothing_and_names_it() {
 		let mut host = serving(&with_migrate(one_shot(1.0, 0)));
 		host.clock.sleep(10.0);
 		publish(&mut host, "c2", 2, &with_migrate(one_shot(5.0, 1)));
-		host.log = vec!["Error: migrate: Litestream's replica (its control socket /run/litestream/control.sock) is not caught up".to_owned()];
+		host.calls.clear();
+		host.log = vec![
+			STARTED_LINE.to_owned(),
+			"migrate: refused: refusing to migrate: the database has a migration this build does not know".to_owned(),
+		];
 		let (outcome, said) = run_deploy_with(&mut host, &Options::default());
-		assert_eq!(outcome.code, EXIT_ROLLED_BACK, "{said:?}");
+		assert_eq!(outcome.code, EXIT_NOT_DEPLOYED, "{said:?}");
 		assert_eq!(outcome.serving, Some(1));
-		assert_eq!(ups(&host), ["up 2", "up 1"]);
+		assert!(ups(&host).is_empty(), "no full up ran: {:?}", host.calls);
+		assert!(host.calls.iter().any(|call| call == "step 2"), "{:?}", host.calls);
 		assert_eq!(host.running["file-host"].0, "sha256:file-host-1");
-		assert!(
-			said_any(
-				&said,
-				"file-host-migrate did not come up: envctl up failed (its reason is above); the one-shot: the container is exited (code 1)"
-			),
-			"{said:?}"
-		);
-		assert!(host.calls.iter().any(|call| call == "logs file-host-migrate"), "{:?}", host.calls);
-		assert!(said_any(&said, "its log: Error: migrate: Litestream's replica"), "{said:?}");
-		assert!(said_any(&said, DATABASE_NOTE), "{said:?}");
+		assert_eq!(host.applied.as_deref(), Some("c1"));
+		assert!(host.failed.iter().any(|key| key.starts_with("2:")), "{:?}", host.failed);
+		assert!(said_any(&said, "file-host-migrate did not complete: the container is exited (code 1)"), "{said:?}");
+		assert!(said_any(&said, "its log: migrate: refused: refusing to migrate"), "{said:?}");
+		assert!(said_any(&said, "release serial 2 (main c2) is skipped until a newer release forms"), "{said:?}");
+		assert!(said_any(&said, "NOT DEPLOYED: nothing else was replaced"), "{said:?}");
+		// A refusal applied nothing and took no backup, so no restore is offered.
+		assert!(!said_any(&said, DATABASE_NOTE), "{said:?}");
+	}
+
+	/// C1626: a step refused because the replica had not sealed in time
+	/// applied nothing and replaces nothing, and the release is tried again
+	/// on the next pass, not skipped.
+	#[test]
+	fn a_replica_not_sealed_yet_is_tried_again_not_skipped() {
+		let mut host = serving(&with_migrate(one_shot(1.0, 0)));
+		host.clock.sleep(10.0);
+		publish(&mut host, "c2", 2, &with_migrate(one_shot(5.0, 1)));
+		host.log = vec![
+			STARTED_LINE.to_owned(),
+			"migrate: refused: Litestream's replica (its control socket /run/litestream/control.sock) holds no restorable TXID of the database as it is, so nothing was applied: not within 900 s".to_owned(),
+		];
+		let (outcome, said) = run_deploy_with(&mut host, &Options::default());
+		assert_eq!(outcome.code, EXIT_NOT_DEPLOYED, "{said:?}");
+		assert!(host.failed.is_empty(), "{:?}", host.failed);
+		assert!(said_any(&said, NOT_YET_NOTE), "{said:?}");
+		assert_eq!(host.running["file-host"].0, "sha256:file-host-1");
+		// The next pass, with the replica sealed, deploys the same release.
+		// Each pass pulls again, so the registry's image is the one that runs.
+		let pulled = host.registry.values_mut().find(|image| image.id == "sha256:file-host-migrate-2").unwrap();
+		pulled.behaviour = one_shot(5.0, 0);
+		host.log = vec![STARTED_LINE.to_owned(), "migrate: current, nothing to apply".to_owned()];
+		let (outcome, said) = run_deploy_with(&mut host, &Options::default());
+		assert_eq!(outcome.code, EXIT_DEPLOYED, "{said:?}");
+		assert_eq!(host.running["file-host"].0, "sha256:file-host-2");
+	}
+
+	#[test]
+	fn only_the_last_runs_replica_refusal_is_not_yet() {
+		let refused = "migrate: refused: Litestream's replica (its control socket /s) holds no restorable TXID".to_owned();
+		assert!(replica_not_yet(&[STARTED_LINE.to_owned(), refused.clone()]));
+		assert!(!replica_not_yet(&[
+			STARTED_LINE.to_owned(),
+			refused,
+			STARTED_LINE.to_owned(),
+			"migrate: refused: refusing to migrate: x".to_owned()
+		]));
+		assert!(!replica_not_yet(&[STARTED_LINE.to_owned(), "migrate: refused: applying migrations failed: x".to_owned()]));
+	}
+
+	/// C1626, release 191: the step runs to completion alone, and only then
+	/// is anything replaced, so the old file-host serves for the whole of the
+	/// step's wait for its backup.
+	#[test]
+	fn the_migrate_step_completes_before_file_host_is_replaced() {
+		let mut host = serving(&with_migrate(one_shot(1.0, 0)));
+		host.clock.sleep(10.0);
+		publish(&mut host, "c2", 2, &with_migrate(one_shot(600.0, 0)));
+		host.calls.clear();
+		let began = host.clock.now();
+		let (outcome, said) = run_deploy_with(&mut host, &Options::default());
+		assert_eq!(outcome.code, EXIT_DEPLOYED, "{said:?}");
+		let step = host.calls.iter().position(|call| call == "step 2").unwrap();
+		let up = host.calls.iter().position(|call| call == "up 2").unwrap();
+		assert!(step < up, "{:?}", host.calls);
+		let (id, started) = &host.running["file-host"];
+		assert_eq!(id, "sha256:file-host-2");
+		assert!(*started >= began + 600.0, "file-host was replaced {} s into the step's 600", started - began);
 	}
 
 	/// The migrate step backed up and migrated, then the server never came

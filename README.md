@@ -435,17 +435,37 @@ rest of envctl; home has no python, and nothing home runs needs it):
    itself: `up` runs the envctl make built from the checkout, so a release
    that needs a newer envctl fails its preflight and is put back; `git pull`
    the checkout and run `make home-deploy` again.
-5. **Its migrate step runs before `file-host` starts** (`file-host-migrate`,
-   `file_host --migrate` on file-host's own image;
-   `apps/servers/file_host/src/migrate.rs`): compose runs it to completion
-   inside `up`, and starts `file-host` only once it exits 0. With nothing
-   pending it reads one table and exits. Otherwise its backup is
+5. **Its migrate step runs alone, before anything is replaced**
+   (`file-host-migrate`, `file_host --migrate` on file-host's own image;
+   `apps/servers/file_host/src/migrate.rs`): the deploy runs
+   `up -d file-host-migrate` first, which starts the step and Litestream and
+   replaces nothing else, waits for it to exit 0, and only then runs the
+   full `up`, where the step runs again, finds nothing to apply, and compose
+   starts `file-host` once it exits (C1626). So the old `file-host` serves
+   while the step waits for its backup and migrates; it serves a database
+   ahead of it. `depends_on` alone could not give that: compose stops a
+   service it recreates before it starts the new one, so release 191's
+   first deploy (2026-11-29) had home down for the step's whole wait. A
+   step that refuses or fails replaces nothing else, so the old release
+   still serves and nothing is rolled back, and Litestream, if it started,
+   keeps running. A step refused because the replica held no restorable
+   point in time applied nothing: the release is not skipped, and
+   `make home-deploy` tries it again once the replica holds the database
+   (`${STORAGE}/litestream/hopium/ltx/1` and `ltx/9` each with an `.ltx`
+   file and no `.ltx.tmp`). Any other refusal or failure skips the release
+   until a newer one forms. With nothing pending the step reads one
+   table and exits. Otherwise its backup is
    Litestream's replica (`infra/compose/litestream.yml`), which replicates
    the database every second to `${STORAGE}/litestream`, on the same disk:
    the step asks Litestream to sync and applies nothing until the replica
    has caught up to the database's newest transaction, at a TXID its
-   level-1 files keep (Litestream's next compaction, within about 30 s; a
-   TXID only level 0 holds is gone 5 minutes later), then applies every
+   level-1 files keep (Litestream's next compaction, within about 30 s once
+   the replica holds the database; a TXID only level 0 holds is gone 5
+   minutes later). A replica Litestream has only just started first writes
+   the whole database at level 0, then its level-9 snapshot and level 1:
+   on 2026-11-29 home's 6.68 GB (2.84 GB as Litestream stores it) wrote
+   its level-1 and level-9 copies at about 2 MB/s each under Litestream's
+   caps, about 30 minutes, past the step's 15. Then it applies every
    pending migration and prints that TXID (`migrate: backed up to
    Litestream's replica at TXID …`). It copies nothing (C1620:
    on 2026-11-28 the 6.68 GB copy the server took as it started outlasted

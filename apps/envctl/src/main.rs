@@ -87,6 +87,10 @@ enum Command {
 		/// it must be on tmpfs.
 		#[arg(long)]
 		env_dir: Option<PathBuf>,
+		/// Only these services and what they depend on (default: every one).
+		/// The deploy runs `file-host-migrate` alone first, so nothing that
+		/// depends on it is replaced until it has exited 0 (C1626).
+		services: Vec<String>,
 	},
 	/// Any `docker compose` command, with the role's files decrypted for it
 	/// as for `up` (`make compose ARGS="logs -f file-host"`).
@@ -453,7 +457,7 @@ fn run(cli: Cli) -> Result<ExitCode> {
 			let deployment = deployment(&repo, &state_root, &role, &raw, Path::new("$XDG_RUNTIME_DIR/server"), &sops_program)?;
 			Ok(exit(!check_preflight(&repo, &schemas, &raw, &deployment)?))
 		}
-		Command::Up { role, env_dir, .. } => {
+		Command::Up { role, env_dir, services } => {
 			let env_dir = deliver::env_dir(env_dir.as_deref(), &shell)?;
 			let raw = compose::config(&repo).context("docker compose config failed, so no service was checked")?;
 			let deployment = deployment(&repo, &state_root, &role, &raw, &env_dir, &sops_program)?;
@@ -462,7 +466,8 @@ fn run(cli: Cli) -> Result<ExitCode> {
 				return Ok(ExitCode::FAILURE);
 			}
 			warn_caps(&raw, &deployment, &shell);
-			compose_on(&repo, &deployment, &env_dir, &["up".to_owned(), "-d".to_owned()], &shell, project.as_deref())
+			let args: Vec<String> = ["up".to_owned(), "-d".to_owned()].into_iter().chain(services).collect();
+			compose_on(&repo, &deployment, &env_dir, &args, &shell, project.as_deref())
 		}
 		Command::Compose { role, env_dir, args } => {
 			let env_dir = deliver::env_dir(env_dir.as_deref(), &shell)?;
