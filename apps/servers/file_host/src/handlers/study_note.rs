@@ -33,7 +33,7 @@ use tracing::instrument;
 
 /// `PUT /study-notes/:kind/:id`
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-pub struct NoteWritten {
+pub(crate) struct NoteWritten {
 	/// `added` or `unchanged` — `study_note_repo::Change`.
 	pub change: &'static str,
 	/// The note as home holds it, its SHA-256 included, which the phone
@@ -64,7 +64,12 @@ fn refusal(err: NoteError) -> FileHostError {
 /// id, and 500 for a storage failure.
 #[axum::debug_handler(state = crate::AppState)]
 #[instrument(name = "study_note_put", skip_all, fields(otel.kind = "server"))]
-pub async fn put_note(subject: SubjectId, State(db): State<SqlitePool>, Path((kind, id)): Path<(String, String)>, body: Bytes) -> Result<Json<NoteWritten>, FileHostError> {
+pub(crate) async fn put_note(
+	subject: SubjectId,
+	State(db): State<SqlitePool>,
+	Path((kind, id)): Path<(String, String)>,
+	body: Bytes,
+) -> Result<Json<NoteWritten>, FileHostError> {
 	let mut tx = db.begin_with("BEGIN IMMEDIATE").await?;
 	let (change, note) = study_note_repo::put(&mut tx, subject.as_str(), &kind, &id, &body, &now()).await.map_err(refusal)?;
 	tx.commit().await?;

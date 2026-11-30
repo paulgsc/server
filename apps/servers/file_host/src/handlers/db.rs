@@ -1,6 +1,6 @@
-pub mod activities;
-pub mod curriculum;
-pub mod curriculum_operator;
-pub mod hopium;
-pub mod session;
-pub mod tab;
+pub(crate) mod activities;
+pub(crate) mod curriculum;
+pub(crate) mod curriculum_operator;
+pub(crate) mod hopium;
+pub(crate) mod session;
+pub(crate) mod tab;

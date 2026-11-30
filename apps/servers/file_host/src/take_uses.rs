@@ -45,7 +45,7 @@ use voice_repo::used::{Use, UseKind};
 /// Where the uses are read from: the folders the essay passes give the
 /// render worker, and whose the cards essays are.
 #[derive(Debug, Clone)]
-pub struct Sources {
+pub(crate) struct Sources {
 	/// Each essay kind's [`rust_essays::Folders::essays`], where the revision
 	/// given is read.
 	pub essays: Vec<(Kind, PathBuf)>,
@@ -89,7 +89,7 @@ impl Sources {
 	///
 	/// # Errors
 	/// A storage failure reading the owner.
-	pub async fn read(db: &SqlitePool, from: &UsesFrom) -> Result<Self, sqlx::Error> {
+	pub(crate) async fn read(db: &SqlitePool, from: &UsesFrom) -> Result<Self, sqlx::Error> {
 		let cards_subject = match crate::mailbox::pass_subject(db, from.configured.as_deref()).await? {
 			Owner::Subject(subject) => Some(subject.as_str().to_owned()),
 			Owner::NoAccount | Owner::Several => None,
@@ -119,7 +119,7 @@ fn add(uses: &mut HashMap<String, Vec<Use>>, take: &str, video: Use) {
 ///
 /// # Errors
 /// A storage failure, or a stored record that no longer reads.
-pub async fn of(conn: &mut SqliteConnection, subject: &str, sources: &Sources) -> Result<HashMap<String, Vec<Use>>, sqlx::Error> {
+pub(crate) async fn of(conn: &mut SqliteConnection, subject: &str, sources: &Sources) -> Result<HashMap<String, Vec<Use>>, sqlx::Error> {
 	let mut uses: HashMap<String, Vec<Use>> = HashMap::new();
 	// The drive holds the pass subject's revisions alone (`rust_essays::uses`).
 	let renders_for = sources.cards_subject.as_deref() == Some(subject);

@@ -32,7 +32,7 @@ use serde::{Deserialize, Serialize};
 use tracing::{info, instrument};
 
 #[derive(Debug, Serialize)]
-pub struct VapidKeyResponse {
+pub(crate) struct VapidKeyResponse {
 	/// base64url, uncompressed P-256 point — what `applicationServerKey` wants.
 	pub public_key: String,
 	/// What this deployment can be subscribed to. Sent so the consent modal
@@ -46,25 +46,25 @@ pub struct VapidKeyResponse {
 /// One request rather than two because a subscription without consent is not a
 /// state this server should be able to hold, even briefly.
 #[derive(Debug, Deserialize)]
-pub struct SubscribeRequest {
+pub(crate) struct SubscribeRequest {
 	#[serde(flatten)]
 	pub subscription: PushSubscription,
 	pub topics: Vec<Topic>,
 }
 
 #[derive(Debug, Deserialize)]
-pub struct UnsubscribeRequest {
+pub(crate) struct UnsubscribeRequest {
 	pub endpoint: String,
 }
 
 #[derive(Debug, Serialize)]
-pub struct SubscribeResponse {
+pub(crate) struct SubscribeResponse {
 	pub endpoint: String,
 	pub topics: Vec<&'static str>,
 }
 
 #[derive(Debug, Serialize)]
-pub struct DeleteResponse {
+pub(crate) struct DeleteResponse {
 	/// False when there was nothing to remove. The call still succeeds —
 	/// unsubscribing twice is not an error.
 	pub removed: bool,
@@ -73,7 +73,7 @@ pub struct DeleteResponse {
 /// `GET /push/vapid-key`
 #[axum::debug_handler]
 #[instrument(name = "push_vapid_key", skip_all, fields(otel.kind = "server"))]
-pub async fn vapid_key(State(state): State<AppState>) -> Result<Json<VapidKeyResponse>, FileHostError> {
+pub(crate) async fn vapid_key(State(state): State<AppState>) -> Result<Json<VapidKeyResponse>, FileHostError> {
 	let Some(identity) = state.nudge.as_ref().map(|nudge| &nudge.vapid) else {
 		// 503 rather than 500: nothing is broken, the deployment simply has no
 		// VAPID identity, and the browser should not subscribe.
@@ -89,7 +89,7 @@ pub async fn vapid_key(State(state): State<AppState>) -> Result<Json<VapidKeyRes
 /// `POST /push/subscriptions` — the moment consent is recorded.
 #[axum::debug_handler]
 #[instrument(name = "push_subscribe", skip_all, fields(otel.kind = "server"))]
-pub async fn subscribe(State(state): State<AppState>, subject: SubjectId, Json(request): Json<SubscribeRequest>) -> Result<Json<SubscribeResponse>, FileHostError> {
+pub(crate) async fn subscribe(State(state): State<AppState>, subject: SubjectId, Json(request): Json<SubscribeRequest>) -> Result<Json<SubscribeResponse>, FileHostError> {
 	request
 		.subscription
 		.validate()
@@ -135,7 +135,7 @@ pub async fn subscribe(State(state): State<AppState>, subject: SubjectId, Json(r
 /// `DELETE /push/subscriptions` — withdrawing consent. Idempotent.
 #[axum::debug_handler]
 #[instrument(name = "push_unsubscribe", skip_all, fields(otel.kind = "server"))]
-pub async fn unsubscribe(State(state): State<AppState>, Json(request): Json<UnsubscribeRequest>) -> Result<Json<DeleteResponse>, FileHostError> {
+pub(crate) async fn unsubscribe(State(state): State<AppState>, Json(request): Json<UnsubscribeRequest>) -> Result<Json<DeleteResponse>, FileHostError> {
 	let removed = PushSubscriptionRepository::new(state.core.shared_db)
 		.delete_by_endpoint(&request.endpoint)
 		.await
@@ -151,7 +151,7 @@ pub async fn unsubscribe(State(state): State<AppState>, Json(request): Json<Unsu
 /// test that required a subject to actually drift would take days.
 #[axum::debug_handler]
 #[instrument(name = "push_test", skip_all, fields(otel.kind = "server"))]
-pub async fn send_test(State(state): State<AppState>, subject: SubjectId) -> Result<Json<Vec<String>>, FileHostError> {
+pub(crate) async fn send_test(State(state): State<AppState>, subject: SubjectId) -> Result<Json<Vec<String>>, FileHostError> {
 	let Some(nudge) = state.nudge.clone() else {
 		return Err(FileHostError::FeatureNotConfigured("push"));
 	};

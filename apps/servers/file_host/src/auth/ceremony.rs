@@ -22,10 +22,10 @@ use webauthn_rs::prelude::{DiscoverableAuthentication, PasskeyRegistration, Uuid
 /// How long a ceremony stays open. Five minutes is the WebAuthn default
 /// timeout the options already ask the browser for, plus a little slack for
 /// the round trip.
-pub const CEREMONY_TTL: Duration = Duration::from_secs(330);
+pub(crate) const CEREMONY_TTL: Duration = Duration::from_secs(330);
 
 /// How many ceremonies may be open at once, across every client.
-pub const MAX_OPEN_CEREMONIES: usize = 10_000;
+pub(crate) const MAX_OPEN_CEREMONIES: usize = 10_000;
 
 pub(crate) enum Ceremony {
 	/// Creating a passkey. `subject` is `None` for a new account, and the

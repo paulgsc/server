@@ -33,7 +33,7 @@ const SHADOWED_KEYS: [&str; 1] = ["manifest"];
 /// neither derives nor checks it against `body`.
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct LessonWrite {
+pub(crate) struct LessonWrite {
 	pub activity_id: String,
 	pub metadata: ManifestEntry,
 	pub body: String,
@@ -43,7 +43,7 @@ pub struct LessonWrite {
 /// this server keeps about it, retired lessons included. Never the body.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub struct OperatorLesson {
+pub(crate) struct OperatorLesson {
 	#[serde(flatten)]
 	pub metadata: ManifestEntry,
 	pub activity_id: String,
@@ -69,13 +69,13 @@ impl From<CurriculumEntry> for OperatorLesson {
 
 /// `GET /curriculum/operator/lessons`
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-pub struct OperatorListing {
+pub(crate) struct OperatorListing {
 	pub lessons: Vec<OperatorLesson>,
 }
 
 /// What a write did, and the lesson as it now stands.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-pub struct LessonWritten {
+pub(crate) struct LessonWritten {
 	/// `inserted`, `contentChanged`, `metadataChanged` or `unchanged` —
 	/// `curriculum_repo::Change`. Only the first two are new material.
 	pub change: &'static str,
@@ -193,7 +193,7 @@ pub(crate) async fn set_listed(db: &SqlitePool, key: &str, listed: bool, now: &s
 /// a table over the listing ceiling, and 500 for a storage failure.
 #[axum::debug_handler(state = crate::AppState)]
 #[instrument(name = "curriculum_operator_listing", skip_all, fields(otel.kind = "server"))]
-pub async fn get_lessons(_operator: Operator, State(db): State<SqlitePool>) -> Result<Json<OperatorListing>, FileHostError> {
+pub(crate) async fn get_lessons(_operator: Operator, State(db): State<SqlitePool>) -> Result<Json<OperatorListing>, FileHostError> {
 	listing(&db).await.map(Json)
 }
 
@@ -205,7 +205,7 @@ pub async fn get_lessons(_operator: Operator, State(db): State<SqlitePool>) -> R
 /// storage failure.
 #[axum::debug_handler(state = crate::AppState)]
 #[instrument(name = "curriculum_operator_write", skip_all, fields(otel.kind = "server"))]
-pub async fn put_lesson(
+pub(crate) async fn put_lesson(
 	_operator: Operator,
 	State(db): State<SqlitePool>,
 	Path(key): Path<String>,
@@ -221,7 +221,7 @@ pub async fn put_lesson(
 /// a storage failure.
 #[axum::debug_handler(state = crate::AppState)]
 #[instrument(name = "curriculum_operator_retire", skip_all, fields(otel.kind = "server"))]
-pub async fn retire_lesson(_operator: Operator, State(db): State<SqlitePool>, Path(key): Path<String>) -> Result<Json<OperatorLesson>, FileHostError> {
+pub(crate) async fn retire_lesson(_operator: Operator, State(db): State<SqlitePool>, Path(key): Path<String>) -> Result<Json<OperatorLesson>, FileHostError> {
 	set_listed(&db, &key, false, &Utc::now().to_rfc3339()).await.map(Json)
 }
 
@@ -232,7 +232,7 @@ pub async fn retire_lesson(_operator: Operator, State(db): State<SqlitePool>, Pa
 /// manifest ceiling, and 500 for a storage failure.
 #[axum::debug_handler(state = crate::AppState)]
 #[instrument(name = "curriculum_operator_restore", skip_all, fields(otel.kind = "server"))]
-pub async fn restore_lesson(_operator: Operator, State(db): State<SqlitePool>, Path(key): Path<String>) -> Result<Json<OperatorLesson>, FileHostError> {
+pub(crate) async fn restore_lesson(_operator: Operator, State(db): State<SqlitePool>, Path(key): Path<String>) -> Result<Json<OperatorLesson>, FileHostError> {
 	set_listed(&db, &key, true, &Utc::now().to_rfc3339()).await.map(Json)
 }
 

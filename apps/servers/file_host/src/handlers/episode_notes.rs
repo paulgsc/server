@@ -49,7 +49,7 @@ const fn files_for_the_mailbox(feed: Feed) -> bool {
 
 /// `GET /feeds/:feed/notes`
 #[derive(Debug, Serialize)]
-pub struct Notes {
+pub(crate) struct Notes {
 	/// Oldest written first.
 	pub notes: Vec<episode_note_repo::Held>,
 }
@@ -62,7 +62,7 @@ pub struct Notes {
 /// a storage failure.
 #[axum::debug_handler(state = crate::AppState)]
 #[instrument(name = "episode_notes_get", skip_all, fields(otel.kind = "server"))]
-pub async fn get_notes(subject: SubjectId, State(db): State<SqlitePool>, Path(name): Path<String>) -> Result<Json<Notes>, FileHostError> {
+pub(crate) async fn get_notes(subject: SubjectId, State(db): State<SqlitePool>, Path(name): Path<String>) -> Result<Json<Notes>, FileHostError> {
 	let feed = feed(&name)?;
 	let mut conn = db.acquire().await?;
 	let notes = episode_note_repo::notes(&mut conn, subject.as_str(), feed.as_str()).await?;
@@ -71,7 +71,7 @@ pub async fn get_notes(subject: SubjectId, State(db): State<SqlitePool>, Path(na
 
 /// `PUT /feeds/:feed/notes/:id`
 #[derive(Debug, Serialize)]
-pub struct NoteKept {
+pub(crate) struct NoteKept {
 	/// `added` or `unchanged` — `episode_note_repo::Change`.
 	pub change: &'static str,
 	/// The note as home holds it, which the phone compares with what it sent
@@ -108,7 +108,7 @@ fn refusal(err: episode_note_repo::NoteError) -> FileHostError {
 /// different note under a held id, and 500 for a storage failure.
 #[axum::debug_handler(state = crate::AppState)]
 #[instrument(name = "episode_notes_put", skip_all, fields(otel.kind = "server"))]
-pub async fn put_note(
+pub(crate) async fn put_note(
 	subject: SubjectId,
 	State(db): State<SqlitePool>,
 	State(outbox): State<crate::mailbox::Outbox>,

@@ -40,15 +40,15 @@ use tracing::instrument;
 
 /// The most files one answer holds: what one look at the phone's "From the
 /// routine" list can show.
-pub const FILES_PER_ANSWER: i64 = 20;
+pub(crate) const FILES_PER_ANSWER: i64 = 20;
 
 /// The most run records one answer holds: a month of daily runs, so a phone
 /// away from home that long still learns of every one.
-pub const RUNS_PER_ANSWER: i64 = 31;
+pub(crate) const RUNS_PER_ANSWER: i64 = 31;
 
 /// `GET /routine/files`
 #[derive(Debug, Serialize)]
-pub struct Files {
+pub(crate) struct RoutineFiles {
 	/// Newest first.
 	pub files: Vec<HeldFile>,
 	/// What each of the routine's runs found and added, newest first. The
@@ -60,7 +60,7 @@ pub struct Files {
 }
 
 #[derive(Debug, Serialize)]
-pub struct HeldFile {
+pub(crate) struct HeldFile {
 	/// `scene` (a word set pair), `drama` or `run` (one run's record).
 	pub folder: String,
 	/// Its name in the mailbox, which the phone remembers once opened.
@@ -82,11 +82,11 @@ pub struct HeldFile {
 /// 401 without a session, and 500 for a storage failure.
 #[axum::debug_handler(state = crate::AppState)]
 #[instrument(name = "routine_files", skip_all, fields(otel.kind = "server"))]
-pub async fn get_files(subject: SubjectId, State(db): State<SqlitePool>) -> Result<Json<Files>, FileHostError> {
+pub(crate) async fn get_files(subject: SubjectId, State(db): State<SqlitePool>) -> Result<Json<RoutineFiles>, FileHostError> {
 	let mut conn = db.acquire().await?;
 	let files = mailbox_repo::routine_files(&mut conn, subject.as_str(), FILES_PER_ANSWER).await?;
 	let runs = mailbox_repo::routine_runs(&mut conn, subject.as_str(), RUNS_PER_ANSWER).await?;
-	Ok(Json(Files {
+	Ok(Json(RoutineFiles {
 		files: readable(files),
 		runs: readable(runs),
 		at: crate::mailbox::pass::now(),
@@ -119,19 +119,19 @@ fn readable(held: Vec<mailbox_repo::RoutineFile>) -> Vec<HeldFile> {
 }
 
 /// The most names one filing holds: every file one answer lists, and more.
-pub const OPENED_PER_FILING: usize = 100;
+pub(crate) const OPENED_PER_FILING: usize = 100;
 
 /// `PUT /routine/opened`: the routine's lessons the phone has opened.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct Opened {
+pub(crate) struct Opened {
 	/// Each `<folder>/<name>`, as `GET /routine/files` names it: `scene` or
 	/// `drama`, and the file's name.
 	pub opened: Vec<String>,
 }
 
 #[derive(Debug, Serialize)]
-pub struct Filed {
+pub(crate) struct Filed {
 	/// `added`, or `unchanged` for the same names filed again in the same
 	/// millisecond.
 	pub change: &'static str,
@@ -161,7 +161,7 @@ fn names_a_lesson(key: &str) -> bool {
 /// holds other names, and 500 for a storage failure.
 #[axum::debug_handler(state = crate::AppState)]
 #[instrument(name = "routine_opened", skip_all, fields(otel.kind = "server"))]
-pub async fn put_opened(
+pub(crate) async fn put_opened(
 	subject: SubjectId,
 	State(db): State<SqlitePool>,
 	State(outbox): State<crate::mailbox::Outbox>,
@@ -213,7 +213,7 @@ pub async fn put_opened(
 
 /// `PUT /routine/reflections/:id`
 #[derive(Debug, Serialize)]
-pub struct ReflectionWritten {
+pub(crate) struct ReflectionWritten {
 	/// `added` or `unchanged` — `reflection_repo::Change`.
 	pub change: &'static str,
 	/// The reflection as home holds it, which the phone compares with what it
@@ -244,7 +244,7 @@ fn reflection_refusal(err: reflection_repo::ReflectionError) -> FileHostError {
 /// failure.
 #[axum::debug_handler(state = crate::AppState)]
 #[instrument(name = "routine_reflection_put", skip_all, fields(otel.kind = "server"))]
-pub async fn put_reflection(
+pub(crate) async fn put_reflection(
 	subject: SubjectId,
 	State(db): State<SqlitePool>,
 	State(outbox): State<crate::mailbox::Outbox>,
@@ -283,7 +283,7 @@ pub async fn put_reflection(
 
 /// `PUT /routine/prompts/:stamp`
 #[derive(Debug, Serialize)]
-pub struct PromptKept {
+pub(crate) struct PromptKept {
 	/// `added` or `unchanged` — `drama_prompt_repo::Change`.
 	pub change: &'static str,
 	/// The prompt as home holds it, which the phone compares with what it
@@ -314,7 +314,7 @@ fn prompt_refusal(err: drama_prompt_repo::PromptError) -> FileHostError {
 /// a held stamp, and 500 for a storage failure.
 #[axum::debug_handler(state = crate::AppState)]
 #[instrument(name = "routine_prompt_put", skip_all, fields(otel.kind = "server"))]
-pub async fn put_prompt(
+pub(crate) async fn put_prompt(
 	subject: SubjectId,
 	State(db): State<SqlitePool>,
 	State(outbox): State<crate::mailbox::Outbox>,

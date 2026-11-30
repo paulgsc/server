@@ -15,7 +15,7 @@
 //!   nothing else.
 //! - **The windows are read on the same hourly check** ([`storage_repo::figures`]:
 //!   three sets, whatever the history's length) and exported as gauges
-//!   (`metrics::storage`), since Prometheus keeps 200 hours and a window is
+//!   (`metrics::storage`), since Prometheus keeps 32 days and a window is
 //!   90 days.
 //! - [`refresh_footprint`] is the O(1) part, on `metrics::periodic`'s 10 s
 //!   sweep: the file's size and free pages from its header, and the WAL's
