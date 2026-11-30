@@ -29,7 +29,7 @@ use tracing::instrument;
 
 /// `PUT /aph/entries/:id`
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-pub struct EntryWritten {
+pub(crate) struct EntryWritten {
 	/// `kept`, `revised` or `unchanged` — `aph_repo::Change`.
 	pub change: &'static str,
 	/// The entry as it now stands, which the phone compares with what it sent
@@ -39,7 +39,7 @@ pub struct EntryWritten {
 
 /// `PUT /aph/settings`
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-pub struct SettingsWritten {
+pub(crate) struct SettingsWritten {
 	pub change: &'static str,
 	pub settings: Settings,
 }
@@ -93,7 +93,7 @@ pub(crate) async fn write_settings(db: &SqlitePool, subject: &str, body: &[u8], 
 /// 401 without a session, and 500 for a storage failure.
 #[axum::debug_handler(state = crate::AppState)]
 #[instrument(name = "aph_record", skip_all, fields(otel.kind = "server"))]
-pub async fn get_record(subject: SubjectId, State(db): State<SqlitePool>) -> Result<Json<Record>, FileHostError> {
+pub(crate) async fn get_record(subject: SubjectId, State(db): State<SqlitePool>) -> Result<Json<Record>, FileHostError> {
 	current(&db, subject.as_str()).await.map(Json)
 }
 
@@ -104,7 +104,7 @@ pub async fn get_record(subject: SubjectId, State(db): State<SqlitePool>) -> Res
 /// refused field, and 500 for a storage failure.
 #[axum::debug_handler(state = crate::AppState)]
 #[instrument(name = "aph_entry_put", skip_all, fields(otel.kind = "server"))]
-pub async fn put_entry(subject: SubjectId, State(db): State<SqlitePool>, Path(id): Path<String>, body: Bytes) -> Result<Json<EntryWritten>, FileHostError> {
+pub(crate) async fn put_entry(subject: SubjectId, State(db): State<SqlitePool>, Path(id): Path<String>, body: Bytes) -> Result<Json<EntryWritten>, FileHostError> {
 	write_entry(&db, subject.as_str(), &id, &body, &now()).await.map(Json)
 }
 
@@ -114,7 +114,7 @@ pub async fn put_entry(subject: SubjectId, State(db): State<SqlitePool>, Path(id
 /// As [`put_entry`]'s.
 #[axum::debug_handler(state = crate::AppState)]
 #[instrument(name = "aph_settings_put", skip_all, fields(otel.kind = "server"))]
-pub async fn put_settings(subject: SubjectId, State(db): State<SqlitePool>, body: Bytes) -> Result<Json<SettingsWritten>, FileHostError> {
+pub(crate) async fn put_settings(subject: SubjectId, State(db): State<SqlitePool>, body: Bytes) -> Result<Json<SettingsWritten>, FileHostError> {
 	write_settings(&db, subject.as_str(), &body, &now()).await.map(Json)
 }
 

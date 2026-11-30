@@ -29,7 +29,7 @@ use tracing::instrument;
 
 /// `PUT /leetype/sessions/:session/events/:id`
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-pub struct EventWritten {
+pub(crate) struct EventWritten {
 	/// `added` or `unchanged` — `leetype_log_repo::Change`.
 	pub change: &'static str,
 	/// The event as the record holds it, which the phone compares with what
@@ -57,7 +57,7 @@ fn refusal(err: LogError) -> FileHostError {
 /// 401 without a session, and 500 for a storage failure.
 #[axum::debug_handler(state = crate::AppState)]
 #[instrument(name = "leetype_sessions", skip_all, fields(otel.kind = "server"))]
-pub async fn get_sessions(subject: SubjectId, State(db): State<SqlitePool>) -> Result<Json<Sessions>, FileHostError> {
+pub(crate) async fn get_sessions(subject: SubjectId, State(db): State<SqlitePool>) -> Result<Json<Sessions>, FileHostError> {
 	let mut conn = db.acquire().await?;
 	leetype_log_repo::sessions(&mut conn, subject.as_str()).await.map(Json).map_err(refusal)
 }
@@ -69,7 +69,7 @@ pub async fn get_sessions(subject: SubjectId, State(db): State<SqlitePool>) -> R
 /// 401 without a session, and 500 for a storage failure.
 #[axum::debug_handler(state = crate::AppState)]
 #[instrument(name = "leetype_session_events", skip_all, fields(otel.kind = "server"))]
-pub async fn get_session_events(subject: SubjectId, State(db): State<SqlitePool>, Path(session): Path<String>) -> Result<Json<SessionEvents>, FileHostError> {
+pub(crate) async fn get_session_events(subject: SubjectId, State(db): State<SqlitePool>, Path(session): Path<String>) -> Result<Json<SessionEvents>, FileHostError> {
 	let mut conn = db.acquire().await?;
 	leetype_log_repo::session_events(&mut conn, subject.as_str(), &session).await.map(Json).map_err(refusal)
 }
@@ -84,7 +84,7 @@ pub async fn get_session_events(subject: SubjectId, State(db): State<SqlitePool>
 /// storage failure.
 #[axum::debug_handler(state = crate::AppState)]
 #[instrument(name = "leetype_session_event_put", skip_all, fields(otel.kind = "server"))]
-pub async fn put_event(
+pub(crate) async fn put_event(
 	subject: SubjectId,
 	State(db): State<SqlitePool>,
 	Path((session, id)): Path<(String, String)>,

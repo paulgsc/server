@@ -54,6 +54,7 @@
 
 pub mod names;
 pub mod pass;
+pub mod supersede;
 
 use crate::call_weeks::render::{tally, Held, Renders};
 use crate::AppState;
@@ -339,9 +340,9 @@ pub async fn observe(db: &SqlitePool, renders: &Path, status: &Path) -> Result<R
 	Ok(tally(&held, &[], renders, status, VIDEO).await)
 }
 
-/// Each essay home holds and has not withdrawn, with when it took it,
-/// oldest day first: a withdrawn one has no video, and none is coming
-/// (`pass::tidy`).
+/// Each essay home holds and has not let go (withdrawn, or superseded by a
+/// later essay of its slug), with when it took it, oldest day first: one let
+/// go has no video, and none is coming (`pass::tidy`).
 ///
 /// # Errors
 /// A storage failure reading `cards_essay`.
@@ -386,7 +387,7 @@ async fn observe_renders(db: &SqlitePool) {
 /// It counts; it never names an essay's words.
 fn log_pass(result: &Result<pass::Pass, sqlx::Error>) {
 	match result {
-		Ok(done) if done.added == 0 && done.exported == 0 && done.refused == 0 && done.withdrawn == 0 && done.failures.is_empty() => {}
+		Ok(done) if done.added == 0 && done.exported == 0 && done.refused == 0 && done.withdrawn == 0 && done.superseded == 0 && done.failures.is_empty() => {}
 		Ok(done) if done.failures.is_empty() => info!(
 			added = done.added,
 			held = done.held,
@@ -394,6 +395,7 @@ fn log_pass(result: &Result<pass::Pass, sqlx::Error>) {
 			waiting = done.waiting,
 			refused = done.refused,
 			withdrawn = done.withdrawn,
+			superseded = done.superseded,
 			"cards essays pass"
 		),
 		Ok(done) => warn!(
@@ -402,6 +404,8 @@ fn log_pass(result: &Result<pass::Pass, sqlx::Error>) {
 			exported = done.exported,
 			waiting = done.waiting,
 			refused = done.refused,
+			withdrawn = done.withdrawn,
+			superseded = done.superseded,
 			failures = ?done.failures,
 			"cards essays pass"
 		),

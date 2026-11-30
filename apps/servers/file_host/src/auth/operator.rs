@@ -44,7 +44,7 @@ use axum::http::request::Parts;
 /// A request from the owner's account, or from a subject listed in
 /// `OPERATOR_SUBJECTS`. Every operator handler takes one; see the module docs.
 #[derive(Debug, Clone)]
-pub struct Operator {
+pub(crate) struct Operator {
 	/// Held, not read: it carries the request's hold against the account
 	/// being deleted, like any `SubjectId`.
 	_subject: SubjectId,
@@ -57,7 +57,7 @@ pub struct Operator {
 impl Operator {
 	/// Who this operator is, as a role: never the subject.
 	#[must_use]
-	pub const fn role(&self) -> SetBy {
+	pub(crate) const fn role(&self) -> SetBy {
 		self.role
 	}
 }

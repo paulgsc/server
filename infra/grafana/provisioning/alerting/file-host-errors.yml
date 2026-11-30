@@ -51,6 +51,19 @@ policies:
         group_wait: 0s
         group_interval: 5m
         repeat_interval: 4h
+      # SR1 (rules/slack-red.yml): Slack red for more than 1% of 30 days.
+      # Once a day while it holds, not every 4 hours: it holds for days once
+      # spent, and every message of it would be more of the red it counts.
+      # Before the route below, which would otherwise take it.
+      - receiver: file-host-operations
+        object_matchers:
+          - [alert_scope, '=', home_watchers]
+          - [prom_alert, '=', SlackRedBudgetSpent]
+        group_by:
+          - prom_alert
+        group_wait: 0s
+        group_interval: 5m
+        repeat_interval: 24h
       # home-alerts.yml: one message per Prometheus alert (and routine), so a
       # stopped poller and an overdue run are two messages, not one digest.
       - receiver: file-host-operations

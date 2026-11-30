@@ -53,31 +53,31 @@ use tracing::{error, info, warn};
 
 /// Where `file_host` writes each request: `${STORAGE}/preview-requests`, read
 /// only by the render worker, at `/previews`.
-pub const REQUESTS_FOLDER: &str = "/app/dbs/preview-requests";
+pub(crate) const REQUESTS_FOLDER: &str = "/app/dbs/preview-requests";
 
 /// Where the render worker keeps each finished preview, one folder per id.
-pub const RENDERS_FOLDER: &str = "/app/dbs/renders/preview";
+pub(crate) const RENDERS_FOLDER: &str = "/app/dbs/renders/preview";
 
 /// Where the render worker keeps a preview's failed attempt and its log.
-pub const STATUS_FOLDER: &str = "/app/dbs/renders/preview-worker";
+pub(crate) const STATUS_FOLDER: &str = "/app/dbs/renders/preview-worker";
 
 /// Where the render worker keeps a preview's work while it is made.
-pub const WORK_FOLDER: &str = "/app/dbs/renders/preview-work";
+pub(crate) const WORK_FOLDER: &str = "/app/dbs/renders/preview-work";
 
 /// The video in a preview's folder.
-pub const VIDEO: &str = "preview.mp4";
+pub(crate) const VIDEO: &str = "preview.mp4";
 
 /// The templates a preview may be of: paulgsc/some-ui
 /// `packages/video-render/src/templates.ts`, `TEMPLATE_IDS`, and the render
 /// worker's `PREVIEW_ID`. Any other is `404`.
-pub const TEMPLATES: [&str; 5] = ["conference-call", "engagement-report", "playoff-delta-legend", "playoff-delta-week", "rust-essay"];
+pub(crate) const TEMPLATES: [&str; 5] = ["conference-call", "engagement-report", "playoff-delta-legend", "playoff-delta-week", "rust-essay"];
 
 /// How long a preview lives after it is made, and a failed one after it
 /// failed.
-pub const LIFETIME: Duration = Duration::from_secs(24 * 60 * 60);
+pub(crate) const LIFETIME: Duration = Duration::from_secs(24 * 60 * 60);
 
 /// How often [`prune`] runs.
-pub const PRUNE_EVERY: Duration = Duration::from_secs(10 * 60);
+pub(crate) const PRUNE_EVERY: Duration = Duration::from_secs(10 * 60);
 
 /// What a request not made within [`LIFETIME`] of being asked is renamed
 /// to: failed, `overdue`.
@@ -101,7 +101,7 @@ static FOLDERS: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 /// The folders a preview lives in: [`Folders::home`] on home, a temporary
 /// folder in tests.
 #[derive(Debug, Clone)]
-pub struct Folders {
+pub(crate) struct Folders {
 	pub requests: PathBuf,
 	pub renders: PathBuf,
 	pub status: PathBuf,
@@ -113,7 +113,7 @@ pub struct Folders {
 impl Folders {
 	/// Home's.
 	#[must_use]
-	pub fn home() -> Self {
+	pub(crate) fn home() -> Self {
 		Self {
 			requests: PathBuf::from(REQUESTS_FOLDER),
 			renders: PathBuf::from(RENDERS_FOLDER),
@@ -127,7 +127,7 @@ impl Folders {
 /// Where a preview is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "kebab-case")]
-pub enum State {
+pub(crate) enum State {
 	/// Asked for, waiting for its turn or for room on home.
 	Waiting,
 	Rendering,
@@ -142,14 +142,14 @@ pub enum State {
 impl State {
 	/// Whether it is still to be made.
 	#[must_use]
-	pub const fn pending(self) -> bool {
+	pub(crate) const fn pending(self) -> bool {
 		matches!(self, Self::Waiting | Self::Rendering | Self::Paused | Self::GivenWay)
 	}
 }
 
 /// A preview as the phone reads it (paulgsc/some-ui#2778).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-pub struct Preview {
+pub(crate) struct Preview {
 	pub id: String,
 	/// The template's pinned version it was made from, once it is made.
 	#[serde(skip_serializing_if = "Option::is_none")]
@@ -169,15 +169,9 @@ pub struct Preview {
 	pub failed: Option<&'static str>,
 }
 
-/// Whether `template` is one a preview may be of.
-#[must_use]
-pub fn is_template(template: &str) -> bool {
-	TEMPLATES.contains(&template)
-}
-
 /// `id`'s template, if `id` is `<template>-<yyyymmddThhmmssZ>` of a known one.
 #[must_use]
-pub fn template_of(id: &str) -> Option<&'static str> {
+pub(crate) fn template_of(id: &str) -> Option<&'static str> {
 	let (template, stamp) = id.rsplit_once('-')?;
 	let stamp = stamp.as_bytes();
 	let stamped = stamp.len() == 16 && stamp[..8].iter().all(u8::is_ascii_digit) && stamp[8] == b'T' && stamp[9..15].iter().all(u8::is_ascii_digit) && stamp[15] == b'Z';
@@ -189,14 +183,14 @@ pub fn template_of(id: &str) -> Option<&'static str> {
 
 /// The id of a preview of `template` asked for at `now`.
 #[must_use]
-pub fn id_at(template: &str, now: SystemTime) -> String {
+pub(crate) fn id_at(template: &str, now: SystemTime) -> String {
 	let at: chrono::DateTime<chrono::Utc> = now.into();
 	String::from(template) + "-" + &at.format("%Y%m%dT%H%M%SZ").to_string()
 }
 
 /// When preview `id` was asked for, by its stamp, in Unix seconds.
 #[must_use]
-pub fn asked_at(id: &str) -> Option<u64> {
+pub(crate) fn asked_at(id: &str) -> Option<u64> {
 	template_of(id)?;
 	let (_, stamp) = id.rsplit_once('-')?;
 	let at = chrono::NaiveDateTime::parse_from_str(stamp, "%Y%m%dT%H%M%SZ").ok()?;
@@ -311,7 +305,7 @@ async fn named_version(path: &Path, key: &str, template: &str) -> Option<u32> {
 ///
 /// # Errors
 /// The drive refusing a read of a file that is there.
-pub async fn read(folders: &Folders, id: &str) -> std::io::Result<Preview> {
+pub(crate) async fn read(folders: &Folders, id: &str) -> std::io::Result<Preview> {
 	let template = template_of(id).unwrap_or_default();
 	let mut preview = Preview {
 		id: id.to_owned(),
@@ -365,7 +359,7 @@ pub async fn read(folders: &Folders, id: &str) -> std::io::Result<Preview> {
 ///
 /// # Errors
 /// The drive refusing a read.
-pub async fn current(folders: &Folders, template: &str, now: SystemTime) -> std::io::Result<Option<Preview>> {
+pub(crate) async fn current(folders: &Folders, template: &str, now: SystemTime) -> std::io::Result<Option<Preview>> {
 	let Some(newest) = ids_of(folders, template).await?.pop() else {
 		return Ok(None);
 	};
@@ -376,7 +370,7 @@ pub async fn current(folders: &Folders, template: &str, now: SystemTime) -> std:
 
 /// What [`request`] did.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Asked {
+pub(crate) enum Asked {
 	/// A new preview is asked for.
 	New(Preview),
 	/// One of the template is still to be made: that one.
@@ -388,7 +382,7 @@ pub enum Asked {
 ///
 /// # Errors
 /// The drive refusing a read or the write.
-pub async fn request(folders: &Folders, template: &str, now: SystemTime) -> std::io::Result<Asked> {
+pub(crate) async fn request(folders: &Folders, template: &str, now: SystemTime) -> std::io::Result<Asked> {
 	let _held = FOLDERS.lock().await;
 	if let Some(preview) = current(folders, template, now).await? {
 		if preview.state.pending() {
@@ -412,7 +406,7 @@ pub async fn request(folders: &Folders, template: &str, now: SystemTime) -> std:
 
 /// What a prune removed.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
-pub struct Pruned {
+pub(crate) struct Pruned {
 	/// The ids removed, oldest first per template.
 	pub removed: Vec<String>,
 	/// The ids found overdue this pass.
@@ -430,7 +424,7 @@ pub struct Pruned {
 /// # Errors
 /// The drive refusing a read or a removal; what was removed before stays
 /// removed.
-pub async fn prune(folders: &Folders, now: SystemTime) -> std::io::Result<Pruned> {
+pub(crate) async fn prune(folders: &Folders, now: SystemTime) -> std::io::Result<Pruned> {
 	let _held = FOLDERS.lock().await;
 	let mut pruned = Pruned::default();
 	let running = job_in_progress(folders).await.map(|(key, ..)| key);
@@ -580,7 +574,7 @@ async fn remove_dir(path: &Path) -> std::io::Result<()> {
 /// The folders are made before the server answers its health check, so the
 /// render worker never finds the requests folder missing and every folder is
 /// this server's uid's (as `call_weeks::start` does).
-pub fn start(state: &AppState) {
+pub(crate) fn start(state: &AppState) {
 	for folder in [REQUESTS_FOLDER, RENDERS_FOLDER, STATUS_FOLDER, WORK_FOLDER] {
 		if std::fs::create_dir_all(folder).is_err() {
 			error!(error = "preview folder", "previews cannot make their folders");

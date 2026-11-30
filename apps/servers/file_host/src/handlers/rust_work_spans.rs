@@ -41,7 +41,7 @@ use tracing::instrument;
 
 /// `POST /rust-work-spans/start` and `POST /rust-work-spans/close`.
 #[derive(Debug, Serialize)]
-pub struct SpanWritten {
+pub(crate) struct SpanWritten {
 	/// `added` or `unchanged`.
 	pub change: &'static str,
 	/// The span as home keeps it after this write.
@@ -50,7 +50,7 @@ pub struct SpanWritten {
 
 /// `GET /rust-work-spans?week=`.
 #[derive(Debug, Serialize)]
-pub struct WeekSpans {
+pub(crate) struct WeekSpans {
 	pub week: String,
 	/// The week's spans, in the order they started.
 	pub spans: Vec<Span>,
@@ -59,7 +59,7 @@ pub struct WeekSpans {
 }
 
 #[derive(Debug, Deserialize)]
-pub struct WeekQuery {
+pub(crate) struct WeekQuery {
 	pub week: Option<String>,
 }
 
@@ -117,7 +117,7 @@ fn written(change: Change, span: Span) -> Response {
 /// 200 whatever has happened since.
 #[axum::debug_handler(state = crate::AppState)]
 #[instrument(name = "rust_work_span_start", skip_all, fields(otel.kind = "server"))]
-pub async fn post_start(paired: Paired, State(db): State<SqlitePool>, body: Bytes) -> Result<Response, FileHostError> {
+pub(crate) async fn post_start(paired: Paired, State(db): State<SqlitePool>, body: Bytes) -> Result<Response, FileHostError> {
 	let now = now();
 	let start = work_span::read_start(&body, &now).map_err(FileHostError::unprocessable_entity)?;
 	let mut tx = db.begin_with("BEGIN IMMEDIATE").await?;
@@ -141,7 +141,7 @@ pub async fn post_start(paired: Paired, State(db): State<SqlitePool>, body: Byte
 /// for a storage failure.
 #[axum::debug_handler(state = crate::AppState)]
 #[instrument(name = "rust_work_span_close", skip_all, fields(otel.kind = "server"))]
-pub async fn post_close(paired: Paired, State(db): State<SqlitePool>, body: Bytes) -> Result<Response, FileHostError> {
+pub(crate) async fn post_close(paired: Paired, State(db): State<SqlitePool>, body: Bytes) -> Result<Response, FileHostError> {
 	let now = now();
 	let close = work_span::read_close(&body, &now).map_err(FileHostError::unprocessable_entity)?;
 	let mut tx = db.begin_with("BEGIN IMMEDIATE").await?;
@@ -162,7 +162,7 @@ pub async fn post_close(paired: Paired, State(db): State<SqlitePool>, body: Byte
 /// not an ISO week, 500 for a storage failure.
 #[axum::debug_handler(state = crate::AppState)]
 #[instrument(name = "rust_work_span_list", skip_all, fields(otel.kind = "server"))]
-pub async fn get_spans(paired: Paired, State(db): State<SqlitePool>, Query(query): Query<WeekQuery>) -> Result<Json<WeekSpans>, FileHostError> {
+pub(crate) async fn get_spans(paired: Paired, State(db): State<SqlitePool>, Query(query): Query<WeekQuery>) -> Result<Json<WeekSpans>, FileHostError> {
 	let Some(week) = query.week.filter(|week| rust_round_repo::week::is_week_id(week)) else {
 		return Err(FileHostError::unprocessable_entity([("week", "must be an ISO year and week, like 2026-w47")]));
 	};

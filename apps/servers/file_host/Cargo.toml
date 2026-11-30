@@ -29,6 +29,11 @@ name = "dump-routes"
 path = "src/bin/dump_routes.rs"
 
 [[bin]]
+name = "dump-types"
+path = "src/bin/dump_types.rs"
+required-features = ["ts"]
+
+[[bin]]
 name = "dump-proposed-session"
 path = "src/bin/dump_proposed_session.rs"
 
@@ -60,7 +65,13 @@ path = "src/bin/dump_game_live_messages.rs"
 name = "dump-leetype-snapshot"
 path = "src/bin/dump_leetype_snapshot.rs"
 
+[features]
+# The TypeScript of the payload types the app reads (U11 call 3, some-ui C1665),
+# printed by `dump-types`. Off in every image: only routes.yml's snapshot builds it.
+ts = ["dep:ts-rs", "session_repo/ts"]
+
 [dependencies]
+ts-rs = { workspace = true, optional = true }
 # path crates
 mood_event = { workspace = true }
 some-services = { workspace = true }

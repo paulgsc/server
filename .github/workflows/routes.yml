@@ -62,6 +62,12 @@ on:
       - main
     paths:
       - 'apps/servers/file_host/**'
+      # The payload types `dump-types` prints live in the repo crates
+      # (session_repo's SessionRecord first), so a change there is a new snapshot,
+      # and so is a dependency bump (ts-rs's included).
+      - 'crates/**'
+      - 'Cargo.toml'
+      - 'Cargo.lock'
       - '.github/workflows/routes.yml'
   workflow_dispatch:
 
@@ -116,6 +122,11 @@ jobs:
           cargo run -q --bin dump-routes > route-snapshot/routes.server.json
           cargo run -q --bin dump-routes -- --ts > route-snapshot/routes.server.ts
           echo "$(grep -c '"method"' route-snapshot/routes.server.json) routes"
+          # The payload types the app reads (U11 call 3, some-ui C1665), beside
+          # the routes. Carried in the same artifact; some-ui's sync script
+          # decides where its copy goes, as it does for the routes.
+          cargo run -q -p file_host --features ts --bin dump-types > route-snapshot/types.server.ts
+          echo "$(grep -c '^export type' route-snapshot/types.server.ts) types"
 
       # Read only by the jobs below, in this same run, so a day is plenty;
       # the default would keep every run's copy for 90. Past that day,

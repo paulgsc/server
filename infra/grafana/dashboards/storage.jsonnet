@@ -79,8 +79,8 @@ local at(x, y, w, h) = { gridPos: { x: x, y: y, w: w, h: h } };
   schemaVersion: 39,
   tags: ['storage', 'sqlite'],
   templating: { list: [] },
-  // Prometheus keeps 200 h, so a week is the longest range with data
-  // throughout; the 7- and 90-day windows are the server's own gauges.
+  // A week of the 10 s footprint is what the page draws by default (Prometheus
+  // keeps 32 days); the 7- and 90-day windows are the server's own gauges.
   time: { from: 'now-7d', to: 'now' },
   timepicker: {},
   timezone: '',

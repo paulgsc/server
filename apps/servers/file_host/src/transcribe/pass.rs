@@ -65,14 +65,14 @@ use voice_repo::verdict::{Judged, Verdict};
 use voice_repo::VoiceError;
 
 /// The most attempts one model makes on one note.
-pub const ATTEMPTS: i64 = 3;
+pub(crate) const ATTEMPTS: i64 = 3;
 
 /// The most notes one pass hears.
-pub const BATCH: i64 = 20;
+pub(crate) const BATCH: i64 = 20;
 
 /// What a pass did: the kind of each attempt it kept, in order.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
-pub struct Pass {
+pub(crate) struct Pass {
 	pub kept: Vec<&'static str>,
 	/// How many takes it gave a vector in the meaning index, heard in this
 	/// pass or before the index existed.
@@ -99,8 +99,9 @@ pub struct Pass {
 /// # Errors
 /// A storage failure, which ends the pass; the attempts and vectors kept
 /// before it stay kept, and the next pass carries on from them.
+#[cfg(test)]
 #[allow(clippy::too_many_arguments)] // run_once_telling's, less whom to tell
-pub async fn run_once<H: Hear>(
+pub(crate) async fn run_once<H: Hear>(
 	db: &SqlitePool,
 	hear: &Arc<H>,
 	meaning: Option<&dyn Embed>,
@@ -129,7 +130,7 @@ fn first_try(guard: &Guard<(String, String)>, note: &transcript::Waiting) -> boo
 	note.urgency == Urgency::FastTrack && !excused
 }
 
-/// [`run_once`], calling `heard` as soon as each note heard is kept, and
+/// `run_once`, calling `heard` as soon as each note heard is kept, and
 /// with the phrase shelf's index beside the model, looking each heard hunch
 /// up (the module doc).
 ///
@@ -138,9 +139,9 @@ fn first_try(guard: &Guard<(String, String)>, note: &transcript::Waiting) -> boo
 /// later note's storage failure to end the pass (MBP2).
 ///
 /// # Errors
-/// As [`run_once`].
+/// As `run_once`.
 #[allow(clippy::too_many_arguments)] // run_once's, and whom to tell of each note heard
-pub async fn run_once_telling<H: Hear>(
+pub(crate) async fn run_once_telling<H: Hear>(
 	db: &SqlitePool,
 	hear: &Arc<H>,
 	(meaning, phrases): (Option<&dyn Embed>, Option<&Phrases>),

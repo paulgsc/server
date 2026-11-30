@@ -35,14 +35,14 @@ use tracing::instrument;
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub struct SubjectStats {
+pub(crate) struct SubjectStats {
 	pub activities: Vec<ActivityStatsView>,
 	pub history: Vec<ActivityPlay>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub struct ActivityStatsView {
+pub(crate) struct ActivityStatsView {
 	#[serde(flatten)]
 	pub stats: ActivityStats,
 	pub completion_rate: Option<f64>,
@@ -52,7 +52,7 @@ pub struct ActivityStatsView {
 /// The client's `ActivityPlay`, field for field.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub struct ActivityPlay {
+pub(crate) struct ActivityPlay {
 	pub activity_id: String,
 	/// ms since the epoch.
 	pub at: i64,
@@ -66,17 +66,20 @@ pub struct ActivityPlay {
 /// storage failure.
 #[axum::debug_handler]
 #[instrument(name = "subject_stats", skip_all, fields(otel.kind = "server"))]
-pub async fn stats(State(state): State<AppState>, subject: SubjectId) -> Result<Json<SubjectStats>, FileHostError> {
+pub(crate) async fn stats(State(state): State<AppState>, subject: SubjectId) -> Result<Json<SubjectStats>, FileHostError> {
 	subject_stats(&state.core.shared_db, subject.as_str()).await.map(Json)
 }
 
 /// The handler's body, over a pool rather than `AppState`, so it is testable
 /// without the NATS connection `AppState::build` needs.
 pub(crate) async fn subject_stats(db: &SqlitePool, subject_id: &str) -> Result<SubjectStats, FileHostError> {
-	let stats = OutcomeRepository::new(db.clone()).stats(subject_id).await.map_err(|err| match err {
-		StatsError::OverCeiling => FileHostError::MaxRecordLimitExceeded,
-		StatsError::Storage(err) => FileHostError::Sqlite(err),
-	})?;
+	let stats = OutcomeRepository::new(db.clone())
+		.stats(subject_id, &outcome_repo::read_since(chrono::Utc::now()))
+		.await
+		.map_err(|err| match err {
+			StatsError::OverCeiling => FileHostError::MaxRecordLimitExceeded,
+			StatsError::Storage(err) => FileHostError::Sqlite(err),
+		})?;
 
 	let history = stats
 		.iter()
@@ -102,7 +105,7 @@ pub(crate) async fn subject_stats(db: &SqlitePool, subject_id: &str) -> Result<S
 
 /// `GET /subjects/me/kept`
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-pub struct Kept {
+pub(crate) struct Kept {
 	/// What home keeps for good of each kind, in `storage_repo::kept::Record`'s
 	/// order; a kind it holds none of is not listed.
 	pub kinds: Vec<KindKept>,
@@ -110,7 +113,7 @@ pub struct Kept {
 
 /// One kind's count.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-pub struct KindKept {
+pub(crate) struct KindKept {
 	/// The kind, as `storage_repo::kept::Record::as_str` names it.
 	pub kind: &'static str,
 	/// How many home keeps.
@@ -131,7 +134,7 @@ pub struct KindKept {
 /// it), and 500 for a storage failure.
 #[axum::debug_handler(state = crate::AppState)]
 #[instrument(name = "subject_kept", skip_all, fields(otel.kind = "server"))]
-pub async fn kept(paired: Paired, State(db): State<SqlitePool>) -> Result<Json<Kept>, FileHostError> {
+pub(crate) async fn kept(paired: Paired, State(db): State<SqlitePool>) -> Result<Json<Kept>, FileHostError> {
 	// A week whose deadline has passed is final whether or not its record
 	// was read; its final is what is kept for good (RR22).
 	crate::handlers::rust_week_record::finalize_due(&db, paired.subject.as_str()).await?;

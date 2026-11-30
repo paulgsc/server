@@ -23,7 +23,7 @@ use tracing::instrument;
 /// A setting as it stands.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub struct Standing {
+pub(crate) struct Standing {
 	pub namespace: &'static str,
 	/// What home follows now: the value set, or the default while none is.
 	pub value: Value,
@@ -41,7 +41,7 @@ pub struct Standing {
 /// What a `PUT` did, and the setting as it now stands.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub struct Written {
+pub(crate) struct Written {
 	/// `added`: a new revision. `unchanged`: the value was the one standing.
 	pub change: &'static str,
 	#[serde(flatten)]
@@ -51,7 +51,7 @@ pub struct Written {
 /// One revision, in a history.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub struct HistoryRevision {
+pub(crate) struct HistoryRevision {
 	pub revision: i64,
 	pub value: Value,
 	pub set_by: &'static str,
@@ -61,7 +61,7 @@ pub struct HistoryRevision {
 /// `GET /admin/settings/:namespace/history`
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub struct History {
+pub(crate) struct History {
 	pub namespace: &'static str,
 	pub default: Value,
 	/// Newest first, at most `admin_setting_repo::HISTORY_CEILING`; empty
@@ -115,7 +115,7 @@ fn known(name: &str) -> Result<&'static Entry, FileHostError> {
 /// have, and 500 for a storage failure or a stored value that no longer reads.
 #[axum::debug_handler(state = crate::AppState)]
 #[instrument(name = "admin_setting_read", skip_all, fields(otel.kind = "server"))]
-pub async fn get_setting(_operator: Operator, State(db): State<SqlitePool>, Path(namespace): Path<String>) -> Result<Json<Standing>, FileHostError> {
+pub(crate) async fn get_setting(_operator: Operator, State(db): State<SqlitePool>, Path(namespace): Path<String>) -> Result<Json<Standing>, FileHostError> {
 	let entry = known(&namespace)?;
 	let current = admin_setting_repo::current(&mut *db.acquire().await?, entry.name).await?;
 	standing(entry, current.as_ref()).map(Json)
@@ -127,7 +127,7 @@ pub async fn get_setting(_operator: Operator, State(db): State<SqlitePool>, Path
 /// As [`get_setting`].
 #[axum::debug_handler(state = crate::AppState)]
 #[instrument(name = "admin_setting_history", skip_all, fields(otel.kind = "server"))]
-pub async fn get_history(_operator: Operator, State(db): State<SqlitePool>, Path(namespace): Path<String>) -> Result<Json<History>, FileHostError> {
+pub(crate) async fn get_history(_operator: Operator, State(db): State<SqlitePool>, Path(namespace): Path<String>) -> Result<Json<History>, FileHostError> {
 	let entry = known(&namespace)?;
 	let revisions = admin_setting_repo::history(&mut *db.acquire().await?, entry.name).await?;
 	let revisions = revisions
@@ -172,7 +172,7 @@ pub(crate) async fn write(db: &SqlitePool, operator: &Operator, namespace: &str,
 /// route's body limit, and 500 for a storage failure.
 #[axum::debug_handler(state = crate::AppState)]
 #[instrument(name = "admin_setting_write", skip_all, fields(otel.kind = "server"))]
-pub async fn put_setting(operator: Operator, State(db): State<SqlitePool>, Path(namespace): Path<String>, body: Bytes) -> Result<Json<Written>, FileHostError> {
+pub(crate) async fn put_setting(operator: Operator, State(db): State<SqlitePool>, Path(namespace): Path<String>, body: Bytes) -> Result<Json<Written>, FileHostError> {
 	let now = Utc::now().to_rfc3339_opts(SecondsFormat::Millis, true);
 	write(&db, &operator, &namespace, &body, &now).await.map(Json)
 }

@@ -33,7 +33,7 @@ use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
 use rand::RngCore;
 use sha2::{Digest, Sha256};
 
-pub const SESSION_COOKIE: &str = "__Host-session";
+pub(crate) const SESSION_COOKIE: &str = "__Host-session";
 
 /// Prefixed to a phone's token before hashing ([`SessionToken::hash`]). Part
 /// of what is stored: changing it unpairs every phone.

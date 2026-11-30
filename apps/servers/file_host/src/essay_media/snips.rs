@@ -24,11 +24,11 @@ use sqlx::SqliteConnection;
 use std::path::Path;
 
 /// What `snips.json` is.
-pub const GIVEN_SCHEMA: &str = "some-ui.snips-given/1";
+pub(crate) const GIVEN_SCHEMA: &str = "some-ui.snips-given/1";
 
 /// The snip a cut list's `shot` shows, as `<commit> <id>`.
 #[must_use]
-pub fn named(shot: &Value) -> Vec<String> {
+pub(crate) fn named(shot: &Value) -> Vec<String> {
 	let Some(of) = super::screen_of(shot, "snips") else {
 		return Vec::new();
 	};

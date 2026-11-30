@@ -36,7 +36,7 @@ use tracing::instrument;
 /// `GET /games/:id/moments`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub struct MomentLog {
+pub(crate) struct MomentLog {
 	/// ESPN's event id.
 	pub game_id: String,
 	/// The engine's version the log was read under
@@ -57,7 +57,7 @@ pub struct MomentLog {
 /// where its play sits in the game.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub struct Moment {
+pub(crate) struct Moment {
 	#[serde(flatten)]
 	pub entry: wire::Happened,
 	/// The quarter of the play's snap; 5 is overtime.
@@ -82,7 +82,7 @@ pub struct Moment {
 ///
 /// # Errors
 /// Any storage failure.
-pub async fn moment_log(db: &SqlitePool, id: &str, now: DateTime<Utc>) -> Result<Option<MomentLog>, sqlx::Error> {
+pub(crate) async fn moment_log(db: &SqlitePool, id: &str, now: DateTime<Utc>) -> Result<Option<MomentLog>, sqlx::Error> {
 	if !wire::game_id(id) {
 		return Ok(None);
 	}
@@ -133,7 +133,7 @@ pub async fn moment_log(db: &SqlitePool, id: &str, now: DateTime<Utc>) -> Result
 /// `404` for a game home has no log of; any storage failure.
 #[axum::debug_handler(state = crate::AppState)]
 #[instrument(name = "game_moments", skip_all, fields(otel.kind = "server"))]
-pub async fn get_moments(_paired: Paired, State(db): State<SqlitePool>, Path(id): Path<String>) -> Result<Json<MomentLog>, FileHostError> {
+pub(crate) async fn get_moments(_paired: Paired, State(db): State<SqlitePool>, Path(id): Path<String>) -> Result<Json<MomentLog>, FileHostError> {
 	Ok(Json(moment_log(&db, &id, Utc::now()).await?.ok_or(FileHostError::NotFound)?))
 }
 
