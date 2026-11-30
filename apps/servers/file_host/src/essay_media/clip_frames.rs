@@ -17,7 +17,7 @@ use sqlx::SqliteConnection;
 
 /// The frame a cut list's `shot` shows, as `<clip>/<side>/<file>`.
 #[must_use]
-pub fn named(shot: &Value) -> Vec<String> {
+pub(crate) fn named(shot: &Value) -> Vec<String> {
 	let Some(of) = super::screen_of(shot, "clips") else {
 		return Vec::new();
 	};

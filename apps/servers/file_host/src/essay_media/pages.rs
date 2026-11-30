@@ -33,7 +33,7 @@ use sqlx::SqliteConnection;
 
 /// The page a cut list's `shot` shows, as `<run> <file> <capturedAt> <url>`.
 #[must_use]
-pub fn named(shot: &Value) -> Vec<String> {
+pub(crate) fn named(shot: &Value) -> Vec<String> {
 	let Some(of) = super::screen_of(shot, "pages") else {
 		return Vec::new();
 	};
@@ -43,7 +43,7 @@ pub fn named(shot: &Value) -> Vec<String> {
 
 /// How a page's `item` is named: `<run> <file>`.
 #[must_use]
-pub fn id_of(item: &str) -> String {
+pub(crate) fn id_of(item: &str) -> String {
 	item.splitn(3, ' ').take(2).collect::<Vec<_>>().join(" ")
 }
 

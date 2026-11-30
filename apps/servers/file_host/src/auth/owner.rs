@@ -70,7 +70,7 @@ impl From<Accounts> for Owner {
 ///
 /// # Errors
 /// A storage failure.
-pub async fn owner(pool: &SqlitePool) -> Result<Owner, sqlx::Error> {
+pub(crate) async fn owner(pool: &SqlitePool) -> Result<Owner, sqlx::Error> {
 	AuthRepository::new(pool.clone()).accounts().await.map(Owner::from)
 }
 
@@ -80,7 +80,7 @@ pub async fn owner(pool: &SqlitePool) -> Result<Owner, sqlx::Error> {
 ///
 /// # Errors
 /// A storage failure, when the owner had to be read.
-pub async fn configured_or_owner(pool: &SqlitePool, configured: Option<&str>) -> Result<Owner, sqlx::Error> {
+pub(crate) async fn configured_or_owner(pool: &SqlitePool, configured: Option<&str>) -> Result<Owner, sqlx::Error> {
 	match configured {
 		Some(subject) => Ok(Owner::Subject(subject.to_owned())),
 		None => owner(pool).await,

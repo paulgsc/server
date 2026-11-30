@@ -25,22 +25,22 @@
 //! PK5): the CALL dashboard and the `PlayoffDelta*` alerts in
 //! `infra/prometheus/rules/home.yml`, which reach the owner on Slack.
 
-pub mod pass;
-pub mod render;
+pub(crate) mod pass;
+pub(crate) mod render;
 
 use crate::AppState;
 use std::time::Duration;
 use tracing::{error, info, warn};
 
 /// How often home reads the index: a fill arrives once a week.
-pub const INTERVAL: Duration = Duration::from_secs(3600);
+pub(crate) const INTERVAL: Duration = Duration::from_secs(3600);
 
 /// A pass that went wrong is tried again after this doubled per failure in a
 /// row (ten minutes, then twenty, ...), to at most [`INTERVAL`].
-pub const RETRY: Duration = Duration::from_secs(300);
+pub(crate) const RETRY: Duration = Duration::from_secs(300);
 
 /// How often the worker looks at its schedule. Nothing is fetched unless due.
-pub const TICK: Duration = Duration::from_secs(60);
+pub(crate) const TICK: Duration = Duration::from_secs(60);
 
 const _: () = assert!(RETRY.as_secs() <= INTERVAL.as_secs() && TICK.as_secs() <= RETRY.as_secs());
 
@@ -53,7 +53,7 @@ const _: () = assert!(RETRY.as_secs() <= INTERVAL.as_secs() && TICK.as_secs() <=
 /// Its folders and the render worker's are made first, before the server
 /// answers its health check, by this server's uid, which the worker runs as
 /// too, so the worker never finds one missing or not its own.
-pub fn start(state: &AppState) {
+pub(crate) fn start(state: &AppState) {
 	for folder in [render::EPISODES_FOLDER, render::RENDERS_FOLDER, render::WORK_FOLDER, render::STATUS_FOLDER] {
 		if std::fs::create_dir_all(folder).is_err() {
 			error!(error = "render folder", "playoff delta fills worker cannot make the render worker's folders");

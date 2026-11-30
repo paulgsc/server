@@ -36,7 +36,7 @@
 //! behind, so it is an outage ([`pass::Stop::Unreachable`]), reported at
 //! `ERROR` every pass it lasts, since the runner restarts on its own.
 
-pub mod pass;
+pub(crate) mod pass;
 
 use crate::call_weeks::lane::Held;
 use crate::settings::{self, RustRounds};
@@ -54,13 +54,13 @@ use tracing::{error, info, warn};
 /// The runner's socket: the volume compose shares between the two
 /// containers (`infra/compose/rust_runner.yml`), and the runner's own
 /// default (`rust-runner`'s `SOCKET`) (`RUST_ROUNDS_SOCKET`).
-pub const SOCKET: &str = "/run/rust-runner/runner.sock";
+pub(crate) const SOCKET: &str = "/run/rust-runner/runner.sock";
 
 /// The shortest interval a pass may run at.
-pub const MIN_INTERVAL: Duration = Duration::from_secs(10);
+pub(crate) const MIN_INTERVAL: Duration = Duration::from_secs(10);
 
 /// How often the worker looks for rounds to record (`RUST_ROUNDS_SECONDS`).
-pub const INTERVAL: Duration = Duration::from_secs(60);
+pub(crate) const INTERVAL: Duration = Duration::from_secs(60);
 
 /// The shortest deadline a pass may get: the toolchain ask's wait and one
 /// program's (142 s).
@@ -69,11 +69,11 @@ pub const INTERVAL: Duration = Duration::from_secs(60);
 /// for one job (its ceilings, clean-up, client deadlines and sweep
 /// allowance, 132 s), so a job the watchdog ends is seen as lost (RP3); the
 /// toolchain ask, `CLIENT_TIMEOUT`, comes first.
-pub const MIN_DEADLINE: Duration = pass::Waits::SERVER.least_deadline();
+pub(crate) const MIN_DEADLINE: Duration = pass::Waits::SERVER.least_deadline();
 
 /// How long one pass may take, every ask included
 /// (`RUST_ROUNDS_PASS_DEADLINE_SECONDS`).
-pub const PASS_DEADLINE: Duration = Duration::from_secs(600);
+pub(crate) const PASS_DEADLINE: Duration = Duration::from_secs(600);
 
 const _: () = assert!(INTERVAL.as_secs() >= MIN_INTERVAL.as_secs() && PASS_DEADLINE.as_secs() >= MIN_DEADLINE.as_secs());
 
@@ -106,7 +106,7 @@ impl Default for RustRoundsContext {
 }
 
 /// Start the worker. It always runs; the operator's lever pauses its passes.
-pub fn start(state: &AppState) {
+pub(crate) fn start(state: &AppState) {
 	spawn(state, &state.rust_rounds);
 }
 
