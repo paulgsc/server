@@ -267,7 +267,8 @@ impl Feed {
 				})
 				.collect(),
 			// Newest day first, as the table orders them oldest first.
-			// Less those withdrawn for a deleted take: gone for good.
+			// Less those gone for good: withdrawn for a deleted take, or
+			// superseded by a later essay of their slug.
 			Self::CardsEssay => {
 				let gone = cards_essay_repo::gone(conn).await?;
 				cards_essay_repo::held(conn)

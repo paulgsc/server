@@ -11,7 +11,12 @@ homepage.workspace = true
 license.workspace = true
 edition.workspace = true
 
+[features]
+# The TypeScript of this crate's payload types, for file_host's `dump-types` (U11).
+ts = ["dep:ts-rs"]
+
 [dependencies]
+ts-rs = { workspace = true, optional = true }
 serde = { workspace = true, features = ["derive"] }
 serde_json = { workspace = true }
 sqlx = { workspace = true, features = [

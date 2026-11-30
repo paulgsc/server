@@ -238,6 +238,9 @@ metrics-util = { version = "0.20.4", default-features = false, features = [
 ] }
 serde = { version = "1.0.152", features = ["derive"] }
 serde_json = "1.0.93"
+# The app-side TypeScript of the server's payload types (U11 call 3, some-ui C1665),
+# printed by file_host's `dump-types` behind each crate's `ts` feature.
+ts-rs = { version = "12.0.1", default-features = false, features = ["serde-compat", "serde-json-impl", "no-serde-warnings"] }
 sqlx = "0.8"
 tempfile = "3.3.0"
 # whisper.cpp, built from source into file_host for its voice-note transcriber
