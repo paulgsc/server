@@ -50,6 +50,7 @@ jobs:
             fixtures/**
             .cargo/**
             rust-toolchain
+            rust-toolchain.toml
             # Their io.paulgsc.* labels are held equal to Rust constants by
             # file_host's, orchestrator's and rust_runner's tests (R3, #790).
             infra/docker/Dockerfile.server
@@ -92,10 +93,8 @@ jobs:
         with:
           submodules: recursive
       - name: Install Rust
-        uses: actions-rs/toolchain@v1
-        with:
-          toolchain: stable
-          components: clippy, rustfmt
+        # The one pin, rust-toolchain.toml (S7, #487), its components included.
+        run: rustup toolchain install
 
       # Unused code the compiler can't see: `.rs` files no `mod` reaches (never
       # compiled, so never linted), unused dependencies, `[workspace.dependencies]`

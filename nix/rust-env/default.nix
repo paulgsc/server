@@ -6,11 +6,12 @@
   # Likewise: 3.9 or later, for `sops decrypt`, `encrypt` and `edit`.
   sops,
 }: let
-  rustToolchain = pkgs.rust-bin.stable.latest.default.override {
+  # rust-toolchain.toml's channel and components (S7, #487), plus the dev tools.
+  rustToolchain = (pkgs.rust-bin.fromRustupToolchainFile ../../rust-toolchain.toml).override {
     extensions =
       if isCI
       then []
-      else ["rust-src" "rust-analyzer" "clippy"];
+      else ["rust-src" "rust-analyzer" "clippy" "rustfmt"];
     targets = ["x86_64-unknown-linux-gnu"];
   };
 

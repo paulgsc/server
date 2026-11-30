@@ -8,7 +8,7 @@
 #
 # Pinned, not `rustlang/rust:nightly-slim`: a floating tag moves daily, and
 # every move invalidates every layer below it — cargo-chef's dependency layer
-# included. Same version as lint.yml's clippy pin; bookworm to match the
+# included. rust-toolchain.toml's channel (S7, #487); bookworm to match the
 # debian:12-slim runtime's glibc. Nothing in the workspace needs nightly (the
 # one nightly-only thing was `-Z dylib-lto`, a no-op for a binary).
 FROM rust:1.94.1-slim-bookworm AS chef

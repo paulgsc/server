@@ -1,7 +1,8 @@
 # ==============================================================================
 # STAGE 1: Chef (Caching setup with cargo-chef)
 # ==============================================================================
-FROM rust:1.90-bookworm AS chef
+# rust-toolchain.toml's channel (S7, #487); scripts/check_toolchain.py holds it.
+FROM rust:1.94.1-bookworm AS chef
 WORKDIR /app
 
 # Install cargo-chef for build plan caching

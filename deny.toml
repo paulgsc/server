@@ -88,7 +88,7 @@ ignore = [
   # `push_kit` is genuinely used (`file_host`, `push_repo`; confirmed via
   # `grep -rln web_push crates/push_kit/src/`), so that's a product
   # decision, not a dependency-hygiene one.
-  { id = "RUSTSEC-2023-0071", reason = "rsa via web-push 0.11.0 (latest) -> jwt-simple's non-optional pure-rust feature -> superboring; no upstream fix, push_kit genuinely uses web-push" },
+  { id = "RUSTSEC-2023-0071", reason = "rsa via jwt-simple's non-optional pure-rust feature -> superboring, reached two ways: web-push 0.11.0 (push_kit) and fcm_kit's own RS256 service-account JWT. Both sign on home, with keys home holds, on home's own schedule, so nobody can time the private-key operation the Marvin attack needs; no fixed rsa release (S7 #487 re-checked the graph)" },
   # Constant-time arithmetic that can branch on secrets in `crypto-bigint`
   # 0.5.5. Reachable only via `web-push 0.11.0` -> `jwt-simple 0.12.17` ->
   # `elliptic-curve 0.13` (k256, p256, p384). The fix is 0.7.6, on the

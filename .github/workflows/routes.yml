@@ -53,6 +53,7 @@ on:
       - 'migrations/**'
       - 'Cargo.toml'
       - 'Cargo.lock'
+      - 'rust-toolchain.toml'
       - 'scripts/check_client_fixtures.py'
       - 'scripts/seed_contract_run.py'
       - '.github/workflows/routes.yml'
@@ -91,9 +92,8 @@ jobs:
       # The same pin as lint.yml, so the binary that emits the snapshot is
       # built by the toolchain the rest of CI checks.
       - name: Install Rust
-        uses: dtolnay/rust-toolchain@master
-        with:
-          toolchain: 1.94.1
+        # The one pin, rust-toolchain.toml (S7, #487), its components included.
+        run: rustup toolchain install
 
       # `sqlx::query!` checks SQL against a migrated schema at compile time, and
       # `dump-routes` links the whole crate. Same setup as test.yml, for the

@@ -1,0 +1,10 @@
+# The workspace's one toolchain (S7, #487). CI installs it from here
+# (`rustup toolchain install`), the image Dockerfiles build `FROM` it, and
+# scripts/check_toolchain.py fails any other place that names another. The clippy
+# baseline (scripts/clippy_baseline.json) is this version's: bump both in one
+# change (CLAUDE.md, "Clippy is a ratchet"). Not the rust-runner's: that image
+# runs the owner's own toolchain on purpose (infra/docker/Dockerfile.rust-runner).
+[toolchain]
+channel = "1.94.1"
+components = ["clippy", "rustfmt"]
+profile = "minimal"
