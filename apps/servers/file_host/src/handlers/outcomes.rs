@@ -41,7 +41,7 @@ use crate::subject::SubjectId;
 use crate::{AppState, FileHostError};
 use axum::{extract::State, Json};
 use chrono::{DateTime, Utc};
-use outcome_repo::{OutcomeKind, OutcomeRecord, OutcomeRepository, Recorded, ACTIVITY_OUTCOME_RETENTION_DAYS};
+use outcome_repo::{OutcomeKind, OutcomeRecord, OutcomeRepository, Recorded};
 use serde::{Deserialize, Serialize};
 use session_repo::SessionRepository;
 use sqlx::SqlitePool;
@@ -55,7 +55,7 @@ use tracing::instrument;
 /// with a body nobody can act on.
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct OutcomeRequest {
+pub(crate) struct OutcomeRequest {
 	pub session_id: String,
 	pub block_index: i64,
 	pub activity_id: String,
@@ -70,7 +70,7 @@ pub struct OutcomeRequest {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub struct OutcomeAccepted {
+pub(crate) struct OutcomeAccepted {
 	/// `true` when this block already had exactly this outcome recorded — a
 	/// retry. Nothing was written and no signal was folded.
 	pub replayed: bool,
@@ -91,7 +91,7 @@ pub struct OutcomeAccepted {
 /// a storage failure.
 #[axum::debug_handler]
 #[instrument(name = "record_outcome", skip_all, fields(otel.kind = "server"))]
-pub async fn record(State(state): State<AppState>, subject: SubjectId, Json(request): Json<OutcomeRequest>) -> Result<Json<OutcomeAccepted>, FileHostError> {
+pub(crate) async fn record(State(state): State<AppState>, subject: SubjectId, Json(request): Json<OutcomeRequest>) -> Result<Json<OutcomeAccepted>, FileHostError> {
 	record_outcome(&state.core.shared_db, subject.as_str(), request).await.map(Json)
 }
 
@@ -158,7 +158,7 @@ fn replay(stored: &OutcomeRecord, record: &OutcomeRecord) -> Result<OutcomeAccep
 type FieldErrors = Vec<(&'static str, Cow<'static, str>)>;
 
 /// Everything checkable from the body alone. Timestamps are normalised to UTC
-/// RFC 3339 on the way in: `ended_at` is the retention sweep's key and is
+/// RFC 3339 on the way in: `ended_at` is the read window's key and is
 /// compared as text, which is only an ordering if every row is written in one
 /// format.
 fn validate_shape(request: OutcomeRequest) -> Result<OutcomeRecord, FileHostError> {
@@ -195,14 +195,9 @@ fn validate_shape(request: OutcomeRequest) -> Result<OutcomeRecord, FileHostErro
 			errors.push(("endedAt", "must not be before startedAt".into()));
 		}
 	}
-	// A block that ended before `activity_outcome`'s retention horizon would
-	// be written, then deleted by the next sweep — after which an identical
-	// retry would look new and fold its signal again, breaking the replay
-	// guarantee (a real `chatgpt-codex-connector` finding on #360). History
-	// that old is not history this table keeps, so it is refused up front.
-	if ended_at.is_some_and(|ended| ended < Utc::now() - chrono::Duration::days(ACTIVITY_OUTCOME_RETENTION_DAYS)) {
-		errors.push(("endedAt", "is older than the outcome retention horizon".into()));
-	}
+	// No age is refused: `activity_outcome` keeps every row (S12 call 1,
+	// #492), so a block reported late is kept like any other, and a retry of
+	// it finds the first report, the replay guarantee #360 asked for.
 
 	match (outcome, started_at, ended_at) {
 		(Some(outcome), Some(started_at), Some(ended_at)) if errors.is_empty() => Ok(OutcomeRecord {
@@ -474,16 +469,15 @@ mod tests {
 		backwards.ended_at = "2026-09-24T09:00:00Z".to_owned();
 		assert_eq!(field_errors(&record_outcome(&pool, SUBJECT, backwards).await.unwrap_err()), ["endedAt"]);
 
+		assert_eq!(rows(&pool).await, 0, "nothing refused was written");
+
+		// No age is refused (S12 call 1, #492): the table keeps every row, so
+		// a block reported years late is kept like any other.
 		let mut ancient = request(None);
 		ancient.started_at = "2020-01-01T00:00:00Z".to_owned();
 		ancient.ended_at = "2020-01-01T00:05:00Z".to_owned();
-		assert_eq!(
-			field_errors(&record_outcome(&pool, SUBJECT, ancient).await.unwrap_err()),
-			["endedAt"],
-			"a block older than retention would be swept and then replayable as new"
-		);
-
-		assert_eq!(rows(&pool).await, 0, "nothing refused was written");
+		record_outcome(&pool, SUBJECT, ancient).await.unwrap();
+		assert_eq!(rows(&pool).await, 1, "an old block is kept");
 	}
 
 	/// Another subject's session is indistinguishable from no session.

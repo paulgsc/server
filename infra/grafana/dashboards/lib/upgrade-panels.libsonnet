@@ -15,7 +15,7 @@
 // happening, and no data stays grey (panel-defaults).
 //
 // Rolling rates come precomputed from the box's own history file: Prometheus
-// keeps ~8 days here (--storage.tsdb.retention.time=200h), too short for a
+// keeps 32 days here (--storage.tsdb.retention.time=768h), too short for a
 // 90-day window. The off-box judge of the same SLO is dotfiles'
 // .github/workflows/upgrade-slo.yml, which opens an `slo` issue; this
 // dashboard is for looking, that workflow is for being told.
@@ -259,7 +259,7 @@ local link(field, title, url) = {
 
   timeline: {
     title: 'VERDICT AND CHECKS, NIGHT BY NIGHT',
-    description: 'Each lane holds the last run\'s value until the next run replaces it, so a band is a night. Gaps are not measured (box or scrape down). Prometheus keeps about 8 days here; the long record is the dotfiles repo\'s Deployments page (environment nixos).',
+    description: 'Each lane holds the last run\'s value until the next run replaces it, so a band is a night. Gaps are not measured (box or scrape down). Prometheus keeps 32 days here; the long record is the dotfiles repo\'s Deployments page (environment nixos).',
     type: 'state-timeline',
     datasource: ds,
     targets: [

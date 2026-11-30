@@ -16,34 +16,34 @@ use ws_events::tabsched::{JobEnvelope, TabCapture, TabSummary};
 // ── Request/Response types ────────────────────────────────────────────────────
 
 #[derive(Debug, serde::Serialize, serde::Deserialize)]
-pub struct BatchUpsertRequest {
+pub(crate) struct BatchUpsertRequest {
 	pub tabs: Vec<TabCapture>,
 }
 
 #[derive(Debug, serde::Serialize, serde::Deserialize)]
-pub struct BatchUpsertResponse {
+pub(crate) struct BatchUpsertResponse {
 	pub upserted_count: u64,
 }
 
 #[derive(Debug, serde::Serialize, serde::Deserialize)]
-pub struct BatchDeleteRequest {
+pub(crate) struct BatchDeleteRequest {
 	pub urls_hash: Vec<String>,
 }
 
 #[derive(Debug, serde::Serialize, serde::Deserialize)]
-pub struct BatchDeleteResponse {
+pub(crate) struct BatchDeleteResponse {
 	pub deleted_count: u64,
 }
 
 #[derive(Debug, serde::Serialize, serde::Deserialize)]
-pub struct PruneRequest {
+pub(crate) struct PruneRequest {
 	/// Tabs not seen within this many days are deleted.
 	/// Defaults to 30 if omitted.
 	pub older_than_days: Option<i64>,
 }
 
 #[derive(Debug, serde::Serialize, serde::Deserialize)]
-pub struct PruneResponse {
+pub(crate) struct PruneResponse {
 	pub pruned_count: u64,
 }
 
@@ -51,19 +51,19 @@ pub struct PruneResponse {
 /// Server returns the set that exists in the DB but was not reported —
 /// candidates for explicit deletion.
 #[derive(Debug, serde::Serialize, serde::Deserialize)]
-pub struct ReconcileRequest {
+pub(crate) struct ReconcileRequest {
 	pub active_tab_ids: Vec<i64>,
 }
 
 #[derive(Debug, serde::Serialize, serde::Deserialize)]
-pub struct ReconcileResponse {
+pub(crate) struct ReconcileResponse {
 	/// tab_ids in DB that the extension did not report as active.
 	pub absent_tab_ids: Vec<i64>,
 }
 
 /// POST /tabs/pipeline response.
 #[derive(Debug, serde::Serialize, serde::Deserialize)]
-pub struct PipelineResponse {
+pub(crate) struct PipelineResponse {
 	/// Opaque run identifier. Scopes all Redis artifacts for this pipeline run.
 	/// Carried in the JobEnvelope; pipeline uses it as an artifact key prefix.
 	pub session_id: String,
@@ -139,7 +139,7 @@ fn summaries_key() -> &'static str {
 	skip_all,
 	fields(otel.kind = "server", tab_id = tracing::field::Empty)
 )]
-pub async fn upsert_tab(State(state): State<AppState>, Json(tab): Json<TabCapture>) -> Result<Json<TabCapture>, FileHostError> {
+pub(crate) async fn upsert_tab(State(state): State<AppState>, Json(tab): Json<TabCapture>) -> Result<Json<TabCapture>, FileHostError> {
 	tracing::Span::current().record("tab_id", tab.tab_id);
 	let _timer = OperationTimer::new("upsert_tab", "total");
 
@@ -165,7 +165,7 @@ pub async fn upsert_tab(State(state): State<AppState>, Json(tab): Json<TabCaptur
 /// GET /tabs
 #[axum::debug_handler]
 #[instrument(name = "get_all_tabs", skip_all, fields(otel.kind = "server"))]
-pub async fn get_all_tabs(State(state): State<AppState>) -> Result<Json<Vec<TabCapture>>, FileHostError> {
+pub(crate) async fn get_all_tabs(State(state): State<AppState>) -> Result<Json<Vec<TabCapture>>, FileHostError> {
 	let _timer = OperationTimer::new("get_all_tabs", "total");
 
 	let repo = Arc::new(TabRepository::new(state.core.shared_db));
@@ -191,7 +191,7 @@ pub async fn get_all_tabs(State(state): State<AppState>) -> Result<Json<Vec<TabC
 	skip_all,
 	fields(otel.kind = "server", tab_id = tracing::field::Empty)
 )]
-pub async fn get_tab(State(state): State<AppState>, Path(tab_id): Path<String>) -> Result<Json<TabCapture>, FileHostError> {
+pub(crate) async fn get_tab(State(state): State<AppState>, Path(tab_id): Path<String>) -> Result<Json<TabCapture>, FileHostError> {
 	tracing::Span::current().record("tab_id", &tab_id);
 	let _timer = OperationTimer::new("get_tab", "total");
 
@@ -222,7 +222,7 @@ pub async fn get_tab(State(state): State<AppState>, Path(tab_id): Path<String>) 
 	skip_all,
 	fields(otel.kind = "server", tab_id = tracing::field::Empty)
 )]
-pub async fn delete_tab(State(state): State<AppState>, Path(tab_id): Path<String>) -> Result<StatusCode, FileHostError> {
+pub(crate) async fn delete_tab(State(state): State<AppState>, Path(tab_id): Path<String>) -> Result<StatusCode, FileHostError> {
 	tracing::Span::current().record("tab_id", &tab_id);
 	let _timer = OperationTimer::new("delete_tab", "total");
 
@@ -257,7 +257,7 @@ pub async fn delete_tab(State(state): State<AppState>, Path(tab_id): Path<String
 	skip_all,
 	fields(otel.kind = "server", count = tracing::field::Empty)
 )]
-pub async fn batch_upsert_tabs(State(state): State<AppState>, Json(request): Json<BatchUpsertRequest>) -> Result<Json<BatchUpsertResponse>, FileHostError> {
+pub(crate) async fn batch_upsert_tabs(State(state): State<AppState>, Json(request): Json<BatchUpsertRequest>) -> Result<Json<BatchUpsertResponse>, FileHostError> {
 	tracing::Span::current().record("count", request.tabs.len());
 	let _timer = OperationTimer::new("batch_upsert_tabs", "total");
 
@@ -298,7 +298,7 @@ pub async fn batch_upsert_tabs(State(state): State<AppState>, Json(request): Jso
 	skip_all,
 	fields(otel.kind = "server", count = tracing::field::Empty)
 )]
-pub async fn batch_delete_tabs(State(state): State<AppState>, Json(request): Json<BatchDeleteRequest>) -> Result<Json<BatchDeleteResponse>, FileHostError> {
+pub(crate) async fn batch_delete_tabs(State(state): State<AppState>, Json(request): Json<BatchDeleteRequest>) -> Result<Json<BatchDeleteResponse>, FileHostError> {
 	tracing::Span::current().record("count", request.urls_hash.len());
 	let _timer = OperationTimer::new("batch_delete_tabs", "total");
 
@@ -333,7 +333,7 @@ pub async fn batch_delete_tabs(State(state): State<AppState>, Json(request): Jso
 /// Called by a periodic job or manually. TTL defaults to 30 days.
 #[axum::debug_handler]
 #[instrument(name = "prune_tabs", skip_all, fields(otel.kind = "server"))]
-pub async fn prune_tabs(State(state): State<AppState>, Json(request): Json<PruneRequest>) -> Result<Json<PruneResponse>, FileHostError> {
+pub(crate) async fn prune_tabs(State(state): State<AppState>, Json(request): Json<PruneRequest>) -> Result<Json<PruneResponse>, FileHostError> {
 	let _timer = OperationTimer::new("prune_tabs", "total");
 
 	let older_than_days = request.older_than_days.unwrap_or(30);
@@ -363,7 +363,7 @@ pub async fn prune_tabs(State(state): State<AppState>, Json(request): Json<Prune
 /// Caller decides whether to delete them.
 #[axum::debug_handler]
 #[instrument(name = "reconcile_tabs", skip_all, fields(otel.kind = "server"))]
-pub async fn reconcile_tabs(State(state): State<AppState>, Json(request): Json<ReconcileRequest>) -> Result<Json<ReconcileResponse>, FileHostError> {
+pub(crate) async fn reconcile_tabs(State(state): State<AppState>, Json(request): Json<ReconcileRequest>) -> Result<Json<ReconcileResponse>, FileHostError> {
 	let _timer = OperationTimer::new("reconcile_tabs", "total");
 
 	let repo = Arc::new(TabRepository::new(state.core.shared_db));
@@ -378,7 +378,7 @@ pub async fn reconcile_tabs(State(state): State<AppState>, Json(request): Json<R
 /// GET /tabs/summaries — lightweight; no content blobs.
 #[axum::debug_handler]
 #[instrument(name = "get_tab_summaries", skip_all, fields(otel.kind = "server"))]
-pub async fn get_tab_summaries(State(state): State<AppState>) -> Result<Json<Vec<TabSummary>>, FileHostError> {
+pub(crate) async fn get_tab_summaries(State(state): State<AppState>) -> Result<Json<Vec<TabSummary>>, FileHostError> {
 	let _timer = OperationTimer::new("get_tab_summaries", "total");
 
 	let repo = Arc::new(TabRepository::new(state.core.shared_db));
@@ -426,7 +426,7 @@ pub async fn get_tab_summaries(State(state): State<AppState>) -> Result<Json<Vec
     skip_all,
     fields(otel.kind = "server", session_id = tracing::field::Empty)
 )]
-pub async fn trigger_pipeline(State(state): State<AppState>) -> Result<Json<PipelineResponse>, FileHostError> {
+pub(crate) async fn trigger_pipeline(State(state): State<AppState>) -> Result<Json<PipelineResponse>, FileHostError> {
 	let _timer = OperationTimer::new("trigger_pipeline", "total");
 
 	let captured_at = Utc::now();

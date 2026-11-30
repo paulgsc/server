@@ -33,7 +33,7 @@ use voice_repo::{Of, VoiceError};
 /// `{ voice: "owner", take }`; every owner turn's `take`, the asking one's
 /// included.
 #[must_use]
-pub fn named(shot: &Value) -> Vec<String> {
+pub(crate) fn named(shot: &Value) -> Vec<String> {
 	let Some(spoken) = shot.get("spoken").filter(|spoken| spoken.get("role").and_then(Value::as_str) == Some("spoken")) else {
 		return Vec::new();
 	};
@@ -89,7 +89,7 @@ pub(super) async fn still_held(conn: &mut SqliteConnection, sources: &Sources, t
 /// is byte for byte what home wrote before this type (RR16).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub struct TimedWord<'a> {
+pub(crate) struct TimedWord<'a> {
 	pub end_ms: i64,
 	pub start_ms: i64,
 	pub text: &'a str,
@@ -97,7 +97,7 @@ pub struct TimedWord<'a> {
 
 /// One take a caller asks for.
 #[derive(Debug, Clone, Copy)]
-pub struct Ask<'a> {
+pub(crate) struct Ask<'a> {
 	/// The take's note id.
 	pub take: &'a str,
 	/// Its files' stem: the item it answers (`QM-311`), or the take's id.
@@ -110,7 +110,7 @@ pub struct Ask<'a> {
 
 /// What home holds of an asked take.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Take {
+pub(crate) enum Take {
 	/// Its files, by name, and their bytes.
 	Files(Vec<(String, Vec<u8>)>),
 	/// Its audio is not on home: `deleted` from My data (a receipt is
@@ -128,7 +128,7 @@ pub enum Take {
 /// # Errors
 /// [`VoiceError::Storage`] for any `sqlx` failure, and
 /// [`VoiceError::Unreadable`] for a held note that does not read back.
-pub async fn hand_off(conn: &mut SqliteConnection, subject: &str, ask: Ask<'_>) -> Result<Take, VoiceError> {
+pub(crate) async fn hand_off(conn: &mut SqliteConnection, subject: &str, ask: Ask<'_>) -> Result<Take, VoiceError> {
 	let note = if ask.transcript || ask.of.is_none() {
 		voice_repo::note_head(conn, subject, ask.take)
 			.await?
@@ -226,7 +226,7 @@ pub async fn hand_off(conn: &mut SqliteConnection, subject: &str, ask: Ask<'_>) 
 
 /// `<name>.words.json`'s bytes.
 #[must_use]
-pub fn words_file(words: &[voice_repo::transcript::Word]) -> Vec<u8> {
+pub(crate) fn words_file(words: &[voice_repo::transcript::Word]) -> Vec<u8> {
 	let timed: Vec<TimedWord<'_>> = words
 		.iter()
 		.map(|word| TimedWord {

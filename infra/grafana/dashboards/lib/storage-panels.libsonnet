@@ -7,8 +7,8 @@
 // a table's or index's name, never anything a person wrote.
 //
 // Two sources, on purpose. `sqlite_*_bytes` are the 10 s sweep, so the size
-// chart is only as long as Prometheus keeps (200 h). The growth windows are
-// longer than that (7 and 90 days), so the server reads them from its own
+// chart is only as long as Prometheus keeps (32 days). The growth windows are
+// up to 90 days, so the server reads them from its own
 // daily `storage_sample` table and exports the results as `storage_*`
 // gauges; these panels only divide. A rate is NaN while the window reaches
 // no earlier day, so it reads "no data", not 0.
@@ -164,7 +164,7 @@ local bars(title, description, target, unit) = {
 
   size: series(
     'The database, every 10 s',
-    'The file, its free pages (held, reused before the file grows) and the WAL. As long as Prometheus keeps (200 h); the long windows are the stats above.',
+    'The file, its free pages (held, reused before the file grows) and the WAL. As long as Prometheus keeps (32 days); the long windows are the stats above.',
     [
       { expr: 'sqlite_db_bytes', legendFormat: 'database', refId: 'A' },
       { expr: 'sqlite_freelist_bytes', legendFormat: 'free pages', refId: 'B' },

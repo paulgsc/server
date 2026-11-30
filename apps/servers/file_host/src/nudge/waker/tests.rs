@@ -7,8 +7,7 @@ use crate::nudge::presence::PresenceLeases;
 use crate::nudge::propose::{materialize_provisioned_session, ranking_inputs, RankingInputs};
 use activity_repo::{default_session_name, provision, recommend, total_duration_ms, ActivityOutcome, ActivityRecord, ActivityRepository, DEFAULT_RECOMMENDATION_COUNT};
 use chrono::{Duration, TimeZone as _};
-use engagement_repo::{INTERVENTION_LOG_RETENTION_DAYS, RETENTION_SWEEP_LIMIT};
-use outcome_repo::{ActivityStats, ACTIVITY_OUTCOME_RETENTION_DAYS};
+use outcome_repo::ActivityStats;
 use session_repo::{SessionOrigin, SessionRecord, SessionStatus};
 use std::collections::HashSet;
 use study_domain::StudyAction;
@@ -1703,7 +1702,6 @@ fn a_pass_that_reaches_its_deadline_leaves_the_subjects_it_never_reached_untouch
 				deferred: SUBJECTS - REACHED,
 				deadline_exceeded: true,
 				caught_up: 0,
-				pruned: 0,
 			},
 			"two whole deliveries fit the pass, the rest are deferred, and nothing was accepted"
 		);
@@ -2169,14 +2167,11 @@ fn the_pass_deadline_cuts_short_one_subjects_deliveries_not_only_the_batch() {
 	});
 }
 
-/// #265 (SLI4): a pass deletes exactly the `intervention_log` rows decided
-/// before the ninety-day horizon — sent or not — and nothing newer.
-///
-/// Driven through `run_once` with nothing due, because the quiet pass is
-/// the one that runs most: the sweep must happen on a day with no work,
-/// not only on a day with some.
+/// S12 call 1 (#492): the owner, 2026-11-29, "Stop deleting, keep all". A
+/// pass deletes no `intervention_log` or `activity_outcome` row, however old,
+/// sent or only claimed. some-ui's assurance ledger (NW3) names it.
 #[tokio::test]
-async fn a_pass_deletes_exactly_the_intervention_history_past_the_retention_horizon() {
+async fn a_pass_keeps_every_row_of_the_nudge_history() {
 	use sqlx::sqlite::SqlitePoolOptions;
 
 	static MIGRATOR: sqlx::migrate::Migrator = sqlx::migrate!("../../../migrations");
@@ -2184,13 +2179,11 @@ async fn a_pass_deletes_exactly_the_intervention_history_past_the_retention_hori
 	MIGRATOR.run(&pool).await.unwrap();
 
 	let now = Utc::now();
-	let horizon = Duration::days(INTERVENTION_LOG_RETENTION_DAYS);
 	// (label, decided_at, actuated_at)
 	let rows = [
-		("sent, a year ago", now - Duration::days(365), Some(now - Duration::days(365))),
-		("sent, a day past the horizon", now - horizon - Duration::days(1), Some(now - horizon - Duration::days(1))),
-		("claimed but never confirmed, past the horizon", now - horizon - Duration::days(1), None),
-		("sent, a day inside the horizon", now - horizon + Duration::days(1), Some(now - horizon + Duration::days(1))),
+		("sent, three years ago", now - Duration::days(3 * 365), Some(now - Duration::days(3 * 365))),
+		("claimed but never confirmed, a year ago", now - Duration::days(365), None),
+		("sent, a day ago", now - Duration::days(1), Some(now - Duration::days(1))),
 		("claimed but never confirmed, today", now, None),
 	];
 	for (label, decided_at, actuated_at) in &rows {
@@ -2206,13 +2199,7 @@ async fn a_pass_deletes_exactly_the_intervention_history_past_the_retention_hori
 		.await
 		.unwrap();
 	}
-
-	// #286: `activity_outcome` is swept by the same pass, against its own
-	// (longer) horizon — one row just past it, one just inside.
-	for (session_id, days_ago) in [
-		("session-past-horizon", ACTIVITY_OUTCOME_RETENTION_DAYS + 1),
-		("session-inside-horizon", ACTIVITY_OUTCOME_RETENTION_DAYS - 1),
-	] {
+	for (session_id, days_ago) in [("session-three-years-ago", 3 * 365), ("session-yesterday", 1)] {
 		let ended_at = (now - Duration::days(days_ago)).to_rfc3339();
 		sqlx::query!(
 			"INSERT INTO activity_outcome (subject_id, session_id, activity_id, block_index, started_at, ended_at, planned_ms, elapsed_ms, outcome, score) VALUES ('subject-history', ?, 'honeycomb', 0, ?, ?, 60000, 60000, 'completed', NULL)",
@@ -2225,84 +2212,12 @@ async fn a_pass_deletes_exactly_the_intervention_history_past_the_retention_hori
 		.unwrap();
 	}
 
-	let report = run_once(&pool, &nudge_context()).await.unwrap();
-	assert_eq!(
-		report.pruned, 4,
-		"the three intervention_log rows decided before its horizon and the one outcome past its own, and only those: {report:?}"
-	);
-	let outcomes: Vec<String> = sqlx::query_scalar!(r#"SELECT session_id AS "session_id!" FROM activity_outcome"#)
-		.fetch_all(&pool)
-		.await
-		.unwrap();
-	assert_eq!(outcomes, vec!["session-inside-horizon".to_owned()], "activity_outcome keeps what is inside its horizon");
+	run_once(&pool, &nudge_context()).await.unwrap();
 
-	let survivors: Vec<String> = sqlx::query_scalar!(r#"SELECT action_kind AS "action_kind!" FROM intervention_log ORDER BY decided_at"#)
-		.fetch_all(&pool)
-		.await
-		.unwrap();
-	assert_eq!(
-		survivors,
-		vec!["sent, a day inside the horizon".to_owned(), "claimed but never confirmed, today".to_owned()],
-		"a claimed-but-unconfirmed row is not exempt from the horizon, and is not deleted before it either"
-	);
-}
-
-/// #265 (SLI4): one sweep deletes at most `RETENTION_SWEEP_LIMIT` rows,
-/// oldest first, so a first run against a table that has grown since
-/// launch drains over several passes rather than becoming the long pole in
-/// one.
-#[tokio::test]
-async fn one_retention_sweep_is_bounded_and_takes_the_oldest_rows_first() {
-	use sqlx::sqlite::SqlitePoolOptions;
-
-	const EXTRA: i64 = 5;
-	static MIGRATOR: sqlx::migrate::Migrator = sqlx::migrate!("../../../migrations");
-	let pool = SqlitePoolOptions::new().max_connections(1).connect("sqlite::memory:").await.unwrap();
-	MIGRATOR.run(&pool).await.unwrap();
-
-	// `LIMIT + EXTRA` rows past the horizon, one minute apart, oldest first
-	// — so "which survive the first sweep" has exactly one right answer.
-	let now = Utc::now();
-	let oldest = now - Duration::days(INTERVENTION_LOG_RETENTION_DAYS * 2);
-	let engagement = EngagementRepository::new(pool.clone());
-	for minute in 0..RETENTION_SWEEP_LIMIT + EXTRA {
-		let decided_at = (oldest + Duration::minutes(minute)).to_rfc3339();
-		let label = numbered("row-", minute);
-		sqlx::query!(
-			"INSERT INTO intervention_log (subject_id, action_kind, action, decided_at, actuated_at) VALUES ('subject-backlog', ?, '{}', ?, ?)",
-			label,
-			decided_at,
-			decided_at
-		)
-		.execute(&pool)
-		.await
-		.unwrap();
-	}
-
-	let first = sweep_history(&engagement, &OutcomeRepository::new(pool.clone()), now).await;
-	#[allow(clippy::cast_sign_loss)] // both are small positive constants
-	let limit = RETENTION_SWEEP_LIMIT as u64;
-	assert_eq!(first, limit, "a sweep never deletes more than its limit");
-
-	let survivors: Vec<String> = sqlx::query_scalar!(r#"SELECT action_kind AS "action_kind!" FROM intervention_log ORDER BY decided_at"#)
-		.fetch_all(&pool)
-		.await
-		.unwrap();
-	let newest: Vec<String> = (RETENTION_SWEEP_LIMIT..RETENTION_SWEEP_LIMIT + EXTRA).map(|minute| numbered("row-", minute)).collect();
-	assert_eq!(survivors, newest, "the oldest rows go first, so what is left is the newest of the backlog");
-
-	#[allow(clippy::cast_sign_loss)]
-	let extra = EXTRA as u64;
-	assert_eq!(
-		sweep_history(&engagement, &OutcomeRepository::new(pool.clone()), now).await,
-		extra,
-		"the next sweep takes the remainder"
-	);
-	assert_eq!(
-		sweep_history(&engagement, &OutcomeRepository::new(pool.clone()), now).await,
-		0,
-		"and after that there is nothing past the horizon"
-	);
+	let log: i64 = sqlx::query_scalar!(r#"SELECT COUNT(*) AS "n!: i64" FROM intervention_log"#).fetch_one(&pool).await.unwrap();
+	assert_eq!(log, 4, "every intervention_log row stays, whatever its age or state");
+	let outcomes: i64 = sqlx::query_scalar!(r#"SELECT COUNT(*) AS "n!: i64" FROM activity_outcome"#).fetch_one(&pool).await.unwrap();
+	assert_eq!(outcomes, 2, "every activity_outcome row stays, whatever its age");
 }
 
 /// Concurrent signals for one subject all land (from a
@@ -2822,11 +2737,12 @@ async fn a_new_lesson_drains_once_those_who_had_played_its_activity() {
 	played(&pool, "subject-skipped-topik", "topik", "skipped").await;
 	// Played, but only after the lesson is published: it applies to them no
 	// more than to someone who never played.
-	played(&pool, "subject-plays-topik-later", "topik", "completed").await;
-	sqlx::query!("UPDATE activity_outcome SET ended_at = '2999-01-01T00:00:00+00:00' WHERE subject_id = 'subject-plays-topik-later'")
-		.execute(&pool)
-		.await
-		.unwrap();
+	sqlx::query!(
+		"INSERT INTO activity_outcome (subject_id, session_id, activity_id, block_index, started_at, ended_at, planned_ms, elapsed_ms, outcome, score) VALUES ('subject-plays-topik-later', 'session-played-later', 'topik', 0, '2999-01-01T00:00:00+00:00', '2999-01-01T00:00:00+00:00', 300000, 300000, 'completed', NULL)"
+	)
+	.execute(&pool)
+	.await
+	.unwrap();
 
 	let dir = tempfile::tempdir().unwrap();
 	write_topiks(dir.path(), &[("beginner", "Beginner", b"{\"v\":1}")]);

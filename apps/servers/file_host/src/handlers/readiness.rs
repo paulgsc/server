@@ -105,7 +105,7 @@ impl DependencyStatus {
 /// non-critical ones down, or a critical one down.
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
-pub enum Verdict {
+pub(crate) enum Verdict {
 	Ready,
 	Degraded,
 	Unavailable,
@@ -124,7 +124,7 @@ impl Verdict {
 }
 
 #[derive(Serialize)]
-pub struct ReadinessResponse {
+pub(crate) struct ReadinessResponse {
 	/// Every dependency healthy: [`Verdict::Ready`], and the only 200.
 	ready: bool,
 	status: Verdict,
@@ -141,7 +141,7 @@ pub struct ReadinessResponse {
 
 #[axum::debug_handler]
 #[instrument(name = "readiness", skip_all)]
-pub async fn readiness(State(state): State<AppState>) -> (StatusCode, Json<ReadinessResponse>) {
+pub(crate) async fn readiness(State(state): State<AppState>) -> (StatusCode, Json<ReadinessResponse>) {
 	let dependencies = check_every_dependency(&state).await;
 	let verdict = Verdict::of(&dependencies);
 	let ready = verdict == Verdict::Ready;
@@ -171,7 +171,7 @@ pub async fn readiness(State(state): State<AppState>) -> (StatusCode, Json<Readi
 /// held whatever the last ask found, or were never set, and
 /// `DatabaseBehindBuild` in `infra/prometheus/rules/home.yml` read that as
 /// the truth.
-pub async fn refresh_gauges(state: &AppState) {
+pub(crate) async fn refresh_gauges(state: &AppState) {
 	check_every_dependency(state).await;
 }
 

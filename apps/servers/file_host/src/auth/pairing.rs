@@ -34,13 +34,13 @@ use std::{
 
 /// How long a code stays open: time to read it off one screen and type it on
 /// another.
-pub const PAIRING_TTL: Duration = Duration::from_secs(600);
+pub(crate) const PAIRING_TTL: Duration = Duration::from_secs(600);
 
 /// [`PAIRING_TTL`] in the seconds a response's `expiresAt` is counted in.
-pub const PAIRING_TTL_SECONDS: i64 = 600;
+pub(crate) const PAIRING_TTL_SECONDS: i64 = 600;
 
 /// How many codes may be open at once, across every subject.
-pub const MAX_OPEN_PAIRINGS: usize = 10_000;
+pub(crate) const MAX_OPEN_PAIRINGS: usize = 10_000;
 
 /// A paired phone's id, as its owner sees it in the list of phones: 16
 /// random bytes, never derived from the phone's token or its hash, so it
@@ -55,7 +55,7 @@ pub(crate) fn new_pairing_id() -> [u8; 16] {
 const ALPHABET: &[u8; 32] = b"0123456789ABCDEFGHJKMNPQRSTVWXYZ";
 
 /// Characters in a code.
-pub const CODE_LENGTH: usize = 8;
+pub(crate) const CODE_LENGTH: usize = 8;
 
 /// A code as the person reads and types it. Never logged, never stored.
 pub(crate) struct PairingCode(Redacted<String>);

@@ -30,16 +30,16 @@ use std::time::{Duration, Instant};
 
 /// The longest run of hearing before the transcriber gives the lane a turn,
 /// while batch work waits: two notes at their deadline, or many takes heard.
-pub const TURN: Duration = Duration::from_secs(20 * 60);
+pub(crate) const TURN: Duration = Duration::from_secs(20 * 60);
 
 /// How long a turn given lasts, at most: long enough for the lane's
 /// hold-down and a render's next steps.
-pub const GIVE: Duration = Duration::from_secs(10 * 60);
+pub(crate) const GIVE: Duration = Duration::from_secs(10 * 60);
 
 /// The transcriber's run of hearing, and whether it is giving the lane a
 /// turn.
 #[derive(Debug)]
-pub struct Turn {
+pub(crate) struct Turn {
 	length: Duration,
 	give: Duration,
 	/// What says whether batch work waits; none for a turn that never ends.
@@ -54,18 +54,19 @@ impl Turn {
 	/// Home's turn: [`TURN`] of hearing, then [`GIVE`] while `batch` says
 	/// batch work waits.
 	#[must_use]
-	pub const fn new(batch: Interactive) -> Self {
+	pub(crate) const fn new(batch: Interactive) -> Self {
 		Self::with(TURN, GIVE, Some(batch))
 	}
 
 	/// A run that never gives way: for passes with no lane, as in tests.
+	#[cfg(test)]
 	#[must_use]
-	pub const fn unbounded() -> Self {
+	pub(crate) const fn unbounded() -> Self {
 		Self::with(Duration::MAX, Duration::ZERO, None)
 	}
 
 	#[must_use]
-	pub const fn with(length: Duration, give: Duration, batch: Option<Interactive>) -> Self {
+	pub(crate) const fn with(length: Duration, give: Duration, batch: Option<Interactive>) -> Self {
 		Self {
 			length,
 			give,
@@ -78,7 +79,7 @@ impl Turn {
 	/// Whether the transcriber may hear its next note at `now`: not while it
 	/// gives a turn, and not once its run has lasted the turn while batch
 	/// work waits, when the turn given begins.
-	pub fn may_hear(&mut self, now: Instant) -> bool {
+	pub(crate) fn may_hear(&mut self, now: Instant) -> bool {
 		let waits = self.batch.as_ref().is_some_and(Interactive::batch_waits);
 		if let Some(until) = self.giving_until {
 			if waits && now < until {
@@ -104,13 +105,13 @@ impl Turn {
 	}
 
 	/// The queue was empty: the run of hearing is over.
-	pub const fn rested(&mut self) {
+	pub(crate) const fn rested(&mut self) {
 		self.since = None;
 	}
 
 	/// Whether a turn is being given.
 	#[must_use]
-	pub const fn giving(&self) -> bool {
+	pub(crate) const fn giving(&self) -> bool {
 		self.giving_until.is_some()
 	}
 }

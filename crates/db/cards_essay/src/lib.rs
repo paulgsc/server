@@ -253,20 +253,64 @@ pub async fn withdrawn(conn: &mut SqliteConnection, subject: &str) -> Result<Vec
 	.await
 }
 
-/// The essays withdrawn for a deleted take, by key, whoever's take it was:
-/// every file of each goes at once (`cards_essays::pass::tidy`), unlike a
-/// let-go's, which goes step by step.
+/// Lets the essay `key` go because a later essay of its slug replaced it
+/// before its video was made (CE1, server#1285); whether it did.
+///
+/// Both steps' receipts, cause `superseded`, naming no one, in the caller's
+/// transaction; `size` is what of it the worker held. An essay already gone
+/// keeps what it has. The caller has checked it has no video: one that does
+/// is never superseded.
+///
+/// # Errors
+/// A storage failure, or an essay home does not hold.
+pub async fn supersede(conn: &mut SqliteConnection, key: &str, size: i64, now: &str) -> Result<bool, sqlx::Error> {
+	let had = sqlx::query_scalar!(r#"SELECT COUNT(*) AS "n!: i64" FROM cards_essay_video_deletion WHERE essay_key = ?"#, key)
+		.fetch_one(&mut *conn)
+		.await?;
+	if had > 0 {
+		return Ok(false);
+	}
+	for (step, bytes) in [("video", 0), ("rest", size)] {
+		sqlx::query!(
+			"INSERT INTO cards_essay_video_deletion (essay_key, step, cause, size, deleted_at) VALUES (?, ?, 'superseded', ?, ?)",
+			key,
+			step,
+			bytes,
+			now,
+		)
+		.execute(&mut *conn)
+		.await?;
+	}
+	Ok(true)
+}
+
+/// The essays whose every file goes at once, by key.
+///
+/// Those withdrawn for a deleted take, or superseded by a later essay of
+/// their slug (`cards_essays::pass::tidy`), unlike a let-go's, which goes
+/// step by step.
 ///
 /// # Errors
 /// A storage failure.
 pub async fn withdrawn_keys(conn: &mut SqliteConnection) -> Result<Vec<String>, sqlx::Error> {
-	sqlx::query_scalar!(r#"SELECT essay_key AS "key!" FROM cards_essay_video_deletion WHERE cause = 'take-deleted' AND step = 'video' ORDER BY essay_key"#)
+	sqlx::query_scalar!(r#"SELECT essay_key AS "key!" FROM cards_essay_video_deletion WHERE cause IN ('take-deleted', 'superseded') AND step = 'video' ORDER BY essay_key"#)
 		.fetch_all(&mut *conn)
 		.await
 }
 
-/// The essays whose video went, withdrawn or (once some-ui#2999 lets one
-/// go) let go: the render worker is never given them again, and no list
+/// The essays superseded by a later essay of their slug, by key: the tidy
+/// keeps a video one of them has after all (`cards_essays::pass::tidy`).
+///
+/// # Errors
+/// A storage failure.
+pub async fn superseded_keys(conn: &mut SqliteConnection) -> Result<Vec<String>, sqlx::Error> {
+	sqlx::query_scalar!(r#"SELECT essay_key AS "key!" FROM cards_essay_video_deletion WHERE cause = 'superseded' AND step = 'video' ORDER BY essay_key"#)
+		.fetch_all(&mut *conn)
+		.await
+}
+
+/// The essays whose video went, withdrawn, superseded or (once
+/// some-ui#2999 lets one go) let go: the render worker is never given them again, and no list
 /// shows them. Keys alone, whoever's take it was.
 ///
 /// # Errors
@@ -362,6 +406,104 @@ mod tests {
 			taken_at: "t",
 		};
 		assert!(keep(&mut conn, &mismatched).await.is_err(), "a day that is not the key's is refused");
+	}
+
+	/// CE1 (server#1285): a superseded essay leaves both receipts once,
+	/// naming no one, and is gone from every list; the receipt is kept for
+	/// good.
+	#[tokio::test]
+	async fn a_superseded_essay_is_gone_once_and_kept_for_good() {
+		let pool = pool().await;
+		let mut conn = pool.acquire().await.unwrap();
+		keep(&mut conn, &essay("merge-queue-2026-11-23", b"{}", "2026-11-23T08:00:00.000Z")).await.unwrap();
+		assert!(supersede(&mut conn, "merge-queue-2026-11-23", 7, "2026-11-29T08:00:00.000Z").await.unwrap());
+		assert!(!supersede(&mut conn, "merge-queue-2026-11-23", 7, "2026-11-29T09:00:00.000Z").await.unwrap(), "once");
+		assert_eq!(gone(&mut conn).await.unwrap(), ["merge-queue-2026-11-23"]);
+		assert_eq!(withdrawn_keys(&mut conn).await.unwrap(), ["merge-queue-2026-11-23"], "its files go at once");
+		assert!(supersede(&mut conn, "never-held-2026-11-23", 0, "t").await.is_err(), "only an essay home holds");
+		let delete = sqlx::query("DELETE FROM cards_essay_video_deletion").execute(&mut *conn).await;
+		assert!(delete.is_err(), "a receipt naming no one is kept for good");
+		let shaped = sqlx::query(
+			"INSERT INTO cards_essay_video_deletion (essay_key, step, cause, note_id, size, deleted_at) VALUES ('merge-queue-2026-11-23', 'video', 'superseded', 'n', 0, 't')",
+		)
+		.execute(&mut *conn)
+		.await;
+		assert!(shaped.is_err(), "a superseded receipt names no note");
+	}
+
+	/// The rebuild that added `superseded` keeps every row as it was and every
+	/// trigger (docs/schema.md invariant 2), and its down refuses once a
+	/// `superseded` receipt stands.
+	#[tokio::test]
+	async fn the_rebuild_keeps_every_receipt_and_trigger() {
+		// The newest migration before the rebuild: undoing to it runs the rebuild's down.
+		const BEFORE: i64 = 20_261_129_000_100;
+		let pool = pool().await;
+		let mut conn = pool.acquire().await.unwrap();
+		keep(&mut conn, &essay("zfs-2026-11-02", b"{}", "2026-11-14T08:00:00.000Z")).await.unwrap();
+		sqlx::query("INSERT INTO account (subject_id, user_handle) VALUES ('s', x'73')")
+			.execute(&mut *conn)
+			.await
+			.unwrap();
+		withdraw(&mut conn, "zfs-2026-11-02", "s", "note-1", 42, "2026-11-20T08:00:00.000Z").await.unwrap();
+		drop(conn);
+		let rows = |pool: SqlitePool| async move {
+			sqlx::query_as::<_, (String, String, String, Option<String>, Option<String>, Option<String>, i64, String)>(
+				"SELECT essay_key, step, cause, subject_id, youtube_id, note_id, size, deleted_at FROM cards_essay_video_deletion ORDER BY rowid",
+			)
+			.fetch_all(&pool)
+			.await
+			.unwrap()
+		};
+		// The table and every trigger naming it, as SQLite keeps them: a rename
+		// quotes the table's new name, so quotes are not compared.
+		let schema = |pool: SqlitePool| async move {
+			sqlx::query_as::<_, (String, String, String)>(
+				"SELECT type, name, sql FROM sqlite_master WHERE type IN ('table', 'trigger') AND (tbl_name = 'cards_essay_video_deletion' OR sql LIKE '%cards_essay_video_deletion%') ORDER BY type, name",
+			)
+			.fetch_all(&pool)
+			.await
+			.unwrap()
+			.into_iter()
+			.map(|(kind, name, sql)| (kind, name, sql.replace('"', "")))
+			.collect::<Vec<_>>()
+		};
+		let before = rows(pool.clone()).await;
+		assert_eq!(before.len(), 2);
+		let widened = schema(pool.clone()).await;
+		assert_eq!(widened.iter().filter(|(kind, ..)| kind == "trigger").count(), 5, "every trigger stands");
+		MIGRATOR.undo(&pool, BEFORE).await.unwrap();
+		assert_eq!(rows(pool.clone()).await, before, "down keeps every row");
+		let narrowed = schema(pool.clone()).await;
+		assert_eq!(narrowed.len(), widened.len(), "down keeps every trigger");
+		assert!(narrowed.iter().all(|(.., sql)| !sql.contains("superseded")), "down is the original's CHECK");
+		MIGRATOR.run(&pool).await.unwrap();
+		assert_eq!(rows(pool.clone()).await, before, "up keeps every row, as it was");
+		assert_eq!(schema(pool.clone()).await, widened, "up again is the same schema");
+		let update = sqlx::query("UPDATE cards_essay_video_deletion SET size = 0").execute(&pool).await;
+		assert!(update.is_err(), "still append-only");
+		let mut conn = pool.acquire().await.unwrap();
+		keep(&mut conn, &essay("ext4-2026-11-04", b"{}", "2026-11-14T08:00:00.000Z")).await.unwrap();
+		drop(conn);
+		let rest_first = sqlx::query("INSERT INTO cards_essay_video_deletion (essay_key, step, cause, size, deleted_at) VALUES ('ext4-2026-11-04', 'rest', 'superseded', 0, 't')")
+			.execute(&pool)
+			.await;
+		assert!(rest_first.is_err(), "rest still only after its video");
+		let unlinked = sqlx::query(
+			"INSERT INTO cards_essay_video_deletion (essay_key, step, cause, youtube_id, size, deleted_at) VALUES ('ext4-2026-11-04', 'video', 'let-go', 'dQw4w9WgXcQ', 0, 't')",
+		)
+		.execute(&pool)
+		.await;
+		assert!(unlinked.is_err(), "a let-go still needs its link");
+		sqlx::query("DELETE FROM account WHERE subject_id = 's'").execute(&pool).await.unwrap();
+		assert!(rows(pool.clone()).await.is_empty(), "a take-deleted receipt still leaves with its account");
+
+		let mut conn = pool.acquire().await.unwrap();
+		keep(&mut conn, &essay("merge-queue-2026-11-23", b"{}", "2026-11-23T08:00:00.000Z")).await.unwrap();
+		supersede(&mut conn, "merge-queue-2026-11-23", 0, "2026-11-29T08:00:00.000Z").await.unwrap();
+		drop(conn);
+		assert!(MIGRATOR.undo(&pool, BEFORE).await.is_err(), "a superseded receipt refuses the rollback");
+		assert_eq!(gone(&mut pool.acquire().await.unwrap()).await.unwrap(), ["merge-queue-2026-11-23"], "and nothing went");
 	}
 
 	#[tokio::test]

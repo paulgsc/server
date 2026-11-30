@@ -81,37 +81,37 @@ use tracing::{error, info, warn};
 /// Where each week home gives the render worker is written: on the host,
 /// `${STORAGE}/report-weeks`, mounted read-only into the worker as
 /// `/report-weeks` (`infra/compose/call-render.yml`).
-pub const REPORTS_FOLDER: &str = "/app/dbs/report-weeks";
+pub(crate) const REPORTS_FOLDER: &str = "/app/dbs/report-weeks";
 
 /// Where the worker keeps each week's video, as this server sees it.
-pub const RENDERS_FOLDER: &str = "/app/dbs/renders/report";
+pub(crate) const RENDERS_FOLDER: &str = "/app/dbs/renders/report";
 
 /// Where the worker says how its passes went, as this server sees it.
-pub const STATUS_FOLDER: &str = "/app/dbs/renders/report-worker";
+pub(crate) const STATUS_FOLDER: &str = "/app/dbs/renders/report-worker";
 
 /// Where the worker keeps a waiting week's work and step cache between
 /// attempts, as this server sees it.
-pub const WORK_FOLDER: &str = "/app/dbs/renders/report-work";
+pub(crate) const WORK_FOLDER: &str = "/app/dbs/renders/report-work";
 
 /// The video's file in a week's folder under [`RENDERS_FOLDER`].
-pub const VIDEO: &str = "report.mp4";
+pub(crate) const VIDEO: &str = "report.mp4";
 
 /// How often home looks for a week to write: one ends a week.
-pub const INTERVAL: Duration = Duration::from_secs(3600);
+pub(crate) const INTERVAL: Duration = Duration::from_secs(3600);
 
 /// How often the drive is brought in line with what home holds.
-pub const TICK: Duration = Duration::from_secs(60);
+pub(crate) const TICK: Duration = Duration::from_secs(60);
 
 /// How long after its end a week is first asked: a day, so the phone's
 /// Sunday-evening records, sent home when it next opens, are in it.
-pub const GRACE: Duration = Duration::from_secs(24 * 3600);
+pub(crate) const GRACE: Duration = Duration::from_secs(24 * 3600);
 
 /// How many whole weeks each pass asks, the last whole week among them.
 ///
 /// A week home missed (down, or failing) for up to this many weeks is still
 /// written once it is back (C573). Bounded, so a pass is at most this many
 /// weekly reads, and a week older than this is never asked.
-pub const LOOKBACK: i64 = 4;
+pub(crate) const LOOKBACK: i64 = 4;
 
 const _: () = assert!(TICK.as_secs() <= INTERVAL.as_secs());
 
@@ -120,7 +120,7 @@ const _: () = assert!(TICK.as_secs() <= INTERVAL.as_secs());
 /// Its folder and the render worker's are made first, before the server
 /// answers its health check, by this server's uid, which the worker runs as
 /// too, so the worker never finds one missing or not its own.
-pub fn start(state: &AppState) {
+pub(crate) fn start(state: &AppState) {
 	for folder in [REPORTS_FOLDER, RENDERS_FOLDER, WORK_FOLDER, STATUS_FOLDER] {
 		if std::fs::create_dir_all(folder).is_err() {
 			error!(error = "render folder", "report weeks worker cannot make the render worker's folders");
@@ -178,7 +178,7 @@ pub fn start(state: &AppState) {
 /// Where the worker reads and writes: the server's folders, a temporary one
 /// in tests.
 #[derive(Debug, Clone)]
-pub struct Folders {
+pub(crate) struct Folders {
 	/// [`REPORTS_FOLDER`]: what the render worker is given.
 	pub reports: PathBuf,
 	/// [`RENDERS_FOLDER`]: what it made.
@@ -192,7 +192,7 @@ pub struct Folders {
 impl Folders {
 	/// The folders, as this server sees them.
 	#[must_use]
-	pub fn server() -> Self {
+	pub(crate) fn server() -> Self {
 		Self {
 			reports: PathBuf::from(REPORTS_FOLDER),
 			renders: PathBuf::from(RENDERS_FOLDER),
@@ -238,7 +238,7 @@ pub struct Pass {
 /// The last ISO week, on the owner's clock, that had ended [`GRACE`] before
 /// `now`.
 #[must_use]
-pub fn last_ended(now: DateTime<Utc>) -> IsoWeek {
+pub(crate) fn last_ended(now: DateTime<Utc>) -> IsoWeek {
 	let asked = now - chrono::Duration::from_std(GRACE).unwrap_or_else(|_| chrono::Duration::days(1));
 	IsoWeek::containing(asked.with_timezone(&ZONE).date_naive()).back(1)
 }
@@ -251,7 +251,7 @@ pub fn last_ended(now: DateTime<Utc>) -> IsoWeek {
 ///
 /// # Errors
 /// A storage failure.
-pub async fn run_once(db: &SqlitePool, deletion: &DeletionLock, owner: &Owner, folders: &Folders, now: DateTime<Utc>) -> Result<Pass, sqlx::Error> {
+pub(crate) async fn run_once(db: &SqlitePool, deletion: &DeletionLock, owner: &Owner, folders: &Folders, now: DateTime<Utc>) -> Result<Pass, sqlx::Error> {
 	let week = last_ended(now);
 	let Owner::Subject(subject) = owner else {
 		return Ok(Pass {
@@ -356,7 +356,7 @@ async fn export(db: &SqlitePool, subject: &str, folders: &Folders) -> Result<(us
 
 /// A week's file in the reports folder.
 #[must_use]
-pub fn file_of(reports: &Path, week: &str) -> PathBuf {
+pub(crate) fn file_of(reports: &Path, week: &str) -> PathBuf {
 	reports.join(String::from(week) + ".json")
 }
 
@@ -388,7 +388,7 @@ pub struct Tidied {
 ///
 /// # Errors
 /// A storage failure.
-pub async fn tidy(db: &SqlitePool, owner: &Owner, folders: &Folders) -> Result<Tidied, sqlx::Error> {
+pub(crate) async fn tidy(db: &SqlitePool, owner: &Owner, folders: &Folders) -> Result<Tidied, sqlx::Error> {
 	// The weeks held are read under the lock, so a week an export writes
 	// between the read and the removal is never taken for one not held.
 	let _folders = crate::feeds::FOLDERS.lock().await;
@@ -481,7 +481,7 @@ fn log_week(name: &str) -> Option<String> {
 ///
 /// # Errors
 /// A storage failure.
-pub async fn observe(db: &SqlitePool, owner: &Owner, renders: &Path, status: &Path) -> Result<Renders, sqlx::Error> {
+pub(crate) async fn observe(db: &SqlitePool, owner: &Owner, renders: &Path, status: &Path) -> Result<Renders, sqlx::Error> {
 	let Owner::Subject(subject) = owner else {
 		return Ok(tally(&[], &[], renders, status, VIDEO).await);
 	};
@@ -511,7 +511,7 @@ pub(crate) async fn held(db: &SqlitePool, subject: &str) -> Result<(Vec<Held>, V
 /// What the report's job takes of the drive (`call_weeks::render::disk`),
 /// which the call's observation adds to its own, so the drive's numbers and
 /// `CallRenderCacheFull` count every job.
-pub async fn disk() -> crate::call_weeks::render::Disk {
+pub(crate) async fn disk() -> crate::call_weeks::render::Disk {
 	crate::call_weeks::render::disk(Path::new(RENDERS_FOLDER), Path::new(WORK_FOLDER), Path::new(STATUS_FOLDER)).await
 }
 

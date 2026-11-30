@@ -64,7 +64,7 @@ fn stored(err: ConversationError) -> FileHostError {
 /// 401 without a session, and 500 for a storage failure.
 #[axum::debug_handler(state = crate::AppState)]
 #[instrument(name = "conversations_list", skip_all, fields(otel.kind = "server"))]
-pub async fn list_conversations(subject: SubjectId, State(db): State<SqlitePool>) -> Result<Json<conversation_repo::Listing>, FileHostError> {
+pub(crate) async fn list_conversations(subject: SubjectId, State(db): State<SqlitePool>) -> Result<Json<conversation_repo::Listing>, FileHostError> {
 	let mut conn = db.acquire().await?;
 	Ok(Json(conversation_repo::list(&mut conn, subject.as_str()).await.map_err(stored)?))
 }
@@ -77,7 +77,7 @@ pub async fn list_conversations(subject: SubjectId, State(db): State<SqlitePool>
 /// storage failure.
 #[axum::debug_handler(state = crate::AppState)]
 #[instrument(name = "conversations_get", skip_all, fields(otel.kind = "server"))]
-pub async fn get_record(subject: SubjectId, State(db): State<SqlitePool>, Path(conversation): Path<String>) -> Result<Json<Value>, FileHostError> {
+pub(crate) async fn get_record(subject: SubjectId, State(db): State<SqlitePool>, Path(conversation): Path<String>) -> Result<Json<Value>, FileHostError> {
 	id(&conversation)?;
 	let mut conn = db.acquire().await?;
 	let record = conversation_repo::record(&mut conn, subject.as_str(), &conversation).await.map_err(stored)?;
@@ -92,7 +92,7 @@ pub async fn get_record(subject: SubjectId, State(db): State<SqlitePool>, Path(c
 /// or drive failure, or a kept log that does not replay.
 #[axum::debug_handler(state = crate::AppState)]
 #[instrument(name = "conversations_previews", skip_all, fields(otel.kind = "server"))]
-pub async fn get_previews(subject: SubjectId, State(db): State<SqlitePool>, Path(conversation): Path<String>) -> Result<Json<Previews>, FileHostError> {
+pub(crate) async fn get_previews(subject: SubjectId, State(db): State<SqlitePool>, Path(conversation): Path<String>) -> Result<Json<Previews>, FileHostError> {
 	Ok(Json(previews_of(&db, subject.as_str(), &Folder::home(), &conversation).await?))
 }
 
@@ -113,7 +113,11 @@ async fn previews_of(db: &SqlitePool, subject: &str, folder: &Folder, conversati
 /// does not hold.
 #[axum::debug_handler(state = crate::AppState)]
 #[instrument(name = "conversations_video", skip_all, fields(otel.kind = "server"))]
-pub async fn get_video(subject: SubjectId, Path((conversation, preview, variant)): Path<(String, String, String)>, request: Request) -> Result<Response, FileHostError> {
+pub(crate) async fn get_video(
+	subject: SubjectId,
+	Path((conversation, preview, variant)): Path<(String, String, String)>,
+	request: Request,
+) -> Result<Response, FileHostError> {
 	// The caller's own folder only: another subject's video is a 404.
 	let file = Folder::home().video(subject.as_str(), &conversation, &preview, &variant).ok_or(FileHostError::NotFound)?;
 	if !tokio::fs::try_exists(&file).await.map_err(|err| drive(&err))? {
@@ -128,7 +132,7 @@ pub async fn get_video(subject: SubjectId, Path((conversation, preview, variant)
 
 /// A refused event: why, and the index it would have had.
 #[derive(Debug, Serialize)]
-pub struct Refused<R> {
+pub(crate) struct Refused<R> {
 	pub refused: R,
 	pub at: usize,
 }
@@ -157,7 +161,7 @@ fn refused<R: Serialize>(refusal: R, at: usize) -> Response {
 /// kept log that does not replay.
 #[axum::debug_handler(state = crate::AppState)]
 #[instrument(name = "conversations_post_event", skip_all, fields(otel.kind = "server"))]
-pub async fn post_event(subject: SubjectId, State(db): State<SqlitePool>, Path(conversation): Path<String>, body: Bytes) -> Result<Response, FileHostError> {
+pub(crate) async fn post_event(subject: SubjectId, State(db): State<SqlitePool>, Path(conversation): Path<String>, body: Bytes) -> Result<Response, FileHostError> {
 	post(&db, subject.as_str(), &Folder::home(), &conversation, &body).await
 }
 

@@ -68,24 +68,24 @@ use std::path::{Path, PathBuf};
 
 /// Where `file_host` writes the worker's asks, as this server sees it: on the
 /// host `${STORAGE}/renders/asks`, the worker's `$ROOT/renders/asks`.
-pub const ASKS_FOLDER: &str = "/app/dbs/renders/asks";
+pub(crate) const ASKS_FOLDER: &str = "/app/dbs/renders/asks";
 
 /// Where the worker's `asset` job says how its asks went.
-pub const ASSET_STATUS_FOLDER: &str = "/app/dbs/renders/asset-worker";
+pub(crate) const ASSET_STATUS_FOLDER: &str = "/app/dbs/renders/asset-worker";
 
 /// The worker's name for the job that makes an asset alone (`job.state`'s
 /// `kind`).
-pub const ASSET_JOB: &str = "asset";
+pub(crate) const ASSET_JOB: &str = "asset";
 
 /// An episode's thumbnail, beside its video (some-ui's
 /// `tests/record/thumbnail.ts`, C1026).
-pub const THUMBNAIL: &str = "thumbnail.png";
+pub(crate) const THUMBNAIL: &str = "thumbnail.png";
 
 /// The most bytes a thumbnail is served: a 1280×720 PNG is well under it.
-pub const THUMBNAIL_CEILING: u64 = 4 * 1024 * 1024;
+pub(crate) const THUMBNAIL_CEILING: u64 = 4 * 1024 * 1024;
 
 /// The longest key taken.
-pub const MAX_KEY: usize = 128;
+pub(crate) const MAX_KEY: usize = 128;
 
 /// Makes the asks folder and the asset job's status folder.
 ///
@@ -93,7 +93,7 @@ pub const MAX_KEY: usize = 128;
 /// the worker runs as too: the lane counts a status folder it cannot list as an attempt in
 /// progress (`call_weeks::lane`), so a missing one would hold home busy. A
 /// folder that cannot be made is logged.
-pub fn start() {
+pub(crate) fn start() {
 	for folder in [ASKS_FOLDER, ASSET_STATUS_FOLDER] {
 		if std::fs::create_dir_all(folder).is_err() {
 			tracing::error!(error = "render folder", "run again cannot make the render worker's asks or asset folders");
@@ -140,7 +140,7 @@ impl Asset {
 
 /// The board's shelf a feed's episodes are on.
 #[must_use]
-pub const fn shelf_of(feed: Feed) -> Shelf {
+pub(crate) const fn shelf_of(feed: Feed) -> Shelf {
 	match feed {
 		Feed::CardsEssay => Shelf::CardsEssay,
 		_ => Shelf::Feed(feed),
@@ -154,7 +154,7 @@ pub const fn shelf_of(feed: Feed) -> Shelf {
 /// empty run: it is one path segment, and never a hidden one. Case is kept
 /// (a report's `2026-W46`); which key is home's is the feed's record's.
 #[must_use]
-pub fn plain_key(key: &str) -> bool {
+pub(crate) fn plain_key(key: &str) -> bool {
 	!key.is_empty() && key.len() <= MAX_KEY && key.split('-').all(|run| !run.is_empty() && run.bytes().all(|b| b.is_ascii_alphanumeric()))
 }
 
@@ -262,7 +262,7 @@ impl Again {
 /// the oven, then done or burnt.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "lowercase")]
-pub enum Stage {
+pub(crate) enum Stage {
 	/// Not made, and not asked for.
 	Missing,
 	/// Asked for; the worker has not named a job for it yet.
@@ -286,7 +286,7 @@ pub enum Stage {
 /// only `endedAt` is on home.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub struct Step {
+pub(crate) struct Step {
 	pub asset: &'static str,
 	pub state: Stage,
 	#[serde(skip_serializing_if = "Option::is_none")]
@@ -328,7 +328,7 @@ impl Step {
 
 /// An episode's three assets, for the list.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-pub struct Assets {
+pub(crate) struct Assets {
 	pub video: Step,
 	pub thumbnail: Step,
 	pub description: Step,
@@ -336,7 +336,7 @@ pub struct Assets {
 
 /// How a produce answer is sent.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Code {
+pub(crate) enum Code {
 	/// `202`: home will make it.
 	Accepted,
 	/// `200`: it is made.
@@ -518,7 +518,7 @@ fn in_flight(asset: Asset, place: &Place, job: Option<&Job>, asked_at: Option<i6
 
 /// Why Run again could not answer.
 #[derive(Debug)]
-pub enum Failed {
+pub(crate) enum Failed {
 	Storage(sqlx::Error),
 	/// The drive refused moving a failed log aside or writing an ask.
 	Drive(std::io::Error),
@@ -536,7 +536,7 @@ impl From<sqlx::Error> for Failed {
 ///
 /// # Errors
 /// A storage failure.
-pub async fn assets_of(db: &SqlitePool, again: &Again, subject: &str, feed: Feed, now: i64) -> Result<std::collections::BTreeMap<String, Assets>, sqlx::Error> {
+pub(crate) async fn assets_of(db: &SqlitePool, again: &Again, subject: &str, feed: Feed, now: i64) -> Result<std::collections::BTreeMap<String, Assets>, sqlx::Error> {
 	let mut assets = std::collections::BTreeMap::new();
 	let Some(found) = seen_of(db, &again.folders, subject, shelf_of(feed), now).await? else {
 		return Ok(assets);
@@ -568,7 +568,7 @@ pub async fn assets_of(db: &SqlitePool, again: &Again, subject: &str, feed: Feed
 ///
 /// # Errors
 /// [`Failed`].
-pub async fn produce(db: &SqlitePool, again: &Again, subject: &str, feed: Feed, key: &str, asset: Asset, now: i64) -> Result<Option<(Code, Step)>, Failed> {
+pub(crate) async fn produce(db: &SqlitePool, again: &Again, subject: &str, feed: Feed, key: &str, asset: Asset, now: i64) -> Result<Option<(Code, Step)>, Failed> {
 	let Some(place) = again.place(feed, key, asset) else {
 		return Ok(None);
 	};
@@ -738,7 +738,7 @@ async fn burnt(place: &Place, current: Step, now: i64) -> Result<(Code, Step), F
 ///
 /// # Errors
 /// A storage failure, or the drive refusing a read of a file that is there.
-pub async fn thumbnail(db: &SqlitePool, again: &Again, subject: &str, feed: Feed, key: &str) -> Result<Option<Vec<u8>>, Failed> {
+pub(crate) async fn thumbnail(db: &SqlitePool, again: &Again, subject: &str, feed: Feed, key: &str) -> Result<Option<Vec<u8>>, Failed> {
 	use tokio::io::AsyncReadExt;
 	let Some(place) = again.place(feed, key, Asset::Thumbnail) else {
 		return Ok(None);
