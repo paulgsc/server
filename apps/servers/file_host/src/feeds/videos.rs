@@ -379,7 +379,7 @@ pub async fn let_go(db: &SqlitePool, feed: Feed, subject: &str, folders: Folders
 		Feed::PlayoffDelta | Feed::RustEssay | Feed::InterviewEssay | Feed::CardsEssay | Feed::Report => (key.to_owned(), 1),
 	};
 	let gone = Gone { week: &week, of };
-	let _folders = super::FOLDERS.lock().await;
+	let _folders = super::hold_folders().await?;
 	let mut tx = db.begin_with("BEGIN IMMEDIATE").await?;
 	// A receipt names an episode home holds (its foreign key), so the path
 	// below is one of the feed's renders.

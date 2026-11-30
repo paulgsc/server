@@ -41,9 +41,11 @@ const PREFIX: &str = "IMAGE_";
 /// Services that run another's image, by the same reference: `file_host`'s
 /// migrate step (`file-host-migrate`, a one-shot `file-host` waits on) runs
 /// `file-host`'s, so the migrations applied are the ones the server was
-/// built against (C1620). `release_lock.py` follows both from the same
+/// built against (C1620), and each job that runs alone
+/// (`file_host::job`, S15 #1280) runs it too, so no job reads a schema its
+/// migrate step did not apply. `release_lock.py` follows them from the same
 /// changesets; [`role_problems`] refuses a release where they differ.
-pub(crate) const SAME_IMAGE: [(&str, &str); 1] = [("file-host-migrate", "file-host")];
+pub(crate) const SAME_IMAGE: [(&str, &str); 2] = [("file-host-migrate", "file-host"), ("file-host-renders-intake", "file-host")];
 
 /// One `${IMAGE_<SERVICE>:?message}`, the only shape an `image:` may take.
 static IMAGE_LINE: LazyLock<Regex> = LazyLock::new(|| crate::dotenv::regex(r"^\$\{(IMAGE_[A-Z0-9_]+):\?[^}]*\}$"));

@@ -144,6 +144,15 @@ fn served_routes(config: &Config, rate_limiter: &Arc<HttpLimiter>) -> (Router<fi
 	)
 }
 
+/// The global `metrics` recorder, with the request-duration and outbound
+/// buckets `main` explains, and the handle that renders its scrape.
+fn install_metrics() -> Result<some_metrics::MetricsHandle> {
+	let metrics_builder = some_metrics::PrometheusBuilder::new()
+		.set_buckets_for_metric(some_metrics::Matcher::Full(HTTP_DURATION_METRIC.to_string()), HTTP_DURATION_BUCKETS)?
+		.set_buckets_for_metric(some_metrics::Matcher::Full(outbound::DURATION_METRIC.to_string()), outbound::DURATION_BUCKETS)?;
+	Ok(some_metrics::install_with(metrics_builder)?)
+}
+
 // Worker threads are a source constant (#617), not tokio's own
 // TOKIO_WORKER_THREADS: compose gave it 4, so 4 it is, whatever the
 // container's CPU cap.
@@ -178,18 +187,21 @@ async fn main() -> Result<()> {
 	// exporter's default buckets top out at 10s — see
 	// `metrics::http::HTTP_DURATION_BUCKETS`'s own doc comment.
 	// And `outbound`'s, whose callers time out at up to 30 s (`outbound::DURATION_BUCKETS`).
-	let metrics_builder = some_metrics::PrometheusBuilder::new()
-		.set_buckets_for_metric(some_metrics::Matcher::Full(HTTP_DURATION_METRIC.to_string()), HTTP_DURATION_BUCKETS)?
-		.set_buckets_for_metric(some_metrics::Matcher::Full(outbound::DURATION_METRIC.to_string()), outbound::DURATION_BUCKETS)?;
-	let metrics_handle = some_metrics::install_with(metrics_builder)?;
+	let metrics_handle = install_metrics()?;
 
 	// #213 (F4): which build the dashboard is describing, stamped once at
 	// startup so a restart shows as a discontinuity rather than an inference
 	// from a gap in an unrelated series.
 	file_host::metrics::build_info::record();
-	file_host::metrics::stage::record_started();
-
+	// Before a job hands off too: its failures page from their first count.
 	register_zero_series();
+
+	// A job that runs alone (`file_host::job`, S15 #1280) is its own
+	// process: none of what follows, which is serving's, is built for it.
+	if let Some(job) = config.job {
+		return file_host::job::run(job, &config, metrics_handle).await;
+	}
+	file_host::metrics::stage::record_started();
 
 	// #227 (C2): the configured ceiling `ws_connection_guard_occupancy` is
 	// measured against, stamped once for the same reason build info is —

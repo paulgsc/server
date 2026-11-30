@@ -372,7 +372,7 @@ async fn tidy_tick(db: &SqlitePool, kind: Kind, configured: Option<&str>) -> Res
 pub(crate) async fn export(db: &SqlitePool, kind: Kind, subject: &str, folders: &Folders, now: &str) -> Result<Exported, sqlx::Error> {
 	// Held for the whole pass, so an essay let go while it runs is never
 	// written back (`feeds::FOLDERS`).
-	let _folders = crate::feeds::FOLDERS.lock().await;
+	let _folders = crate::feeds::hold_folders().await.map_err(sqlx::Error::Io)?;
 	let mut done = Exported::default();
 	let (held, let_go) = {
 		let mut conn = db.acquire().await?;
@@ -727,7 +727,7 @@ pub(crate) struct Tidied {
 /// # Errors
 /// A storage failure.
 pub(crate) async fn tidy(db: &SqlitePool, kind: Kind, subject: Option<&str>, folders: &Folders, now: &str) -> Result<Tidied, sqlx::Error> {
-	let _folders = crate::feeds::FOLDERS.lock().await;
+	let _folders = crate::feeds::hold_folders().await.map_err(sqlx::Error::Io)?;
 	let mut done = Tidied::default();
 	let (held, let_go, withdrawn) = match subject {
 		Some(subject) => {

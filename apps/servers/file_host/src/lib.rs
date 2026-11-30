@@ -26,6 +26,7 @@ pub mod feeds;
 pub mod game_feed;
 pub(crate) mod handlers;
 pub(crate) mod health;
+pub mod job;
 pub mod jobs_notice;
 #[cfg(test)]
 mod lifecycle;
@@ -154,7 +155,6 @@ pub struct AppState {
 	/// The game feed: always started, paused or following by the operator's
 	/// lever (`settings::GameFeed`), each pass.
 	pub game_feed: game_feed::GameFeedContext,
-	pub call_weeks: call_weeks::CallWeeksContext,
 	pub cards_essays: cards_essays::CardsEssaysContext,
 	/// Interactive work in progress (a note being heard, a program being
 	/// recorded), held by those workers and read by the batch lane, which
@@ -221,7 +221,6 @@ impl AppState {
 		let meaning = meaning::MeaningContext::from_config(&config)?;
 		let transcribe = transcribe::TranscribeContext::from_config(&config, auth.deletion_lock(), meaning.as_ref())?;
 		let rust_rounds = rust_rounds::RustRoundsContext::new();
-		let call_weeks = call_weeks::CallWeeksContext::new()?;
 		let cards_essays = cards_essays::CardsEssaysContext::new(mailbox.as_ref(), auth.deletion_lock())?;
 
 		Ok(Self {
@@ -233,7 +232,6 @@ impl AppState {
 			meaning,
 			rust_rounds,
 			game_feed,
-			call_weeks,
 			cards_essays,
 			interactive: call_weeks::lane::Interactive::default(),
 			auth,
@@ -322,32 +320,30 @@ impl AppState {
 ///   operator's lever;
 /// - the bite reconciler (`reconcile`), every ten minutes, matching the
 ///   game bites of each game gone final to their plays; always started;
-/// - the call's weeks (`call_weeks`), read hourly from `paulgsc/testing`;
-///   always on, its metrics (`metrics::call_weeks`) also saying what the
-///   render worker has made of each week;
-/// - Playoff Delta's fills (`pd_fills`), read hourly from `paulgsc/testing`;
-///   always on;
+/// - the batch lane's decision (`call_weeks::lane`), every five seconds,
+///   which reads the interactive work this process holds (LA1);
 /// - each week's essays (`rust_essays`), Rust Rounds' and mock interview's, each
 ///   kind given to the render worker by its own worker from the mailbox once
 ///   its week is final; on with the mailbox;
-/// - the clips' frames (`clips`), read hourly from `paulgsc/testing`'s
-///   index, a walk rendered on home's render lane; always on;
 /// - the cards essays (`cards_essays`), read hourly from `paulgsc/testing`'s
 ///   `cards/` index and given to the render worker; always on;
 /// - each ended week's engagement report (`report_weeks`), read hourly from
 ///   home's own records and given to the render worker; always on;
 /// - Run again's folders (`renders_again`): made, nothing polled.
+///
+/// Not here: the jobs that run alone ([`job::Job`], S15 #1280), each its own
+/// compose service on this image. The renders intake (the call's weeks,
+/// Playoff Delta's fills and the clips' frames, read hourly from
+/// `paulgsc/testing`) is the first.
 pub fn start_polls(state: &AppState) {
 	mailbox::start(state);
 	transcribe::start(state);
 	rust_rounds::start(state);
 	game_feed::start(state);
 	reconcile::start(state);
-	call_weeks::start(state);
-	pd_fills::start(state);
+	call_weeks::lane::spawn(state);
 	previews::start(state);
 	rust_essays::start(state);
-	clips::start(state);
 	cards_essays::start(state);
 	report_weeks::start(state);
 	renders_again::start();

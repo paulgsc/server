@@ -129,15 +129,17 @@ services:
     depends_on:
       kokoro:
         condition: service_started
-      # file_host makes ${STORAGE}/call-weeks,
-      # ${STORAGE}/playoff-delta-episodes, ${STORAGE}/preview-requests,
-      # ${STORAGE}/rust-essays, ${STORAGE}/interview-essays,
-      # ${STORAGE}/clip-walks, ${STORAGE}/cards-essays and
-      # ${STORAGE}/report-weeks before it answers
-      # its health check (call_weeks::start, pd_fills::start,
-      # previews::start, rust_essays::start, clips::start, cards_essays::start,
-      # report_weeks::start), so each is its own, never Docker's.
+      # file_host makes ${STORAGE}/preview-requests, ${STORAGE}/rust-essays,
+      # ${STORAGE}/interview-essays, ${STORAGE}/cards-essays and
+      # ${STORAGE}/report-weeks before it answers its health check
+      # (previews::start, rust_essays::start, cards_essays::start,
+      # report_weeks::start), and the renders intake, which runs alone (S15,
+      # #1280), makes ${STORAGE}/call-weeks, ${STORAGE}/playoff-delta-episodes
+      # and ${STORAGE}/clip-walks before it answers its own (call_weeks::start,
+      # pd_fills::start, clips::start), so each is its own, never Docker's.
       file-host:
+        condition: service_healthy
+      file-host-renders-intake:
         condition: service_healthy
     networks:
       - call-render-network

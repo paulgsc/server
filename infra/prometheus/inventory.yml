@@ -128,6 +128,12 @@ services:
     hoist_set: false
     scrape:
       reason: init container — builds the dashboards and exits, nothing to scrape
+  - service: file-host-renders-intake
+    container_name: file-host-renders-intake
+    hoist_set: false
+    scrape:
+      job: file_host_renders_intake
+      target: file-host-renders-intake:3000
   - service: file-host-migrate
     container_name: file-host-migrate
     hoist_set: false

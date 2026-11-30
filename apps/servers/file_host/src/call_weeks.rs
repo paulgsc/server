@@ -42,7 +42,6 @@ pub mod lane;
 pub mod pass;
 pub mod render;
 
-use crate::AppState;
 use std::time::Duration;
 use tracing::{error, info, warn};
 
@@ -112,7 +111,7 @@ impl CallWeeksContext {
 /// `WORK_FOLDER`, `STATUS_FOLDER`): made by this server's uid, which the
 /// worker runs as too (`infra/compose/call-render.yml`), so a week the owner
 /// lets go from My data is one this server can delete (`feeds::videos::let_go`).
-pub fn start(state: &AppState) {
+pub(crate) fn start(intake: &crate::job::Intake) -> tokio::task::JoinHandle<()> {
 	if std::fs::create_dir_all(RENDER_FOLDER).is_err() {
 		error!(error = "render folder", "call weeks worker cannot make its render folder");
 	}
@@ -121,15 +120,15 @@ pub fn start(state: &AppState) {
 			error!(error = "render folder", "call weeks worker cannot make the render worker's folders");
 		}
 	}
-	spawn(state, state.call_weeks.clone());
-	lane::spawn(state);
+	spawn(intake)
 }
 
 /// Spawn the worker, cancelled through the shared token. Its first pass is
 /// due at once, so a restart catches up without waiting an interval.
-fn spawn(state: &AppState, context: CallWeeksContext) {
-	let cancel = state.core.cancel_token.clone();
-	let db = state.core.shared_db.clone();
+fn spawn(intake: &crate::job::Intake) -> tokio::task::JoinHandle<()> {
+	let cancel = intake.cancel.clone();
+	let db = intake.db.clone();
+	let fetch = intake.fetch.clone();
 
 	tokio::spawn(async move {
 		info!(interval_secs = INTERVAL.as_secs(), "call weeks worker started");
@@ -154,7 +153,7 @@ fn spawn(state: &AppState, context: CallWeeksContext) {
 						weeks: std::path::Path::new(RENDER_FOLDER),
 						renders: std::path::Path::new(render::RENDERS_FOLDER),
 					};
-					let result = pass::run_once(&db, &context.fetch, folders, &chrono::Utc::now).await;
+					let result = pass::run_once(&db, &fetch, folders, &chrono::Utc::now).await;
 					crate::metrics::call_weeks::record_pass(&result);
 					// Whether the week the weekly routine owes has passed its
 					// Friday without coming (paulgsc/some-ui#3478), as the
@@ -179,7 +178,7 @@ fn spawn(state: &AppState, context: CallWeeksContext) {
 				}
 			}
 		}
-	});
+	})
 }
 
 /// The folders [`observe_renders`] reads.
