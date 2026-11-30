@@ -75,9 +75,13 @@
 //!    (`docs/identity.md`, invariant 9). Litestream's retention is the
 //!    other, for the replica.
 //!
-//! Any failure is an `Err`, and `--migrate` exits non-zero with it, so
-//! compose does not start the build that needed it, and the deploy puts the
-//! previous release back (`envctl deploy`). The migrations before the one
+//! Any failure is an `Err`, and `--migrate` exits non-zero with it (1, or
+//! [`EXIT_NOT_SEALED`] for [`Refused::NotSealed`], the one a later run
+//! passes by waiting), so compose does not start the build that needed it.
+//! The deploy runs the step alone, before it replaces anything, so the old
+//! release still serves (`envctl deploy`, #1301). It migrates while the old
+//! server writes: each migration is its own transaction, and waits up to
+//! [`MIGRATE_BUSY`] for a write. The migrations before the one
 //! that failed stay applied; a database ahead of its binary is one the old
 //! `file_host` serves (`schema`). The database is never restored
 //! automatically (owner, 2026-11-10); restoring a backup is README.md's
@@ -116,6 +120,22 @@ pub const BACKUP_DIR: &str = "backups";
 /// which this turns into a refusal rather than a step that never ends. A
 /// policy constant, not a variable (#617).
 pub const REPLICA_WITHIN: Duration = Duration::from_secs(15 * 60);
+
+/// The migrate step's exit status for [`Refused::NotSealed`], and only it.
+///
+/// `EX_TEMPFAIL` (sysexits.h), which the deploy reads as "not yet" (envctl
+/// deploy's `EXIT_NOT_SEALED`, which a test there holds to this). Every
+/// other refusal or failure exits 1.
+pub const EXIT_NOT_SEALED: i32 = 75;
+
+/// How long a migration waits for the old server's write to finish before
+/// it gives up (`busy_timeout`).
+///
+/// The step migrates while the old server
+/// still serves and writes (#1301), whose own writes wait 5 s
+/// (`db::connect_options`); a migration's statements wait longer, so a
+/// busy writer delays a migration rather than refuses it.
+pub const MIGRATE_BUSY: Duration = Duration::from_secs(60);
 
 /// Where a migrating run's backup comes from (the module doc, step 3).
 #[derive(Debug, Clone)]
@@ -267,6 +287,16 @@ pub enum Refused {
 	Unverified { path: PathBuf, reason: String },
 	#[error("Litestream's replica (its control socket {socket}) holds no restorable TXID of the database as it is, so nothing was applied: {reason}")]
 	Replica { socket: PathBuf, reason: String },
+	/// The one refusal a later run can pass by waiting: Litestream was
+	/// answering and still replicating, or had caught up and was still
+	/// writing the level-1 file or snapshot that seals it, when
+	/// [`REPLICA_WITHIN`] ran out (#1301). The
+	/// step exits [`EXIT_NOT_SEALED`] for it, so the deploy tries the same
+	/// release again instead of skipping it.
+	#[error(
+		"Litestream's replica (its control socket {socket}) was still being written (replicated, or the files that seal it), so nothing was applied; a later run finds it done: {reason}"
+	)]
+	NotSealed { socket: PathBuf, reason: String },
 	#[error("applying migrations failed: {source}. The ones before it stay applied; {}", backup_note(.backup.as_ref()))]
 	Apply { backup: Option<Taken>, source: MigrateError },
 	#[error("after applying, the database is still not current: {0}")]
@@ -315,7 +345,10 @@ async fn bring_current_at(options: &Options, migrator: &Migrator, now: DateTime<
 		return Err(Refused::NoDatabase(path));
 	}
 
-	let connect = crate::db::connect_options(&options.database_url).map_err(open)?.create_if_missing(options.init);
+	let connect = crate::db::connect_options(&options.database_url)
+		.map_err(open)?
+		.create_if_missing(options.init)
+		.busy_timeout(MIGRATE_BUSY);
 	let pool = SqlitePoolOptions::new().max_connections(1).connect_with(connect).await.map_err(open)?;
 	let result = migrate(&pool, &path, existed, options, migrator, now).await;
 	pool.close().await;
@@ -385,9 +418,19 @@ async fn migrate(pool: &SqlitePool, path: &Path, existed: bool, options: &Option
 				Taken::Copy(back_up(pool, &backup_dir, &stem, first, now).await?)
 			}
 			Backup::Replica { socket, replica, within } => {
-				let txid = replica::sealed(socket, path, replica, *within)
-					.await
-					.map_err(|reason| Refused::Replica { socket: socket.clone(), reason })?;
+				let txid = replica::sealed(socket, path, replica, *within).await.map_err(|unsealed| {
+					if unsealed.writing {
+						Refused::NotSealed {
+							socket: socket.clone(),
+							reason: unsealed.why,
+						}
+					} else {
+						Refused::Replica {
+							socket: socket.clone(),
+							reason: unsealed.why,
+						}
+					}
+				})?;
 				Taken::Replica { txid, at: now }
 			}
 		})
@@ -396,7 +439,7 @@ async fn migrate(pool: &SqlitePool, path: &Path, existed: bool, options: &Option
 	};
 
 	// A run that took a backup prunes whether it succeeds or not: a failing
-	// migration is retried by every restart (`restart: unless-stopped`),
+	// migration is retried by every run of the step (each deploy's `up`),
 	// and sqlx records no failed row for it, so each attempt takes a new
 	// backup. Pruning keeps them at `keep`, and the newest, this run's, is
 	// never among those removed. A prune that fails is not the run's error.
@@ -860,6 +903,7 @@ mod tests {
 
 	/// A home run's options, its replica's level 1 ending at `sealed`.
 	fn replica(dir: &Path, within: Duration, sealed: u64) -> Options {
+		std::fs::create_dir_all(dir.join("litestream").join("ltx").join("0")).unwrap();
 		let level_one = dir.join("litestream").join("ltx").join("1");
 		std::fs::create_dir_all(&level_one).unwrap();
 		let name = ["0000000000000001-", &replica::Txid(sealed).to_string(), ".ltx"].concat();
@@ -906,6 +950,30 @@ mod tests {
 		);
 		let pool = open(&options).await;
 		assert!(drift(&pool, &MIGRATOR).await.unwrap().is_current());
+	}
+
+	/// The step migrates while the old server still writes (#1301): a write
+	/// that holds the database past the server's own 5 s busy timeout
+	/// delays a migration, which waits up to [`MIGRATE_BUSY`], rather than
+	/// refuses it.
+	#[tokio::test]
+	async fn a_migration_waits_out_a_busy_writer() {
+		let dir = tempfile::tempdir().unwrap();
+		let options = options(dir.path());
+		let pool = database_behind(&options, 1).await;
+		let mut writer = pool.acquire().await.unwrap();
+		sqlx::query("BEGIN IMMEDIATE").execute(&mut *writer).await.unwrap();
+		let held = tokio::spawn(async move {
+			tokio::time::sleep(Duration::from_secs(7)).await;
+			sqlx::query("COMMIT").execute(&mut *writer).await.unwrap();
+		});
+		let started = std::time::Instant::now();
+		let outcome = bring_current_at(&options, &MIGRATOR, at(0)).await;
+		held.await.unwrap();
+		assert!(outcome.is_ok(), "{outcome:?}");
+		assert!(started.elapsed() >= Duration::from_secs(6), "it waited for the writer: {:?}", started.elapsed());
+		pool.close().await;
+		assert!(drift(&open(&options).await, &MIGRATOR).await.unwrap().is_current());
 	}
 
 	/// A replica that is not caught up (here, no Litestream at all) is no
