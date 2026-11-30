@@ -127,10 +127,12 @@ ignore = [
   #
   # Not exposed, because every SQLite file opened is one this deployment wrote
   # (docs/storage.md, "Which SQLite files are opened"): file_host's own
-  # `DATABASE_URL` and its `-wal`, and the backup `crate::migrate` writes with
-  # `VACUUM INTO` and reopens read-only to verify it. Both live under home's
-  # storage, which only file_host and the owner write. Restoring a backup is a
-  # manual owner step. The operator binaries open the `DATABASE_URL` the
+  # `DATABASE_URL` and its `-wal`, the copy `crate::migrate` writes with
+  # `VACUUM INTO` under `make dev` and reopens read-only to verify it, and a
+  # database restored from Litestream's replica, which this deployment's
+  # Litestream wrote. All of it lives under home's storage, which only
+  # file_host, Litestream and the owner write. Restoring a backup is a manual
+  # owner step. The operator binaries open the `DATABASE_URL` the
   # operator names. A path that opens a database someone else supplied (an
   # import or an uploaded backup) breaks this argument and must remove the
   # ignore first.
@@ -138,4 +140,17 @@ ignore = [
   # Watch for a `sqlx-sqlite` release that accepts `libsqlite3-sys >= 0.39`.
   # Revisit by 2027-02-11 even if none has appeared.
   { id = "RUSTSEC-2026-0459", reason = "bundled SQLite 3.46 via sqlx 0.8.6's libsqlite3-sys 0.30.1; no sqlx release reaches 0.39; file_host opens only SQLite files it wrote (docs/storage.md); revisit 2027-02-11" },
+  # Wrong scalar multiplication in curve25519-dalek's AVX-512 backend
+  # (RUSTSEC-2026-0620, 2026-11-29). Reachable via async-nats -> nkeys ->
+  # ed25519-dalek -> curve25519-dalek 4.1.3 (`cargo tree -i curve25519-dalek`).
+  # The advisory's own table: 4.0.0-4.1.3 are affected only when built with
+  # nightly AND run on a CPU with avx512ifma and avx512vl, and its workaround
+  # for that range is "compile on stable". Every build here is stable:
+  # infra/docker/Dockerfile.server pins rust:1.97.0 (its comment: nothing in
+  # the workspace needs nightly), CI pins 1.94.1, the dev shell 1.92.0. The fix
+  # is >= 5.1.0, which no ed25519-dalek/nkeys release in our tree reaches yet.
+  # Building on nightly anywhere breaks this argument and must remove the
+  # ignore first. Revisit when nkeys moves to curve25519-dalek 5, or by
+  # 2027-02-28 (#1279).
+  { id = "RUSTSEC-2026-0620", reason = "curve25519-dalek 4.1.3 via async-nats -> nkeys -> ed25519-dalek; affected only on nightly with AVX-512 (advisory's table), every build here is stable; fixed in 5.1.0, unreachable yet; revisit 2027-02-28 (#1279)" },
 ]

@@ -435,38 +435,94 @@ rest of envctl; home has no python, and nothing home runs needs it):
    itself: `up` runs the envctl make built from the checkout, so a release
    that needs a newer envctl fails its preflight and is put back; `git pull`
    the checkout and run `make home-deploy` again.
-5. **`file_host` migrates as it starts** (`apps/servers/file_host/src/migrate.rs`):
-   with nothing pending it does nothing; otherwise it copies the database
-   (`VACUUM INTO ${STORAGE}/backups/hopium-<UTC>-before-<version>.db`),
-   checks the copy (`PRAGMA integrity_check`, the same applied migrations),
-   applies every pending migration, and keeps its newest 5 backups. So a
-   backup is taken only by a start that has a migration pending, and each is
-   a whole copy of the database less its free pages: the five take up to
-   five times `sqlite_db_bytes - sqlite_freelist_bytes`. Removing the sixth is a discard
-   site: a deleted account's rows live in the copies until then
-   (`docs/identity.md`, invariant 9). It refuses a missing or
-   never-migrated database file, which is what an unmounted volume looks
-   like; a new host starts it once with `--init-database`. Any refusal or
-   failed migration ends the process, so no build serves on a schema half
-   applied. The same happens on every start: a reboot, a restart, `make up`,
-   `make dev`.
-6. **It gates every service, up to 360 s**: `healthy` where it has a
+5. **Its migrate step runs alone, before anything is replaced**
+   (`file-host-migrate`, `file_host --migrate` on file-host's own image;
+   `apps/servers/file_host/src/migrate.rs`): the deploy runs
+   `up -d file-host-migrate` first, which starts the step and Litestream and
+   replaces nothing else, waits for it to exit 0, and only then runs the
+   full `up`, where the step runs again, finds nothing to apply, and compose
+   starts `file-host` once it exits (C1626). So the old `file-host` serves
+   while the step waits for its backup and migrates; it serves a database
+   ahead of it. `depends_on` alone could not give that: compose stops a
+   service it recreates before it starts the new one, so release 191's
+   first deploy (2026-11-29) had home down for the step's whole wait. A
+   step that refuses or fails replaces nothing else, so the old release
+   still serves and nothing is rolled back. Litestream, if the release
+   started it, keeps running, which is harmless: it only reads the database
+   and writes its replica, and the next try finds that replica warm. To
+   stop one a skipped release left, `make compose ARGS="stop litestream"`
+   (#1304). A step that exits 75 found Litestream answering and still writing
+   the replica (replicating it, a whole copy on a first sync, or the files
+   that seal it), its files changing while it waited, and applied nothing: the release is
+   not skipped, and `make home-deploy` tries it again once the replica
+   holds the database (`${STORAGE}/litestream/hopium/ltx/1` and `ltx/9`
+   each with an `.ltx` file and no `.ltx.tmp`), for up to 4 passes. Any
+   other refusal or failure, a replica that cannot change by waiting
+   included (a Litestream that answers but writes nothing to the replica in
+   the whole wait among them), skips the release until a newer one forms;
+   with no other release to stay on, the next pass tries it again.
+   The step migrates while the old `file-host` serves: each migration is its
+   own transaction and waits up to 60 s for a write the server holds. While
+   one rewrites a table, the server's writes wait for it, and one that waits
+   past its own 5 s fails with "database is locked"; reads go on. So a
+   migration that rewrites a large table costs the writes made while it
+   copies it, where stopping the server first cost every request for the
+   whole backup wait (#1301), and a write that fails is the client's to
+   retry, as after any outage. With nothing pending the step reads one
+   table and exits. Otherwise its backup is
+   Litestream's replica (`infra/compose/litestream.yml`), which replicates
+   the database every second to `${STORAGE}/litestream`, on the same disk:
+   the step asks Litestream to sync and applies nothing until the replica
+   has caught up to the database's newest transaction, at a TXID its
+   level-1 files keep (Litestream's next compaction, within about 30 s once
+   the replica holds the database; a TXID only level 0 holds is gone 5
+   minutes later). A replica Litestream has only just started first writes
+   the whole database at level 0, then its level-9 snapshot and level 1:
+   on 2026-11-29 home's 6.68 GB (2.84 GB as Litestream stores it) wrote
+   its level-1 and level-9 copies at about 2 MB/s each under Litestream's
+   caps, about 30 minutes, past the step's 15. Then it applies every
+   pending migration and prints that TXID (`migrate: backed up to
+   Litestream's replica at TXID …`). It copies nothing (C1620:
+   on 2026-11-28 the 6.68 GB copy the server took as it started outlasted
+   the healthcheck and rolled release 186 back). A replica not caught up
+   within 15 minutes is refused. Litestream's retention is a discard site:
+   a deleted account's rows live in the replica's snapshots until they age
+   out (`infra/litestream/litestream.yml`; `docs/identity.md`, invariant 9).
+   The step refuses a missing or never-migrated database file, which is
+   what an unmounted volume looks like; a new host runs it once with
+   `--init-database`, which a new database needs no backup for:
+   `make compose ARGS="run --rm --no-deps file-host-migrate --migrate --replica-socket /run/litestream/control.sock --replica-dir /app/dbs/litestream/hopium --init-database"`.
+   Any refusal or failed migration exits non-zero, so
+   compose starts no build on a schema half applied. `file-host` itself
+   never migrates: its start refuses a database behind its build, naming
+   the step, so a reboot or a restart (which starts it again on the image
+   its step already ran for) serves only a current schema. `make dev` runs
+   the step first too, backed up by a copy (`--backup-copy`), since no
+   Litestream watches its database.
+6. **It gates every service, up to 180 s**: `healthy` where it has a
    healthcheck (`file-host`'s is `file_host --health-check`: `/ready` ready
    or degraded), a one-shot once it has exited 0 under `restart: 'no'`
-   (`dashboard-builder`, never by running a while), otherwise running with no
-   restart for 60 s. A container that exits any other way, restarts or turns
-   `unhealthy` fails at once; a one-shot that exits non-zero fails compose's
-   own `up`, and the deploy names it and prints its log. `file-host`'s
-   `start_period` is 300 s, so the backup and migrations of a large database
-   can finish before any failed probe counts, and the wait outlasts it.
+   (`dashboard-builder`, and `file-host-migrate`'s quick second run, never
+   by running a while), otherwise running with no restart for 60 s. A
+   container that exits any other way, restarts or turns `unhealthy` fails at
+   once; a one-shot that exits non-zero fails compose's own `up`, and the
+   deploy names it and prints its log. The migrate step's own run is judged
+   before this, in step 5, by its exit status alone (its compose service
+   disables the image's healthcheck, which probes a server the step never
+   starts).
+   `file-host`'s `start_period` is 120 s, a start's own work: the
+   migrations and their backup are the step's, finished before it starts,
+   and the wait outlasts it.
 7. **A release that does not come up is rolled back whole**: the release
    last applied, its tree and its images, through the same `up` and the
-   same gate, whichever service failed. The failed release's key is
+   same gate, whichever service failed after the migrate step. (A step that
+   refuses or fails, step 5, replaced nothing, so nothing is rolled back.) The failed release's key is
    recorded (step 1), and its failing service's last log lines are printed.
 
 It prints each step as `deploy: …` and exits `0` deployed or nothing to do,
-`1` not deployed (main could not be read, a pull failed, or the set does not
-fit together; nothing was replaced), `2` rolled back, or `3` nothing ready,
+`1` not deployed (main could not be read, a pull failed, the set does not
+fit together, or the migrate step refused or failed; nothing was replaced
+but the step and, if it was not running, Litestream), `2` rolled back, or `3` nothing ready,
 which needs you: the previous release failed too, there was none, or the
 release did not change (so the cause is a dependency or the host).
 
@@ -492,12 +548,24 @@ database as it left it: a database ahead of its binary is one it serves
 `file_host` starts serving, and its writes land after it, so a restore
 would lose them; the deploy cannot show nothing was written since. To
 restore by hand: stop `file-host` (`make compose ARGS="stop file-host"`),
-move the live `${STORAGE}/hopium.db` aside under `${STORAGE}/backups/` with
-a name of its own (never delete it, and never a `-before-` name, which the
-prune would count among its own), copy the backup to
-`${STORAGE}/hopium.db`, and `make up`, which starts the release last applied
-(the one `make home-deploy` printed as serving), not the checkout's. When a
-run ends with exit 3 it names the backup that start took.
+restore the migrate step's TXID from the replica to a new file,
+`make compose ARGS="exec litestream litestream restore -txid <TXID> -o /app/dbs/restored.db /app/dbs/hopium.db"`,
+then stop Litestream (`make compose ARGS="stop litestream"`), move the live `${STORAGE}/hopium.db` and its
+`-wal` and `-shm` aside under `${STORAGE}/backups/` with a name of its own
+(never delete it, and never a `-before-` name, which the prune would count
+among its own), move `${STORAGE}/restored.db` to `${STORAGE}/hopium.db`,
+move `${STORAGE}/litestream` and `${STORAGE}/.hopium.db-litestream` aside
+too (the replica of the history you restored away from: a later migrating
+run must not take a TXID from it as its backup), and `make up`, which starts
+the release last applied (the one `make home-deploy` printed as serving),
+not the checkout's; Litestream then replicates the restored database into a
+new replica. Once the restored database is confirmed good, delete the
+moved-aside replica: nothing prunes it, and it holds whole copies of the
+database, a deleted account's rows included, past the retention
+(`infra/litestream/litestream.yml`, a discard site; the owner, 2026-11-29). A copy the server
+took before 2026-11-28 (`${STORAGE}/backups/hopium-<UTC>-before-<version>.db`)
+restores the same way, copied to `${STORAGE}/hopium.db` instead. When a run
+ends with exit 3 it names the backup its migrate step took.
 
 This is not a zero-downtime deploy: the old container stops before the new
 one proves itself. Two instances behind Caddy is #409 (deferred) and AS20

@@ -129,9 +129,12 @@ all"): `activity_outcome` is append-only and `intervention_log` is state, neithe
 
 This doc keeps no list of its own. paulgsc/some-ui's `docs/discard-sites.md`, "On home", names
 every site where home deletes or rewrites what it keeps, with the owner's ruling where one
-exists (paulgsc/some-ui#2265 holds the rest). The two history sweeps it listed (`activity_outcome`
-after 365 days, `intervention_log` after 90) are gone: S12 call 1 (#492), the owner, 2026-11-29,
-"Stop deleting, keep all". Invariant 3 is what this repository
+exists (paulgsc/some-ui#2265 holds the rest). Two of them hold whole copies of the database,
+not rows: `file_host::migrate`'s prune of its `backups/` copies beyond the newest 5, and,
+since C1620, Litestream's retention of its replica's snapshots (`infra/litestream/litestream.yml`;
+docs/identity.md, invariant 9). The two history sweeps it listed (`activity_outcome` after 365
+days, `intervention_log` after 90) are gone: S12 call 1 (#492), the owner, 2026-11-29, "Stop
+deleting, keep all". Invariant 3 is what this repository
 adds to that list: an append-only table has no discard site except deletion with its account
 and the sites `APPEND_ONLY_REWRITES` names, and a new one fails until it is named.
 
