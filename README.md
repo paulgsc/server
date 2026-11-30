@@ -447,13 +447,25 @@ rest of envctl; home has no python, and nothing home runs needs it):
    service it recreates before it starts the new one, so release 191's
    first deploy (2026-11-29) had home down for the step's whole wait. A
    step that refuses or fails replaces nothing else, so the old release
-   still serves and nothing is rolled back, and Litestream, if it started,
-   keeps running. A step refused because the replica held no restorable
-   point in time applied nothing: the release is not skipped, and
-   `make home-deploy` tries it again once the replica holds the database
-   (`${STORAGE}/litestream/hopium/ltx/1` and `ltx/9` each with an `.ltx`
-   file and no `.ltx.tmp`). Any other refusal or failure skips the release
-   until a newer one forms. With nothing pending the step reads one
+   still serves and nothing is rolled back. Litestream, if the release
+   started it, keeps running, which is harmless: it only reads the database
+   and writes its replica, and the next try finds that replica warm. To
+   stop one a skipped release left, `make compose ARGS="stop litestream"`
+   (#1304). A step that exits 75 found the replica caught up but Litestream
+   still writing the files that seal it, and applied nothing: the release is
+   not skipped, and `make home-deploy` tries it again once the replica
+   holds the database (`${STORAGE}/litestream/hopium/ltx/1` and `ltx/9`
+   each with an `.ltx` file and no `.ltx.tmp`), for up to 4 passes. Any
+   other refusal or failure, a replica that cannot change by waiting
+   included, skips the release until a newer one forms.
+   The step migrates while the old `file-host` serves: each migration is its
+   own transaction and waits up to 60 s for a write the server holds. While
+   one rewrites a table, the server's writes wait for it, and one that waits
+   past its own 5 s fails with "database is locked"; reads go on. So a
+   migration that rewrites a large table costs the writes made while it
+   copies it, where stopping the server first cost every request for the
+   whole backup wait (#1301), and a write that fails is the client's to
+   retry, as after any outage. With nothing pending the step reads one
    table and exits. Otherwise its backup is
    Litestream's replica (`infra/compose/litestream.yml`), which replicates
    the database every second to `${STORAGE}/litestream`, on the same disk:
@@ -487,22 +499,27 @@ rest of envctl; home has no python, and nothing home runs needs it):
 6. **It gates every service, up to 180 s**: `healthy` where it has a
    healthcheck (`file-host`'s is `file_host --health-check`: `/ready` ready
    or degraded), a one-shot once it has exited 0 under `restart: 'no'`
-   (`dashboard-builder`, `file-host-migrate`, never by running a while), otherwise running with no
-   restart for 60 s. A container that exits any other way, restarts or turns
-   `unhealthy` fails at once; a one-shot that exits non-zero fails compose's
-   own `up`, and the deploy names it and prints its log (a migrate step that
-   refused names why: a replica not caught up, a failed migration).
+   (`dashboard-builder`, and `file-host-migrate`'s quick second run, never
+   by running a while), otherwise running with no restart for 60 s. A
+   container that exits any other way, restarts or turns `unhealthy` fails at
+   once; a one-shot that exits non-zero fails compose's own `up`, and the
+   deploy names it and prints its log. The migrate step's own run is judged
+   before this, in step 5, by its exit status alone (its compose service
+   disables the image's healthcheck, which probes a server the step never
+   starts).
    `file-host`'s `start_period` is 120 s, a start's own work: the
    migrations and their backup are the step's, finished before it starts,
    and the wait outlasts it.
 7. **A release that does not come up is rolled back whole**: the release
    last applied, its tree and its images, through the same `up` and the
-   same gate, whichever service failed. The failed release's key is
+   same gate, whichever service failed after the migrate step. (A step that
+   refuses or fails, step 5, replaced nothing, so nothing is rolled back.) The failed release's key is
    recorded (step 1), and its failing service's last log lines are printed.
 
 It prints each step as `deploy: …` and exits `0` deployed or nothing to do,
-`1` not deployed (main could not be read, a pull failed, or the set does not
-fit together; nothing was replaced), `2` rolled back, or `3` nothing ready,
+`1` not deployed (main could not be read, a pull failed, the set does not
+fit together, or the migrate step refused or failed; nothing was replaced
+but the step and, if it was not running, Litestream), `2` rolled back, or `3` nothing ready,
 which needs you: the previous release failed too, there was none, or the
 release did not change (so the cause is a dependency or the host).
 

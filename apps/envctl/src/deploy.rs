@@ -313,6 +313,9 @@ pub(crate) trait Host {
 	/// The keys ([`Target::key`]) of releases that failed here.
 	fn failed_releases(&mut self) -> Vec<String>;
 	fn remember_failed(&mut self, key: &str);
+	/// One more pass that found this release's replica not sealed yet; how
+	/// many have, this one included.
+	fn count_not_yet(&mut self, key: &str) -> u64;
 }
 
 #[derive(Clone, Debug)]
@@ -550,33 +553,53 @@ pub(crate) fn apply(host: &mut dyn Host, target: &Target, options: &Options, clo
 	let mut backup = None;
 	if let Some(step) = ids.get(MIGRATE) {
 		say("deploy: running file-host-migrate on its own first; nothing else is replaced until it has exited 0");
-		let failure = if host.step(&target) {
+		let end = if host.step(&target) {
 			wait_step(step, &mut |service| host.reading(service), clock, options.poll)
 		} else {
-			Some(String::from("envctl up file-host-migrate failed (its reason is above)"))
+			StepEnd::Elsewhere(String::from("envctl up file-host-migrate failed (its reason is above)"))
 		};
-		let lines = host.logs(MIGRATE);
+		// Only a run this pass started, on the release's image, is read: the
+		// log of one that never started is an earlier pass's.
+		let lines = if matches!(end, StepEnd::Elsewhere(_)) { Vec::new() } else { host.logs(MIGRATE) };
 		backup = backup_from(&lines);
-		if let Some(reason) = failure {
+		let (reason, not_yet) = match end {
+			StepEnd::Done => (None, false),
+			StepEnd::NotSealed => (
+				Some(format!(
+					"it exited {EXIT_NOT_SEALED}: Litestream's replica had caught up but was still writing the files that seal it"
+				)),
+				true,
+			),
+			StepEnd::Failed(reason) | StepEnd::Elsewhere(reason) => (Some(reason), false),
+		};
+		if let Some(reason) = reason {
 			say(&format!("deploy: {MIGRATE} did not complete: {reason}"));
 			for line in &lines[lines.len().saturating_sub(5)..] {
 				say(&format!("deploy: its log: {line}"));
 			}
 			// A replica not sealed yet is Litestream still writing, not the
 			// release failing: it applied nothing, so the next pass tries the
-			// same release again. Anything else skips it, as a rollback does.
-			let not_yet = replica_not_yet(&lines);
-			if !not_yet && previous.as_ref().is_some_and(|previous| previous.key != target.key) {
+			// same release again, up to NOT_YET_TRIES passes. Anything else
+			// skips it, as a rollback does.
+			let tries = if not_yet { host.count_not_yet(&target.key) } else { 0 };
+			let skip = !not_yet || tries >= NOT_YET_TRIES;
+			if skip && previous.as_ref().is_some_and(|previous| previous.key != target.key) {
 				host.remember_failed(&target.key);
 			}
 			say(
 				"deploy: NOT DEPLOYED: nothing else was replaced, so the release that served still serves. \
 				 Litestream, if this release started it, keeps running.",
 			);
-			if not_yet {
-				say(NOT_YET_NOTE);
-			} else {
+			if skip {
+				if not_yet {
+					say(&format!(
+						"deploy: Litestream's replica has not sealed in {tries} passes; look at Litestream (its log, ${{STORAGE}}/litestream)."
+					));
+				}
 				say(&format!("deploy: release {} is skipped until a newer release forms.", target.name()));
+			} else {
+				say(NOT_YET_NOTE);
+				say(&format!("deploy: this was pass {tries} of {NOT_YET_TRIES} that may find the replica not sealed yet."));
 			}
 			// A failed migration names the backup it took; a refusal took none.
 			if backup.is_some() {
@@ -681,21 +704,61 @@ pub(crate) fn apply(host: &mut dyn Host, target: &Target, options: &Options, clo
 	}
 }
 
-/// Waits for the migrate step, started alone ([`Host::step`]), to exit 0 on
-/// the release's image (`image`). None once it has; else why not. Nothing
-/// bounds it but the step's own end (C1624): its wait for the replica is
-/// bounded inside it (`REPLICA_WITHIN`, `migrate.rs`), and a migration runs
-/// until it succeeds or fails, with the old file-host serving meanwhile.
-pub(crate) fn wait_step(image: &str, read: &mut dyn FnMut(&str) -> Reading, clock: &dyn Clock, poll: f64) -> Option<String> {
+/// What [`Host::step`] brings up: the migrate step alone. `envctl up`
+/// takes no other service list (`main.rs`).
+pub(crate) const STEP: &[&str] = &[MIGRATE];
+
+/// How the migrate step, started alone ([`Host::step`]), ended.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum StepEnd {
+	/// It exited 0 on the release's image.
+	Done,
+	/// It exited [`EXIT_NOT_SEALED`] on the release's image: Litestream's
+	/// replica had caught up but was still writing what seals it, and
+	/// nothing was applied (`migrate::Refused::NotSealed`, #1301).
+	NotSealed,
+	/// It ran on the release's image and exited any other way.
+	Failed(String),
+	/// It did not run on the release's image this pass (not started, gone,
+	/// another image), so its log is not this pass's.
+	Elsewhere(String),
+}
+
+/// The migrate step's exit status for a replica not sealed yet: `file_host`'s
+/// `migrate::EXIT_NOT_SEALED`, which `the_not_sealed_exit_is_file_hosts`
+/// holds this to.
+pub(crate) const EXIT_NOT_SEALED: i64 = 75;
+
+/// How many passes may find one release's replica not sealed yet before it
+/// is skipped as failed: each waits up to the step's 15 minutes, so four
+/// cover an hour, twice the 30 minutes home's first replica took
+/// (2026-11-29). A replica that never seals is then a fault to look at, not
+/// a wait to repeat.
+pub(crate) const NOT_YET_TRIES: u64 = 4;
+
+/// Waits for the migrate step to end on the release's image (`image`).
+/// Nothing bounds it but the step's own end (C1624): its wait for the
+/// replica is bounded inside it (`REPLICA_WITHIN`, `migrate.rs`), and a
+/// migration runs until it succeeds or fails, with the old file-host
+/// serving meanwhile. A one-shot is judged by its status and exit code
+/// alone: the image's HEALTHCHECK probes a server the step never starts.
+pub(crate) fn wait_step(image: &str, read: &mut dyn FnMut(&str) -> Reading, clock: &dyn Clock, poll: f64) -> StepEnd {
 	let baseline = read(MIGRATE).restarts;
 	loop {
-		let reading = read(MIGRATE);
-		if reading.container.is_some() && reading.image.as_deref() != Some(image) {
-			return Some(format!("it is on {}, not the release's image", reading.image.as_deref().unwrap_or("an unknown image")));
+		let mut reading = read(MIGRATE);
+		if reading.container.is_none() {
+			return StepEnd::Elsewhere(String::from("there is no container"));
 		}
+		if reading.image.as_deref() != Some(image) {
+			return StepEnd::Elsewhere(format!("it is on {}, not the release's image", reading.image.as_deref().unwrap_or("an unknown image")));
+		}
+		if reading.status.as_deref() == Some("exited") && reading.exit_code == Some(EXIT_NOT_SEALED) {
+			return StepEnd::NotSealed;
+		}
+		reading.health = None;
 		match judge_service(&reading, baseline, 0.0) {
-			Verdict::Ready => return None,
-			Verdict::Failed(reason) | Verdict::Unjudgeable(reason) => return Some(reason),
+			Verdict::Ready => return StepEnd::Done,
+			Verdict::Failed(reason) | Verdict::Unjudgeable(reason) => return StepEnd::Failed(reason),
 			Verdict::Wait => clock.sleep(poll),
 		}
 	}
@@ -731,23 +794,11 @@ pub(crate) fn backup_from(lines: &[String]) -> Option<String> {
 	found
 }
 
-/// Whether the step's last run refused because Litestream's replica held no
-/// restorable TXID in time (`migrate::Refused::Replica`): nothing applied,
-/// and a replica that is still being written, which a later pass finds
-/// sealed. Only the last run's lines count, as in [`backup_from`].
-pub(crate) fn replica_not_yet(lines: &[String]) -> bool {
-	let last = lines.iter().rposition(|line| line.contains(STARTED_LINE)).map_or(0, |at| at + 1);
-	lines[last..].iter().any(|line| line.contains(REPLICA_REFUSED_LINE))
-}
-
 /// What a step refused for its replica is told to do (C1626).
 pub(crate) const NOT_YET_NOTE: &str = "deploy: Litestream's replica had no restorable point in time, and nothing was applied. \
 	A replica it has only just started first writes the whole database, three times (levels 0, 1 and 9), \
 	which took about 30 minutes on home on 2026-11-29. This release is not skipped: run `make home-deploy` again \
 	once ${STORAGE}/litestream/hopium/ltx/1 and ltx/9 each hold an .ltx file and no .ltx.tmp.";
-
-/// How the step says it refused for the replica (`migrate::Refused::Replica`).
-const REPLICA_REFUSED_LINE: &str = "migrate: refused: Litestream's replica";
 
 /// How each migrate run begins, and how it says a refusal, on stdout
 /// (`main.rs`), and where a failed migration names the backup it took
@@ -1108,6 +1159,14 @@ impl RealHost {
 				return false;
 			}
 		};
+		let words = self.up_words(&tree, services);
+		let (program, rest) = words.split_first().map_or(("env", &[][..]), |(first, rest)| (first.as_str(), rest));
+		Command::new(program).args(rest).current_dir(&tree).status().is_ok_and(|status| status.success())
+	}
+
+	/// The command [`Self::up_on`] runs: envctl's `up` on `tree`, of
+	/// `services`.
+	fn up_words(&self, tree: &Path, services: &[&str]) -> Vec<String> {
 		let project = format!("COMPOSE_PROJECT_NAME={}", self.project);
 		let mut words: Vec<String> = self.as_user.clone();
 		if words.is_empty() {
@@ -1127,8 +1186,7 @@ impl RealHost {
 			self.role.clone(),
 		]);
 		words.extend(services.iter().map(|service| (*service).to_owned()));
-		let (program, rest) = words.split_first().map_or(("env", &[][..]), |(first, rest)| (first.as_str(), rest));
-		Command::new(program).args(rest).current_dir(&tree).status().is_ok_and(|status| status.success())
+		words
 	}
 
 	pub(crate) fn new(checkout: PathBuf, state_dir: &Path, role: &str, owner: Option<String>, as_user: Vec<String>) -> Result<Self> {
@@ -1395,7 +1453,7 @@ impl Host for RealHost {
 	}
 
 	fn step(&mut self, target: &Target) -> bool {
-		self.up_on(target, &[MIGRATE])
+		self.up_on(target, STEP)
 	}
 
 	fn logs(&mut self, service: &str) -> Vec<String> {
@@ -1420,6 +1478,16 @@ impl Host for RealHost {
 		kept.drain(..drop);
 		kept.push(key.to_owned());
 		self.write_state_file("failed-releases.json", &json!(kept));
+	}
+
+	fn count_not_yet(&mut self, key: &str) -> u64 {
+		// Only the release now tried is kept: an older one's count is moot.
+		let tries = match read_json(&self.state.join("not-yet.json")) {
+			Some(Value::Object(counts)) => counts.get(key).and_then(Value::as_u64).unwrap_or(0),
+			_ => 0,
+		} + 1;
+		self.write_state_file("not-yet.json", &json!({ key: tries }));
+		tries
 	}
 }
 
@@ -1669,6 +1737,8 @@ mod tests {
 		calls: Vec<String>,
 		/// The commit of each `up`'s tree.
 		trees_up: Vec<String>,
+		/// key → passes that found its replica not sealed yet.
+		not_yet: HashMap<String, u64>,
 	}
 
 	impl FakeHost {
@@ -1812,6 +1882,12 @@ mod tests {
 
 		fn remember_failed(&mut self, key: &str) {
 			self.failed.push(key.to_owned());
+		}
+
+		fn count_not_yet(&mut self, key: &str) -> u64 {
+			let tries = self.not_yet.entry(key.to_owned()).or_default();
+			*tries += 1;
+			*tries
 		}
 	}
 
@@ -2240,18 +2316,15 @@ mod tests {
 		assert!(!said_any(&said, DATABASE_NOTE), "{said:?}");
 	}
 
-	/// C1626: a step refused because the replica had not sealed in time
-	/// applied nothing and replaces nothing, and the release is tried again
-	/// on the next pass, not skipped.
+	/// C1626, #1301: a step that exits [`EXIT_NOT_SEALED`] (the replica had
+	/// caught up, Litestream still writing what seals it) applied nothing and
+	/// replaces nothing; the release is tried again on the next pass, not
+	/// skipped, up to [`NOT_YET_TRIES`] passes.
 	#[test]
 	fn a_replica_not_sealed_yet_is_tried_again_not_skipped() {
 		let mut host = serving(&with_migrate(one_shot(1.0, 0)));
 		host.clock.sleep(10.0);
-		publish(&mut host, "c2", 2, &with_migrate(one_shot(5.0, 1)));
-		host.log = vec![
-			STARTED_LINE.to_owned(),
-			"migrate: refused: Litestream's replica (its control socket /run/litestream/control.sock) holds no restorable TXID of the database as it is, so nothing was applied: not within 900 s".to_owned(),
-		];
+		publish(&mut host, "c2", 2, &with_migrate(one_shot(5.0, EXIT_NOT_SEALED)));
 		let (outcome, said) = run_deploy_with(&mut host, &Options::default());
 		assert_eq!(outcome.code, EXIT_NOT_DEPLOYED, "{said:?}");
 		assert!(host.failed.is_empty(), "{:?}", host.failed);
@@ -2261,23 +2334,110 @@ mod tests {
 		// Each pass pulls again, so the registry's image is the one that runs.
 		let pulled = host.registry.values_mut().find(|image| image.id == "sha256:file-host-migrate-2").unwrap();
 		pulled.behaviour = one_shot(5.0, 0);
-		host.log = vec![STARTED_LINE.to_owned(), "migrate: current, nothing to apply".to_owned()];
 		let (outcome, said) = run_deploy_with(&mut host, &Options::default());
 		assert_eq!(outcome.code, EXIT_DEPLOYED, "{said:?}");
 		assert_eq!(host.running["file-host"].0, "sha256:file-host-2");
 	}
 
+	/// A replica that never seals is a fault, not a wait: after
+	/// [`NOT_YET_TRIES`] passes the release is skipped like any failure.
 	#[test]
-	fn only_the_last_runs_replica_refusal_is_not_yet() {
-		let refused = "migrate: refused: Litestream's replica (its control socket /s) holds no restorable TXID".to_owned();
-		assert!(replica_not_yet(&[STARTED_LINE.to_owned(), refused.clone()]));
-		assert!(!replica_not_yet(&[
+	fn a_replica_that_never_seals_is_skipped_after_its_tries() {
+		let mut host = serving(&with_migrate(one_shot(1.0, 0)));
+		host.clock.sleep(10.0);
+		publish(&mut host, "c2", 2, &with_migrate(one_shot(5.0, EXIT_NOT_SEALED)));
+		for pass in 1..NOT_YET_TRIES {
+			let (outcome, said) = run_deploy_with(&mut host, &Options::default());
+			assert_eq!(outcome.code, EXIT_NOT_DEPLOYED, "{said:?}");
+			assert!(host.failed.is_empty(), "pass {pass}: {:?}", host.failed);
+		}
+		let (outcome, said) = run_deploy_with(&mut host, &Options::default());
+		assert_eq!(outcome.code, EXIT_NOT_DEPLOYED, "{said:?}");
+		assert!(host.failed.iter().any(|key| key.starts_with("2:")), "{:?}", host.failed);
+		assert!(said_any(&said, "has not sealed in 4 passes"), "{said:?}");
+		assert!(!said_any(&said, NOT_YET_NOTE), "{said:?}");
+	}
+
+	/// Only exit 75 is "not yet": a refusal for the replica that waiting
+	/// cannot change (Litestream replicating another path, an unreadable
+	/// replica) exits 1 and skips the release (#1301).
+	#[test]
+	fn any_other_replica_refusal_skips_the_release() {
+		let mut host = serving(&with_migrate(one_shot(1.0, 0)));
+		host.clock.sleep(10.0);
+		publish(&mut host, "c2", 2, &with_migrate(one_shot(5.0, 1)));
+		host.log = vec![
 			STARTED_LINE.to_owned(),
-			refused,
-			STARTED_LINE.to_owned(),
-			"migrate: refused: refusing to migrate: x".to_owned()
-		]));
-		assert!(!replica_not_yet(&[STARTED_LINE.to_owned(), "migrate: refused: applying migrations failed: x".to_owned()]));
+			"migrate: refused: Litestream's replica (its control socket /run/litestream/control.sock) holds no restorable TXID of the database as it is, so nothing was applied: Litestream replicates no database at /app/dbs/hopium.db".to_owned(),
+		];
+		let (outcome, said) = run_deploy_with(&mut host, &Options::default());
+		assert_eq!(outcome.code, EXIT_NOT_DEPLOYED, "{said:?}");
+		assert!(host.failed.iter().any(|key| key.starts_with("2:")), "{:?}", host.failed);
+		assert!(!said_any(&said, NOT_YET_NOTE), "{said:?}");
+	}
+
+	/// The image's HEALTHCHECK probes a server the step never starts, so a
+	/// step that waits long reads `unhealthy`: it is judged by its exit alone.
+	#[test]
+	fn a_long_step_is_not_judged_by_the_images_healthcheck() {
+		let reading = |t: f64| Reading {
+			container: Some(MIGRATE.to_owned()),
+			status: Some(if t < 600.0 { "running" } else { "exited" }.to_owned()),
+			health: Some(if t < 90.0 { "starting" } else { "unhealthy" }.to_owned()),
+			restarts: 0,
+			image: Some("sha256:m".to_owned()),
+			exit_code: (t >= 600.0).then_some(0),
+			restart_policy: Some("no".to_owned()),
+		};
+		let clock = FakeClock::default();
+		let end = wait_step("sha256:m", &mut |_| reading(clock.now()), &clock, 2.0);
+		assert_eq!(end, StepEnd::Done);
+		assert!(clock.now() >= 600.0);
+	}
+
+	/// A step that was never started this pass is judged without its log:
+	/// an earlier run's lines (here, a refusal) are not this pass's.
+	#[test]
+	fn a_step_that_never_started_reads_no_earlier_log() {
+		let mut host = serving(&with_migrate(one_shot(1.0, 0)));
+		host.clock.sleep(10.0);
+		publish(&mut host, "c2", 2, &with_migrate(one_shot(5.0, 0)));
+		host.up_fails_for = Some(2);
+		host.log = vec![STARTED_LINE.to_owned(), [BACKUP_LINE, "an earlier run's backup (sealed)"].concat()];
+		let (outcome, said) = run_deploy_with(&mut host, &Options::default());
+		assert_eq!(outcome.code, EXIT_NOT_DEPLOYED, "{said:?}");
+		assert!(!host.calls.iter().any(|call| call == "logs file-host-migrate"), "{:?}", host.calls);
+		assert!(!said_any(&said, "an earlier run's backup"), "{said:?}");
+	}
+
+	/// The real host's step is envctl's `up` of the migrate step alone, and
+	/// its full `up` names no service (#1301: the full `up` is what stops
+	/// file-host first).
+	#[test]
+	fn the_real_step_ups_the_migrate_step_alone() {
+		let host = RealHost {
+			checkout: PathBuf::from("/c"),
+			state: PathBuf::from("/s"),
+			role: "home".to_owned(),
+			project: "server".to_owned(),
+			envctl: PathBuf::from("/bin/envctl"),
+			owner: None,
+			as_user: Vec::new(),
+		};
+		let step = host.up_words(Path::new("/t"), STEP);
+		assert_eq!(step[step.len() - 4..], ["up", "--role", "home", MIGRATE]);
+		let full = host.up_words(Path::new("/t"), &[]);
+		assert_eq!(full[full.len() - 3..], ["up", "--role", "home"]);
+		assert_eq!(STEP, [MIGRATE]);
+	}
+
+	/// envctl's `EXIT_NOT_SEALED` is `file_host`'s: the step's status is the
+	/// one typed signal the deploy reads for "not yet".
+	#[test]
+	fn the_not_sealed_exit_is_file_hosts() {
+		let migrate = std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("../servers/file_host/src/migrate.rs")).unwrap();
+		let line = ["pub const EXIT_NOT_SEALED: i32 = ", &EXIT_NOT_SEALED.to_string(), ";"].concat();
+		assert!(migrate.contains(&line), "file_host's migrate.rs has no `{line}`");
 	}
 
 	/// C1626, release 191: the step runs to completion alone, and only then

@@ -175,6 +175,11 @@ services:
       # Litestream's control socket, read-only: connecting writes nothing.
       - litestream_socket:/run/litestream:ro
     restart: 'no'
+    # The image's HEALTHCHECK probes the server's /ready, which this step
+    # never starts: left on, a step that waits past three probes reads
+    # unhealthy (#1301). Its exit status is its only verdict.
+    healthcheck:
+      disable: true
     logging:
       driver: json-file
       options:

@@ -85,8 +85,9 @@ enum Answer {
 /// # Errors
 ///
 /// Why it had not, when the bound passed or Litestream gave an answer that
-/// asking again cannot change.
-pub(super) async fn sealed(socket: &Path, database: &Path, replica: &Path, within: Duration) -> Result<u64, String> {
+/// asking again cannot change: [`Unsealed::writing`] only when the replica
+/// had caught up and its level 1 or snapshot was still being written.
+pub(super) async fn sealed(socket: &Path, database: &Path, replica: &Path, within: Duration) -> Result<u64, Unsealed> {
 	let deadline = Instant::now() + within;
 	// The first TXID the replica caught up to, held while level 1 catches
 	// up to it. The old server keeps serving and writing while the step
@@ -104,31 +105,58 @@ pub(super) async fn sealed(socket: &Path, database: &Path, replica: &Path, withi
 					target = Some(txid);
 					seal(replica, txid)
 				}
-				Ok(Answer::Never(why)) => return Err(why),
-				Ok(Answer::NotYet(why)) => Err(why),
-				Err(elapsed) => Err(["it had not answered when the wait ended (", &elapsed.to_string(), ")"].concat()),
+				Ok(Answer::Never(why)) => return Err(Unsealed { why, writing: false }),
+				Ok(Answer::NotYet(why)) => Err(Seal::Not(why)),
+				Err(elapsed) => Err(Seal::Not(["it had not answered when the wait ended (", &elapsed.to_string(), ")"].concat())),
 			},
 		};
-		let why = match why {
+		let (why, writing) = match why {
 			Ok(end) => return Ok(end),
-			Err(why) => why,
+			Err(Seal::Writing(why)) => (why, true),
+			Err(Seal::Not(why)) => (why, false),
+			Err(Seal::Never(why)) => return Err(Unsealed { why, writing: false }),
 		};
 		if Instant::now() + AGAIN >= deadline {
-			return Err(["not within ", &within.as_secs().to_string(), " s; its last answer: ", &why].concat());
+			return Err(Unsealed {
+				why: ["not within ", &within.as_secs().to_string(), " s; its last answer: ", &why].concat(),
+				writing,
+			});
 		}
 		tokio::time::sleep(AGAIN).await;
 	}
 }
 
+/// Why the replica held no restorable TXID ([`sealed`]).
+#[derive(Debug, PartialEq, Eq)]
+pub(super) struct Unsealed {
+	pub(super) why: String,
+	/// The replica had caught up, and Litestream was still writing the
+	/// level-1 file or the snapshot that seals it: a replica it has just
+	/// started writes the whole database first, which a later run finds
+	/// done (#1301). Anything else (no answer, an answer that cannot
+	/// change, a directory that cannot be read) is not this.
+	pub(super) writing: bool,
+}
+
+/// Why one look at the replica found no seal.
+enum Seal {
+	/// Not caught up yet, or Litestream not answering yet.
+	Not(String),
+	/// Caught up, and its level 1 or snapshot still being written.
+	Writing(String),
+	/// Its directory cannot be read: asking again does not change that.
+	Never(String),
+}
+
 /// The end of a level-1 file at or after `txid`, with a snapshot behind
 /// it, read from `replica`'s `ltx/`; why not, when there is none yet.
-fn seal(replica: &Path, txid: u64) -> Result<u64, String> {
+fn seal(replica: &Path, txid: u64) -> Result<u64, Seal> {
 	let level_one = replica.join("ltx").join("1");
 	let snapshots = replica.join("ltx").join("9");
 	match (level_one_end(&level_one), has_snapshot(&snapshots)) {
-		(Err(why), _) | (_, Err(why)) => Err(why),
+		(Err(why), _) | (_, Err(why)) => Err(Seal::Never(why)),
 		(Ok(Some(end)), Ok(true)) if end >= txid => Ok(end),
-		(Ok(Some(end)), Ok(false)) if end >= txid => Err(
+		(Ok(Some(end)), Ok(false)) if end >= txid => Err(Seal::Writing(
 			[
 				"the replica's level 1 seals TXID ",
 				&Txid(end).to_string(),
@@ -137,8 +165,8 @@ fn seal(replica: &Path, txid: u64) -> Result<u64, String> {
 				")",
 			]
 			.concat(),
-		),
-		(Ok(end), _) => Err(
+		)),
+		(Ok(end), _) => Err(Seal::Writing(
 			[
 				"the replica caught up to TXID ",
 				&Txid(txid).to_string(),
@@ -149,7 +177,7 @@ fn seal(replica: &Path, txid: u64) -> Result<u64, String> {
 				": its next compaction seals it",
 			]
 			.concat(),
-		),
+		)),
 	}
 }
 
@@ -373,7 +401,7 @@ mod tests {
 		std::fs::remove_file(replica.join("ltx").join("9").join("0000000000000001-0000000000000001.ltx")).unwrap();
 		let _server = litestream(&socket, vec![http("200 OK", r#"{"status":"no_change","txid":9,"replicated_txid":9}"#); 100]);
 		let refused = sealed(&socket, Path::new("/app/dbs/hopium.db"), &replica, Duration::from_millis(1500)).await.unwrap_err();
-		assert!(refused.contains("no snapshot"), "{refused}");
+		assert!(refused.why.contains("no snapshot") && refused.writing, "{refused:?}");
 	}
 
 	#[tokio::test]
@@ -429,7 +457,12 @@ mod tests {
 		let behind = http("200 OK", r#"{"status":"synced_local","txid":5,"replicated_txid":4}"#);
 		let _server = litestream(&socket, vec![behind; 100]);
 		let refused = sealed(&socket, Path::new("/app/dbs/hopium.db"), &replica, Duration::from_millis(1500)).await.unwrap_err();
-		assert!(refused.starts_with("not within 1 s") && refused.contains("the replica at 0000000000000004"), "{refused}");
+		assert!(
+			refused.why.starts_with("not within 1 s") && refused.why.contains("the replica at 0000000000000004"),
+			"{refused:?}"
+		);
+		// Never caught up: not Litestream still writing a seal (#1301).
+		assert!(!refused.writing, "{refused:?}");
 	}
 
 	/// Caught up is not enough: the TXID must end a level-1 file, or it is
@@ -445,7 +478,9 @@ mod tests {
 		let _server = litestream(&socket, vec![caught_up; 100]);
 
 		let refused = sealed(&socket, db, &replica, Duration::from_millis(1500)).await.unwrap_err();
-		assert!(refused.contains("its level 1") && refused.contains("ends at 0000000000000004"), "{refused}");
+		assert!(refused.why.contains("its level 1") && refused.why.contains("ends at 0000000000000004"), "{refused:?}");
+		// Caught up, its level 1 still being written: the one transient case.
+		assert!(refused.writing, "{refused:?}");
 
 		let level_one = replica.join("ltx").join("1");
 		let compaction = tokio::spawn(async move {
@@ -463,12 +498,12 @@ mod tests {
 		let db = Path::new("/app/dbs/hopium.db");
 		let replica = replica(dir.path(), &[]);
 		let refused = sealed(&socket, db, &replica, Duration::from_millis(1200)).await.unwrap_err();
-		assert!(refused.contains("does not answer"), "{refused}");
+		assert!(refused.why.contains("does not answer") && !refused.writing, "{refused:?}");
 
 		let _server = litestream(&socket, vec![http("404 Not Found", r#"{"error":"database not found: /app/dbs/hopium.db"}"#)]);
 		let started = Instant::now();
 		let refused = sealed(&socket, db, &replica, Duration::from_secs(60)).await.unwrap_err();
-		assert!(refused.contains("another path"), "{refused}");
+		assert!(refused.why.contains("another path") && !refused.writing, "{refused:?}");
 		assert!(started.elapsed() < Duration::from_secs(5), "a wrong path is not waited on");
 	}
 }
