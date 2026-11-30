@@ -2169,9 +2169,7 @@ fn the_pass_deadline_cuts_short_one_subjects_deliveries_not_only_the_batch() {
 
 /// S12 call 1 (#492): the owner, 2026-11-29, "Stop deleting, keep all". A
 /// pass deletes no `intervention_log` or `activity_outcome` row, however old,
-/// sent or only claimed. It replaces
-/// `a_pass_deletes_exactly_the_intervention_history_past_the_retention_horizon`,
-/// which some-ui's assurance ledger (NW3) names until it is re-pointed here.
+/// sent or only claimed. some-ui's assurance ledger (NW3) names it.
 #[tokio::test]
 async fn a_pass_keeps_every_row_of_the_nudge_history() {
 	use sqlx::sqlite::SqlitePoolOptions;
