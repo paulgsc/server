@@ -83,6 +83,12 @@ async fn migrate_step(config: &Config) -> Result<()> {
 		Ok(outcome) => outcome,
 		Err(refused) => {
 			writeln!(out, "migrate: refused: {refused}")?;
+			// The one refusal a later run passes by waiting exits with its own
+			// status, which the deploy reads (#1301); the rest exit 1.
+			if matches!(refused, file_host::migrate::Refused::NotSealed { .. }) {
+				out.flush()?;
+				std::process::exit(file_host::migrate::EXIT_NOT_SEALED);
+			}
 			anyhow::bail!("migrate: {refused}");
 		}
 	};
