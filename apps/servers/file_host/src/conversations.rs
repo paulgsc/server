@@ -35,24 +35,24 @@ use std::path::PathBuf;
 
 /// Where the renderer keeps each conversation's clips:
 /// `${STORAGE}/renders/conversation`.
-pub const RENDERS_FOLDER: &str = "/app/dbs/renders/conversation";
+pub(crate) const RENDERS_FOLDER: &str = "/app/dbs/renders/conversation";
 
 /// The folder a subject's conversations' clips are in: [`Folder::home`] on
 /// home, a temporary folder in tests.
 #[derive(Debug, Clone)]
-pub struct Folder(pub PathBuf);
+pub(crate) struct Folder(pub PathBuf);
 
 impl Folder {
 	/// Home's.
 	#[must_use]
-	pub fn home() -> Self {
+	pub(crate) fn home() -> Self {
 		Self(PathBuf::from(RENDERS_FOLDER))
 	}
 
 	/// The clip of `variant` of `preview` of `subject`'s `conversation`, when
 	/// every name is an id.
 	#[must_use]
-	pub fn video(&self, subject: &str, conversation: &str, preview: &str, variant: &str) -> Option<PathBuf> {
+	pub(crate) fn video(&self, subject: &str, conversation: &str, preview: &str, variant: &str) -> Option<PathBuf> {
 		[subject, conversation, preview, variant]
 			.iter()
 			.all(|name| is_id(name))
@@ -64,7 +64,7 @@ impl Folder {
 /// is not on home.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(tag = "why", rename_all = "kebab-case")]
-pub enum Unrendered {
+pub(crate) enum Unrendered {
 	OfferUnrendered { offer: String, variant: String },
 }
 
@@ -73,7 +73,7 @@ pub enum Unrendered {
 ///
 /// # Errors
 /// The drive's error, but a clip that is not there.
-pub async fn unrendered(folder: &Folder, subject: &str, conversation: &str, offer: &Offer) -> std::io::Result<Option<Unrendered>> {
+pub(crate) async fn unrendered(folder: &Folder, subject: &str, conversation: &str, offer: &Offer) -> std::io::Result<Option<Unrendered>> {
 	for variant in &offer.variants {
 		let missing = Unrendered::OfferUnrendered {
 			offer: offer.preview.clone(),
@@ -91,7 +91,7 @@ pub async fn unrendered(folder: &Folder, subject: &str, conversation: &str, offe
 
 /// One variant a preview offers.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-pub struct Variant {
+pub(crate) struct OfferedVariant {
 	pub variant: String,
 	/// Its name on the card.
 	pub title: String,
@@ -105,7 +105,7 @@ pub struct Variant {
 
 /// The owner's standing pick on a preview.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-pub struct Approved {
+pub(crate) struct Approved {
 	pub chose: conversation_repo::step::Choice,
 }
 
@@ -117,22 +117,22 @@ impl From<&Approval> for Approved {
 
 /// One preview a conversation offers.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-pub struct Preview {
+pub(crate) struct OfferedPreview {
 	pub preview: String,
 	/// The card's heading: what the preview bundles.
 	pub about: String,
 	pub recommended: String,
 	/// Two or three, in the offer's order.
-	pub variants: Vec<Variant>,
+	pub variants: Vec<OfferedVariant>,
 	/// The owner's standing pick, once the record holds one.
 	pub approved: Option<Approved>,
 }
 
 /// `GET /conversations/:id/previews`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-pub struct Previews {
+pub(crate) struct Previews {
 	/// In the order offered.
-	pub previews: Vec<Preview>,
+	pub previews: Vec<OfferedPreview>,
 	/// Each offer whose clips home no longer holds, by id: offered, but not
 	/// shown, since its videos would not play.
 	pub unreadable: Vec<String>,
@@ -143,7 +143,7 @@ pub struct Previews {
 ///
 /// # Errors
 /// The drive's error reading a clip's folder.
-pub async fn previews(folder: &Folder, subject: &str, conversation: &str, state: &State) -> std::io::Result<Previews> {
+pub(crate) async fn previews(folder: &Folder, subject: &str, conversation: &str, state: &State) -> std::io::Result<Previews> {
 	let mut out = Previews {
 		previews: Vec::new(),
 		unreadable: Vec::new(),
@@ -156,7 +156,7 @@ pub async fn previews(folder: &Folder, subject: &str, conversation: &str, state:
 		let variants = offer
 			.variants
 			.iter()
-			.map(|v| Variant {
+			.map(|v| OfferedVariant {
 				video: String::from(crate::API_V1_BASE_PATH) + "/conversations/" + conversation + "/previews/" + &offer.preview + "/" + &v.variant + "/video",
 				variant: v.variant.clone(),
 				title: v.title.clone(),
@@ -164,7 +164,7 @@ pub async fn previews(folder: &Folder, subject: &str, conversation: &str, state:
 				callouts: v.callouts.clone(),
 			})
 			.collect();
-		out.previews.push(Preview {
+		out.previews.push(OfferedPreview {
 			preview: offer.preview.clone(),
 			about: offer.about.clone(),
 			recommended: offer.recommended.clone(),

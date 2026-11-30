@@ -60,11 +60,11 @@
 //! [`turn::GIVE`], so a backlog never holds the renders for good
 //! (docs/home-compute.md invariant 2).
 
-pub mod engine;
-pub mod pass;
-pub mod turn;
-pub mod verbatim;
-pub mod verdict;
+pub(crate) mod engine;
+pub(crate) mod pass;
+pub(crate) mod turn;
+pub(crate) mod verbatim;
+pub(crate) mod verdict;
 
 use crate::auth::DeletionLock;
 use crate::call_weeks::lane::Held;
@@ -82,18 +82,18 @@ use voice_repo::meaning::Embed;
 // (#617). Each was its variable's default.
 
 /// The shortest interval a pass may run at.
-pub const MIN_INTERVAL: Duration = Duration::from_secs(10);
+pub(crate) const MIN_INTERVAL: Duration = Duration::from_secs(10);
 
 /// How often the worker looks for notes to hear (`TRANSCRIBE_SECONDS`).
-pub const INTERVAL: Duration = Duration::from_secs(60);
+pub(crate) const INTERVAL: Duration = Duration::from_secs(60);
 
 /// The shortest deadline one note may get: a minute-long note needs about a
 /// minute on two threads.
-pub const MIN_DEADLINE: Duration = Duration::from_secs(60);
+pub(crate) const MIN_DEADLINE: Duration = Duration::from_secs(60);
 
 /// How long one note may take, decoding included: `engine::MAX_SECONDS`'
 /// worth (`TRANSCRIBE_DEADLINE_SECONDS`).
-pub const DEADLINE: Duration = Duration::from_secs(600);
+pub(crate) const DEADLINE: Duration = Duration::from_secs(600);
 
 const _: () = assert!(INTERVAL.as_secs() >= MIN_INTERVAL.as_secs() && DEADLINE.as_secs() >= MIN_DEADLINE.as_secs());
 
@@ -105,7 +105,7 @@ const _: () = assert!(INTERVAL.as_secs() >= MIN_INTERVAL.as_secs() && DEADLINE.a
 /// fits, with room to spare: a turn given to the renders ([`turn::GIVE`],
 /// TR4) holding every note, an interval to be picked up, and one
 /// deadline-long note ahead of it.
-pub const HEARD_WITHIN: Duration = Duration::from_secs(25 * 60);
+pub(crate) const HEARD_WITHIN: Duration = Duration::from_secs(25 * 60);
 
 const _: () = assert!(HEARD_WITHIN.as_secs() > turn::GIVE.as_secs() + INTERVAL.as_secs() + DEADLINE.as_secs());
 
@@ -115,7 +115,7 @@ const _: () = assert!(HEARD_WITHIN.as_secs() > turn::GIVE.as_secs() + INTERVAL.a
 /// and its verbatim key. What a request to hear a take again is named under
 /// (`voice_repo::attention::hear_again`), whether or not the transcriber runs.
 #[must_use]
-pub fn keys() -> (String, String) {
+pub(crate) fn keys() -> (String, String) {
 	let plain = std::path::Path::new(MODEL).file_name().and_then(std::ffi::OsStr::to_str).unwrap_or(MODEL).to_owned();
 	let verbatim = verbatim::key(&plain);
 	(plain, verbatim)
@@ -136,18 +136,18 @@ static RUNS: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
 /// [`Hears`] (the essays' passes): as [`start`] said it, and, before it has
 /// (a test), on.
 #[must_use]
-pub fn runs() -> bool {
+pub(crate) fn runs() -> bool {
 	RUNS.get().copied().unwrap_or(true)
 }
 
 /// The whisper model, where compose mounts `TRANSCRIBE_MODELS_DIR`
 /// (`infra/compose/file_host.yml`) and `nix/whisper-manager` downloads it
 /// (`TRANSCRIBE_MODEL`).
-pub const MODEL: &str = "/models/ggml-small-q5_1.bin";
+pub(crate) const MODEL: &str = "/models/ggml-small-q5_1.bin";
 
 /// The Silero VAD model that finds a note's speech, mounted beside it
 /// (`TRANSCRIBE_VAD_MODEL`).
-pub const VAD_MODEL: &str = "/models/ggml-silero-v5.1.2.bin";
+pub(crate) const VAD_MODEL: &str = "/models/ggml-silero-v5.1.2.bin";
 
 /// Everything the worker needs, or `None` when the deployment has not turned
 /// transcription on.
@@ -210,7 +210,7 @@ fn default_threads() -> usize {
 
 /// Start the worker if the deployment turned it on, and say which on
 /// `transcribe_enabled` either way.
-pub fn start(state: &AppState) {
+pub(crate) fn start(state: &AppState) {
 	crate::metrics::transcribe::record_enabled(state.transcribe.is_some());
 	// Said once, at startup, for the essays' passes, which hold no state.
 	let _ = RUNS.set(state.transcribe.is_some());

@@ -119,7 +119,7 @@ pub(crate) struct Item {
 /// route's `change` with what the record holds, or the fields refused and
 /// why, or the conflict.
 #[derive(Debug, Serialize)]
-pub struct Answer {
+pub(crate) struct Answer {
 	pub id: String,
 	pub status: u16,
 	#[serde(skip_serializing_if = "Option::is_none")]
@@ -133,7 +133,7 @@ pub struct Answer {
 }
 
 #[derive(Debug, Serialize)]
-pub struct Written {
+pub(crate) struct Written {
 	pub results: Vec<Answer>,
 }
 
@@ -207,7 +207,7 @@ async fn write<C: Collection>(db: &SqlitePool, subject: &str, body: &[u8]) -> Re
 /// storage failure, which keeps none of the batch.
 #[axum::debug_handler(state = crate::AppState)]
 #[instrument(name = "sync_batch", skip_all, fields(otel.kind = "server"))]
-pub async fn write_batch(subject: SubjectId, State(db): State<SqlitePool>, Path(collection): Path<String>, body: Bytes) -> Result<Json<Written>, FileHostError> {
+pub(crate) async fn write_batch(subject: SubjectId, State(db): State<SqlitePool>, Path(collection): Path<String>, body: Bytes) -> Result<Json<Written>, FileHostError> {
 	let subject = subject.as_str();
 	match collection.as_str() {
 		"jobs" => write::<Jobs>(&db, subject, &body).await.map(Json),

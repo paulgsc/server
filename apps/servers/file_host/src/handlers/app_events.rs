@@ -31,14 +31,14 @@ use sqlx::SqlitePool;
 use tracing::instrument;
 
 /// The window a summary reads when none is asked for, in days.
-pub const SUMMARY_DAYS: i64 = 7;
+pub(crate) const SUMMARY_DAYS: i64 = 7;
 
 /// The longest window a summary reads, in days.
-pub const SUMMARY_DAYS_MAX: i64 = 90;
+pub(crate) const SUMMARY_DAYS_MAX: i64 = 90;
 
 /// `PUT /app-events/:id`
 #[derive(Debug, Clone, PartialEq, Serialize)]
-pub struct EventWritten {
+pub(crate) struct EventWritten {
 	/// `added` or `unchanged` — `app_event_repo::Change`.
 	pub change: &'static str,
 	/// The event as the record holds it, which the phone compares with what
@@ -49,7 +49,7 @@ pub struct EventWritten {
 /// `GET /app-events/summary`'s query: how many days back, 1 to
 /// [`SUMMARY_DAYS_MAX`].
 #[derive(Debug, Deserialize)]
-pub struct SummaryQuery {
+pub(crate) struct SummaryQuery {
 	days: Option<String>,
 }
 
@@ -76,7 +76,7 @@ fn refusal(err: EventError) -> FileHostError {
 /// storage failure.
 #[axum::debug_handler(state = crate::AppState)]
 #[instrument(name = "app_event_put", skip_all, fields(otel.kind = "server"))]
-pub async fn put_event(subject: SubjectId, State(db): State<SqlitePool>, Path(id): Path<String>, body: Bytes) -> Result<Json<EventWritten>, FileHostError> {
+pub(crate) async fn put_event(subject: SubjectId, State(db): State<SqlitePool>, Path(id): Path<String>, body: Bytes) -> Result<Json<EventWritten>, FileHostError> {
 	let mut tx = db.begin_with("BEGIN IMMEDIATE").await?;
 	let (change, event) = app_event_repo::put_event(&mut tx, subject.as_str(), &id, &body, &now()).await.map_err(refusal)?;
 	tx.commit().await?;
@@ -96,7 +96,7 @@ pub async fn put_event(subject: SubjectId, State(db): State<SqlitePool>, Path(id
 /// and 500 for a storage failure or a held event that does not read back.
 #[axum::debug_handler(state = crate::AppState)]
 #[instrument(name = "app_event_summary", skip_all, fields(otel.kind = "server"))]
-pub async fn get_summary(subject: SubjectId, State(db): State<SqlitePool>, Query(query): Query<SummaryQuery>) -> Result<Json<Summary>, FileHostError> {
+pub(crate) async fn get_summary(subject: SubjectId, State(db): State<SqlitePool>, Query(query): Query<SummaryQuery>) -> Result<Json<Summary>, FileHostError> {
 	let days = match query.days.as_deref() {
 		None => SUMMARY_DAYS,
 		Some(text) => match text.parse::<i64>() {
@@ -130,7 +130,7 @@ pub async fn get_summary(subject: SubjectId, State(db): State<SqlitePool>, Query
 /// 2000 on that has started, and 500 for a storage failure.
 #[axum::debug_handler(state = crate::AppState)]
 #[instrument(name = "app_event_weekly", skip_all, fields(otel.kind = "server"))]
-pub async fn get_weekly(subject: SubjectId, State(db): State<SqlitePool>, Path(week): Path<String>) -> Result<Json<Weekly>, FileHostError> {
+pub(crate) async fn get_weekly(subject: SubjectId, State(db): State<SqlitePool>, Path(week): Path<String>) -> Result<Json<Weekly>, FileHostError> {
 	let now = now();
 	let week = IsoWeek::parse(&week)
 		.filter(|week| week.from() <= now)

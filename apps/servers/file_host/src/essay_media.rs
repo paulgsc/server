@@ -54,11 +54,11 @@
 //! withdrawn for one deleted): it shares [`takes::hand_off`], one take's
 //! files, and writes them to its own `<week>/takes/` as before.
 
-pub mod clip_frames;
-pub mod pages;
-pub mod snips;
-pub mod takes;
-pub mod walks;
+pub(crate) mod clip_frames;
+pub(crate) mod pages;
+pub(crate) mod snips;
+pub(crate) mod takes;
+pub(crate) mod walks;
 
 use serde_json::Value;
 use sqlx::SqliteConnection;
@@ -123,11 +123,11 @@ pub enum Why {
 
 /// One file of a kind's folder: its name there (a relative path of plain
 /// parts) and its bytes.
-pub type File = (String, Vec<u8>);
+pub(crate) type File = (String, Vec<u8>);
 
 /// What home holds of one item asked for.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Held {
+pub(crate) enum Held {
 	/// Its files.
 	Files(Vec<File>),
 	/// A snip, a page or a walk: the key of the bundle it came from (a
@@ -176,9 +176,9 @@ impl Refusal {
 			(Kind::Snips, Why::Gone) => "a scene shows a snip whose bundle GitHub no longer has (no run of its commit, its artifact expired, or its bundle didn't check out): run Snips Capture again at that commit",
 			(Kind::Snips, _) => "a scene shows a snip its commit's bundle doesn't hold, or home fetches no snips (no SNIPS_GITHUB_TOKEN), and a scene is never a blank frame",
 			(Kind::ClipFrames, _) => "a scene shows a clip frame home doesn't hold, and a scene is never a blank frame",
-			(Kind::Pages, Why::Gone) => "a scene shows a page its capture run's bundle doesn't give (no such Public Pages Capture run, one that didn't succeed, its artifact expired, its bundle didn't check out, or it holds that file of another address or moment): a page can't be taken again the same, so dispatch Public Pages Capture again and name the new run's pictures",
+			(Kind::Pages, Why::Gone) => "a scene shows a page its capture run's bundle doesn't give (no such Public Pages Capture run, one that didn't succeed, its artifact expired, its bundle didn't check out, or it holds that file of another address or moment): a page can't be taken again the same, and home keeps an essay as first served, so dispatch Public Pages Capture again and write the essay again under a later day of the same slug naming the new run's pictures: home lets this one go once it holds that one",
 			(Kind::Pages, _) => "a scene shows a page home fetches no pages for (no SNIPS_GITHUB_TOKEN), or names it by no run or file a capture makes, and a scene is never a blank frame",
-			(Kind::Walks, Why::Gone) => "a scene shows a walk its Snips Capture run doesn't give (no such successful run, its walks bundle expired or didn't check out, or the run left that app's walk out or has fewer steps): dispatch Snips Capture again and name the new run's walk",
+			(Kind::Walks, Why::Gone) => "a scene shows a walk its Snips Capture run doesn't give (no such successful run, its walks bundle expired or didn't check out, or the run left that app's walk out or has fewer steps): dispatch Snips Capture again and write the essay again under a later day of the same slug naming the new run's walk: home keeps an essay as first served, and lets this one go once it holds that one",
 			(Kind::Walks, _) => "a scene shows a walk home fetches no walks for (no SNIPS_GITHUB_TOKEN), or names it by no run, app or steps a capture makes, and a scene is never a blank frame",
 		}
 	}
@@ -186,7 +186,7 @@ impl Refusal {
 
 /// What home holds of every item of one kind an essay names.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Handed {
+pub(crate) enum Handed {
 	/// Each file of `<key>.<kind>/`.
 	Ready(Vec<File>),
 	/// Items not ready yet, by id: what the essay waits on of this kind.
@@ -198,7 +198,7 @@ pub enum Handed {
 /// Why a kind could not be read: storage, or an item home holds that does
 /// not read back (that essay fails the pass; the others are still given).
 #[derive(Debug)]
-pub enum Failed {
+pub(crate) enum Failed {
 	Storage(sqlx::Error),
 	Unreadable,
 }
@@ -211,7 +211,7 @@ impl From<sqlx::Error> for Failed {
 
 /// Where home reads what it hands, and whose takes.
 #[derive(Debug, Clone)]
-pub struct Sources {
+pub(crate) struct Sources {
 	/// The mailbox's subject (`mailbox::pass_subject`), whose takes an essay
 	/// plays; with none, an essay naming a take waits.
 	pub subject: Option<String>,
@@ -237,7 +237,7 @@ fn screen_of<'a>(shot: &'a Value, source: &str) -> Option<&'a Value> {
 /// Every item of `kind` the cut list `essay` names, each once, in the order
 /// first named. None for an essay that names none, or does not read.
 #[must_use]
-pub fn named(kind: Kind, essay: &Value) -> Vec<String> {
+pub(crate) fn named(kind: Kind, essay: &Value) -> Vec<String> {
 	let mut items: Vec<String> = Vec::new();
 	let shots = essay.get("shots").and_then(Value::as_array).map_or(&[][..], Vec::as_slice);
 	for item in shots.iter().flat_map(|shot| match kind {
@@ -258,7 +258,7 @@ pub fn named(kind: Kind, essay: &Value) -> Vec<String> {
 ///
 /// # Errors
 /// [`Failed`].
-pub async fn hand(conn: &mut SqliteConnection, sources: &Sources, kind: Kind, items: &[String]) -> Result<Handed, Failed> {
+pub(crate) async fn hand(conn: &mut SqliteConnection, sources: &Sources, kind: Kind, items: &[String]) -> Result<Handed, Failed> {
 	let (mut files, mut recorded) = (Vec::new(), Vec::new());
 	let (mut missing, mut unheard, mut gone, mut waiting) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
 	// Each by its id, once: two of a page's items may share one.
@@ -317,7 +317,7 @@ pub async fn hand(conn: &mut SqliteConnection, sources: &Sources, kind: Kind, it
 
 /// Every reason a refusal is said by ([`Refusal::reason`]), each once: what
 /// reads a `.refused` as home's own (`renders_again`).
-pub const REASONS: [&str; 9] = [
+pub(crate) const REASONS: [&str; 9] = [
 	"take-missing",
 	"take-unheard",
 	"snip-missing",
@@ -331,7 +331,7 @@ pub const REASONS: [&str; 9] = [
 
 /// What home holds of everything a cut list names, kind by kind.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Given {
+pub(crate) enum Given {
 	/// Each kind it names, with its folder's files; empty for an essay that
 	/// names nothing.
 	Ready(Vec<(Kind, Vec<File>)>),
@@ -347,7 +347,7 @@ pub enum Given {
 ///
 /// # Errors
 /// [`Failed`].
-pub async fn for_essay(conn: &mut SqliteConnection, sources: &Sources, essay: &Value) -> Result<Given, Failed> {
+pub(crate) async fn for_essay(conn: &mut SqliteConnection, sources: &Sources, essay: &Value) -> Result<Given, Failed> {
 	let mut ready = Vec::new();
 	let mut waiting = Vec::new();
 	for kind in Kind::ALL {
@@ -369,7 +369,7 @@ pub async fn for_essay(conn: &mut SqliteConnection, sources: &Sources, essay: &V
 ///
 /// # Errors
 /// A storage failure.
-pub async fn still_held(conn: &mut SqliteConnection, sources: &Sources, kind: Kind, essay: &Value) -> Result<bool, sqlx::Error> {
+pub(crate) async fn still_held(conn: &mut SqliteConnection, sources: &Sources, kind: Kind, essay: &Value) -> Result<bool, sqlx::Error> {
 	for item in named(kind, essay) {
 		let held = match kind {
 			Kind::Takes => takes::still_held(conn, sources, &item).await?,
@@ -387,19 +387,19 @@ pub async fn still_held(conn: &mut SqliteConnection, sources: &Sources, kind: Ki
 
 /// `<key>.<kind>`, a kind's folder in `folder`.
 #[must_use]
-pub fn folder_of(folder: &Path, key: &str, kind: Kind) -> PathBuf {
+pub(crate) fn folder_of(folder: &Path, key: &str, kind: Kind) -> PathBuf {
 	folder.join(String::from(key) + "." + kind.folder())
 }
 
 /// `.<key>.<kind>.partial`, where [`write`] makes it.
 #[must_use]
-pub fn partial_of(folder: &Path, key: &str, kind: Kind) -> PathBuf {
+pub(crate) fn partial_of(folder: &Path, key: &str, kind: Kind) -> PathBuf {
 	folder.join(String::from(".") + key + "." + kind.folder() + ".partial")
 }
 
 /// Which kind's folder `name` is, and its essay's key, when it is one.
 #[must_use]
-pub fn parse_folder(name: &str) -> Option<(&str, Kind)> {
+pub(crate) fn parse_folder(name: &str) -> Option<(&str, Kind)> {
 	Kind::ALL
 		.into_iter()
 		.find_map(|kind| name.strip_suffix(kind.folder())?.strip_suffix('.').map(|key| (key, kind)))
@@ -407,7 +407,7 @@ pub fn parse_folder(name: &str) -> Option<(&str, Kind)> {
 
 /// Whether `name` is a partial [`write`] leaves when stopped.
 #[must_use]
-pub fn is_partial(name: &str) -> bool {
+pub(crate) fn is_partial(name: &str) -> bool {
 	name.starts_with('.') && Kind::ALL.into_iter().any(|kind| name.ends_with(&(String::from(".") + kind.folder() + ".partial")))
 }
 
@@ -425,7 +425,7 @@ fn plain(name: &str) -> bool {
 ///
 /// # Errors
 /// An I/O failure, or a name that is not plain.
-pub async fn write(folder: &Path, key: &str, kind: Kind, files: &[File]) -> std::io::Result<()> {
+pub(crate) async fn write(folder: &Path, key: &str, kind: Kind, files: &[File]) -> std::io::Result<()> {
 	if let Some((name, _)) = files.iter().find(|(name, _)| !plain(name)) {
 		return Err(std::io::Error::new(std::io::ErrorKind::InvalidInput, String::from("not a plain name: ") + name));
 	}
@@ -449,7 +449,7 @@ pub async fn write(folder: &Path, key: &str, kind: Kind, files: &[File]) -> std:
 ///
 /// # Errors
 /// An I/O failure.
-pub async fn remove_dir(dir: &Path) -> std::io::Result<()> {
+pub(crate) async fn remove_dir(dir: &Path) -> std::io::Result<()> {
 	match tokio::fs::remove_dir_all(dir).await {
 		Err(error) if error.kind() != std::io::ErrorKind::NotFound => Err(error),
 		_ => Ok(()),

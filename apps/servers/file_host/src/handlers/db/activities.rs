@@ -93,7 +93,7 @@ fn ok_with_etag<T: serde::Serialize>(body: &T, etag: HeaderValue) -> Response {
 /// current tag.
 #[axum::debug_handler]
 #[instrument(name = "list_activities", skip_all, fields(otel.kind = "server"))]
-pub async fn list_activities(State(state): State<AppState>, headers: HeaderMap) -> Result<Response, FileHostError> {
+pub(crate) async fn list_activities(State(state): State<AppState>, headers: HeaderMap) -> Result<Response, FileHostError> {
 	let repo = repo(&state);
 	let fingerprint = repo.fingerprint().await.map_err(|err| to_http(&err))?;
 	let etag = etag_value(&fingerprint)?;
@@ -117,7 +117,7 @@ pub async fn list_activities(State(state): State<AppState>, headers: HeaderMap) 
 /// cached copy on changes this response never reflects.
 #[axum::debug_handler]
 #[instrument(name = "get_activity", skip_all, fields(otel.kind = "server"))]
-pub async fn get_activity(State(state): State<AppState>, headers: HeaderMap, Path(id): Path<String>) -> Result<Response, FileHostError> {
+pub(crate) async fn get_activity(State(state): State<AppState>, headers: HeaderMap, Path(id): Path<String>) -> Result<Response, FileHostError> {
 	let repo = repo(&state);
 	let record: ActivityRecord = repo.get(&id).await.map_err(|err| to_http(&err))?.ok_or(FileHostError::NotFound)?;
 	let mut tag = record.id.clone();

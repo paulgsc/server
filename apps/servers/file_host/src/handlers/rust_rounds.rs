@@ -44,7 +44,7 @@ use tracing::instrument;
 
 /// `GET /rust-rounds`
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-pub struct RoundList {
+pub(crate) struct RoundList {
 	/// The caller's newest rounds, newest first, at most
 	/// [`LIST_LIMIT`].
 	pub rounds: Vec<RoundEntry>,
@@ -53,7 +53,7 @@ pub struct RoundList {
 /// `PUT /rust-rounds/:id`
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub struct RoundWritten {
+pub(crate) struct RoundWritten {
 	/// `added` or `unchanged`.
 	pub change: &'static str,
 	pub id: String,
@@ -65,7 +65,7 @@ pub struct RoundWritten {
 /// `GET /rust-rounds/:id`
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub struct RoundWithRuns {
+pub(crate) struct RoundWithRuns {
 	pub id: String,
 	pub content_hash: String,
 	pub received_at: String,
@@ -79,7 +79,7 @@ pub struct RoundWithRuns {
 /// One card's program and its runs.
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub struct ProgramRuns {
+pub(crate) struct ProgramRuns {
 	pub card: String,
 	/// The hex SHA-256 of the program as the runner is sent it.
 	pub source_hash: String,
@@ -95,7 +95,7 @@ pub struct ProgramRuns {
 /// (docs/identity.md invariant 28).
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub struct RunKept {
+pub(crate) struct RunKept {
 	/// The runner's toolchain, `rustc -V` and the profile.
 	pub toolchain: String,
 	/// `recorded`; `refused` when the runner refused the program's request;
@@ -124,7 +124,7 @@ pub(crate) fn unreadable() -> FileHostError {
 /// 401 without a session, 403 for a browser's, 500 for a storage failure.
 #[axum::debug_handler(state = crate::AppState)]
 #[instrument(name = "rust_rounds", skip_all, fields(otel.kind = "server"))]
-pub async fn list_rounds(paired: Paired, State(db): State<SqlitePool>) -> Result<Json<RoundList>, FileHostError> {
+pub(crate) async fn list_rounds(paired: Paired, State(db): State<SqlitePool>) -> Result<Json<RoundList>, FileHostError> {
 	let mut conn = db.acquire().await?;
 	let rounds = rust_round_repo::rounds(&mut conn, paired.subject.as_str(), LIST_LIMIT).await?;
 	Ok(Json(RoundList { rounds }))
@@ -140,7 +140,7 @@ pub async fn list_rounds(paired: Paired, State(db): State<SqlitePool>) -> Result
 /// failure.
 #[axum::debug_handler(state = crate::AppState)]
 #[instrument(name = "rust_round", skip_all, fields(otel.kind = "server"))]
-pub async fn get_round(paired: Paired, State(db): State<SqlitePool>, headers: HeaderMap, Path(id): Path<String>) -> Result<Response, FileHostError> {
+pub(crate) async fn get_round(paired: Paired, State(db): State<SqlitePool>, headers: HeaderMap, Path(id): Path<String>) -> Result<Response, FileHostError> {
 	let mut conn = db.acquire().await?;
 	let stored = rust_round_repo::round(&mut conn, paired.subject.as_str(), &id).await?.ok_or(FileHostError::NotFound)?;
 	let read = rust_round_repo::round::read(stored.text.as_bytes()).map_err(|_| unreadable())?;
@@ -202,7 +202,7 @@ pub(crate) fn tagged(headers: &HeaderMap, body: Vec<u8>) -> Result<Response, Fil
 
 /// `GET /rust-weeks`
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-pub struct WeekList {
+pub(crate) struct WeekList {
 	/// The weeks home holds, newest week first, at most [`LIST_LIMIT`]: the
 	/// first is the current one. A file under a week's name that is not that
 	/// week is left out.
@@ -212,7 +212,7 @@ pub struct WeekList {
 /// A week home holds, as the list names it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub struct WeekEntry {
+pub(crate) struct WeekEntry {
 	/// The ISO week it opens, `2026-w46`.
 	pub id: String,
 	/// The hex SHA-256 of the week as home keeps it.
@@ -224,7 +224,7 @@ pub struct WeekEntry {
 /// `GET /rust-weeks/:id`
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub struct WeekWithRuns {
+pub(crate) struct WeekWithRuns {
 	pub id: String,
 	pub sha256: String,
 	pub received_at: String,
@@ -242,7 +242,7 @@ pub struct WeekWithRuns {
 /// One ticket's program and its runs.
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub struct TicketRuns {
+pub(crate) struct TicketRuns {
 	/// The ticket's key, `QM-311`.
 	pub ticket: String,
 	/// The hex SHA-256 of the program as the runner is sent it.
@@ -255,7 +255,7 @@ pub struct TicketRuns {
 /// One academy exercise's starter and its runs.
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub struct StarterRuns {
+pub(crate) struct StarterRuns {
 	/// `<ticket>/academy/<n>`, `TB-101/academy/1`: never a ticket's key, so
 	/// one map of runs by key holds a week's tickets and its exercises.
 	pub key: String,
@@ -277,7 +277,7 @@ pub struct StarterRuns {
 /// 401 without a session, 403 for a browser's, 500 for a storage failure.
 #[axum::debug_handler(state = crate::AppState)]
 #[instrument(name = "rust_weeks", skip_all, fields(otel.kind = "server"))]
-pub async fn list_weeks(paired: Paired, State(db): State<SqlitePool>) -> Result<Json<WeekList>, FileHostError> {
+pub(crate) async fn list_weeks(paired: Paired, State(db): State<SqlitePool>) -> Result<Json<WeekList>, FileHostError> {
 	let mut conn = db.acquire().await?;
 	let held = mailbox_repo::rust_weeks(&mut conn, paired.subject.as_str()).await.map_err(mailbox_failure)?;
 	let weeks = held
@@ -320,7 +320,7 @@ pub(crate) fn reads_as_named(id: &str, body: &[u8]) -> Option<rust_round_repo::w
 /// included), 500 for a storage failure.
 #[axum::debug_handler(state = crate::AppState)]
 #[instrument(name = "rust_week", skip_all, fields(otel.kind = "server"))]
-pub async fn get_week(paired: Paired, State(db): State<SqlitePool>, headers: HeaderMap, Path(id): Path<String>) -> Result<Response, FileHostError> {
+pub(crate) async fn get_week(paired: Paired, State(db): State<SqlitePool>, headers: HeaderMap, Path(id): Path<String>) -> Result<Response, FileHostError> {
 	if !rust_round_repo::week::is_week_id(&id) {
 		return Err(FileHostError::NotFound);
 	}
@@ -408,7 +408,7 @@ pub(crate) fn mailbox_failure(err: mailbox_repo::MailboxError) -> FileHostError 
 /// route's `DefaultBodyLimit`), 500 for a storage failure.
 #[axum::debug_handler(state = crate::AppState)]
 #[instrument(name = "rust_round_put", skip_all, fields(otel.kind = "server"))]
-pub async fn put_round(paired: Paired, State(db): State<SqlitePool>, Path(id): Path<String>, body: Bytes) -> Result<Response, FileHostError> {
+pub(crate) async fn put_round(paired: Paired, State(db): State<SqlitePool>, Path(id): Path<String>, body: Bytes) -> Result<Response, FileHostError> {
 	let round = rust_round_repo::round::read(&body).map_err(FileHostError::unprocessable_entity)?;
 	if round.id != id {
 		return Err(FileHostError::unprocessable_entity([("id", "must be the id in the path")]));

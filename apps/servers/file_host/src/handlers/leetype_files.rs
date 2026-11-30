@@ -31,21 +31,21 @@ use tracing::instrument;
 
 /// The most files one list holds, newest first: far more than a study
 /// thread's sessions.
-pub const FILES_LISTED: i64 = 200;
+pub(crate) const FILES_LISTED: i64 = 200;
 
 /// What a file in the `leetype` folder is (paulgsc/some-ui `apps/mailbox`).
-pub const SESSION_SCHEMA: &str = "some-ui.leetype-session/1";
+pub(crate) const SESSION_SCHEMA: &str = "some-ui.leetype-session/1";
 
 /// `GET /leetype/session-files`
 #[derive(Debug, Serialize)]
-pub struct SessionFiles {
+pub(crate) struct SessionFiles {
 	/// Newest first.
 	pub files: Vec<Listed>,
 }
 
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub struct Listed {
+pub(crate) struct Listed {
 	/// Its name in the mailbox, which the phone fetches it by.
 	pub name: String,
 	/// The session file's own `title` and `oneLine`.
@@ -105,7 +105,7 @@ fn session_file(body: &[u8]) -> Result<&RawValue, &'static str> {
 /// 401 without a session, and 500 for a storage failure.
 #[axum::debug_handler(state = crate::AppState)]
 #[instrument(name = "leetype_session_files", skip_all, fields(otel.kind = "server"))]
-pub async fn get_files(subject: SubjectId, State(db): State<SqlitePool>) -> Result<Json<SessionFiles>, FileHostError> {
+pub(crate) async fn get_files(subject: SubjectId, State(db): State<SqlitePool>) -> Result<Json<SessionFiles>, FileHostError> {
 	let mut conn = db.acquire().await?;
 	let held = mailbox_repo::leetype_files(&mut conn, subject.as_str(), FILES_LISTED).await?;
 	let files = held
@@ -140,7 +140,7 @@ pub async fn get_files(subject: SubjectId, State(db): State<SqlitePool>) -> Resu
 /// answered `304`), and 500 for a storage failure.
 #[axum::debug_handler(state = crate::AppState)]
 #[instrument(name = "leetype_session_file", skip_all, fields(otel.kind = "server"))]
-pub async fn get_file(subject: SubjectId, State(db): State<SqlitePool>, Path(name): Path<String>, headers: HeaderMap) -> Result<Response, FileHostError> {
+pub(crate) async fn get_file(subject: SubjectId, State(db): State<SqlitePool>, Path(name): Path<String>, headers: HeaderMap) -> Result<Response, FileHostError> {
 	let mut conn = db.acquire().await?;
 	let held = mailbox_repo::leetype_file(&mut conn, subject.as_str(), &name).await?.ok_or(FileHostError::NotFound)?;
 	let file = match session_file(&held.body) {

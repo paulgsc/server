@@ -33,12 +33,12 @@ use tracing::instrument;
 /// for why `GetStarted` (no session yet) is never suppressible by a lease at
 /// all, whatever context key is posted here.
 #[derive(Debug, Deserialize)]
-pub struct ObserveLeaseRequest {
+pub(crate) struct ObserveLeaseRequest {
 	pub context_key: String,
 }
 
 #[derive(Debug, Serialize)]
-pub struct ObserveLeaseResponse {
+pub(crate) struct ObserveLeaseResponse {
 	pub context_key: String,
 	pub observed_at: String,
 }
@@ -46,7 +46,11 @@ pub struct ObserveLeaseResponse {
 /// `POST /presence/lease` — "I am looking at this, right now."
 #[axum::debug_handler]
 #[instrument(name = "presence_observe_lease", skip_all, fields(otel.kind = "server"))]
-pub async fn observe_lease(State(state): State<AppState>, subject: SubjectId, Json(request): Json<ObserveLeaseRequest>) -> Result<Json<ObserveLeaseResponse>, FileHostError> {
+pub(crate) async fn observe_lease(
+	State(state): State<AppState>,
+	subject: SubjectId,
+	Json(request): Json<ObserveLeaseRequest>,
+) -> Result<Json<ObserveLeaseResponse>, FileHostError> {
 	if request.context_key.trim().is_empty() {
 		return Err(FileHostError::unprocessable_entity([("context_key", "must not be empty")]));
 	}

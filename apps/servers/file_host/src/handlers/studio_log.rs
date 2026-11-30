@@ -33,7 +33,7 @@ use tracing::instrument;
 
 /// `PUT /studio/sittings/:sitting/events/:id`
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-pub struct EventWritten {
+pub(crate) struct EventWritten {
 	/// `added` or `unchanged` — `studio_log_repo::Change`.
 	pub change: &'static str,
 	/// The event as the record holds it, which the phone compares with what
@@ -43,7 +43,7 @@ pub struct EventWritten {
 
 /// `PUT /studio/friction/:id`
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-pub struct ReportWritten {
+pub(crate) struct ReportWritten {
 	/// `added` or `unchanged` — `studio_log_repo::Change`.
 	pub change: &'static str,
 	/// The report as the record holds it.
@@ -70,7 +70,7 @@ fn refusal(err: LogError) -> FileHostError {
 /// 401 without a session, and 500 for a storage failure.
 #[axum::debug_handler(state = crate::AppState)]
 #[instrument(name = "studio_sittings", skip_all, fields(otel.kind = "server"))]
-pub async fn get_sittings(subject: SubjectId, State(db): State<SqlitePool>) -> Result<Json<Sittings>, FileHostError> {
+pub(crate) async fn get_sittings(subject: SubjectId, State(db): State<SqlitePool>) -> Result<Json<Sittings>, FileHostError> {
 	let mut conn = db.acquire().await?;
 	studio_log_repo::sittings(&mut conn, subject.as_str()).await.map(Json).map_err(refusal)
 }
@@ -82,7 +82,7 @@ pub async fn get_sittings(subject: SubjectId, State(db): State<SqlitePool>) -> R
 /// 401 without a session, and 500 for a storage failure.
 #[axum::debug_handler(state = crate::AppState)]
 #[instrument(name = "studio_sitting_events", skip_all, fields(otel.kind = "server"))]
-pub async fn get_sitting_events(subject: SubjectId, State(db): State<SqlitePool>, Path(sitting): Path<String>) -> Result<Json<SittingEvents>, FileHostError> {
+pub(crate) async fn get_sitting_events(subject: SubjectId, State(db): State<SqlitePool>, Path(sitting): Path<String>) -> Result<Json<SittingEvents>, FileHostError> {
 	let mut conn = db.acquire().await?;
 	studio_log_repo::sitting_events(&mut conn, subject.as_str(), &sitting).await.map(Json).map_err(refusal)
 }
@@ -97,7 +97,7 @@ pub async fn get_sitting_events(subject: SubjectId, State(db): State<SqlitePool>
 /// storage failure.
 #[axum::debug_handler(state = crate::AppState)]
 #[instrument(name = "studio_sitting_event_put", skip_all, fields(otel.kind = "server"))]
-pub async fn put_event(
+pub(crate) async fn put_event(
 	subject: SubjectId,
 	State(db): State<SqlitePool>,
 	Path((sitting, id)): Path<(String, String)>,
@@ -115,7 +115,7 @@ pub async fn put_event(
 /// 401 without a session, and 500 for a storage failure.
 #[axum::debug_handler(state = crate::AppState)]
 #[instrument(name = "studio_friction", skip_all, fields(otel.kind = "server"))]
-pub async fn get_reports(subject: SubjectId, State(db): State<SqlitePool>) -> Result<Json<Reports>, FileHostError> {
+pub(crate) async fn get_reports(subject: SubjectId, State(db): State<SqlitePool>) -> Result<Json<Reports>, FileHostError> {
 	let mut conn = db.acquire().await?;
 	studio_log_repo::reports(&mut conn, subject.as_str()).await.map(Json).map_err(refusal)
 }
@@ -129,7 +129,7 @@ pub async fn get_reports(subject: SubjectId, State(db): State<SqlitePool>) -> Re
 /// storage failure.
 #[axum::debug_handler(state = crate::AppState)]
 #[instrument(name = "studio_friction_put", skip_all, fields(otel.kind = "server"))]
-pub async fn put_report(subject: SubjectId, State(db): State<SqlitePool>, Path(id): Path<String>, body: Bytes) -> Result<Json<ReportWritten>, FileHostError> {
+pub(crate) async fn put_report(subject: SubjectId, State(db): State<SqlitePool>, Path(id): Path<String>, body: Bytes) -> Result<Json<ReportWritten>, FileHostError> {
 	let mut tx = db.begin_with("BEGIN IMMEDIATE").await?;
 	let (change, report) = studio_log_repo::put_report(&mut tx, subject.as_str(), &id, &body, &now()).await.map_err(refusal)?;
 	tx.commit().await?;

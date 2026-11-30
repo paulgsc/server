@@ -26,30 +26,30 @@ use std::path::Path;
 /// The first format version home's speaker says: `VOICED_VERSION` in
 /// paulgsc/some-ui's `@some-ui/playoff-delta`. A fill of an earlier version
 /// was written for the owner's own voice.
-pub const VOICED_VERSION: i64 = 2;
+pub(crate) const VOICED_VERSION: i64 = 2;
 
 /// Where each voiced fill home holds is written for the render worker.
 ///
 /// Beside the database: on the host, `${STORAGE}/playoff-delta-episodes`, mounted
 /// read-only into the worker as `/episodes` (`infra/compose/call-render.yml`).
-pub const EPISODES_FOLDER: &str = "/app/dbs/playoff-delta-episodes";
+pub(crate) const EPISODES_FOLDER: &str = "/app/dbs/playoff-delta-episodes";
 
 /// Where the worker keeps each episode's video, as this server sees it.
-pub const RENDERS_FOLDER: &str = "/app/dbs/renders/playoff-delta";
+pub(crate) const RENDERS_FOLDER: &str = "/app/dbs/renders/playoff-delta";
 
 /// Where the worker says how its passes went, as this server sees it.
-pub const STATUS_FOLDER: &str = "/app/dbs/renders/playoff-delta-worker";
+pub(crate) const STATUS_FOLDER: &str = "/app/dbs/renders/playoff-delta-worker";
 
 /// Where the worker keeps a waiting episode's work and step cache between
 /// attempts, as this server sees it.
-pub const WORK_FOLDER: &str = "/app/dbs/renders/playoff-delta-work";
+pub(crate) const WORK_FOLDER: &str = "/app/dbs/renders/playoff-delta-work";
 
 /// The video's file in an episode's folder.
-pub const VIDEO: &str = "episode.mp4";
+pub(crate) const VIDEO: &str = "episode.mp4";
 
 /// What [`export`] did.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
-pub struct Exported {
+pub(crate) struct Exported {
 	/// Episodes written to the folder.
 	pub written: usize,
 	/// Episodes that could not be written.
@@ -68,7 +68,7 @@ pub struct Exported {
 ///
 /// # Errors
 /// A storage failure.
-pub async fn export(db: &SqlitePool, folder: &Path) -> Result<Exported, sqlx::Error> {
+pub(crate) async fn export(db: &SqlitePool, folder: &Path) -> Result<Exported, sqlx::Error> {
 	// Held for the whole pass, so an episode let go while it runs is never
 	// written back (`feeds::FOLDERS`).
 	let _folders = crate::feeds::FOLDERS.lock().await;
@@ -129,7 +129,7 @@ async fn write_whole(partial: &Path, into: &Path, fill: &[u8], season: &[u8]) ->
 /// (`call_weeks::render::disk`), which the call's
 /// observation adds to its own, so the drive's numbers and
 /// `CallRenderCacheFull` count both jobs.
-pub async fn disk() -> crate::call_weeks::render::Disk {
+pub(crate) async fn disk() -> crate::call_weeks::render::Disk {
 	crate::call_weeks::render::disk(Path::new(RENDERS_FOLDER), Path::new(WORK_FOLDER), Path::new(STATUS_FOLDER)).await
 }
 
@@ -151,7 +151,7 @@ pub struct Seen {
 /// # Errors
 /// A storage failure reading `pd_fill`. A file that cannot be read counts as
 /// missing: a video that cannot be seen is an episode still waiting.
-pub async fn observe(db: &SqlitePool, renders: &Path, status: &Path) -> Result<Seen, sqlx::Error> {
+pub(crate) async fn observe(db: &SqlitePool, renders: &Path, status: &Path) -> Result<Seen, sqlx::Error> {
 	let (fills, voiced, let_go) = voiced(db).await?;
 	Ok(Seen {
 		fills,

@@ -3707,6 +3707,7 @@ dependencies = [
 name = "outcome_repo"
 version = "0.0.0"
 dependencies = [
+ "chrono",
  "serde",
  "sqlx",
  "tokio",
