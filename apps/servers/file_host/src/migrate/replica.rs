@@ -151,6 +151,19 @@ enum Seal {
 /// The end of a level-1 file at or after `txid`, with a snapshot behind
 /// it, read from `replica`'s `ltx/`; why not, when there is none yet.
 fn seal(replica: &Path, txid: u64) -> Result<u64, Seal> {
+	// Caught up means Litestream wrote level 0 into its replica, so a
+	// replica directory without one is not Litestream's: --replica-dir and
+	// its configuration disagree, which waiting cannot change.
+	if !replica.join("ltx").join("0").is_dir() {
+		return Err(Seal::Never(
+			[
+				"the replica has caught up, but ",
+				&replica.join("ltx").join("0").display().to_string(),
+				" does not exist: is --replica-dir the replica Litestream's configuration names?",
+			]
+			.concat(),
+		));
+	}
 	let level_one = replica.join("ltx").join("1");
 	let snapshots = replica.join("ltx").join("9");
 	match (level_one_end(&level_one), has_snapshot(&snapshots)) {
@@ -224,6 +237,8 @@ fn ltx_files(dir: &Path) -> Result<Vec<(u64, u64)>, String> {
 		};
 		let len = match entry.metadata() {
 			Ok(meta) => meta.len(),
+			// Removed since it was listed: Litestream's retention at work.
+			Err(err) if err.kind() == std::io::ErrorKind::NotFound => continue,
 			Err(err) => return Err(unreadable(err)),
 		};
 		files.push((max, len));
@@ -263,6 +278,11 @@ async fn ask(socket: &Path, database: &Path, left: Duration) -> Answer {
 
 /// What an answer says, for `database`.
 fn read(response: &[u8], database: &Path) -> Answer {
+	// A connection closed with nothing said is a Litestream that went away
+	// mid-answer (killed mid-snapshot, restarting): ask again.
+	if response.is_empty() {
+		return Answer::NotYet(String::from("it closed the connection without answering"));
+	}
 	let text = String::from_utf8_lossy(response);
 	let Some((head, body)) = text.split_once("\r\n\r\n") else {
 		return Answer::Never(["an answer that is not HTTP: ", &text].concat());
@@ -337,6 +357,8 @@ mod tests {
 		let elsewhere = r#"{"error":"database not found: /app/dbs/hopium.db"}"#;
 		assert!(matches!(read(&http("404 Not Found", elsewhere), db), Answer::Never(why) if why.contains("another path")));
 		assert!(matches!(read(b"garbage", db), Answer::Never(_)));
+		// A Litestream that went away mid-answer is asked again.
+		assert!(matches!(read(b"", db), Answer::NotYet(why) if why.contains("without answering")));
 	}
 
 	/// A stand-in for Litestream's socket: answers each ask with the next of
@@ -364,6 +386,7 @@ mod tests {
 	/// A replica directory whose level 1 holds files ending at `ends`.
 	fn replica(dir: &Path, ends: &[(u64, u64)]) -> std::path::PathBuf {
 		let replica = dir.join("replica");
+		std::fs::create_dir_all(replica.join("ltx").join("0")).unwrap();
 		let level_one = replica.join("ltx").join("1");
 		std::fs::create_dir_all(&level_one).unwrap();
 		for (min, max) in ends {
@@ -489,6 +512,23 @@ mod tests {
 		});
 		assert_eq!(sealed(&socket, db, &replica, Duration::from_secs(10)).await, Ok(7));
 		compaction.await.unwrap();
+	}
+
+	/// A replica directory Litestream does not write (no level 0 once it has
+	/// caught up) is a misconfiguration: refused at once, and not "writing",
+	/// so the deploy skips the release instead of waiting on it (#1301).
+	#[tokio::test]
+	async fn a_replica_dir_litestream_does_not_write_is_refused_at_once() {
+		let dir = tempfile::tempdir().unwrap();
+		let socket = dir.path().join("control.sock");
+		let caught_up = http("200 OK", r#"{"status":"no_change","txid":6,"replicated_txid":6}"#);
+		let _server = litestream(&socket, vec![caught_up; 100]);
+		let started = Instant::now();
+		let refused = sealed(&socket, Path::new("/app/dbs/hopium.db"), &dir.path().join("elsewhere"), Duration::from_secs(60))
+			.await
+			.unwrap_err();
+		assert!(refused.why.contains("--replica-dir") && !refused.writing, "{refused:?}");
+		assert!(started.elapsed() < Duration::from_secs(5), "a wrong directory is not waited on");
 	}
 
 	#[tokio::test]

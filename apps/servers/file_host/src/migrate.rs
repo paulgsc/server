@@ -438,7 +438,7 @@ async fn migrate(pool: &SqlitePool, path: &Path, existed: bool, options: &Option
 	};
 
 	// A run that took a backup prunes whether it succeeds or not: a failing
-	// migration is retried by every restart (`restart: unless-stopped`),
+	// migration is retried by every run of the step (each deploy's `up`),
 	// and sqlx records no failed row for it, so each attempt takes a new
 	// backup. Pruning keeps them at `keep`, and the newest, this run's, is
 	// never among those removed. A prune that fails is not the run's error.
@@ -902,6 +902,7 @@ mod tests {
 
 	/// A home run's options, its replica's level 1 ending at `sealed`.
 	fn replica(dir: &Path, within: Duration, sealed: u64) -> Options {
+		std::fs::create_dir_all(dir.join("litestream").join("ltx").join("0")).unwrap();
 		let level_one = dir.join("litestream").join("ltx").join("1");
 		std::fs::create_dir_all(&level_one).unwrap();
 		let name = ["0000000000000001-", &replica::Txid(sealed).to_string(), ".ltx"].concat();
