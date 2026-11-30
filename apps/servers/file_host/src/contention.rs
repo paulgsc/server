@@ -45,22 +45,22 @@ use std::time::Instant;
 /// A program alone on an idle box never waits for its own CPU, so its
 /// windows read near 0. Set low on purpose: a false "contended" costs a
 /// retry a pass later, a false "calm" blames a program or a note for good.
-pub const CONTENDED_SHARE: f64 = 0.10;
+pub(crate) const CONTENDED_SHARE: f64 = 0.10;
 
 /// The most times in a row one program or one note is excused before it is
 /// judged anyway.
-pub const NOBODYS: u32 = 3;
+pub(crate) const NOBODYS: u32 = 3;
 
 /// `/proc/pressure/cpu`.
-pub const PSI_CPU: &str = "/proc/pressure/cpu";
+pub(crate) const PSI_CPU: &str = "/proc/pressure/cpu";
 
 /// `/proc/vmstat`.
-pub const VMSTAT: &str = "/proc/vmstat";
+pub(crate) const VMSTAT: &str = "/proc/vmstat";
 
 /// One reading of the box's counters; `None` for one that could not be
 /// read.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub struct Reading {
+pub(crate) struct Reading {
 	/// `/proc/pressure/cpu`'s `some` `total=`, in microseconds.
 	pub cpu_some_us: Option<u64>,
 	/// `/proc/vmstat`'s `oom_kill`.
@@ -69,13 +69,13 @@ pub struct Reading {
 
 /// Where a [`Window`] reads the box's counters. Read on the blocking thread
 /// or the task that asks; both files are in memory and answer at once.
-pub trait Gauge: Send + Sync + 'static {
+pub(crate) trait Gauge: Send + Sync + 'static {
 	fn read(&self) -> Reading;
 }
 
 /// The host's counters, at their paths.
 #[derive(Debug, Clone)]
-pub struct Host {
+pub(crate) struct Host {
 	pub psi_cpu: PathBuf,
 	pub vmstat: PathBuf,
 }
@@ -101,7 +101,7 @@ impl Gauge for Host {
 /// `some`'s `total=` of a PSI file (`some avg10=0.00 avg60=0.00
 /// avg300=0.00 total=12345`).
 #[must_use]
-pub fn cpu_some_total(text: &str) -> Option<u64> {
+pub(crate) fn cpu_some_total(text: &str) -> Option<u64> {
 	text
 		.lines()
 		.find_map(|line| line.strip_prefix("some "))
@@ -111,20 +111,20 @@ pub fn cpu_some_total(text: &str) -> Option<u64> {
 
 /// `oom_kill`'s count in `/proc/vmstat`.
 #[must_use]
-pub fn oom_kills(text: &str) -> Option<u64> {
+pub(crate) fn oom_kills(text: &str) -> Option<u64> {
 	text.lines().find_map(|line| line.strip_prefix("oom_kill ")).and_then(|count| count.trim().parse().ok())
 }
 
 /// A measurement's bracket: opened before the work, closed after it.
 #[derive(Debug, Clone, Copy)]
-pub struct Window {
+pub(crate) struct Window {
 	at: Instant,
 	before: Reading,
 }
 
 impl Window {
 	#[must_use]
-	pub fn open(gauge: &dyn Gauge) -> Self {
+	pub(crate) fn open(gauge: &dyn Gauge) -> Self {
 		Self {
 			at: Instant::now(),
 			before: gauge.read(),
@@ -133,7 +133,7 @@ impl Window {
 
 	/// What the box did while the window was open.
 	#[must_use]
-	pub fn close(self, gauge: &dyn Gauge) -> Seen {
+	pub(crate) fn close(self, gauge: &dyn Gauge) -> Seen {
 		let after = gauge.read();
 		let micros = self.at.elapsed().as_micros();
 		let cpu_share = match (self.before.cpu_some_us, after.cpu_some_us) {
@@ -155,7 +155,7 @@ fn share(stalled_us: u64, window_us: u128) -> f64 {
 
 /// What the box did during one [`Window`].
 #[derive(Debug, Clone, Copy, PartialEq)]
-pub struct Seen {
+pub(crate) struct Seen {
 	/// The share of the window some task waited for a CPU, 0 to 1; `None`
 	/// when either reading failed, or the counter went backwards.
 	pub cpu_share: Option<f64>,
@@ -168,26 +168,26 @@ impl Seen {
 	/// The CPU was contended: some task waited for one for at least
 	/// [`CONTENDED_SHARE`] of the window.
 	#[must_use]
-	pub fn cpu_contended(&self) -> bool {
+	pub(crate) fn cpu_contended(&self) -> bool {
 		self.cpu_share.is_some_and(|share| share >= CONTENDED_SHARE)
 	}
 
 	/// The CPU was contended, or the kernel killed something for memory.
 	#[must_use]
-	pub fn anything(&self) -> bool {
+	pub(crate) fn anything(&self) -> bool {
 		self.cpu_contended() || self.oom_killed == Some(true)
 	}
 
 	/// Either signal could not be read.
 	#[must_use]
-	pub const fn unreadable(&self) -> bool {
+	pub(crate) const fn unreadable(&self) -> bool {
 		self.cpu_share.is_none() || self.oom_killed.is_none()
 	}
 }
 
 /// Whether an outcome contention could excuse is excused.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Excuse {
+pub(crate) enum Excuse {
 	/// Nobody's: nothing is kept, and it is asked again.
 	Nobodys,
 	/// Excused [`NOBODYS`] times in a row already: judged as it would be on
@@ -199,7 +199,7 @@ pub enum Excuse {
 /// state. An excused outcome stops its pass, so the next pass starts with
 /// the same one, and its excuses run in a row.
 #[derive(Debug, Clone)]
-pub struct Streak<K> {
+pub(crate) struct Streak<K> {
 	last: Option<(K, u32)>,
 }
 
@@ -214,7 +214,7 @@ impl<K> Streak<K> {
 	/// worker hears or runs again first, so no other starts a streak that
 	/// replaces it.
 	#[must_use]
-	pub fn current(&self) -> Option<&K> {
+	pub(crate) fn current(&self) -> Option<&K> {
 		self.last.as_ref().map(|(key, _)| key)
 	}
 }
@@ -223,14 +223,14 @@ impl<K: PartialEq> Streak<K> {
 	/// `key` ended as it would on a calm box (heard, kept as it ended, or
 	/// judged anyway): its streak, if it has one, is over, so it is no longer
 	/// put first, and an excuse after this starts a new streak.
-	pub fn end(&mut self, key: &K) {
+	pub(crate) fn end(&mut self, key: &K) {
 		if self.last.as_ref().is_some_and(|(last, _)| last == key) {
 			self.last = None;
 		}
 	}
 
 	/// Excuse `key` once more, or not past [`NOBODYS`] in a row.
-	pub fn excuse(&mut self, key: K) -> Excuse {
+	pub(crate) fn excuse(&mut self, key: K) -> Excuse {
 		let count = match &self.last {
 			Some((last, count)) if *last == key => count + 1,
 			_ => 1,
@@ -245,20 +245,20 @@ impl<K: PartialEq> Streak<K> {
 }
 
 /// A worker's guard: where it reads the box, and its streak.
-pub struct Guard<K> {
+pub(crate) struct Guard<K> {
 	pub gauge: std::sync::Arc<dyn Gauge>,
 	pub streak: Streak<K>,
 }
 
 impl<K> Guard<K> {
 	#[must_use]
-	pub fn new(gauge: std::sync::Arc<dyn Gauge>) -> Self {
+	pub(crate) fn new(gauge: std::sync::Arc<dyn Gauge>) -> Self {
 		Self { gauge, streak: Streak::default() }
 	}
 
 	/// The host's counters.
 	#[must_use]
-	pub fn host() -> Self {
+	pub(crate) fn host() -> Self {
 		Self::new(std::sync::Arc::new(Host::default()))
 	}
 }

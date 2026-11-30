@@ -54,7 +54,7 @@ use voice_repo::{
 /// Before it, the broadcast's delay plus the time to start talking; after
 /// it, for a bite on the snap to come, the time to the snap. About 90 s, to
 /// be tuned on real Sundays (#2081).
-pub const WINDOW: TimeDelta = TimeDelta::seconds(90);
+pub(crate) const WINDOW: TimeDelta = TimeDelta::seconds(90);
 
 /// How long after home the phone may hear of a play.
 ///
@@ -62,11 +62,11 @@ pub const WINDOW: TimeDelta = TimeDelta::seconds(90);
 /// reached home: the socket's push plus the clock offset's error (GW5's 2 s).
 /// A bite whose scenario home was no longer offering at its start, but was
 /// this long before, is read as taken on that earlier offer.
-pub const LAG: TimeDelta = TimeDelta::seconds(5);
+pub(crate) const LAG: TimeDelta = TimeDelta::seconds(5);
 
 /// What one pass over a game did, in counts.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub struct Reconciled {
+pub(crate) struct Reconciled {
 	/// The game's bites.
 	pub bites: usize,
 	/// Of those, matched to a play, before or after it.
@@ -77,7 +77,7 @@ pub struct Reconciled {
 
 /// How often the worker looks for games gone final. A bite is matched
 /// within this of its game's final, or of reaching home after it.
-pub const TICK: Duration = Duration::from_secs(600);
+pub(crate) const TICK: Duration = Duration::from_secs(600);
 
 /// Start the worker. It always runs, as the feed does.
 ///
@@ -88,7 +88,7 @@ pub const TICK: Duration = Duration::from_secs(600);
 /// The worker is its own task, apart from the game feed's, so the feed still
 /// reads and writes no person's data (`docs/game-feed.md`, GF4; call C160 on
 /// paulgsc/server's GWB7 PR).
-pub fn start(state: &AppState) {
+pub(crate) fn start(state: &AppState) {
 	let cancel = state.core.cancel_token.clone();
 	let db = state.core.shared_db.clone();
 	tokio::spawn(async move {
@@ -115,11 +115,11 @@ pub fn start(state: &AppState) {
 /// Each game the worker reconciled since it started, with its bite count
 /// then.
 #[derive(Debug, Clone, Default)]
-pub struct Done(HashMap<String, i64>);
+pub(crate) struct Done(HashMap<String, i64>);
 
 /// What one worker pass did, in counts.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub struct Pass {
+pub(crate) struct Pass {
 	/// Games reconciled.
 	pub games: usize,
 	pub bites: usize,
@@ -145,7 +145,7 @@ pub struct Pass {
 ///
 /// # Errors
 /// A storage failure while choosing the games.
-pub async fn pass(db: &SqlitePool, done: &mut Done, now: DateTime<Utc>) -> Result<Pass, VoiceError> {
+pub(crate) async fn pass(db: &SqlitePool, done: &mut Done, now: DateTime<Utc>) -> Result<Pass, VoiceError> {
 	let as_of = now.to_rfc3339_opts(SecondsFormat::Millis, true);
 	let mut due = Vec::new();
 	{
@@ -198,7 +198,7 @@ fn started_at_home(bite: &GameBite) -> Option<DateTime<Utc>> {
 /// # Errors
 /// Any storage failure. A pass that fails part way has added the rows it
 /// added; the next pass carries on from them.
-pub async fn reconcile(db: &SqlitePool, game: &str, now: DateTime<Utc>) -> Result<Reconciled, VoiceError> {
+pub(crate) async fn reconcile(db: &SqlitePool, game: &str, now: DateTime<Utc>) -> Result<Reconciled, VoiceError> {
 	let mut conn = db.acquire().await?;
 	let bites = bite_match::bites_of_game(&mut conn, game).await?;
 	let log = game_feed_repo::game_log(&mut conn, game).await?;
@@ -294,7 +294,7 @@ async fn match_one(conn: &mut sqlx::SqliteConnection, game_id: &str, bite: &Game
 
 /// What became of a proposed scenario.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Proposal {
+pub(crate) enum Proposal {
 	/// Accepted: the bite's newest mapping.
 	Mapped,
 	/// Not a scenario of home's set.
@@ -320,7 +320,14 @@ pub enum Proposal {
 ///
 /// # Errors
 /// Any storage failure.
-pub async fn propose(db: &SqlitePool, game: &str, subject: &str, note_id: &str, scenario_id: &str, now: DateTime<Utc>) -> Result<Proposal, VoiceError> {
+#[cfg_attr(
+	not(test),
+	expect(
+		dead_code,
+		reason = "GWB9's shot writer is its first caller; until then some-ui's assurance ledger holds its rule by this module's tests"
+	)
+)]
+pub(crate) async fn propose(db: &SqlitePool, game: &str, subject: &str, note_id: &str, scenario_id: &str, now: DateTime<Utc>) -> Result<Proposal, VoiceError> {
 	let mut conn = db.acquire().await?;
 	let bites = bite_match::bites_of_game(&mut conn, game).await?;
 	let Some(bite) = bites.iter().find(|bite| bite.subject == subject && bite.note_id == note_id) else {

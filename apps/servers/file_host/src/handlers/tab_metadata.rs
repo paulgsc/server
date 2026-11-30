@@ -8,7 +8,7 @@ use ws_events::events::{Event, NowPlaying};
 
 #[axum::debug_handler]
 #[instrument(name = "now_playing", skip_all)]
-pub async fn now_playing(State(state): State<AppState>, Json(payload): Json<NowPlaying>) -> Result<StatusCode, FileHostError> {
+pub(crate) async fn now_playing(State(state): State<AppState>, Json(payload): Json<NowPlaying>) -> Result<StatusCode, FileHostError> {
 	let event = Event::from(payload);
 
 	// Cache the event

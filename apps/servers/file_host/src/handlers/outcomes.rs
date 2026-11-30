@@ -55,7 +55,7 @@ use tracing::instrument;
 /// with a body nobody can act on.
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct OutcomeRequest {
+pub(crate) struct OutcomeRequest {
 	pub session_id: String,
 	pub block_index: i64,
 	pub activity_id: String,
@@ -70,7 +70,7 @@ pub struct OutcomeRequest {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub struct OutcomeAccepted {
+pub(crate) struct OutcomeAccepted {
 	/// `true` when this block already had exactly this outcome recorded — a
 	/// retry. Nothing was written and no signal was folded.
 	pub replayed: bool,
@@ -91,7 +91,7 @@ pub struct OutcomeAccepted {
 /// a storage failure.
 #[axum::debug_handler]
 #[instrument(name = "record_outcome", skip_all, fields(otel.kind = "server"))]
-pub async fn record(State(state): State<AppState>, subject: SubjectId, Json(request): Json<OutcomeRequest>) -> Result<Json<OutcomeAccepted>, FileHostError> {
+pub(crate) async fn record(State(state): State<AppState>, subject: SubjectId, Json(request): Json<OutcomeRequest>) -> Result<Json<OutcomeAccepted>, FileHostError> {
 	record_outcome(&state.core.shared_db, subject.as_str(), request).await.map(Json)
 }
 

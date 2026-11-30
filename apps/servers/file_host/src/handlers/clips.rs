@@ -45,7 +45,7 @@ impl FromRef<crate::AppState> for ClipFrames {
 /// hold (or whose file is not on the drive), and 500 for a storage failure.
 #[axum::debug_handler(state = crate::AppState)]
 #[instrument(name = "clips_frame", skip_all, fields(otel.kind = "server"))]
-pub async fn get_frame(
+pub(crate) async fn get_frame(
 	_paired: Paired,
 	State(db): State<SqlitePool>,
 	State(ClipFrames(root)): State<ClipFrames>,

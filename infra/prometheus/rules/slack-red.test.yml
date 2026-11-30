@@ -1,0 +1,102 @@
+# promtool test rules slack-red.test.yml: slack:red is 1 exactly while
+# something that reaches Slack fires, and SlackRedBudgetSpent fires once
+# that has been more than 1% of 30 days (SR1). Every group runs at 5m here
+# (see below), so slack:red's own 1m group is not what these exercise.
+rule_files:
+  - slack-red.yml
+# promtool evaluates every group at this interval, whatever its own, so 5m:
+# 30 days of the hour's share at 1m would pass promtool's 10,000-sample cap.
+evaluation_interval: 5m
+tests:
+  - name: a firing Prometheus alert is red; a pending one, and the budget's own, are not
+    interval: 1m
+    input_series:
+      - series: 'ALERTS{alertname="MailboxPollerStale", alertstate="firing"}'
+        values: '_x9 1x9 _x20'
+      - series: 'ALERTS{alertname="GameFeedFailing", alertstate="pending"}'
+        values: '1x30'
+      - series: 'ALERTS{alertname="SlackRedBudgetSpent", alertstate="firing"}'
+        values: '1x30'
+    promql_expr_test:
+      - expr: slack:red
+        eval_time: 5m
+        exp_samples:
+          - labels: 'slack:red'
+            value: 0
+      - expr: slack:red
+        eval_time: 15m
+        exp_samples:
+          - labels: 'slack:red'
+            value: 1
+      - expr: slack:red
+        eval_time: 25m
+        exp_samples:
+          - labels: 'slack:red'
+            value: 0
+
+  - name: two alerts at once are red once, not twice
+    interval: 1m
+    input_series:
+      - series: 'ALERTS{alertname="MailboxPollerStale", alertstate="firing"}'
+        values: '1x10'
+      - series: 'ALERTS{alertname="FileHostDown", alertstate="firing"}'
+        values: '1x10'
+    promql_expr_test:
+      - expr: slack:red
+        eval_time: 5m
+        exp_samples:
+          - labels: 'slack:red'
+            value: 1
+
+  - name: an ERROR-level event is red as Grafana's rule reads it, for 15 minutes
+    interval: 1m
+    input_series:
+      # A target's first error: its series is born at 1 (file-host-errors.yml).
+      - series: 'tracing_events_total{level="error", target="file_host::nudge"}'
+        values: '_x20 1x60'
+      # A target that has been steady for longer than the window is quiet.
+      - series: 'tracing_events_total{level="error", target="file_host::old"}'
+        values: '3x80'
+    promql_expr_test:
+      - expr: slack:red
+        eval_time: 15m
+        exp_samples:
+          - labels: 'slack:red'
+            value: 0
+      - expr: slack:red
+        eval_time: 25m
+        exp_samples:
+          - labels: 'slack:red'
+            value: 1
+      - expr: slack:red
+        eval_time: 40m
+        exp_samples:
+          - labels: 'slack:red'
+            value: 0
+
+  - name: red for 1% of 30 days is within the budget, and 8 hours of it is not
+    interval: 1m
+    input_series:
+      # 6 hours red, then quiet (0.92% of day 30's window: the hour's share
+      # at the start of the data reads its first hour as all red).
+      - series: 'ALERTS{alertname="MailboxPollerStale", alertstate="firing"}'
+        values: '1x359 _x43200'
+      # 8 hours red (1.1%), from day 30: by day 31 the first 6 are out of
+      # the window, and these 8 are in it.
+      - series: 'ALERTS{alertname="FileHostDown", alertstate="firing"}'
+        values: '_x43200 1x479'
+    alert_rule_test:
+      # Day 6, red for 6 of its hours (4.2%) and Slack is quiet: the
+      # share is not judged on less than 7 days.
+      - eval_time: 6d
+        alertname: SlackRedBudgetSpent
+        exp_alerts: []
+      - eval_time: 30d
+        alertname: SlackRedBudgetSpent
+        exp_alerts: []
+      - eval_time: 31d
+        alertname: SlackRedBudgetSpent
+        exp_alerts:
+          - exp_labels:
+              objective: SR1
+              says: "Slack has been red for more than 1% of the last 30 days: PIPELINES shows the share (SLACK RED), and its red steps are what spent it."

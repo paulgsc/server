@@ -24,7 +24,7 @@ use tracing::instrument;
 /// `manifestShapeSchema`: `{ version: string, topiks: TopikMetadata[] }`.
 /// Transcribed, not designed — see #274's migration for the field mapping.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-pub struct Manifest {
+pub(crate) struct Manifest {
 	/// The manifest's own content hash — see [`manifest`]. A string the
 	/// client never interprets; it changes exactly when anything listed does.
 	pub version: String,
@@ -42,7 +42,7 @@ pub(crate) const DEFAULT_ACTIVITY: &str = "topik";
 
 /// `?activity=<id>`: which activity's lessons a manifest lists.
 #[derive(Debug, Deserialize)]
-pub struct ManifestQuery {
+pub(crate) struct ManifestQuery {
 	activity: Option<String>,
 }
 
@@ -88,7 +88,7 @@ pub(crate) async fn manifest(db: &SqlitePool, activity_id: &str) -> Result<Manif
 /// 400 for a corpus over the ceiling; 500 for a storage failure.
 #[axum::debug_handler]
 #[instrument(name = "curriculum_manifest", skip_all, fields(otel.kind = "server"))]
-pub async fn get_manifest(State(state): State<AppState>, headers: HeaderMap, Query(query): Query<ManifestQuery>) -> Result<Response, FileHostError> {
+pub(crate) async fn get_manifest(State(state): State<AppState>, headers: HeaderMap, Query(query): Query<ManifestQuery>) -> Result<Response, FileHostError> {
 	let activity = query.activity.as_deref().unwrap_or(DEFAULT_ACTIVITY);
 	let manifest = manifest(&state.core.shared_db, activity).await?;
 	let etag = etag_value(&manifest.version)?;
@@ -130,7 +130,7 @@ pub(crate) async fn lesson(db: &SqlitePool, key: &str) -> Result<(String, String
 /// 404 for an unknown key; 500 for a storage failure.
 #[axum::debug_handler]
 #[instrument(name = "curriculum_lesson", skip_all, fields(otel.kind = "server"))]
-pub async fn get_lesson(State(state): State<AppState>, headers: HeaderMap, Path(key): Path<String>) -> Result<Response, FileHostError> {
+pub(crate) async fn get_lesson(State(state): State<AppState>, headers: HeaderMap, Path(key): Path<String>) -> Result<Response, FileHostError> {
 	let (hash, body) = lesson(&state.core.shared_db, &key).await?;
 	let etag = etag_value(&hash)?;
 	if if_none_match_hits(&headers, &etag) {

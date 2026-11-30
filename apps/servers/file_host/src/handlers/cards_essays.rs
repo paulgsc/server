@@ -61,7 +61,7 @@ async fn video_file(db: &SqlitePool, renders: &std::path::Path, key: &str) -> Re
 /// drive or the database refuses.
 #[axum::debug_handler(state = crate::AppState)]
 #[instrument(name = "cards_essays_video", skip_all, fields(otel.kind = "server"))]
-pub async fn get_video(_paired: Paired, State(db): State<SqlitePool>, Path(key): Path<String>, request: Request) -> Result<Response, FileHostError> {
+pub(crate) async fn get_video(_paired: Paired, State(db): State<SqlitePool>, Path(key): Path<String>, request: Request) -> Result<Response, FileHostError> {
 	let file = video_file(&db, std::path::Path::new(RENDERS_FOLDER), &key).await?;
 	let served = match ServeFile::new(file).oneshot(request).await {
 		Ok(served) => served,
