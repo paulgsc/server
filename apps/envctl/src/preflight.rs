@@ -424,6 +424,13 @@ mod tests {
 			.unwrap()
 			.insert("OTEL_EXPORTER_OTLP_ENDPOINT".into(), "http://db:4317".into());
 		assert!(!preflight(&[probe()], &compose(), &raw(), &reachable).failed(), "db is a service");
+		// Home's file after #1283: the key stays, its value empty, which is
+		// unset (traces are not exported), never a host to refuse.
+		let mut emptied = reachable;
+		emptied.apps["probe"].as_mut().unwrap().insert("OTEL_EXPORTER_OTLP_ENDPOINT".into(), String::new());
+		let report = preflight(&[probe()], &compose(), &raw(), &emptied);
+		assert!(!report.failed(), "{report:?}");
+		assert!(report.invalid.is_empty());
 	}
 
 	#[test]
