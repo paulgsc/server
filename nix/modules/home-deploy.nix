@@ -117,9 +117,11 @@ in {
           "--runtime-dir /run/home-deploy"
         ];
         # Maybe envctl's first build, the release's pulls, the migrate step
-        # inside `up` (up to 15 min waiting on Litestream's replica, the
-        # first sync beside a new replica its likeliest), and up to 180 s
-        # of waiting, twice when it rolls back.
+        # run alone before `up` (up to 15 min waiting on Litestream's
+        # replica, the first sync beside a new replica its likeliest, while
+        # the old file-host serves; server#1301), its migrations, and up to
+        # 180 s of waiting, twice when it rolls back. A step that runs past
+        # this is stopped with the pass; the old file-host still serves.
         TimeoutStartSec = "30min";
       };
     };

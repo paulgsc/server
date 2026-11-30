@@ -87,6 +87,10 @@ enum Command {
 		/// it must be on tmpfs.
 		#[arg(long)]
 		env_dir: Option<PathBuf>,
+		/// `file-host-migrate` alone, and what it depends on; nothing else
+		/// (default: every service). The deploy runs it first, so nothing
+		/// that depends on it is replaced until it has exited 0 (C1626).
+		services: Vec<String>,
 	},
 	/// Any `docker compose` command, with the role's files decrypted for it
 	/// as for `up` (`make compose ARGS="logs -f file-host"`).
@@ -423,6 +427,31 @@ fn stack_of(
 	Ok((applied.tree.clone(), Some(applied.project.clone()), Some(applied)))
 }
 
+/// compose's arguments for `envctl up`: every service, or the migrate step
+/// alone (the deploy's first `up`, C1626). Any other list is refused: a
+/// subset of the release would be another stack (`compose::home_refusal`).
+fn up_args(services: &[String]) -> Result<Vec<String>> {
+	let alone = deploy::STEP.iter().map(|service| (*service).to_owned()).collect::<Vec<String>>();
+	if !services.is_empty() && services != alone.as_slice() {
+		bail!(
+			"`envctl up` brings up every service, or {} alone (the deploy's first step); not {}",
+			deploy::MIGRATE,
+			services.join(" ")
+		);
+	}
+	// Every service: `--remove-orphans`, so a service the release's tree no
+	// longer has is stopped and removed, not left running beside the one that
+	// took its job. A rollback to a release from before a job left file_host
+	// (S15, #1280) restarts that job inside file-host, so the job's own
+	// service must go, or the job would run twice. Not on the migrate step
+	// alone: the release before still serves then, and nothing of it goes
+	// until the whole `up`.
+	if services.is_empty() {
+		return Ok(["up", "-d", "--remove-orphans"].map(str::to_owned).to_vec());
+	}
+	Ok(["up".to_owned(), "-d".to_owned()].into_iter().chain(services.iter().cloned()).collect())
+}
+
 /// `up`'s warnings on the services' caps against this box's memory.
 fn warn_caps(raw: &Value, deployment: &Deployment, shell: &IndexMap<String, String>) {
 	// Only `up` runs on the box it deploys, so only its MemTotal is home's.
@@ -453,7 +482,7 @@ fn run(cli: Cli) -> Result<ExitCode> {
 			let deployment = deployment(&repo, &state_root, &role, &raw, Path::new("$XDG_RUNTIME_DIR/server"), &sops_program)?;
 			Ok(exit(!check_preflight(&repo, &schemas, &raw, &deployment)?))
 		}
-		Command::Up { role, env_dir, .. } => {
+		Command::Up { role, env_dir, services } => {
 			let env_dir = deliver::env_dir(env_dir.as_deref(), &shell)?;
 			let raw = compose::config(&repo).context("docker compose config failed, so no service was checked")?;
 			let deployment = deployment(&repo, &state_root, &role, &raw, &env_dir, &sops_program)?;
@@ -462,13 +491,7 @@ fn run(cli: Cli) -> Result<ExitCode> {
 				return Ok(ExitCode::FAILURE);
 			}
 			warn_caps(&raw, &deployment, &shell);
-			// `--remove-orphans`: a service the release's tree no longer has is
-			// stopped and removed, not left running beside the one that took its
-			// job. A rollback to a release from before a job left file_host (S15,
-			// #1280) restarts that job inside file-host, so the job's own service
-			// must go, or the job would run twice.
-			let up = ["up".to_owned(), "-d".to_owned(), "--remove-orphans".to_owned()];
-			compose_on(&repo, &deployment, &env_dir, &up, &shell, project.as_deref())
+			compose_on(&repo, &deployment, &env_dir, &up_args(&services)?, &shell, project.as_deref())
 		}
 		Command::Compose { role, env_dir, args } => {
 			let env_dir = deliver::env_dir(env_dir.as_deref(), &shell)?;
@@ -742,4 +765,23 @@ fn nix(repo: &Path, schemas: &[Schema], check: bool) -> Result<ExitCode> {
 		println!("nix/modules/generated matches infra/env.");
 	}
 	Ok(ExitCode::SUCCESS)
+}
+
+#[cfg(test)]
+mod tests {
+	use super::*;
+
+	/// `envctl up` brings up every service or the migrate step alone, as the
+	/// deploy's first step does (C1626), and nothing else.
+	#[test]
+	fn up_takes_every_service_or_the_migrate_step_alone() {
+		assert_eq!(up_args(&[]).unwrap(), ["up", "-d", "--remove-orphans"]);
+		assert_eq!(up_args(&[deploy::MIGRATE.to_owned()]).unwrap(), ["up", "-d", deploy::MIGRATE]);
+		for other in [&["file-host"][..], &["--build"], &[deploy::MIGRATE, "file-host"]] {
+			let other: Vec<String> = other.iter().map(|word| (*word).to_owned()).collect();
+			assert!(up_args(&other).is_err(), "{other:?}");
+		}
+		let cli = Cli::try_parse_from(["envctl", "up", "--role", "home", deploy::MIGRATE]).unwrap();
+		assert!(matches!(cli.command, Command::Up { services, .. } if services == [deploy::MIGRATE]));
+	}
 }
