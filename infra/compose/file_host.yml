@@ -124,15 +124,21 @@ services:
   # one-shot on file-host's own image (`file_host --migrate`,
   # apps/servers/file_host/src/migrate.rs), which compose runs to completion
   # before it starts file-host, on every `up`: `make up`, `make home-deploy`
-  # and the deploy's rollback alike. With nothing pending it reads one table
+  # and the deploy's rollback alike. `depends_on` orders starts, not stops:
+  # an `up` that recreates file-host stops the old one first, so the deploy
+  # runs this step alone (`up -d file-host-migrate`, which starts Litestream
+  # and replaces nothing else) before its full `up`, and the old file-host
+  # serves while it waits and migrates (envctl deploy; C1626). With nothing pending it reads one table
   # and exits. With migrations pending, the backup is Litestream's replica
   # (infra/compose/litestream.yml): the step asks Litestream over its control
   # socket to sync, and applies nothing until the replica has caught up to the
   # database at a TXID its level 1 keeps, so it restores for the retention
   # (owner, 2026-11-10: a backup on every migrating run, on the database's own
-  # disk). That waits for Litestream's next compaction, at most about 30 s. It copies nothing. A refusal or a failed migration
-  # exits non-zero, so compose does not start file-host on the build that
-  # needed it, and the deploy puts the previous release back.
+  # disk). That waits for Litestream's next compaction, about 30 s once the
+  # replica holds the database; a replica Litestream has just started first
+  # writes the whole database, which takes minutes. It copies nothing. A
+  # refusal or a failed migration exits non-zero, so nothing that waits on it
+  # starts, and the deploy, which ran it alone, has replaced nothing else.
   #
   # A reboot or a restart starts file-host again on the image this step
   # already migrated for, so it is not run then (`restart: 'no'`); a file-host
@@ -169,6 +175,11 @@ services:
       # Litestream's control socket, read-only: connecting writes nothing.
       - litestream_socket:/run/litestream:ro
     restart: 'no'
+    # The image's HEALTHCHECK probes the server's /ready, which this step
+    # never starts: left on, a step that waits past three probes reads
+    # unhealthy (#1301). Its exit status is its only verdict.
+    healthcheck:
+      disable: true
     logging:
       driver: json-file
       options:

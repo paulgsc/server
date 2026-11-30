@@ -47,7 +47,8 @@ completion before it starts the server. It backs the database up first
 is applied; under `make dev`, a verified `VACUUM INTO` copy), then applies
 the pending migrations with the embedded `MIGRATOR`. On any failure it
 exits non-zero with the reason as its last log line, and compose does not
-start the server; on home the deploy then puts the previous release back
+start the server; on home the deploy runs the step alone before it
+replaces anything (C1626), so the previous release still serves
 (`envctl deploy`, AS18 #564; README.md, "Deploying to home"), and a
 database ahead of its binary is one that binary serves. It refuses, rather
 than migrates, a database file that is missing or never migrated, since
