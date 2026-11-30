@@ -287,13 +287,14 @@ pub enum Refused {
 	Unverified { path: PathBuf, reason: String },
 	#[error("Litestream's replica (its control socket {socket}) holds no restorable TXID of the database as it is, so nothing was applied: {reason}")]
 	Replica { socket: PathBuf, reason: String },
-	/// The one refusal a later run can pass by waiting: the replica had
-	/// caught up, and Litestream was still writing the level-1 file or the
-	/// snapshot that seals it when [`REPLICA_WITHIN`] ran out (#1301). The
+	/// The one refusal a later run can pass by waiting: Litestream was
+	/// answering and still replicating, or had caught up and was still
+	/// writing the level-1 file or snapshot that seals it, when
+	/// [`REPLICA_WITHIN`] ran out (#1301). The
 	/// step exits [`EXIT_NOT_SEALED`] for it, so the deploy tries the same
 	/// release again instead of skipping it.
 	#[error(
-		"Litestream's replica (its control socket {socket}) had caught up but was still writing the files that seal it, so nothing was applied; a later run finds them written: {reason}"
+		"Litestream's replica (its control socket {socket}) was still being written (replicated, or the files that seal it), so nothing was applied; a later run finds it done: {reason}"
 	)]
 	NotSealed { socket: PathBuf, reason: String },
 	#[error("applying migrations failed: {source}. The ones before it stay applied; {}", backup_note(.backup.as_ref()))]

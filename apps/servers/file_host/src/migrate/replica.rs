@@ -71,6 +71,10 @@ enum Answer {
 	CaughtUp(u64),
 	/// Not yet, or Litestream not up yet: ask again while the bound allows.
 	NotYet(String),
+	/// Litestream answers and is still replicating: it said the replica is
+	/// behind, or held the wait until it ended. A first sync, or a whole new
+	/// copy after a restart, writes the database whole (#1301).
+	Behind(String),
 	/// An answer asking again cannot change: Litestream replicates no
 	/// database at this path, or answered something this cannot read.
 	Never(String),
@@ -100,14 +104,19 @@ pub(super) async fn sealed(socket: &Path, database: &Path, replica: &Path, withi
 		let left = deadline.saturating_duration_since(Instant::now());
 		let why = match target {
 			Some(txid) => seal(replica, txid),
-			None => match tokio::time::timeout(left, ask(socket, database, left)).await {
+			// `ask` ends its own wait at `left`; this bound is for a socket
+			// that never takes the request.
+			None => match tokio::time::timeout(left + AGAIN, ask(socket, database, left)).await {
 				Ok(Answer::CaughtUp(txid)) => {
 					target = Some(txid);
 					seal(replica, txid)
 				}
 				Ok(Answer::Never(why)) => return Err(Unsealed { why, writing: false }),
 				Ok(Answer::NotYet(why)) => Err(Seal::Not(why)),
-				Err(elapsed) => Err(Seal::Not(["it had not answered when the wait ended (", &elapsed.to_string(), ")"].concat())),
+				Ok(Answer::Behind(why)) => Err(Seal::Writing(why)),
+				Err(elapsed) => Err(Seal::Not(
+					["its control socket took no request before the wait ended (", &elapsed.to_string(), ")"].concat(),
+				)),
 			},
 		};
 		let (why, writing) = match why {
@@ -130,19 +139,22 @@ pub(super) async fn sealed(socket: &Path, database: &Path, replica: &Path, withi
 #[derive(Debug, PartialEq, Eq)]
 pub(super) struct Unsealed {
 	pub(super) why: String,
-	/// The replica had caught up, and Litestream was still writing the
-	/// level-1 file or the snapshot that seals it: a replica it has just
-	/// started writes the whole database first, which a later run finds
-	/// done (#1301). Anything else (no answer, an answer that cannot
-	/// change, a directory that cannot be read) is not this.
+	/// Litestream was answering and still at work: replicating (it said the
+	/// replica is behind, or held the wait until it ended), or caught up and
+	/// writing the level-1 file or snapshot that seals it. A replica it has
+	/// just started, or one it copies whole again, writes the whole
+	/// database, which a later run finds done (#1301). Anything else (no
+	/// answer, an answer that cannot change, a directory that cannot be
+	/// read or is not Litestream's) is not this.
 	pub(super) writing: bool,
 }
 
 /// Why one look at the replica found no seal.
 enum Seal {
-	/// Not caught up yet, or Litestream not answering yet.
+	/// Litestream not answering yet, or answering an error.
 	Not(String),
-	/// Caught up, and its level 1 or snapshot still being written.
+	/// Still replicating, or caught up with its level 1 or snapshot still
+	/// being written.
 	Writing(String),
 	/// Its directory cannot be read: asking again does not change that.
 	Never(String),
@@ -270,8 +282,12 @@ async fn ask(socket: &Path, database: &Path, left: Duration) -> Answer {
 		return Answer::NotYet(["asking it failed: ", &err.to_string()].concat());
 	}
 	let mut response = Vec::new();
-	if let Err(err) = stream.read_to_end(&mut response).await {
-		return Answer::NotYet(["reading its answer failed: ", &err.to_string()].concat());
+	// Litestream holds a `wait` until the replica has caught up: one still
+	// holding it when the wait ends is still replicating.
+	match tokio::time::timeout(left, stream.read_to_end(&mut response)).await {
+		Err(_held) => return Answer::Behind(String::from("it was still replicating when the wait ended")),
+		Ok(Err(err)) => return Answer::NotYet(["reading its answer failed: ", &err.to_string()].concat()),
+		Ok(Ok(_)) => {}
 	}
 	read(&response, database)
 }
@@ -295,7 +311,7 @@ fn read(response: &[u8], database: &Path) -> Answer {
 	match status {
 		"200" => match serde_json::from_str::<Synced>(body) {
 			Ok(synced) if synced.txid > 0 && synced.replicated_txid >= synced.txid => Answer::CaughtUp(synced.txid),
-			Ok(synced) => Answer::NotYet(
+			Ok(synced) => Answer::Behind(
 				[
 					"the database is at TXID ",
 					&Txid(synced.txid).to_string(),
@@ -348,9 +364,10 @@ mod tests {
 		assert_eq!(read(&http("200 OK", unchanged), db), Answer::CaughtUp(2));
 
 		let behind = r#"{"status":"synced_local","path":"/app/dbs/hopium.db","txid":9,"replicated_txid":7}"#;
-		assert!(matches!(read(&http("200 OK", behind), db), Answer::NotYet(why) if why.contains("0000000000000009")));
+		assert!(matches!(read(&http("200 OK", behind), db), Answer::Behind(why) if why.contains("0000000000000009")));
 		let empty = r#"{"status":"no_change","path":"/app/dbs/hopium.db","txid":0,"replicated_txid":0}"#;
-		assert!(matches!(read(&http("200 OK", empty), db), Answer::NotYet(_)));
+		// Answering, with no position yet: a Litestream still starting.
+		assert!(matches!(read(&http("200 OK", empty), db), Answer::Behind(_)));
 
 		let waiting = r#"{"error":"sync database: replica sync: no position, waiting for data"}"#;
 		assert!(matches!(read(&http("500 Internal Server Error", waiting), db), Answer::NotYet(why) if why.contains("waiting for data")));
@@ -484,8 +501,9 @@ mod tests {
 			refused.why.starts_with("not within 1 s") && refused.why.contains("the replica at 0000000000000004"),
 			"{refused:?}"
 		);
-		// Never caught up: not Litestream still writing a seal (#1301).
-		assert!(!refused.writing, "{refused:?}");
+		// Litestream answering, the replica behind: still replicating, which
+		// a later run finds done (#1301).
+		assert!(refused.writing, "{refused:?}");
 	}
 
 	/// Caught up is not enough: the TXID must end a level-1 file, or it is
@@ -529,6 +547,28 @@ mod tests {
 			.unwrap_err();
 		assert!(refused.why.contains("--replica-dir") && !refused.writing, "{refused:?}");
 		assert!(started.elapsed() < Duration::from_secs(5), "a wrong directory is not waited on");
+	}
+
+	/// A Litestream that takes the request and holds its wait to the end (a
+	/// first sync copying the whole database) is still replicating.
+	#[tokio::test]
+	async fn a_held_wait_is_still_replicating() {
+		let dir = tempfile::tempdir().unwrap();
+		let socket = dir.path().join("control.sock");
+		let listener = UnixListener::bind(&socket).unwrap();
+		// Each accepted connection is kept open, never answered.
+		let (held, mut kept) = tokio::sync::mpsc::unbounded_channel();
+		let _holds = tokio::spawn(async move {
+			loop {
+				let (stream, _) = listener.accept().await.unwrap();
+				held.send(stream).unwrap();
+			}
+		});
+		let refused = sealed(&socket, Path::new("/app/dbs/hopium.db"), &replica(dir.path(), &[]), Duration::from_millis(1500))
+			.await
+			.unwrap_err();
+		assert!(refused.why.contains("still replicating") && refused.writing, "{refused:?}");
+		assert!(kept.try_recv().is_ok(), "Litestream took the request");
 	}
 
 	#[tokio::test]

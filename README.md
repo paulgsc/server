@@ -451,8 +451,9 @@ rest of envctl; home has no python, and nothing home runs needs it):
    started it, keeps running, which is harmless: it only reads the database
    and writes its replica, and the next try finds that replica warm. To
    stop one a skipped release left, `make compose ARGS="stop litestream"`
-   (#1304). A step that exits 75 found the replica caught up but Litestream
-   still writing the files that seal it, and applied nothing: the release is
+   (#1304). A step that exits 75 found Litestream answering and still writing
+   the replica (replicating it, a whole copy on a first sync, or the files
+   that seal it), and applied nothing: the release is
    not skipped, and `make home-deploy` tries it again once the replica
    holds the database (`${STORAGE}/litestream/hopium/ltx/1` and `ltx/9`
    each with an `.ltx` file and no `.ltx.tmp`), for up to 4 passes. Any

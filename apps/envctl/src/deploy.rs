@@ -566,7 +566,7 @@ pub(crate) fn apply(host: &mut dyn Host, target: &Target, options: &Options, clo
 			StepEnd::Done => (None, false),
 			StepEnd::NotSealed => (
 				Some(format!(
-					"it exited {EXIT_NOT_SEALED}: Litestream's replica had caught up but was still writing the files that seal it"
+					"it exited {EXIT_NOT_SEALED}: Litestream was still writing the replica (replicating, or the files that seal it)"
 				)),
 				true,
 			),
@@ -714,7 +714,7 @@ pub(crate) enum StepEnd {
 	/// It exited 0 on the release's image.
 	Done,
 	/// It exited [`EXIT_NOT_SEALED`] on the release's image: Litestream's
-	/// replica had caught up but was still writing what seals it, and
+	/// replica was still being written (replicated, or what seals it), and
 	/// nothing was applied (`migrate::Refused::NotSealed`, #1301).
 	NotSealed,
 	/// It ran on the release's image and exited any other way.
