@@ -298,6 +298,17 @@ pub async fn withdrawn_keys(conn: &mut SqliteConnection) -> Result<Vec<String>, 
 		.await
 }
 
+/// The essays superseded by a later essay of their slug, by key: the tidy
+/// keeps a video one of them has after all (`cards_essays::pass::tidy`).
+///
+/// # Errors
+/// A storage failure.
+pub async fn superseded_keys(conn: &mut SqliteConnection) -> Result<Vec<String>, sqlx::Error> {
+	sqlx::query_scalar!(r#"SELECT essay_key AS "key!" FROM cards_essay_video_deletion WHERE cause = 'superseded' AND step = 'video' ORDER BY essay_key"#)
+		.fetch_all(&mut *conn)
+		.await
+}
+
 /// The essays whose video went, withdrawn, superseded or (once
 /// some-ui#2999 lets one go) let go: the render worker is never given them again, and no list
 /// shows them. Keys alone, whoever's take it was.
