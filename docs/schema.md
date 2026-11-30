@@ -27,15 +27,15 @@ not as it might become, and none is a ruling on whether it should stay that way.
 
 | Lifecycle | Means | Tables (at `3d3739d`) |
 |---|---|---|
-| `AppendOnly` | Written once, never updated: a trigger aborts every `UPDATE`. A row leaves only as its triggers allow: with its account (`<t>_leaves_with_account`, docs/identity.md invariant 12), never (`<t>_is_kept`, `<t>_no_delete`), or at a discard site `APPEND_ONLY_REWRITES` names. #511 calls these "records"; the name here says the mechanism, so it does not collide with the ledger's `record`. | 75 |
-| `State` | Current state: a row is rewritten or deleted in place, and the value before is not kept. A week's draft (`rust_week_draft`, `interview_week_draft`) is state; its final is append-only. So is `stage_want`, replaced whole by each waiter's pass. | 12 (with sqlx's `_sqlx_migrations`) |
+| `AppendOnly` | Written once, never updated: a trigger aborts every `UPDATE`. A row leaves only as its triggers allow: with its account (`<t>_leaves_with_account`, docs/identity.md invariant 12), never (`<t>_is_kept`, `<t>_no_delete`), or at a discard site `APPEND_ONLY_REWRITES` names. #511 calls these "records"; the name here says the mechanism, so it does not collide with the ledger's `record`. | 79 |
+| `State` | Current state: a row is rewritten or deleted in place, and the value before is not kept. A week's draft (`rust_week_draft`, `interview_week_draft`) is state; its final is append-only. So is `stage_want`, replaced whole by each waiter's pass. | 13 (with sqlx's `_sqlx_migrations`) |
 | `Corpus` | Content whose source lives outside this database (a seed migration, git, some-ui's corpus), and what is derived from it (`voice_note_meaning`, made from a take's words). | 7 |
-| `Ephemeral` | Rows that leave by design after a horizon or beyond a cap, not by anyone's act. | 4 |
+| `Ephemeral` | Rows that leave by design after a horizon or beyond a cap, not by anyone's act. | 2 |
 | `Legacy` | Kept from an earlier era of the server. Whether it stays is S12's call 2 (#492), not this doc's. | 2 (`mood_events`, `tabs`) |
 
-`TABLE_LIFECYCLE` gives each table's reason. Three of them name an owner call pending on S12
-(#492): `activity_outcome` and `intervention_log` (call 1, the sweeps), and `activities` (call 5,
-the seed). They are classified by today's code, and the call may move them.
+`TABLE_LIFECYCLE` gives each table's reason. One names an owner call pending on S12 (#492):
+`activities` (call 5, the seed). Call 1 is decided (the owner, 2026-11-29: "Stop deleting, keep
+all"): `activity_outcome` is append-only and `intervention_log` is state, neither swept.
 
 ## Invariants
 
@@ -132,9 +132,9 @@ every site where home deletes or rewrites what it keeps, with the owner's ruling
 exists (paulgsc/some-ui#2265 holds the rest). Two of them hold whole copies of the database,
 not rows: `file_host::migrate`'s prune of its `backups/` copies beyond the newest 5, and,
 since C1620, Litestream's retention of its replica's snapshots (`infra/litestream/litestream.yml`;
-docs/identity.md, invariant 9). The two sweeps there are S12's call 1 (#492):
-`activity_outcome` after 365 days, whose horizon the owner kept (#541), and `intervention_log`
-after 90 days. Both run only while the nudge is on (#556). Invariant 3 is what this repository
+docs/identity.md, invariant 9). The two history sweeps it listed (`activity_outcome` after 365
+days, `intervention_log` after 90) are gone: S12 call 1 (#492), the owner, 2026-11-29, "Stop
+deleting, keep all". Invariant 3 is what this repository
 adds to that list: an append-only table has no discard site except deletion with its account
 and the sites `APPEND_ONLY_REWRITES` names, and a new one fails until it is named.
 

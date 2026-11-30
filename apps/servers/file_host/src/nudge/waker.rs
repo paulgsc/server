@@ -25,14 +25,13 @@
 use super::actuate::{save_unless_superseded, send, Claim};
 use super::deadline::{Deadline, PassClock, TokioClock};
 use super::propose::{decide_with_a_proposal, propose_a_session, Proposal};
-use super::sweep::{catch_up, sweep_history, CatchUp};
+use super::sweep::{catch_up, CatchUp};
 use crate::nudge::constraints::StudyConstraints;
 use crate::nudge::presence;
 use crate::{AppState, NudgeContext};
 use chrono::{DateTime, Utc};
 use engagement_repo::EngagementRepository;
 use intervention::{Charge, Engine, Verdict};
-use outcome_repo::OutcomeRepository;
 use publication_repo::{Publication, PublicationRepository};
 use push_repo::{PushSubscriptionRepository, Topic};
 use session_repo::SessionRepository;
@@ -161,10 +160,6 @@ pub struct PassReport {
 	/// Subjects behind the curriculum epoch this pass caught up — one
 	/// `CurriculumUpdated` each (#273, CAT5); see [`catch_up`].
 	pub caught_up: usize,
-	/// History rows this pass's retention sweep deleted — `intervention_log`
-	/// (#265, SLI4) and `activity_outcome` (#286) together — see
-	/// [`sweep_history`].
-	pub pruned: u64,
 }
 
 /// One pass. Public so a debug endpoint can force it without waiting.
@@ -322,11 +317,6 @@ pub(crate) async fn run_pass<C: PassClock>(db: &SqlitePool, nudge: &NudgeContext
 	if report.deferred > 0 || deadline.passed() {
 		report.deadline_exceeded = true;
 		crate::metrics::waker::record_deadline_exceeded();
-	} else {
-		// Housekeeping after the work people are waiting on, and only if the
-		// pass still has time: a pass that ran out has already left due
-		// subjects for the next one, and the sweep can wait with them.
-		report.pruned = sweep_history(&engagement, &OutcomeRepository::new(db.clone()), now).await;
 	}
 
 	Ok(report)

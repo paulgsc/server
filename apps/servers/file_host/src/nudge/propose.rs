@@ -84,7 +84,7 @@ pub(super) async fn ranking_inputs(db: &SqlitePool, nudge: &NudgeContext, subjec
 	if !nudge.recommender_uses_outcomes {
 		return Some(RankingInputs::default());
 	}
-	match OutcomeRepository::new(db.clone()).stats(subject_id).await {
+	match OutcomeRepository::new(db.clone()).stats(subject_id, &outcome_repo::read_since(chrono::Utc::now())).await {
 		Ok(stats) => Some(RankingInputs::from_stats(&stats)),
 		Err(err) => {
 			error!(subject = %subject_id, error = %err, "could not read outcome stats; composing nothing rather than ranking this subject as though nothing had been played");
