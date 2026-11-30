@@ -71,7 +71,7 @@ pub(crate) struct Exported {
 pub(crate) async fn export(db: &SqlitePool, folder: &Path) -> Result<Exported, sqlx::Error> {
 	// Held for the whole pass, so an episode let go while it runs is never
 	// written back (`feeds::FOLDERS`).
-	let _folders = crate::feeds::FOLDERS.lock().await;
+	let _folders = crate::feeds::hold_folders().await.map_err(sqlx::Error::Io)?;
 	let mut done = Exported::default();
 	let (held, let_go) = {
 		let mut conn = db.acquire().await?;

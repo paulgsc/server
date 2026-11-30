@@ -238,7 +238,7 @@ async fn export(db: &SqlitePool, folders: Folders<'_>, open: &HashSet<String>, p
 	let folder = folders.weeks;
 	// Held for the whole pass, so a week let go while it runs is never
 	// written back (`feeds::FOLDERS`).
-	let _folders = crate::feeds::FOLDERS.lock().await;
+	let _folders = crate::feeds::hold_folders().await.map_err(sqlx::Error::Io)?;
 	let (held, let_go, parts_gone) = {
 		let mut conn = db.acquire().await?;
 		(

@@ -353,7 +353,7 @@ pub struct Tidied {
 /// # Errors
 /// A storage failure.
 pub async fn tidy(db: &SqlitePool, given: &Given, now: &str) -> Result<Tidied, sqlx::Error> {
-	let _folders = crate::feeds::FOLDERS.lock().await;
+	let _folders = crate::feeds::hold_folders().await.map_err(sqlx::Error::Io)?;
 	let mut done = Tidied::default();
 	// Withdrawn only: a let-go (some-ui#2999) will go step by step, by its
 	// own writer, never all at once here.

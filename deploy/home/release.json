@@ -7,6 +7,7 @@
     "dashboard-builder": {"image": "pgathondu/dashboard-builder:9f7548d5441d839bd0134d7db527e75748867bae@sha256:11ad799995080d7c038760bf5a490bd06d9248453cfeeb39d6fac5ae75647384"},
     "file-host": {"image": "pgathondu/server:e2486a3dc3c05355368c085f5085eac952ad49bf@sha256:114860feffa18682cba8c111d0d3588924e8572b745e3f8a7e5a1b792be0a086"},
     "file-host-migrate": {"image": "pgathondu/server:e2486a3dc3c05355368c085f5085eac952ad49bf@sha256:114860feffa18682cba8c111d0d3588924e8572b745e3f8a7e5a1b792be0a086"},
+    "file-host-renders-intake": {"image": "pgathondu/server:e2486a3dc3c05355368c085f5085eac952ad49bf@sha256:114860feffa18682cba8c111d0d3588924e8572b745e3f8a7e5a1b792be0a086"},
     "grafana": {"image": "grafana/grafana-oss:13.0.2@sha256:5dad0df181cb644a14e13617b913b261a54f7d4fd4510721dba420929f35bea2"},
     "kokoro": {"image": "pgathondu/kokoro:9f7548d5441d839bd0134d7db527e75748867bae@sha256:4090a4009b94da98e8ead3518dee8bcb2a40b5828db7db86b67a235f3a51845d"},
     "litestream": {"image": "litestream/litestream:0.5@sha256:513bff62a88fc0c86c73d27333c41c54c89fe890a7c32a551600adff9309b11b"},

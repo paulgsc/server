@@ -276,6 +276,12 @@ pub struct Config {
 	#[arg(long, default_value_t = false, help_heading = "Migrate")]
 	pub migrate: bool,
 
+	/// Run one job that runs alone instead of serving (`job`, S15 #1280):
+	/// its own compose service on this image (`infra/compose/file_host.yml`),
+	/// serving only its `/metrics` and `/ready`.
+	#[arg(long, value_enum, conflicts_with = "migrate", help_heading = "Job")]
+	pub job: Option<crate::job::Job>,
+
 	/// With `--migrate`: Litestream's control socket. The backup is its
 	/// replica, which must catch up to the database, at a TXID its level 1
 	/// keeps, before anything is applied (`migrate::Backup::Replica`):

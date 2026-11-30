@@ -51,8 +51,67 @@ use std::path::Path;
 /// `pd_fills::render::export`), by an episode's let go for a whole step
 /// ([`videos::let_go`]), and by each essay tidy (`rust_essays::tidy`,
 /// `cards_essays::pass::tidy`), so none writes or removes an episode's files
-/// in the middle of another.
-pub(crate) static FOLDERS: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+/// in the middle of another. Taken only through [`hold_folders`].
+static FOLDERS: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+/// The same exclusion across processes: an exclusive advisory lock on
+/// [`FOLDERS_LOCK`], on the drive every holder mounts (`${STORAGE}`). The
+/// renders intake runs alone (`job`, S15 #1280) and writes the folders file-host
+/// lets an episode go from, so an in-process lock alone no longer orders them.
+#[cfg(not(test))]
+const FOLDERS_LOCK: &str = "/app/dbs/renders/folders.lock";
+
+/// How often a holder waiting on another process tries the lock again.
+const FOLDERS_RETRY: std::time::Duration = std::time::Duration::from_millis(50);
+
+/// [`FOLDERS`] and the lock on [`FOLDERS_LOCK`], both, until dropped.
+pub(crate) struct FoldersHeld {
+	_here: tokio::sync::MutexGuard<'static, ()>,
+	_across: std::fs::File,
+}
+
+/// Take the export folders' exclusion, in this process and across every
+/// process on the drive: in-process first, so a process's own holders queue
+/// fairly, then the file, tried again every [`FOLDERS_RETRY`] while another
+/// process holds it.
+///
+/// # Errors
+/// The lock file that does not open, or a lock that fails other than by being
+/// held.
+pub(crate) async fn hold_folders() -> std::io::Result<FoldersHeld> {
+	let here = FOLDERS.lock().await;
+	let across = lock_across(&folders_lock()).await?;
+	Ok(FoldersHeld { _here: here, _across: across })
+}
+
+/// The exclusive advisory lock on `path`, taken once no other handle holds it,
+/// and released when the returned file is dropped or closed (a panic
+/// included).
+async fn lock_across(path: &std::path::Path) -> std::io::Result<std::fs::File> {
+	if let Some(parent) = path.parent() {
+		std::fs::create_dir_all(parent)?;
+	}
+	let across = std::fs::OpenOptions::new().create(true).truncate(false).write(true).open(path)?;
+	loop {
+		match across.try_lock() {
+			Ok(()) => return Ok(across),
+			Err(std::fs::TryLockError::WouldBlock) => tokio::time::sleep(FOLDERS_RETRY).await,
+			Err(std::fs::TryLockError::Error(err)) => return Err(err),
+		}
+	}
+}
+
+#[cfg(not(test))]
+fn folders_lock() -> std::path::PathBuf {
+	std::path::PathBuf::from(FOLDERS_LOCK)
+}
+
+/// Tests run in one process, so the in-process mutex already orders them; the
+/// file is this process's own.
+#[cfg(test)]
+fn folders_lock() -> std::path::PathBuf {
+	std::env::temp_dir().join(["file-host-folders-", &std::process::id().to_string(), ".lock"].concat())
+}
 
 /// A feed home renders.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -420,5 +479,37 @@ mod tests {
 		assert_eq!(day_taken("2026-11-11T05:30:00.000Z").as_deref(), Some("2026-11-10"));
 		assert_eq!(day_taken("2026-11-10T20:00:00.000Z").as_deref(), Some("2026-11-10"));
 		assert_eq!(day_taken("yesterday"), None);
+	}
+}
+
+#[cfg(test)]
+mod folders_lock {
+	use super::lock_across;
+
+	/// The lock the intake and file-host share holds across handles, which is
+	/// what two processes are: another open of the same file cannot take it
+	/// while it is held, and can once it is dropped. A waiter gets it then.
+	#[tokio::test]
+	async fn the_folders_lock_excludes_another_handle_until_it_is_dropped() {
+		let dir = tempfile::tempdir().unwrap();
+		let path = dir.path().join("renders").join("folders.lock");
+		let held = lock_across(&path).await.unwrap();
+
+		let other = std::fs::OpenOptions::new().write(true).open(&path).unwrap();
+		assert!(
+			matches!(other.try_lock(), Err(std::fs::TryLockError::WouldBlock)),
+			"a second handle waits while one holds it"
+		);
+
+		let waiter = tokio::spawn({
+			let path = path.clone();
+			async move { lock_across(&path).await.map(drop) }
+		});
+		tokio::time::sleep(super::FOLDERS_RETRY * 3).await;
+		assert!(!waiter.is_finished(), "a holder that waits keeps waiting");
+
+		drop(held);
+		waiter.await.unwrap().unwrap();
+		other.try_lock().unwrap();
 	}
 }

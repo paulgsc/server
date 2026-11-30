@@ -35,6 +35,16 @@ groups:
           objective: MI3 NW2 GA4 RR2 AV2
           says: "Home's server has not answered for 2 minutes, so nothing on it is being watched."
 
+      - alert: RendersIntakeDown
+        # The renders intake runs alone (S15, #1280), so FileHostDown no longer
+        # covers it: the call's weeks, Playoff Delta's fills and the clips are
+        # its scrape's, and without it CallWeeksStale is the only other word.
+        expr: (max(up{job="file_host_renders_intake"}) == 0) or absent(up{job="file_host_renders_intake"})
+        for: 2m
+        labels:
+          objective: CW2
+          says: "Home's renders intake has not answered for 2 minutes, so no new week, fill or clip reaches the render worker."
+
       - alert: MailboxPollerStale
         # MI3, two ways. No pass started within the interval, the pass budget
         # (120 s, AS4 #524) and 60 s. The interval follows the bell (#500,
@@ -931,11 +941,13 @@ groups:
         # listens) can land back at the count from before the restart, which
         # increase() reads as no change: so for a quarter hour after a boot,
         # any step above 0 is told, since a count after a boot is that boot's.
+        # Each failure against its own process's start (`on (job)`): file_host's
+        # jobs that run alone (S15, #1280) restart on their own.
         expr: |
           max by (process, step) (
             increase(failures_total[15m]) > 0
             or
-            (failures_total > 0 and on () (time() - max(process_start_time_seconds{job="file_host"}) < 900))
+            (failures_total > 0 and on (job) (time() - process_start_time_seconds{job=~"file_host|file_host_.+"} < 900))
           )
         labels:
           objective: OA8
