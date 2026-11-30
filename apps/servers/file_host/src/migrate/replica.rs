@@ -98,7 +98,8 @@ pub(super) async fn sealed(socket: &Path, database: &Path, replica: &Path, withi
 	// answers but has stopped (frozen, deadlocked, or writing another
 	// directory): one that writes nothing here in the whole wait is a fault
 	// to look at, not a wait to repeat.
-	let before = written(replica);
+	let meta = meta_dir(database);
+	let before = written(&[replica, &meta]);
 	// The first TXID the replica caught up to, held while level 1 catches
 	// up to it. The old server keeps serving and writing while the step
 	// waits, so asking again would answer a newer TXID each time, ahead of
@@ -133,7 +134,7 @@ pub(super) async fn sealed(socket: &Path, database: &Path, replica: &Path, withi
 		};
 		if Instant::now() + AGAIN >= deadline {
 			// Moved only when both readings worked and differ.
-			let after = written(replica);
+			let after = written(&[replica, &meta]);
 			let moved = matches!((&before, &after), (Ok(before), Ok(after)) if before != after);
 			let still = if writing && !moved { "; nothing in the replica changed while it waited" } else { "" };
 			return Err(Unsealed {
@@ -216,17 +217,35 @@ fn seal(replica: &Path, txid: u64) -> Result<u64, Seal> {
 	}
 }
 
-/// Every file under the replica's `ltx/` levels, by name and length, the
-/// files Litestream is still writing (`.ltx.tmp`) included: what changes
-/// while it replicates, compacts or snapshots. A file gone between its
-/// listing and its length (retention, a `.tmp` renamed) is passed over;
-/// any other error is the reading's, kept so two failed readings never
-/// look like a replica that moved.
-fn written(replica: &Path) -> Result<Vec<(std::ffi::OsString, u64)>, std::io::ErrorKind> {
+/// Litestream's own directory beside `database` (0.5.18's `db.metaPath`:
+/// `.<name>-litestream` in the database's directory), where it writes each
+/// transaction as a level-0 file before it copies it to the replica. A
+/// first sync spends its first minutes there, with the replica unchanged.
+fn meta_dir(database: &Path) -> std::path::PathBuf {
+	let name = database.file_name().map_or_else(Default::default, |name| name.to_string_lossy().into_owned());
+	database.with_file_name([".", &name, "-litestream"].concat())
+}
+
+/// Every file under the `ltx/` levels of each of `roots` (the replica and
+/// Litestream's own directory, [`meta_dir`]), by name and length, the files
+/// Litestream is still writing (`.ltx.tmp`) included: what changes while it
+/// replicates, compacts or snapshots. A file gone between its listing and
+/// its length (retention, a `.tmp` renamed) is passed over; any other error
+/// is the reading's, kept so two failed readings never look like a replica
+/// that moved.
+fn written(roots: &[&Path]) -> Result<Vec<(std::ffi::OsString, u64)>, std::io::ErrorKind> {
 	let mut files = Vec::new();
-	let levels = match std::fs::read_dir(replica.join("ltx")) {
+	for root in roots {
+		written_under(root, &mut files)?;
+	}
+	files.sort();
+	Ok(files)
+}
+
+fn written_under(root: &Path, files: &mut Vec<(std::ffi::OsString, u64)>) -> Result<(), std::io::ErrorKind> {
+	let levels = match std::fs::read_dir(root.join("ltx")) {
 		Ok(levels) => levels,
-		Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(files),
+		Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(()),
 		Err(err) => return Err(err.kind()),
 	};
 	for level in levels {
@@ -245,8 +264,7 @@ fn written(replica: &Path) -> Result<Vec<(std::ffi::OsString, u64)>, std::io::Er
 			}
 		}
 	}
-	files.sort();
-	Ok(files)
+	Ok(())
 }
 
 /// Whether `dir` (the replica's level 9) holds a snapshot that is not
@@ -301,8 +319,9 @@ fn ltx_files(dir: &Path) -> Result<Vec<(u64, u64)>, String> {
 	Ok(files)
 }
 
-/// One `POST /sync`, waiting at most `left` (Litestream's own `timeout`, in
-/// whole seconds, at least one).
+/// One `POST /sync`, waiting at most `left` for its answer. Litestream is
+/// asked to wait 2 s longer (`timeout`, whole seconds), so this side's wait
+/// ends first; one still held then is Litestream still replicating.
 async fn ask(socket: &Path, database: &Path, left: Duration) -> Answer {
 	let mut stream = match UnixStream::connect(socket).await {
 		Ok(stream) => stream,
@@ -575,6 +594,31 @@ mod tests {
 		// Litestream answering, the replica behind and its files moving:
 		// still replicating, which a later run finds done (#1301).
 		assert!(refused.writing, "{refused:?}");
+	}
+
+	/// A first sync writes the database to Litestream's own directory beside
+	/// it before any of it reaches the replica: that moving is Litestream at
+	/// work too, so "not yet", not a fault (coordinator's review, #1303).
+	#[tokio::test]
+	async fn a_first_sync_writing_only_beside_the_database_is_not_yet() {
+		let dir = tempfile::tempdir().unwrap();
+		let socket = dir.path().join("control.sock");
+		let replica = replica(dir.path(), &[]);
+		let database = dir.path().join("hopium.db");
+		let level_zero = dir.path().join(".hopium.db-litestream").join("ltx").join("0");
+		std::fs::create_dir_all(&level_zero).unwrap();
+		let behind = http("200 OK", r#"{"status":"no_change","txid":0,"replicated_txid":0}"#);
+		let _server = litestream(&socket, vec![behind; 100]);
+		let first = level_zero.join("0000000000000001-0000000000000001.ltx.tmp");
+		let _copy = tokio::spawn(async move {
+			for at in 0..15_usize {
+				std::fs::write(&first, vec![0; at + 1]).unwrap();
+				tokio::time::sleep(Duration::from_millis(100)).await;
+			}
+		});
+		let refused = sealed(&socket, &database, &replica, Duration::from_millis(1500)).await.unwrap_err();
+		assert!(refused.writing, "{refused:?}");
+		assert_eq!(meta_dir(Path::new("/app/dbs/hopium.db")), Path::new("/app/dbs/.hopium.db-litestream"));
 	}
 
 	/// A Litestream that answers but writes nothing to the replica in the
