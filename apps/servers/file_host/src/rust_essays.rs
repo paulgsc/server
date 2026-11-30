@@ -78,7 +78,7 @@ use crate::auth::owner::Owner;
 use crate::call_weeks::render::{tally, Held, Renders};
 use crate::feeds::renders::WaitsOn;
 use crate::AppState;
-pub use rust_round_repo::draft::Kind;
+pub(crate) use rust_round_repo::draft::Kind;
 use rust_round_repo::essay::{self, Played};
 use rust_round_repo::round::Problem;
 use sqlx::SqlitePool;
@@ -90,24 +90,24 @@ use tracing::{error, info, warn};
 ///
 /// Beside the database: on the host, `${STORAGE}/rust-essays`, mounted
 /// read-only into the worker as `/essays` (`infra/compose/call-render.yml`).
-pub const ESSAYS_FOLDER: &str = "/app/dbs/rust-essays";
+pub(crate) const ESSAYS_FOLDER: &str = "/app/dbs/rust-essays";
 
 /// Where the worker keeps each essay's video, as this server sees it.
-pub const RENDERS_FOLDER: &str = "/app/dbs/renders/rust-essay";
+pub(crate) const RENDERS_FOLDER: &str = "/app/dbs/renders/rust-essay";
 
 /// Where the worker says how its passes went, and this server keeps each
 /// essay it refused, as this server sees it.
-pub const STATUS_FOLDER: &str = "/app/dbs/renders/rust-essay-worker";
+pub(crate) const STATUS_FOLDER: &str = "/app/dbs/renders/rust-essay-worker";
 
 /// Where the worker keeps a waiting essay's work and step cache between
 /// attempts, as this server sees it.
-pub const WORK_FOLDER: &str = "/app/dbs/renders/rust-essay-work";
+pub(crate) const WORK_FOLDER: &str = "/app/dbs/renders/rust-essay-work";
 
 /// The video's file in an essay's folder.
-pub const VIDEO: &str = "essay.mp4";
+pub(crate) const VIDEO: &str = "essay.mp4";
 
 /// The essay's file in its folder under [`ESSAYS_FOLDER`].
-pub const ESSAY_FILE: &str = "essay.json";
+pub(crate) const ESSAY_FILE: &str = "essay.json";
 
 /// A Rust Rounds essay's week, beside it (RR31, server#1049).
 ///
@@ -122,30 +122,30 @@ pub const ESSAY_FILE: &str = "essay.json";
 /// not in it, and a folder given is never written again but by a new
 /// revision. A week's programs are queued when the week reaches home, a week
 /// before its essay can be given, so their runs are normally long kept.
-pub const WEEK_FILE: &str = "week.json";
+pub(crate) const WEEK_FILE: &str = "week.json";
 
 /// Which revision of the week's essay its folder holds (C72), beside it.
-pub const REVISION_FILE: &str = "revision";
+pub(crate) const REVISION_FILE: &str = "revision";
 
 /// Where each interview essay home gives the render worker is written:
 /// `${STORAGE}/interview-essays` on the host, `/essays` in the worker's
 /// `interview-essay` job.
-pub const INTERVIEW_ESSAYS_FOLDER: &str = "/app/dbs/interview-essays";
+pub(crate) const INTERVIEW_ESSAYS_FOLDER: &str = "/app/dbs/interview-essays";
 
 /// Where the worker keeps each interview essay's video.
-pub const INTERVIEW_RENDERS_FOLDER: &str = "/app/dbs/renders/interview-essay";
+pub(crate) const INTERVIEW_RENDERS_FOLDER: &str = "/app/dbs/renders/interview-essay";
 
 /// Where the worker says how its interview essay passes went, and each
 /// interview essay refused is kept.
-pub const INTERVIEW_STATUS_FOLDER: &str = "/app/dbs/renders/interview-essay-worker";
+pub(crate) const INTERVIEW_STATUS_FOLDER: &str = "/app/dbs/renders/interview-essay-worker";
 
 /// Where the worker keeps a waiting interview essay's work.
-pub const INTERVIEW_WORK_FOLDER: &str = "/app/dbs/renders/interview-essay-work";
+pub(crate) const INTERVIEW_WORK_FOLDER: &str = "/app/dbs/renders/interview-essay-work";
 
 /// What a kind of essay is called and where its files go: everything about
 /// a kind that is a name, not a rule.
 #[derive(Debug)]
-pub struct Spec {
+pub(crate) struct Spec {
 	/// The worker's name in its log lines: `rust essays`.
 	pub name: &'static str,
 	/// What the render worker is given ([`ESSAYS_FOLDER`]).
@@ -160,7 +160,7 @@ pub struct Spec {
 
 /// What `kind` is called and where its files go.
 #[must_use]
-pub const fn spec(kind: Kind) -> &'static Spec {
+pub(crate) const fn spec(kind: Kind) -> &'static Spec {
 	match kind {
 		Kind::RustRounds => &Spec {
 			name: "rust essays",
@@ -180,14 +180,14 @@ pub const fn spec(kind: Kind) -> &'static Spec {
 }
 
 /// Every kind of essay home renders, each with its own worker.
-pub const KINDS: [Kind; 2] = [Kind::RustRounds, Kind::Interview];
+pub(crate) const KINDS: [Kind; 2] = [Kind::RustRounds, Kind::Interview];
 
 /// How often home looks for an essay to give: one comes a week, after its
 /// week's deadline.
-pub const INTERVAL: Duration = Duration::from_secs(600);
+pub(crate) const INTERVAL: Duration = Duration::from_secs(600);
 
 /// How often the worker reads what the render worker has made.
-pub const TICK: Duration = Duration::from_secs(60);
+pub(crate) const TICK: Duration = Duration::from_secs(60);
 
 const _: () = assert!(TICK.as_secs() <= INTERVAL.as_secs());
 
@@ -208,7 +208,7 @@ pub struct Exported {
 }
 
 /// Start each kind's worker.
-pub fn start(state: &AppState) {
+pub(crate) fn start(state: &AppState) {
 	for kind in KINDS {
 		start_kind(state, kind);
 	}
@@ -267,7 +267,7 @@ fn start_kind(state: &AppState, kind: Kind) {
 /// Where the worker reads and writes: the server's folders, a temporary one
 /// in tests.
 #[derive(Debug, Clone)]
-pub struct Folders {
+pub(crate) struct Folders {
 	/// [`ESSAYS_FOLDER`]: what the render worker is given.
 	pub essays: PathBuf,
 	/// [`RENDERS_FOLDER`]: what it made.
@@ -282,7 +282,7 @@ pub struct Folders {
 impl Folders {
 	/// `kind`'s folders, as this server sees them.
 	#[must_use]
-	pub fn server(kind: Kind) -> Self {
+	pub(crate) fn server(kind: Kind) -> Self {
 		let spec = spec(kind);
 		Self {
 			essays: PathBuf::from(spec.essays),
@@ -369,7 +369,7 @@ async fn tidy_tick(db: &SqlitePool, kind: Kind, configured: Option<&str>) -> Res
 ///
 /// # Errors
 /// A storage failure.
-pub async fn export(db: &SqlitePool, kind: Kind, subject: &str, folders: &Folders, now: &str) -> Result<Exported, sqlx::Error> {
+pub(crate) async fn export(db: &SqlitePool, kind: Kind, subject: &str, folders: &Folders, now: &str) -> Result<Exported, sqlx::Error> {
 	// Held for the whole pass, so an essay let go while it runs is never
 	// written back (`feeds::FOLDERS`).
 	let _folders = crate::feeds::hold_folders().await.map_err(sqlx::Error::Io)?;
@@ -703,7 +703,7 @@ fn voice(err: voice_repo::VoiceError) -> sqlx::Error {
 
 /// What [`tidy`] did.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
-pub struct Tidied {
+pub(crate) struct Tidied {
 	/// Takes folders removed once their essay's video was made.
 	pub takes_removed: usize,
 	/// Essay weeks whose files went: no longer the subject's, or let go.
@@ -726,7 +726,7 @@ pub struct Tidied {
 ///
 /// # Errors
 /// A storage failure.
-pub async fn tidy(db: &SqlitePool, kind: Kind, subject: Option<&str>, folders: &Folders, now: &str) -> Result<Tidied, sqlx::Error> {
+pub(crate) async fn tidy(db: &SqlitePool, kind: Kind, subject: Option<&str>, folders: &Folders, now: &str) -> Result<Tidied, sqlx::Error> {
 	let _folders = crate::feeds::hold_folders().await.map_err(sqlx::Error::Io)?;
 	let mut done = Tidied::default();
 	let (held, let_go, withdrawn) = match subject {
@@ -1059,7 +1059,7 @@ async fn write_whole(partial: &Path, into: &Path, essay: &[u8], week: Option<&[u
 /// What `kind`'s essays' job takes of the drive
 /// (`call_weeks::render::disk`), which the call's observation adds to its
 /// own, so the drive's numbers and `CallRenderCacheFull` count every job.
-pub async fn disk(kind: Kind) -> crate::call_weeks::render::Disk {
+pub(crate) async fn disk(kind: Kind) -> crate::call_weeks::render::Disk {
 	let spec = spec(kind);
 	crate::call_weeks::render::disk(Path::new(spec.renders), Path::new(spec.work), Path::new(spec.status)).await
 }
@@ -1076,7 +1076,7 @@ pub struct Seen {
 ///
 /// An essay given is a folder in `essays`; it reads as rendered, waiting or
 /// failed by the worker's files, as every job's (`call_weeks::render::tally`).
-pub async fn observe(essays: &Path, renders: &Path, status: &Path) -> Seen {
+pub(crate) async fn observe(essays: &Path, renders: &Path, status: &Path) -> Seen {
 	let mut held = Vec::new();
 	if let Ok(mut entries) = tokio::fs::read_dir(essays).await {
 		while let Ok(Some(entry)) = entries.next_entry().await {

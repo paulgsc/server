@@ -58,7 +58,7 @@ fn ticket_place(n: usize) -> String {
 
 /// `PUT /rust-weeks/:id/sent`.
 #[derive(Debug, Serialize)]
-pub struct SentWritten {
+pub(crate) struct SentWritten {
 	/// `added`, `replaced`, `unchanged` or `superseded`.
 	pub change: &'static str,
 	/// The week's draft as home keeps it after this send: this send, or for
@@ -68,7 +68,7 @@ pub struct SentWritten {
 
 /// `PUT /rust-weeks/:id/pastes/:at`.
 #[derive(Debug, Serialize)]
-pub struct PasteWritten {
+pub(crate) struct PasteWritten {
 	/// `added` or `unchanged`.
 	pub change: &'static str,
 	/// The paste as home keeps it: `at`, `text` and `note`.
@@ -190,7 +190,7 @@ pub struct PointRecord {
 
 /// `PUT /rust-round-log/sessions/:id`.
 #[derive(Debug, Serialize)]
-pub struct SessionWritten {
+pub(crate) struct SessionWritten {
 	/// `added`, `unchanged` or `extended`.
 	pub change: &'static str,
 	pub id: String,
@@ -200,7 +200,7 @@ pub struct SessionWritten {
 
 /// `GET /rust-round-log/sessions`.
 #[derive(Debug, Serialize)]
-pub struct SessionList {
+pub(crate) struct SessionList {
 	pub sessions: Vec<SessionEntry>,
 }
 
@@ -251,7 +251,7 @@ fn stored_instant(at: &str) -> Option<String> {
 /// a storage failure.
 #[axum::debug_handler(state = crate::AppState)]
 #[instrument(name = "rust_week_sent_put", skip_all, fields(otel.kind = "server"))]
-pub async fn put_sent(paired: Paired, State(db): State<SqlitePool>, Path(id): Path<String>, body: Bytes) -> Result<Response, FileHostError> {
+pub(crate) async fn put_sent(paired: Paired, State(db): State<SqlitePool>, Path(id): Path<String>, body: Bytes) -> Result<Response, FileHostError> {
 	let mut tx = db.begin_with("BEGIN IMMEDIATE").await?;
 	// Read once the write lock is held: a finalization that committed while
 	// this send waited for it did so after the deadline, so this `now` is too,
@@ -338,7 +338,7 @@ pub(crate) async fn finalize_due(db: &SqlitePool, subject: &str) -> Result<(), F
 /// storage failure.
 #[axum::debug_handler(state = crate::AppState)]
 #[instrument(name = "rust_week_paste_put", skip_all, fields(otel.kind = "server"))]
-pub async fn put_paste(paired: Paired, State(db): State<SqlitePool>, Path((id, at)): Path<(String, String)>, body: Bytes) -> Result<Response, FileHostError> {
+pub(crate) async fn put_paste(paired: Paired, State(db): State<SqlitePool>, Path((id, at)): Path<(String, String)>, body: Bytes) -> Result<Response, FileHostError> {
 	let now = now();
 	let mut tx = db.begin_with("BEGIN IMMEDIATE").await?;
 	let week = held_week(&mut tx, paired.subject.as_str(), &id).await?;
@@ -360,7 +360,7 @@ pub async fn put_paste(paired: Paired, State(db): State<SqlitePool>, Path((id, a
 /// storage failure.
 #[axum::debug_handler(state = crate::AppState)]
 #[instrument(name = "rust_week_record", skip_all, fields(otel.kind = "server"))]
-pub async fn get_record(paired: Paired, State(db): State<SqlitePool>, Path(id): Path<String>) -> Result<Json<WeekRecord>, FileHostError> {
+pub(crate) async fn get_record(paired: Paired, State(db): State<SqlitePool>, Path(id): Path<String>) -> Result<Json<WeekRecord>, FileHostError> {
 	let subject = paired.subject.as_str();
 	let now = now();
 	let mut conn = db.acquire().await?;
@@ -551,7 +551,7 @@ fn voice_storage(err: voice_repo::VoiceError) -> sqlx::Error {
 /// failure.
 #[axum::debug_handler(state = crate::AppState)]
 #[instrument(name = "rust_round_log_put", skip_all, fields(otel.kind = "server"))]
-pub async fn put_session(paired: Paired, State(db): State<SqlitePool>, Path(id): Path<String>, body: Bytes) -> Result<Response, FileHostError> {
+pub(crate) async fn put_session(paired: Paired, State(db): State<SqlitePool>, Path(id): Path<String>, body: Bytes) -> Result<Response, FileHostError> {
 	let session = rust_round_repo::log::read_session(&body, &id).map_err(FileHostError::unprocessable_entity)?;
 	let mut tx = db.begin_with("BEGIN IMMEDIATE").await?;
 	let (change, revision) = rust_round_repo::log::put_session(&mut tx, paired.subject.as_str(), &session, &now())
@@ -574,7 +574,7 @@ pub async fn put_session(paired: Paired, State(db): State<SqlitePool>, Path(id):
 /// 401 without a session, 403 for a browser's, 500 for a storage failure.
 #[axum::debug_handler(state = crate::AppState)]
 #[instrument(name = "rust_round_log_list", skip_all, fields(otel.kind = "server"))]
-pub async fn list_sessions(paired: Paired, State(db): State<SqlitePool>) -> Result<Json<SessionList>, FileHostError> {
+pub(crate) async fn list_sessions(paired: Paired, State(db): State<SqlitePool>) -> Result<Json<SessionList>, FileHostError> {
 	let mut conn = db.acquire().await?;
 	let sessions = rust_round_repo::log::sessions(&mut conn, paired.subject.as_str()).await?;
 	Ok(Json(SessionList { sessions }))
@@ -588,7 +588,7 @@ pub async fn list_sessions(paired: Paired, State(db): State<SqlitePool>) -> Resu
 /// caller's subject does not hold, 500 for a storage failure.
 #[axum::debug_handler(state = crate::AppState)]
 #[instrument(name = "rust_round_log_get", skip_all, fields(otel.kind = "server"))]
-pub async fn get_session(paired: Paired, State(db): State<SqlitePool>, headers: HeaderMap, Path(id): Path<String>) -> Result<Response, FileHostError> {
+pub(crate) async fn get_session(paired: Paired, State(db): State<SqlitePool>, headers: HeaderMap, Path(id): Path<String>) -> Result<Response, FileHostError> {
 	let mut conn = db.acquire().await?;
 	let body = rust_round_repo::log::session(&mut conn, paired.subject.as_str(), &id)
 		.await?

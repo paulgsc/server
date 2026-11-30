@@ -52,7 +52,7 @@ fn now() -> String {
 /// An episode's link as the phone reads it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub struct LinkView {
+pub(crate) struct LinkView {
 	/// `https://youtu.be/<id>`.
 	pub url: String,
 	pub recorded_at: String,
@@ -60,7 +60,7 @@ pub struct LinkView {
 
 /// `PUT /feeds/:feed/videos/:key/link`'s body.
 #[derive(Debug, Deserialize)]
-pub struct LinkBody {
+pub(crate) struct LinkBody {
 	/// The link as pasted: `youtube.com/watch?v=…`, `youtu.be/…` or
 	/// `youtube.com/shorts/…`.
 	pub link: String,
@@ -68,7 +68,7 @@ pub struct LinkBody {
 
 /// `PUT /feeds/:feed/videos/:key/link`
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-pub struct LinkKept {
+pub(crate) struct LinkKept {
 	/// `https://youtu.be/<id>`: the episode's link now.
 	pub url: String,
 }
@@ -102,7 +102,7 @@ fn feed_of(name: &str) -> Result<Feed, FileHostError> {
 /// A step's receipt as the phone reads it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub struct ReceiptView {
+pub(crate) struct ReceiptView {
 	/// The episode's key.
 	pub key: String,
 	/// `video` or `rest`.
@@ -129,7 +129,7 @@ impl From<Receipt> for ReceiptView {
 /// An episode as the phone reads it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub struct EpisodeView {
+pub(crate) struct EpisodeView {
 	/// The call's week by its first day (`2026-10-30`), or a later part of a
 	/// week that is a series by `<day>-p<k>` (`2026-11-06-p2`); Playoff
 	/// Delta's episode by `<season>-<team>-<NN>` (`2026-SF-08`). Every route
@@ -201,7 +201,7 @@ impl From<EpisodeVideo> for EpisodeView {
 
 /// `GET /feeds/:feed/videos`
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-pub struct Episodes {
+pub(crate) struct Episodes {
 	/// Each episode home holds, newest first.
 	pub episodes: Vec<EpisodeView>,
 }
@@ -217,7 +217,7 @@ pub struct Episodes {
 /// render, and 500 for a storage failure.
 #[axum::debug_handler(state = crate::AppState)]
 #[instrument(name = "feed_videos_get", skip_all, fields(otel.kind = "server"))]
-pub async fn get_episodes(paired: Paired, State(db): State<SqlitePool>, State(again): State<Again>, Path(feed): Path<String>) -> Result<Json<Episodes>, FileHostError> {
+pub(crate) async fn get_episodes(paired: Paired, State(db): State<SqlitePool>, State(again): State<Again>, Path(feed): Path<String>) -> Result<Json<Episodes>, FileHostError> {
 	let feed = feed_of(&feed)?;
 	let episodes = videos::list(&db, feed, paired.subject.as_str(), feed.renders()).await?;
 	let mut assets = renders_again::assets_of(&db, &again, paired.subject.as_str(), feed, Utc::now().timestamp()).await?;
@@ -237,7 +237,7 @@ pub async fn get_episodes(paired: Paired, State(db): State<SqlitePool>, State(ag
 
 /// `POST /feeds/:feed/videos/:key/produce`'s body: the asset asked for.
 #[derive(Debug, Deserialize)]
-pub struct ProduceBody {
+pub(crate) struct ProduceBody {
 	/// `video`, `thumbnail` or `description` (`renders_again::Asset`).
 	pub asset: String,
 }
@@ -251,7 +251,7 @@ pub struct ProduceBody {
 /// that still stops it is a `409` or `422` that says why, not an error.
 #[axum::debug_handler(state = crate::AppState)]
 #[instrument(name = "feed_videos_produce", skip_all, fields(otel.kind = "server"))]
-pub async fn post_produce(
+pub(crate) async fn post_produce(
 	paired: Paired,
 	State(db): State<SqlitePool>,
 	State(again): State<Again>,
@@ -284,7 +284,7 @@ pub async fn post_produce(
 /// failure or a drive that refuses the read.
 #[axum::debug_handler(state = crate::AppState)]
 #[instrument(name = "feed_videos_thumbnail", skip_all, fields(otel.kind = "server"))]
-pub async fn get_thumbnail(
+pub(crate) async fn get_thumbnail(
 	paired: Paired,
 	State(db): State<SqlitePool>,
 	State(again): State<Again>,
@@ -318,7 +318,7 @@ fn again_failed(err: renders_again::Failed) -> FileHostError {
 /// for a storage failure.
 #[axum::debug_handler(state = crate::AppState)]
 #[instrument(name = "feed_videos_video", skip_all, fields(otel.kind = "server"))]
-pub async fn get_video(paired: Paired, State(db): State<SqlitePool>, Path((feed, key)): Path<(String, String)>, request: Request) -> Result<Response, FileHostError> {
+pub(crate) async fn get_video(paired: Paired, State(db): State<SqlitePool>, Path((feed, key)): Path<(String, String)>, request: Request) -> Result<Response, FileHostError> {
 	let feed = feed_of(&feed)?;
 	let Some(file) = videos::video_file(&db, feed, paired.subject.as_str(), feed.renders(), &key).await? else {
 		return Err(FileHostError::NotFound);
@@ -351,7 +351,7 @@ pub async fn get_video(paired: Paired, State(db): State<SqlitePool>, Path((feed,
 /// writes.
 #[axum::debug_handler(state = crate::AppState)]
 #[instrument(name = "feed_videos_description", skip_all, fields(otel.kind = "server"))]
-pub async fn get_description(paired: Paired, State(db): State<SqlitePool>, Path((feed, key)): Path<(String, String)>) -> Result<Response, FileHostError> {
+pub(crate) async fn get_description(paired: Paired, State(db): State<SqlitePool>, Path((feed, key)): Path<(String, String)>) -> Result<Response, FileHostError> {
 	let feed = feed_of(&feed)?;
 	described(videos::description(&db, feed, paired.subject.as_str(), feed.renders(), &key).await)
 }
@@ -385,7 +385,7 @@ fn described(found: Result<Description, DescriptionError>) -> Result<Response, F
 /// for a storage failure.
 #[axum::debug_handler(state = crate::AppState)]
 #[instrument(name = "feed_videos_link_put", skip_all, fields(otel.kind = "server"))]
-pub async fn put_link(
+pub(crate) async fn put_link(
 	paired: Paired,
 	State(db): State<SqlitePool>,
 	Path((feed, key)): Path<(String, String)>,
@@ -401,7 +401,7 @@ pub async fn put_link(
 
 /// `DELETE /feeds/:feed/videos/:key/video` and `/rest`
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-pub struct LetGoAnswer {
+pub(crate) struct LetGoAnswer {
 	pub receipt: ReceiptView,
 }
 
@@ -416,7 +416,7 @@ pub struct LetGoAnswer {
 /// for a storage failure or a file the drive would not remove.
 #[axum::debug_handler(state = crate::AppState)]
 #[instrument(name = "feed_videos_let_go_video", skip_all, fields(otel.kind = "server"))]
-pub async fn delete_video(paired: Paired, State(db): State<SqlitePool>, Path((feed, key)): Path<(String, String)>) -> Result<Json<LetGoAnswer>, FileHostError> {
+pub(crate) async fn delete_video(paired: Paired, State(db): State<SqlitePool>, Path((feed, key)): Path<(String, String)>) -> Result<Json<LetGoAnswer>, FileHostError> {
 	let receipt = let_go_answer(&db, feed_of(&feed)?, paired.subject.as_str(), &key, Step::Video).await?;
 	Ok(Json(LetGoAnswer { receipt: receipt.into() }))
 }
@@ -431,7 +431,7 @@ pub async fn delete_video(paired: Paired, State(db): State<SqlitePool>, Path((fe
 /// failure or a folder the drive would not remove.
 #[axum::debug_handler(state = crate::AppState)]
 #[instrument(name = "feed_videos_let_go_rest", skip_all, fields(otel.kind = "server"))]
-pub async fn delete_rest(paired: Paired, State(db): State<SqlitePool>, Path((feed, key)): Path<(String, String)>) -> Result<Json<LetGoAnswer>, FileHostError> {
+pub(crate) async fn delete_rest(paired: Paired, State(db): State<SqlitePool>, Path((feed, key)): Path<(String, String)>) -> Result<Json<LetGoAnswer>, FileHostError> {
 	let receipt = let_go_answer(&db, feed_of(&feed)?, paired.subject.as_str(), &key, Step::Rest).await?;
 	Ok(Json(LetGoAnswer { receipt: receipt.into() }))
 }

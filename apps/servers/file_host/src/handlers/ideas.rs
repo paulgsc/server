@@ -38,7 +38,7 @@ use tracing::instrument;
 
 /// `PUT /ideas/:id`
 #[derive(Debug, Clone, PartialEq, Serialize)]
-pub struct IdeaWritten {
+pub(crate) struct IdeaWritten {
 	/// `added` (a new revision) or `unchanged` — `idea_repo::Change`.
 	pub change: &'static str,
 	/// The idea as home now holds it, which the phone compares with what it
@@ -48,7 +48,7 @@ pub struct IdeaWritten {
 
 /// `PUT /ideas/:id/furnishing`
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-pub struct FurnishingWritten {
+pub(crate) struct FurnishingWritten {
 	/// `added` or `unchanged`.
 	pub change: &'static str,
 	/// The mark as it now stands.
@@ -57,7 +57,7 @@ pub struct FurnishingWritten {
 
 /// `PUT` and `DELETE /idea-lists/{topics,keywords}/:name`
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-pub struct ListWritten {
+pub(crate) struct ListWritten {
 	/// `added` or `unchanged`.
 	pub change: &'static str,
 	#[serde(flatten)]
@@ -96,7 +96,7 @@ fn refusal(err: IdeaError) -> FileHostError {
 /// 401 without a session, and 500 for a storage failure.
 #[axum::debug_handler(state = crate::AppState)]
 #[instrument(name = "ideas_get", skip_all, fields(otel.kind = "server"))]
-pub async fn get_ideas(subject: SubjectId, State(db): State<SqlitePool>) -> Result<Json<Ideas>, FileHostError> {
+pub(crate) async fn get_ideas(subject: SubjectId, State(db): State<SqlitePool>) -> Result<Json<Ideas>, FileHostError> {
 	// One snapshot, so each transcript and its verdict (HEARD1) are read together.
 	let mut conn = db.begin().await?;
 	idea_repo::ideas(&mut conn, subject.as_str()).await.map(Json).map_err(refusal)
@@ -109,7 +109,7 @@ pub async fn get_ideas(subject: SubjectId, State(db): State<SqlitePool>) -> Resu
 /// (another subject's included), and 500 for a storage failure.
 #[axum::debug_handler(state = crate::AppState)]
 #[instrument(name = "idea_get", skip_all, fields(otel.kind = "server"))]
-pub async fn get_idea(subject: SubjectId, State(db): State<SqlitePool>, Path(id): Path<String>) -> Result<Json<Idea>, FileHostError> {
+pub(crate) async fn get_idea(subject: SubjectId, State(db): State<SqlitePool>, Path(id): Path<String>) -> Result<Json<Idea>, FileHostError> {
 	// One snapshot, so each transcript and its verdict (HEARD1) are read together.
 	let mut conn = db.begin().await?;
 	idea_repo::idea(&mut conn, subject.as_str(), &id)
@@ -129,7 +129,7 @@ pub async fn get_idea(subject: SubjectId, State(db): State<SqlitePool>, Path(id)
 /// or an idea set aside, and 500 for a storage failure.
 #[axum::debug_handler(state = crate::AppState)]
 #[instrument(name = "idea_put", skip_all, fields(otel.kind = "server"))]
-pub async fn put_idea(subject: SubjectId, State(db): State<SqlitePool>, Path(id): Path<String>, body: Bytes) -> Result<Json<IdeaWritten>, FileHostError> {
+pub(crate) async fn put_idea(subject: SubjectId, State(db): State<SqlitePool>, Path(id): Path<String>, body: Bytes) -> Result<Json<IdeaWritten>, FileHostError> {
 	let mut tx = db.begin_with("BEGIN IMMEDIATE").await?;
 	let (change, idea) = idea_repo::put_idea(&mut tx, subject.as_str(), &id, &body, &now()).await.map_err(refusal)?;
 	tx.commit().await?;
@@ -148,7 +148,7 @@ pub async fn put_idea(subject: SubjectId, State(db): State<SqlitePool>, Path(id)
 /// not hold, and 500 for a storage failure.
 #[axum::debug_handler(state = crate::AppState)]
 #[instrument(name = "idea_furnishing_put", skip_all, fields(otel.kind = "server"))]
-pub async fn put_furnishing(subject: SubjectId, State(db): State<SqlitePool>, Path(id): Path<String>, body: Bytes) -> Result<Json<FurnishingWritten>, FileHostError> {
+pub(crate) async fn put_furnishing(subject: SubjectId, State(db): State<SqlitePool>, Path(id): Path<String>, body: Bytes) -> Result<Json<FurnishingWritten>, FileHostError> {
 	let Ok(Furnishing { furnishing }) = serde_json::from_slice::<Furnishing>(&body) else {
 		return Err(FileHostError::unprocessable_entity([("furnishing", "must be the body's one field, true or false")]));
 	};
@@ -173,7 +173,7 @@ pub async fn put_furnishing(subject: SubjectId, State(db): State<SqlitePool>, Pa
 /// caller's subject does not hold, and 500 for a storage failure.
 #[axum::debug_handler(state = crate::AppState)]
 #[instrument(name = "idea_set_aside_put", skip_all, fields(otel.kind = "server"))]
-pub async fn put_set_aside(subject: SubjectId, State(db): State<SqlitePool>, Path(id): Path<String>) -> Result<StatusCode, FileHostError> {
+pub(crate) async fn put_set_aside(subject: SubjectId, State(db): State<SqlitePool>, Path(id): Path<String>) -> Result<StatusCode, FileHostError> {
 	let mut tx = db.begin_with("BEGIN IMMEDIATE").await?;
 	let marked = idea_repo::set_aside(&mut tx, subject.as_str(), &id, &now()).await.map_err(refusal)?;
 	tx.commit().await?;
@@ -189,7 +189,7 @@ pub async fn put_set_aside(subject: SubjectId, State(db): State<SqlitePool>, Pat
 /// 401 without a session, and 500 for a storage failure.
 #[axum::debug_handler(state = crate::AppState)]
 #[instrument(name = "idea_lists_get", skip_all, fields(otel.kind = "server"))]
-pub async fn get_lists(subject: SubjectId, State(db): State<SqlitePool>) -> Result<Json<Lists>, FileHostError> {
+pub(crate) async fn get_lists(subject: SubjectId, State(db): State<SqlitePool>) -> Result<Json<Lists>, FileHostError> {
 	let mut conn = db.acquire().await?;
 	idea_repo::lists(&mut conn, subject.as_str()).await.map(Json).map_err(refusal)
 }
@@ -210,7 +210,7 @@ async fn mark(subject: &SubjectId, db: &SqlitePool, list: List, name: &str, list
 /// storage failure.
 #[axum::debug_handler(state = crate::AppState)]
 #[instrument(name = "idea_topic_put", skip_all, fields(otel.kind = "server"))]
-pub async fn put_topic(subject: SubjectId, State(db): State<SqlitePool>, Path(name): Path<String>) -> Result<Json<ListWritten>, FileHostError> {
+pub(crate) async fn put_topic(subject: SubjectId, State(db): State<SqlitePool>, Path(name): Path<String>) -> Result<Json<ListWritten>, FileHostError> {
 	mark(&subject, &db, List::Topic, &name, true).await
 }
 
@@ -221,7 +221,7 @@ pub async fn put_topic(subject: SubjectId, State(db): State<SqlitePool>, Path(na
 /// As [`put_topic`], but for the cap.
 #[axum::debug_handler(state = crate::AppState)]
 #[instrument(name = "idea_topic_delete", skip_all, fields(otel.kind = "server"))]
-pub async fn delete_topic(subject: SubjectId, State(db): State<SqlitePool>, Path(name): Path<String>) -> Result<Json<ListWritten>, FileHostError> {
+pub(crate) async fn delete_topic(subject: SubjectId, State(db): State<SqlitePool>, Path(name): Path<String>) -> Result<Json<ListWritten>, FileHostError> {
 	mark(&subject, &db, List::Topic, &name, false).await
 }
 
@@ -231,7 +231,7 @@ pub async fn delete_topic(subject: SubjectId, State(db): State<SqlitePool>, Path
 /// As [`put_topic`].
 #[axum::debug_handler(state = crate::AppState)]
 #[instrument(name = "idea_keyword_put", skip_all, fields(otel.kind = "server"))]
-pub async fn put_keyword(subject: SubjectId, State(db): State<SqlitePool>, Path(name): Path<String>) -> Result<Json<ListWritten>, FileHostError> {
+pub(crate) async fn put_keyword(subject: SubjectId, State(db): State<SqlitePool>, Path(name): Path<String>) -> Result<Json<ListWritten>, FileHostError> {
 	mark(&subject, &db, List::Keyword, &name, true).await
 }
 
@@ -242,7 +242,7 @@ pub async fn put_keyword(subject: SubjectId, State(db): State<SqlitePool>, Path(
 /// As [`delete_topic`].
 #[axum::debug_handler(state = crate::AppState)]
 #[instrument(name = "idea_keyword_delete", skip_all, fields(otel.kind = "server"))]
-pub async fn delete_keyword(subject: SubjectId, State(db): State<SqlitePool>, Path(name): Path<String>) -> Result<Json<ListWritten>, FileHostError> {
+pub(crate) async fn delete_keyword(subject: SubjectId, State(db): State<SqlitePool>, Path(name): Path<String>) -> Result<Json<ListWritten>, FileHostError> {
 	mark(&subject, &db, List::Keyword, &name, false).await
 }
 

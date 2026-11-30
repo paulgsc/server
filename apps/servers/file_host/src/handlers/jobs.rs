@@ -48,7 +48,7 @@ use tracing::instrument;
 
 /// `PUT /jobs/events/:id`
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-pub struct EventWritten {
+pub(crate) struct EventWritten {
 	/// `added` or `unchanged` — `jobs_repo::Change`.
 	pub change: &'static str,
 	/// The event as the record holds it, which the phone compares with what
@@ -76,7 +76,7 @@ fn refusal(err: JobsError) -> FileHostError {
 /// 401 without a session, and 500 for a storage failure.
 #[axum::debug_handler(state = crate::AppState)]
 #[instrument(name = "jobs_record", skip_all, fields(otel.kind = "server"))]
-pub async fn get_record(subject: SubjectId, State(db): State<SqlitePool>) -> Result<Json<Record>, FileHostError> {
+pub(crate) async fn get_record(subject: SubjectId, State(db): State<SqlitePool>) -> Result<Json<Record>, FileHostError> {
 	let mut conn = db.acquire().await?;
 	jobs_repo::record(&mut conn, subject.as_str()).await.map(Json).map_err(refusal)
 }
@@ -91,7 +91,7 @@ pub async fn get_record(subject: SubjectId, State(db): State<SqlitePool>) -> Res
 /// storage failure.
 #[axum::debug_handler(state = crate::AppState)]
 #[instrument(name = "jobs_event_put", skip_all, fields(otel.kind = "server"))]
-pub async fn put_event(subject: SubjectId, State(db): State<SqlitePool>, Path(id): Path<String>, body: Bytes) -> Result<Json<EventWritten>, FileHostError> {
+pub(crate) async fn put_event(subject: SubjectId, State(db): State<SqlitePool>, Path(id): Path<String>, body: Bytes) -> Result<Json<EventWritten>, FileHostError> {
 	let mut tx = db.begin_with("BEGIN IMMEDIATE").await?;
 	let (change, event) = jobs_repo::put_event(&mut tx, subject.as_str(), &id, &body, &now()).await.map_err(refusal)?;
 	tx.commit().await?;
@@ -100,23 +100,23 @@ pub async fn put_event(subject: SubjectId, State(db): State<SqlitePool>, Path(id
 
 /// The most digests one answer holds: the phone's own cap on what one run
 /// takes (`DIGESTS_PER_RUN` in paulgsc/some-ui `apps/www/src/lib/jobs/model.ts`).
-pub const DIGESTS_PER_ANSWER: i64 = 7;
+pub(crate) const DIGESTS_PER_ANSWER: i64 = 7;
 
 /// `GET /jobs/digests`' query: the newest day the phone holds, if any.
 #[derive(Debug, Deserialize)]
-pub struct DigestsQuery {
+pub(crate) struct DigestsQuery {
 	after: Option<String>,
 }
 
 /// `GET /jobs/digests`
 #[derive(Debug, Serialize)]
-pub struct Digests {
+pub(crate) struct Digests {
 	/// Oldest day first.
 	pub digests: Vec<HeldDigest>,
 }
 
 #[derive(Debug, Serialize)]
-pub struct HeldDigest {
+pub(crate) struct HeldDigest {
 	/// `YYYY-MM-DD`, always a real date.
 	pub day: String,
 	/// The digest file as the mailbox held it, verbatim.
@@ -142,7 +142,7 @@ fn is_day(text: &str) -> bool {
 /// a storage failure or a held digest that does not read back.
 #[axum::debug_handler(state = crate::AppState)]
 #[instrument(name = "jobs_digests", skip_all, fields(otel.kind = "server"))]
-pub async fn get_digests(subject: SubjectId, State(db): State<SqlitePool>, Query(query): Query<DigestsQuery>) -> Result<Json<Digests>, FileHostError> {
+pub(crate) async fn get_digests(subject: SubjectId, State(db): State<SqlitePool>, Query(query): Query<DigestsQuery>) -> Result<Json<Digests>, FileHostError> {
 	if let Some(after) = &query.after {
 		if !is_day(after) {
 			return Err(FileHostError::unprocessable_entity([("after", "not a day as YYYY-MM-DD")]));
@@ -164,17 +164,17 @@ pub async fn get_digests(subject: SubjectId, State(db): State<SqlitePool>, Query
 
 /// The most run records one answer holds: a week of mornings, as many as the
 /// phone keeps (`RUNS_KEPT` in paulgsc/some-ui `apps/www/src/lib/jobs/model.ts`).
-pub const RUNS_PER_ANSWER: i64 = 7;
+pub(crate) const RUNS_PER_ANSWER: i64 = 7;
 
 /// `GET /jobs/runs`
 #[derive(Debug, Serialize)]
-pub struct Runs {
+pub(crate) struct Runs {
 	/// Newest first.
 	pub runs: Vec<HeldRun>,
 }
 
 #[derive(Debug, Serialize)]
-pub struct HeldRun {
+pub(crate) struct HeldRun {
 	/// Its name in the mailbox, `run-jobs-<stamp>.json`.
 	pub name: String,
 	/// The run record as the mailbox held it, verbatim.
@@ -194,7 +194,7 @@ pub struct HeldRun {
 /// 401 without a session, and 500 for a storage failure.
 #[axum::debug_handler(state = crate::AppState)]
 #[instrument(name = "jobs_runs", skip_all, fields(otel.kind = "server"))]
-pub async fn get_runs(subject: SubjectId, State(db): State<SqlitePool>) -> Result<Json<Runs>, FileHostError> {
+pub(crate) async fn get_runs(subject: SubjectId, State(db): State<SqlitePool>) -> Result<Json<Runs>, FileHostError> {
 	let mut conn = db.acquire().await?;
 	let held = mailbox_repo::jobs_runs(&mut conn, subject.as_str(), RUNS_PER_ANSWER).await?;
 	let runs = held
@@ -219,18 +219,18 @@ pub async fn get_runs(subject: SubjectId, State(db): State<SqlitePool>) -> Resul
 
 /// The longest FCM registration token taken: `jobs_notice_device`'s own
 /// ceiling. Tokens are about 160 characters today.
-pub const NOTICE_TOKEN_CEILING: usize = 4096;
+pub(crate) const NOTICE_TOKEN_CEILING: usize = 4096;
 
 /// `PUT` and `DELETE /jobs/notice`: one phone's FCM registration token.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct NoticeDevice {
+pub(crate) struct NoticeDevice {
 	pub token: String,
 }
 
 /// `PUT` and `DELETE /jobs/notice`
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-pub struct NoticeChanged {
+pub(crate) struct NoticeChanged {
 	/// `added` or `unchanged` for a `PUT`, `removed` or `unchanged` for a
 	/// `DELETE`.
 	pub change: &'static str,
@@ -258,7 +258,7 @@ fn notice_token(body: &[u8]) -> Result<String, FileHostError> {
 /// is not one, and 500 for a storage failure.
 #[axum::debug_handler(state = crate::AppState)]
 #[instrument(name = "jobs_notice_put", skip_all, fields(otel.kind = "server"))]
-pub async fn put_notice(subject: SubjectId, State(db): State<SqlitePool>, body: Bytes) -> Result<Json<NoticeChanged>, FileHostError> {
+pub(crate) async fn put_notice(subject: SubjectId, State(db): State<SqlitePool>, body: Bytes) -> Result<Json<NoticeChanged>, FileHostError> {
 	let token = notice_token(&body)?;
 	let mut tx = db.begin_with("BEGIN IMMEDIATE").await?;
 	let change = match notice_repo::register(&mut tx, subject.as_str(), &token, &now()).await? {
@@ -279,7 +279,7 @@ pub async fn put_notice(subject: SubjectId, State(db): State<SqlitePool>, body: 
 /// is not one, and 500 for a storage failure.
 #[axum::debug_handler(state = crate::AppState)]
 #[instrument(name = "jobs_notice_delete", skip_all, fields(otel.kind = "server"))]
-pub async fn delete_notice(subject: SubjectId, State(db): State<SqlitePool>, body: Bytes) -> Result<Json<NoticeChanged>, FileHostError> {
+pub(crate) async fn delete_notice(subject: SubjectId, State(db): State<SqlitePool>, body: Bytes) -> Result<Json<NoticeChanged>, FileHostError> {
 	let token = notice_token(&body)?;
 	let mut tx = db.begin_with("BEGIN IMMEDIATE").await?;
 	let removed = notice_repo::forget(&mut tx, subject.as_str(), &token).await?;
@@ -290,11 +290,11 @@ pub async fn delete_notice(subject: SubjectId, State(db): State<SqlitePool>, bod
 }
 
 /// The most a filed file may hold: the Jobs record's own body ceiling.
-pub const FILE_CEILING: usize = jobs_repo::EVENT_BODY_CEILING;
+pub(crate) const FILE_CEILING: usize = jobs_repo::EVENT_BODY_CEILING;
 
 /// `PUT /jobs/files/:name`
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-pub struct FileFiled {
+pub(crate) struct FileFiled {
 	/// `added` or `unchanged`.
 	pub change: &'static str,
 }
@@ -394,7 +394,7 @@ impl<'de> serde::de::Visitor<'de> for UniqueMembers {
 /// filed name, and 500 for a storage failure.
 #[axum::debug_handler(state = crate::AppState)]
 #[instrument(name = "jobs_file_put", skip_all, fields(otel.kind = "server"))]
-pub async fn put_file(
+pub(crate) async fn put_file(
 	subject: SubjectId,
 	State(db): State<SqlitePool>,
 	State(outbox): State<crate::mailbox::Outbox>,

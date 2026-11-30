@@ -52,49 +52,49 @@
 //! log on home (`<status>/<key>.failed.log`). No URL, body or label reaches a
 //! log.
 
-pub mod pass;
+pub(crate) mod pass;
 
 use std::path::Path;
 use std::time::Duration;
 use tracing::{error, info, warn};
 
 /// How often home reads the index.
-pub const INTERVAL: Duration = Duration::from_secs(3600);
+pub(crate) const INTERVAL: Duration = Duration::from_secs(3600);
 
 /// A pass that went wrong is tried again after this, doubled per failure in
 /// a row, to at most [`INTERVAL`].
-pub const RETRY: Duration = Duration::from_secs(300);
+pub(crate) const RETRY: Duration = Duration::from_secs(300);
 
 /// How often the worker looks at its schedule. Nothing is fetched unless due:
 /// a walk the render worker finished is taken by the next pass, within the
 /// hour.
-pub const TICK: Duration = Duration::from_secs(60);
+pub(crate) const TICK: Duration = Duration::from_secs(60);
 
 const _: () = assert!(RETRY.as_secs() <= INTERVAL.as_secs() && TICK.as_secs() <= RETRY.as_secs());
 
 /// Where the frames home keeps are: `<clip>/<side>/<file>`, beside the
 /// call's, the essays' and the promos' renders, on the same drive.
-pub const FRAMES_FOLDER: &str = "/app/dbs/renders/clips";
+pub(crate) const FRAMES_FOLDER: &str = "/app/dbs/renders/clips";
 
 /// Where each walk home is to render is written for the render worker.
 ///
 /// One folder a side, `<clip>-<side>`, holding `sample.json` and `app`.
 /// `infra/compose/call-render.yml` mounts it read-only at `/clip-walks`.
-pub const WALKS_FOLDER: &str = "/app/dbs/clip-walks";
+pub(crate) const WALKS_FOLDER: &str = "/app/dbs/clip-walks";
 
 /// Where the render worker leaves each finished walk, whole: `<clip>-<side>/`
 /// holding `walk.json` and its `snips/`.
-pub const WALK_RENDERS_FOLDER: &str = "/app/dbs/renders/clip-walk";
+pub(crate) const WALK_RENDERS_FOLDER: &str = "/app/dbs/renders/clip-walk";
 
 /// The render worker's status folder for walks: `last-pass`, `took`, and a
 /// failed walk's `<key>.failed.log`.
-pub const WALK_STATUS_FOLDER: &str = "/app/dbs/renders/clip-walk-worker";
+pub(crate) const WALK_STATUS_FOLDER: &str = "/app/dbs/renders/clip-walk-worker";
 
 /// The render worker's work folder for walks.
-pub const WALK_WORK_FOLDER: &str = "/app/dbs/renders/clip-walk-work";
+pub(crate) const WALK_WORK_FOLDER: &str = "/app/dbs/renders/clip-walk-work";
 
 /// The file a finished walk is known by, as a video is for the other jobs.
-pub const WALK_FILE: &str = "walk.json";
+pub(crate) const WALK_FILE: &str = "walk.json";
 
 /// Start the worker.
 ///

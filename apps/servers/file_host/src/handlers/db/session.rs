@@ -39,12 +39,12 @@ use session_repo::{is_session_id, new_session_id, total_duration_of, CreateSessi
 use tracing::instrument;
 
 #[derive(Debug, Deserialize)]
-pub struct RemoveManyRequest {
+pub(crate) struct RemoveManyRequest {
 	pub ids: Vec<String>,
 }
 
 #[derive(Debug, Deserialize)]
-pub struct StatusManyRequest {
+pub(crate) struct StatusManyRequest {
 	pub ids: Vec<String>,
 	pub status: SessionStatus,
 }
@@ -102,7 +102,7 @@ fn sent_created_at(sent: Option<&str>, now: DateTime<Utc>) -> Result<Option<Stri
 /// `GET /sessions`
 #[axum::debug_handler]
 #[instrument(name = "list_sessions", skip_all, fields(otel.kind = "server"))]
-pub async fn list_sessions(State(state): State<AppState>, subject: SubjectId) -> Result<Json<Vec<SessionRecord>>, FileHostError> {
+pub(crate) async fn list_sessions(State(state): State<AppState>, subject: SubjectId) -> Result<Json<Vec<SessionRecord>>, FileHostError> {
 	repo(&state).list(subject.as_str()).await.map(Json).map_err(|err| to_http(&err))
 }
 
@@ -112,7 +112,7 @@ pub async fn list_sessions(State(state): State<AppState>, subject: SubjectId) ->
 /// a 500 would have it reporting an outage instead.
 #[axum::debug_handler]
 #[instrument(name = "get_session", skip_all, fields(otel.kind = "server"))]
-pub async fn get_session(State(state): State<AppState>, subject: SubjectId, Path(id): Path<String>) -> Result<Json<SessionRecord>, FileHostError> {
+pub(crate) async fn get_session(State(state): State<AppState>, subject: SubjectId, Path(id): Path<String>) -> Result<Json<SessionRecord>, FileHostError> {
 	repo(&state)
 		.get(subject.as_str(), &id)
 		.await
@@ -131,7 +131,7 @@ pub async fn get_session(State(state): State<AppState>, subject: SubjectId, Path
 /// mints it. A `createdAt` is [`created_at_of`]'s.
 #[axum::debug_handler]
 #[instrument(name = "create_session", skip_all, fields(otel.kind = "server"))]
-pub async fn create_session(State(state): State<AppState>, subject: SubjectId, Json(input): Json<CreateSession>) -> Result<Json<SessionRecord>, FileHostError> {
+pub(crate) async fn create_session(State(state): State<AppState>, subject: SubjectId, Json(input): Json<CreateSession>) -> Result<Json<SessionRecord>, FileHostError> {
 	let clock = Utc::now();
 	let now = clock.to_rfc3339();
 	let created_at = sent_created_at(input.created_at.as_deref(), clock)?.unwrap_or_else(|| now.clone());
@@ -179,7 +179,7 @@ pub async fn create_session(State(state): State<AppState>, subject: SubjectId, J
 /// A `createdAt` is [`created_at_of`]'s.
 #[axum::debug_handler]
 #[instrument(name = "update_session", skip_all, fields(otel.kind = "server"))]
-pub async fn update_session(
+pub(crate) async fn update_session(
 	State(state): State<AppState>,
 	subject: SubjectId,
 	Path(id): Path<String>,
@@ -257,7 +257,7 @@ pub async fn update_session(
 /// `DELETE /sessions/:id`
 #[axum::debug_handler]
 #[instrument(name = "delete_session", skip_all, fields(otel.kind = "server"))]
-pub async fn delete_session(State(state): State<AppState>, subject: SubjectId, Path(id): Path<String>) -> Result<Json<serde_json::Value>, FileHostError> {
+pub(crate) async fn delete_session(State(state): State<AppState>, subject: SubjectId, Path(id): Path<String>) -> Result<Json<serde_json::Value>, FileHostError> {
 	let removed = repo(&state).delete(subject.as_str(), &id).await.map_err(|err| to_http(&err))?;
 	Ok(Json(serde_json::json!({ "removed": removed })))
 }
@@ -265,7 +265,11 @@ pub async fn delete_session(State(state): State<AppState>, subject: SubjectId, P
 /// `DELETE /sessions` with `{ ids }`
 #[axum::debug_handler]
 #[instrument(name = "delete_sessions", skip_all, fields(otel.kind = "server"))]
-pub async fn delete_sessions(State(state): State<AppState>, subject: SubjectId, Json(request): Json<RemoveManyRequest>) -> Result<Json<serde_json::Value>, FileHostError> {
+pub(crate) async fn delete_sessions(
+	State(state): State<AppState>,
+	subject: SubjectId,
+	Json(request): Json<RemoveManyRequest>,
+) -> Result<Json<serde_json::Value>, FileHostError> {
 	let deleted = repo(&state).delete_many(subject.as_str(), &request.ids).await.map_err(|err| to_http(&err))?;
 	Ok(Json(serde_json::json!({ "deletedCount": deleted })))
 }
@@ -273,7 +277,7 @@ pub async fn delete_sessions(State(state): State<AppState>, subject: SubjectId, 
 /// `PATCH /sessions/status` with `{ ids, status }`
 #[axum::debug_handler]
 #[instrument(name = "set_session_status", skip_all, fields(otel.kind = "server"))]
-pub async fn set_status(State(state): State<AppState>, subject: SubjectId, Json(request): Json<StatusManyRequest>) -> Result<Json<Vec<SessionRecord>>, FileHostError> {
+pub(crate) async fn set_status(State(state): State<AppState>, subject: SubjectId, Json(request): Json<StatusManyRequest>) -> Result<Json<Vec<SessionRecord>>, FileHostError> {
 	repo(&state)
 		.set_status_many(subject.as_str(), &request.ids, request.status, &Utc::now().to_rfc3339())
 		.await
@@ -298,7 +302,7 @@ pub async fn set_status(State(state): State<AppState>, subject: SubjectId, Json(
 /// existing one.
 #[axum::debug_handler]
 #[instrument(name = "duplicate_session", skip_all, fields(otel.kind = "server"))]
-pub async fn duplicate_session(State(state): State<AppState>, subject: SubjectId, Path(id): Path<String>) -> Result<Json<SessionRecord>, FileHostError> {
+pub(crate) async fn duplicate_session(State(state): State<AppState>, subject: SubjectId, Path(id): Path<String>) -> Result<Json<SessionRecord>, FileHostError> {
 	let sessions = repo(&state);
 	let source = sessions.get(subject.as_str(), &id).await.map_err(|err| to_http(&err))?.ok_or(FileHostError::NotFound)?;
 	let now = Utc::now().to_rfc3339();
