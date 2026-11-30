@@ -233,7 +233,7 @@ jobs:
       - name: Prove the alert rules fire (promtool)
         run: >-
           docker run --rm -v "$PWD/infra/prometheus:/prometheus-config:ro" -w /prometheus-config/rules
-          --entrypoint promtool prom/prometheus:v3.5.0 test rules home.test.yml
+          --entrypoint promtool prom/prometheus:v3.5.0 test rules home.test.yml slack-red.test.yml
 
       # Home's dashboard-builder compiles every dashboard at each deploy, and
       # a dashboard that does not compile rolls the whole release back

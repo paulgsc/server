@@ -7,9 +7,9 @@
 //!   on `metrics::periodic`'s sweep. The WAL is its own series so a checkpoint's rise and fall never reads as the
 //!   database growing.
 //! - `storage_*`, set from `storage_sample` after each hourly check. The
-//!   windows (7 and 90 days) are longer than Prometheus keeps (200 h), so the
-//!   server reads them from the table and exports the results; Grafana only
-//!   divides. Labels are a kind and a table's or index's name: the schema's,
+//!   90-day window is longer than Prometheus keeps (32 days), so the server
+//!   reads both windows (7 and 90 days) from the table and exports the
+//!   results; Grafana only divides. Labels are a kind and a table's or index's name: the schema's,
 //!   bounded by it, never anything a person wrote.
 
 use std::time::Duration;
