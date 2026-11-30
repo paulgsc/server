@@ -79,7 +79,7 @@ enum Command {
 		#[arg(long, default_value = "home")]
 		role: String,
 	},
-	/// The preflight, then `docker compose up -d` with each service's file
+	/// The preflight, then `docker compose up -d --remove-orphans` with each service's file
 	/// decrypted to tmpfs, removed once compose has started it.
 	Up {
 		#[arg(long, default_value = "home")]
@@ -440,6 +440,16 @@ fn up_args(services: &[String]) -> Result<Vec<String>> {
 			services.join(" ")
 		);
 	}
+	// Every service: `--remove-orphans`, so a service the release's tree no
+	// longer has is stopped and removed, not left running beside the one that
+	// took its job. A rollback to a release from before a job left file_host
+	// (S15, #1280) restarts that job inside file-host, so the job's own
+	// service must go, or the job would run twice. Not on the migrate step
+	// alone: the release before still serves then, and nothing of it goes
+	// until the whole `up`.
+	if services.is_empty() {
+		return Ok(["up", "-d", "--remove-orphans"].map(str::to_owned).to_vec());
+	}
 	Ok(["up".to_owned(), "-d".to_owned()].into_iter().chain(services.iter().cloned()).collect())
 }
 
@@ -766,7 +776,7 @@ mod tests {
 	/// deploy's first step does (C1626), and nothing else.
 	#[test]
 	fn up_takes_every_service_or_the_migrate_step_alone() {
-		assert_eq!(up_args(&[]).unwrap(), ["up", "-d"]);
+		assert_eq!(up_args(&[]).unwrap(), ["up", "-d", "--remove-orphans"]);
 		assert_eq!(up_args(&[deploy::MIGRATE.to_owned()]).unwrap(), ["up", "-d", deploy::MIGRATE]);
 		for other in [&["file-host"][..], &["--build"], &[deploy::MIGRATE, "file-host"]] {
 			let other: Vec<String> = other.iter().map(|word| (*word).to_owned()).collect();

@@ -660,6 +660,24 @@ tests:
               objective: MI3 NW2 GA4 RR2 AV2
               says: "Home's server has not answered for 2 minutes, so nothing on it is being watched."
 
+  - name: the renders intake, which runs alone, is down
+    interval: 1m
+    input_series:
+      - series: 'up{job="file_host_renders_intake"}'
+        values: '0x10'
+      - series: 'up{job="file_host"}'
+        values: '1x10'
+    alert_rule_test:
+      - eval_time: 3m
+        alertname: RendersIntakeDown
+        exp_alerts:
+          - exp_labels:
+              objective: CW2
+              says: "Home's renders intake has not answered for 2 minutes, so no new week, fill or clip reaches the render worker."
+      - eval_time: 3m
+        alertname: FileHostDown
+        exp_alerts: []
+
   - name: a file_host Prometheus has no target for is down too
     interval: 1m
     input_series:
@@ -2087,6 +2105,25 @@ tests:
       - eval_time: 37m
         alertname: HomeFailures
         exp_alerts: []
+
+  - name: a job that runs alone is told after its own restart, not file_host's (OA8, S15)
+    interval: 1m
+    input_series:
+      - series: 'process_start_time_seconds{job="file_host"}'
+        values: '0x40'
+      - series: 'process_start_time_seconds{job="file_host_renders_intake"}'
+        values: '0x20 _ 1260x20'
+      - series: 'failures_total{job="file_host_renders_intake",process="clips",step="walk"}'
+        values: '1x20 _ 1x20'
+    alert_rule_test:
+      - eval_time: 23m
+        alertname: HomeFailures
+        exp_alerts:
+          - exp_labels:
+              process: clips
+              step: walk
+              objective: OA8
+              says: "Home's clips failed at walk in the last 15 minutes; each failure is logged at error with its cause."
 
   - name: a gap in Prometheus's own samples is no failure (OA8)
     interval: 1m

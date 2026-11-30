@@ -57,6 +57,7 @@ jobs:
             .rustfmt.toml
             rustfmt.toml
             rust-toolchain
+            rust-toolchain.toml
             scripts/check_clippy_baseline.py
             scripts/clippy_baseline.json
             scripts/check_erasures.py
@@ -81,6 +82,19 @@ jobs:
         run: |
           python3 scripts/check_artifact_retention.py --self-test
           python3 scripts/check_artifact_retention.py
+
+  # S7 (#487): rust-toolchain.toml is the one toolchain pin. A workflow that
+  # names its own, or a Dockerfile `FROM rust:` another version, fails. No path
+  # gate: stdlib python3, under a second.
+  toolchain:
+    name: Toolchain
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - name: Every toolchain is rust-toolchain.toml's
+        run: |
+          python3 scripts/check_toolchain.py --self-test
+          python3 scripts/check_toolchain.py
 
   # S11 (#491): every `readme`, `license-file` and `build` a manifest names
   # exists. Clippy's cargo_common_metadata wants the key and never opens the
@@ -108,9 +122,8 @@ jobs:
       # Any toolchain builds envctl; this is rust_lint's pin, so a runner
       # that already has it skips the download.
       - name: Install Rust
-        uses: dtolnay/rust-toolchain@master
-        with:
-          toolchain: 1.94.1
+        # The one pin, rust-toolchain.toml (S7, #487), its components included.
+        run: rustup toolchain install
       - name: Build envctl
         run: cargo build -q -p envctl
       - name: The NixOS options are what infra/env generates (#408)
@@ -177,9 +190,8 @@ jobs:
     steps:
       - uses: actions/checkout@v5
       - name: Install Rust
-        uses: dtolnay/rust-toolchain@master
-        with:
-          toolchain: 1.94.1
+        # The one pin, rust-toolchain.toml (S7, #487), its components included.
+        run: rustup toolchain install
       - name: A deploy that does not come up ready rolls back
         run: cargo test -q -p envctl --bin envctl 'deploy::'
       - name: Nothing home runs calls python
@@ -285,13 +297,11 @@ jobs:
 
       # Pinned, not `stable`: the clippy baseline is a count of findings, and
       # each clippy release adds lints. An unpinned toolchain would fail every
-      # open PR the day a new release ships. Bump this and regenerate
-      # scripts/clippy_baseline.json in the same change.
+      # open PR the day a new release ships. Bump rust-toolchain.toml's channel
+      # and regenerate scripts/clippy_baseline.json in the same change.
       - name: Install Rust
-        uses: dtolnay/rust-toolchain@master
-        with:
-          toolchain: 1.94.1
-          components: clippy, rustfmt
+        # The one pin, rust-toolchain.toml (S7, #487), its components included.
+        run: rustup toolchain install
 
       # The two lexical checks first: they need no build, so a formatting or
       # policy failure is reported in seconds rather than after the compile.
@@ -344,7 +354,7 @@ jobs:
 
       # `--base` is what stops a PR from recording its own new findings: the
       # committed baseline may only shrink relative to the base branch's.
-      # The one exception is a toolchain bump (the `toolchain:` pin above
+      # The one exception is a toolchain bump (rust-toolchain.toml's `channel`
       # differs from the base branch's), since a new clippy brings new lints —
       # that PR's baseline diff is then the thing to review.
       - name: Check clippy findings against the baseline
@@ -359,9 +369,9 @@ jobs:
           else
             echo "the base branch has no baseline yet; skipping the growth-vs-base comparison"
           fi
-          pin() { grep -m1 -E '^\s*toolchain:' | tr -d '[:space:]'; }
-          base_pin=$(git show FETCH_HEAD:.github/workflows/lint.yml | pin || true)
-          head_pin=$(pin < .github/workflows/lint.yml)
+          pin() { sed -n -E 's/^channel *= *"([^"]+)".*/\1/p'; }
+          base_pin=$(git show FETCH_HEAD:rust-toolchain.toml 2>/dev/null | pin || true)
+          head_pin=$(pin < rust-toolchain.toml)
           if [ -n "$base_pin" ] && [ "$base_pin" != "$head_pin" ]; then
             echo "clippy toolchain bumped ($base_pin -> $head_pin): new findings may be recorded"
             args+=(--allow-growth)
@@ -418,7 +428,7 @@ jobs:
   # and on a fork's head, whose token cannot dispatch (the sweep judges those).
   tell_gate:
     name: Tell PR gate
-    needs: [determine_jobs, artifact_retention, env_schema, nixos_modules, deploy_script, home_guard, release_set, contract_epoch, manifests, rust_lint]
+    needs: [determine_jobs, artifact_retention, env_schema, nixos_modules, deploy_script, home_guard, release_set, contract_epoch, manifests, toolchain, rust_lint]
     if: always() && github.event_name == 'pull_request' && github.actor == 'github-actions[bot]' && github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ubuntu-latest
     permissions:
