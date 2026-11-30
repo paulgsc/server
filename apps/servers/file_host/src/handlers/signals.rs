@@ -17,7 +17,7 @@ use study_domain::StudySignal;
 use tracing::instrument;
 
 #[derive(Debug, Serialize)]
-pub struct SignalAccepted {
+pub(crate) struct SignalAccepted {
 	pub kind: &'static str,
 	/// When this subject could next become eligible for an intervention.
 	///
@@ -35,7 +35,7 @@ pub struct SignalAccepted {
 /// the point of the domain being a separate crate.
 #[axum::debug_handler]
 #[instrument(name = "observe_signal", skip_all, fields(otel.kind = "server", signal = tracing::field::Empty))]
-pub async fn observe(State(state): State<AppState>, subject: SubjectId, Json(signal): Json<StudySignal>) -> Result<Json<SignalAccepted>, FileHostError> {
+pub(crate) async fn observe(State(state): State<AppState>, subject: SubjectId, Json(signal): Json<StudySignal>) -> Result<Json<SignalAccepted>, FileHostError> {
 	tracing::Span::current().record("signal", signal.kind());
 
 	let eligible_at = crate::nudge::observe::observe(&state.core.shared_db, subject.as_str(), &signal)

@@ -34,11 +34,11 @@ use serde_json::Value;
 use sqlx::SqliteConnection;
 
 /// What `walks.json` given beside an essay is.
-pub const GIVEN_SCHEMA: &str = "some-ui.walks-given/1";
+pub(crate) const GIVEN_SCHEMA: &str = "some-ui.walks-given/1";
 
 /// The walk a cut list's `shot` shows, as `<run> <app>[ <first>-<last>]`.
 #[must_use]
-pub fn named(shot: &Value) -> Vec<String> {
+pub(crate) fn named(shot: &Value) -> Vec<String> {
 	let Some(of) = super::screen_of(shot, "walks") else {
 		return Vec::new();
 	};
@@ -59,7 +59,7 @@ pub fn named(shot: &Value) -> Vec<String> {
 
 /// How a walk's `item` is named: `<run> <app>`.
 #[must_use]
-pub fn id_of(item: &str) -> String {
+pub(crate) fn id_of(item: &str) -> String {
 	item.splitn(3, ' ').take(2).collect::<Vec<_>>().join(" ")
 }
 

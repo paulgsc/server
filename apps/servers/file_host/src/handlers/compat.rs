@@ -16,14 +16,14 @@ use std::path::Path;
 use tracing::instrument;
 
 #[derive(Debug, Deserialize)]
-pub struct CompatQuery {
+pub(crate) struct CompatQuery {
 	/// The contract epoch the client was built against
 	/// (`SERVER_CONTRACT_EPOCH` in the route snapshot it bundles).
 	needs: u32,
 }
 
 #[derive(Debug, Serialize)]
-pub struct Running {
+pub(crate) struct Running {
 	/// This build's contract epoch.
 	epoch: u32,
 	/// The lowest epoch it still serves.
@@ -38,7 +38,7 @@ pub struct Running {
 /// `60 / per_minute` seconds. A client paces itself to it rather than
 /// assume a number.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
-pub struct RateLimit {
+pub(crate) struct RateLimit {
 	per_minute: u32,
 	burst: u32,
 }
@@ -47,7 +47,7 @@ impl RateLimit {
 	/// What `RATE_LIMIT` means, read from the quota the limiter is built
 	/// with (`rate_limiter::quota`).
 	#[must_use]
-	pub fn of(rate_limit: u32) -> Option<Self> {
+	pub(crate) fn of(rate_limit: u32) -> Option<Self> {
 		crate::rate_limiter::quota(rate_limit).map(|quota| Self {
 			per_minute: rate_limit,
 			burst: quota.burst(),
@@ -56,7 +56,7 @@ impl RateLimit {
 }
 
 #[derive(Debug, Serialize)]
-pub struct CompatResponse {
+pub(crate) struct CompatResponse {
 	running: Running,
 	needs: u32,
 	/// `oldest_supported <= needs <= epoch`.
@@ -80,7 +80,7 @@ pub struct CompatResponse {
 
 #[axum::debug_handler]
 #[instrument(name = "compat", skip_all, fields(needs = query.needs))]
-pub async fn compat(State(state): State<AppState>, Query(query): Query<CompatQuery>) -> Json<CompatResponse> {
+pub(crate) async fn compat(State(state): State<AppState>, Query(query): Query<CompatQuery>) -> Json<CompatResponse> {
 	let rate_limit = RateLimit::of(state.core.config.rate_limit);
 	Json(answer(Path::new(deploy::FOLDER), query.needs, chrono::Utc::now().timestamp(), rate_limit))
 }

@@ -30,7 +30,7 @@ use tracing::instrument;
 
 /// `GET /korean/:kind`
 #[derive(Debug, Serialize)]
-pub struct Entries {
+pub(crate) struct Entries {
 	/// Each standing entry of the kind, in the order its key was first
 	/// written.
 	pub entries: Vec<Entry>,
@@ -38,7 +38,7 @@ pub struct Entries {
 
 /// `PUT` and `DELETE /korean/:kind/:key`
 #[derive(Debug, Serialize)]
-pub struct Written {
+pub(crate) struct Written {
 	/// `kept`, `revised`, `removed` or `unchanged` — `korean_repo::Change`.
 	pub change: &'static str,
 	/// The entry as it now stands, which the phone compares with what it sent
@@ -82,7 +82,7 @@ async fn write(db: &SqlitePool, subject: &str, kind: &str, key: &str, body: Opti
 /// `korean_repo::Kind`'s, and 500 for a storage failure.
 #[axum::debug_handler(state = crate::AppState)]
 #[instrument(name = "korean_entries", skip_all, fields(otel.kind = "server"))]
-pub async fn get_entries(subject: SubjectId, State(db): State<SqlitePool>, Path(kind): Path<String>) -> Result<Json<Entries>, FileHostError> {
+pub(crate) async fn get_entries(subject: SubjectId, State(db): State<SqlitePool>, Path(kind): Path<String>) -> Result<Json<Entries>, FileHostError> {
 	let kind = Kind::named(&kind).ok_or(FileHostError::NotFound)?;
 	let mut conn = db.acquire().await?;
 	let entries = korean_repo::standing(&mut conn, subject.as_str(), kind).await.map_err(refusal)?;
@@ -96,7 +96,12 @@ pub async fn get_entries(subject: SubjectId, State(db): State<SqlitePool>, Path(
 /// refused field, and 500 for a storage failure.
 #[axum::debug_handler(state = crate::AppState)]
 #[instrument(name = "korean_entry_put", skip_all, fields(otel.kind = "server"))]
-pub async fn put_entry(subject: SubjectId, State(db): State<SqlitePool>, Path((kind, key)): Path<(String, String)>, body: Bytes) -> Result<Json<Written>, FileHostError> {
+pub(crate) async fn put_entry(
+	subject: SubjectId,
+	State(db): State<SqlitePool>,
+	Path((kind, key)): Path<(String, String)>,
+	body: Bytes,
+) -> Result<Json<Written>, FileHostError> {
 	write(&db, subject.as_str(), &kind, &key, Some(&body)).await.map(Json)
 }
 
@@ -107,7 +112,7 @@ pub async fn put_entry(subject: SubjectId, State(db): State<SqlitePool>, Path((k
 /// As [`put_entry`]'s, with `body` never refused.
 #[axum::debug_handler(state = crate::AppState)]
 #[instrument(name = "korean_entry_delete", skip_all, fields(otel.kind = "server"))]
-pub async fn delete_entry(subject: SubjectId, State(db): State<SqlitePool>, Path((kind, key)): Path<(String, String)>) -> Result<Json<Written>, FileHostError> {
+pub(crate) async fn delete_entry(subject: SubjectId, State(db): State<SqlitePool>, Path((kind, key)): Path<(String, String)>) -> Result<Json<Written>, FileHostError> {
 	write(&db, subject.as_str(), &kind, &key, None).await.map(Json)
 }
 

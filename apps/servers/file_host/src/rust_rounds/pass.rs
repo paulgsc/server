@@ -37,16 +37,16 @@ use std::time::{Duration, Instant};
 use tokio_util::sync::CancellationToken;
 
 /// The most programs one pass records.
-pub const BATCH: i64 = 20;
+pub(crate) const BATCH: i64 = 20;
 
 /// How many times the runner may be lost while holding one program (it went
 /// away, or did not answer in time) before the program is kept as
 /// `runner-lost` under that toolchain.
-pub const DROPS: i64 = 2;
+pub(crate) const DROPS: i64 = 2;
 
 /// How long a pass waits on each kind of ask.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Waits {
+pub(crate) struct Waits {
 	/// The toolchain ask: answered at once by a runner that is up.
 	pub toolchain: Duration,
 	/// A program's ask: past the runner's watchdog deadline.
@@ -56,7 +56,7 @@ pub struct Waits {
 impl Waits {
 	/// The server's: [`CLIENT_TIMEOUT`] for the toolchain, [`ASK_TIMEOUT`]
 	/// (past the watchdog's job deadline, RX3) for each program.
-	pub const SERVER: Self = Self {
+	pub(crate) const SERVER: Self = Self {
 		toolchain: CLIENT_TIMEOUT,
 		record: ASK_TIMEOUT,
 	};
@@ -64,14 +64,14 @@ impl Waits {
 	/// The shortest deadline in which a pass can ask one program: the
 	/// toolchain's wait and one program's.
 	#[must_use]
-	pub const fn least_deadline(self) -> Duration {
+	pub(crate) const fn least_deadline(self) -> Duration {
 		self.toolchain.saturating_add(self.record)
 	}
 }
 
 /// Who records a program: the rust-runner, asked one thing per connection.
 /// A blocking call, made on a blocking thread.
-pub trait Runner: Send + Sync + 'static {
+pub(crate) trait Runner: Send + Sync + 'static {
 	/// Ask `request`, waiting up to `timeout` for the answer.
 	///
 	/// # Errors
@@ -91,7 +91,7 @@ impl Runner for Socket {
 
 /// Why a pass ended before it had nothing left to record.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Stop {
+pub(crate) enum Stop {
 	/// No runner on this machine: nothing is at the socket's path when the
 	/// pass asks its toolchain. A deployment fact, not an outage: reported
 	/// when it starts and when it ends (`rust_rounds`), never as an error
@@ -127,7 +127,7 @@ pub enum Stop {
 impl Stop {
 	/// The stop's kind, as the log and `operation_errors_total` name it.
 	#[must_use]
-	pub const fn kind(self) -> &'static str {
+	pub(crate) const fn kind(self) -> &'static str {
 		match self {
 			Self::NoRunner => "no_runner",
 			Self::Unreachable => "runner_unreachable",
@@ -145,7 +145,7 @@ impl Stop {
 
 /// What a pass did.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
-pub struct Pass {
+pub(crate) struct Pass {
 	/// Programs asked about.
 	pub asked: usize,
 	/// Programs the runner recorded and the pass kept.
@@ -177,7 +177,7 @@ impl Pass {
 	/// but no runner on this machine, contention, and a deadline reached
 	/// after at least one program was asked about.
 	#[must_use]
-	pub const fn failed(&self) -> bool {
+	pub(crate) const fn failed(&self) -> bool {
 		match self.stopped {
 			None | Some(Stop::NoRunner | Stop::Contended) => false,
 			Some(Stop::Deadline) => self.asked == 0,
@@ -230,7 +230,7 @@ async fn ask<R: Runner>(runner: &Arc<R>, request: Request, timeout: Duration) ->
 /// # Errors
 /// A storage failure, which ends the pass; what was kept before it stays
 /// kept, and the next pass carries on from it.
-pub async fn run_once<R: Runner>(
+pub(crate) async fn run_once<R: Runner>(
 	db: &SqlitePool,
 	runner: &Arc<R>,
 	deadline: Duration,
