@@ -453,12 +453,14 @@ rest of envctl; home has no python, and nothing home runs needs it):
    stop one a skipped release left, `make compose ARGS="stop litestream"`
    (#1304). A step that exits 75 found Litestream answering and still writing
    the replica (replicating it, a whole copy on a first sync, or the files
-   that seal it), and applied nothing: the release is
+   that seal it), its files changing while it waited, and applied nothing: the release is
    not skipped, and `make home-deploy` tries it again once the replica
    holds the database (`${STORAGE}/litestream/hopium/ltx/1` and `ltx/9`
    each with an `.ltx` file and no `.ltx.tmp`), for up to 4 passes. Any
    other refusal or failure, a replica that cannot change by waiting
-   included, skips the release until a newer one forms.
+   included (a Litestream that answers but writes nothing to the replica in
+   the whole wait among them), skips the release until a newer one forms;
+   with no other release to stay on, the next pass tries it again.
    The step migrates while the old `file-host` serves: each migration is its
    own transaction and waits up to 60 s for a write the server holds. While
    one rewrites a table, the server's writes wait for it, and one that waits

@@ -316,6 +316,8 @@ pub(crate) trait Host {
 	/// One more pass that found this release's replica not sealed yet; how
 	/// many have, this one included.
 	fn count_not_yet(&mut self, key: &str) -> u64;
+	/// A step that completed: no release's replica is waited on any more.
+	fn clear_not_yet(&mut self);
 }
 
 #[derive(Clone, Debug)]
@@ -563,7 +565,10 @@ pub(crate) fn apply(host: &mut dyn Host, target: &Target, options: &Options, clo
 		let lines = if matches!(end, StepEnd::Elsewhere(_)) { Vec::new() } else { host.logs(MIGRATE) };
 		backup = backup_from(&lines);
 		let (reason, not_yet) = match end {
-			StepEnd::Done => (None, false),
+			StepEnd::Done => {
+				host.clear_not_yet();
+				(None, false)
+			}
 			StepEnd::NotSealed => (
 				Some(format!(
 					"it exited {EXIT_NOT_SEALED}: Litestream was still writing the replica (replicating, or the files that seal it)"
@@ -583,7 +588,11 @@ pub(crate) fn apply(host: &mut dyn Host, target: &Target, options: &Options, clo
 			// skips it, as a rollback does.
 			let tries = if not_yet { host.count_not_yet(&target.key) } else { 0 };
 			let skip = !not_yet || tries >= NOT_YET_TRIES;
-			if skip && previous.as_ref().is_some_and(|previous| previous.key != target.key) {
+			// Skipping means staying on another release: with none (a first
+			// deploy, or the release that serves), the next pass tries this
+			// one again, and says so.
+			let other = previous.as_ref().is_some_and(|previous| previous.key != target.key);
+			if skip && other {
 				host.remember_failed(&target.key);
 			}
 			say(
@@ -596,7 +605,14 @@ pub(crate) fn apply(host: &mut dyn Host, target: &Target, options: &Options, clo
 						"deploy: Litestream's replica has not sealed in {tries} passes; look at Litestream (its log, ${{STORAGE}}/litestream)."
 					));
 				}
-				say(&format!("deploy: release {} is skipped until a newer release forms.", target.name()));
+				if other {
+					say(&format!("deploy: release {} is skipped until a newer release forms.", target.name()));
+				} else {
+					say(&format!(
+						"deploy: release {} is not skipped: there is no other release to stay on, so the next pass tries it again.",
+						target.name()
+					));
+				}
 			} else {
 				say(NOT_YET_NOTE);
 				say(&format!("deploy: this was pass {tries} of {NOT_YET_TRIES} that may find the replica not sealed yet."));
@@ -1489,6 +1505,10 @@ impl Host for RealHost {
 		self.write_state_file("not-yet.json", &json!({ key: tries }));
 		tries
 	}
+
+	fn clear_not_yet(&mut self) {
+		self.write_state_file("not-yet.json", &json!({}));
+	}
 }
 
 /// `${STORAGE}/deploy` on the host: the marker and state.json.
@@ -1888,6 +1908,10 @@ mod tests {
 			let tries = self.not_yet.entry(key.to_owned()).or_default();
 			*tries += 1;
 			*tries
+		}
+
+		fn clear_not_yet(&mut self) {
+			self.not_yet.clear();
 		}
 	}
 
@@ -2337,6 +2361,25 @@ mod tests {
 		let (outcome, said) = run_deploy_with(&mut host, &Options::default());
 		assert_eq!(outcome.code, EXIT_DEPLOYED, "{said:?}");
 		assert_eq!(host.running["file-host"].0, "sha256:file-host-2");
+		// A step that completed leaves no count for a later release to inherit.
+		assert!(host.not_yet.is_empty(), "{:?}", host.not_yet);
+	}
+
+	/// With no other release to stay on (a first deploy), a replica that
+	/// never seals is not "skipped": the deploy says it tries again.
+	#[test]
+	fn with_nothing_to_stay_on_a_release_is_never_called_skipped() {
+		let mut host = FakeHost::default();
+		publish(&mut host, "c1", 1, &with_migrate(one_shot(5.0, EXIT_NOT_SEALED)));
+		host.main = "c1".to_owned();
+		for _ in 0..NOT_YET_TRIES {
+			let (outcome, _) = run_deploy_with(&mut host, &Options::default());
+			assert_eq!(outcome.code, EXIT_NOT_DEPLOYED);
+		}
+		let (_, said) = run_deploy_with(&mut host, &Options::default());
+		assert!(said_any(&said, "is not skipped: there is no other release to stay on"), "{said:?}");
+		assert!(!said_any(&said, "is skipped until"), "{said:?}");
+		assert!(host.failed.is_empty(), "{:?}", host.failed);
 	}
 
 	/// A replica that never seals is a fault, not a wait: after
