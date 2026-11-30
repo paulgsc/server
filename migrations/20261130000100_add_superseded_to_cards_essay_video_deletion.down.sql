@@ -1,4 +1,4 @@
--- Reverses 20261129000100_add_superseded_to_cards_essay_video_deletion.up.sql.
+-- Reverses 20261130000100_add_superseded_to_cards_essay_video_deletion.up.sql.
 --
 -- **It refuses rather than discards:** a `superseded` receipt is kept for
 -- good, so once the table holds one this fails on the CHECK below and the

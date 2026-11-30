@@ -437,7 +437,7 @@ mod tests {
 	#[tokio::test]
 	async fn the_rebuild_keeps_every_receipt_and_trigger() {
 		// The newest migration before the rebuild: undoing to it runs the rebuild's down.
-		const BEFORE: i64 = 20_261_127_000_200;
+		const BEFORE: i64 = 20_261_129_000_100;
 		let pool = pool().await;
 		let mut conn = pool.acquire().await.unwrap();
 		keep(&mut conn, &essay("zfs-2026-11-02", b"{}", "2026-11-14T08:00:00.000Z")).await.unwrap();
