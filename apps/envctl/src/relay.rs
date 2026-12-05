@@ -116,13 +116,18 @@ pub(crate) fn serial_of(body: &[u8]) -> Option<u64> {
 /// reads: older asks are superseded by a newer one whatever they say.
 pub(crate) const FETCHED: usize = 5;
 
-/// Whether an ask's fetch failed for good (the item is gone, which the
-/// mailbox's D1 store means once it has listed it, or is not what its
-/// listing said): passed over, so it can never hold the relay. Anything else
-/// (unreachable, 5xx, a token refused, a 422 from a Worker that does not yet
-/// take the folder, as a report's PUT reads it) may clear, and is tried again.
+/// Whether an ask's fetch failed for good: the item is gone (which the
+/// mailbox's D1 store means once it has listed it), is not what its listing
+/// said, is too big, or does not decode. Items are append-only, so each of
+/// these fails the same way every tick: passed over, so it can never hold
+/// the relay. Anything else (unreachable, 5xx, a token refused, a 422 from a
+/// Worker that does not yet take the folder, as a report's PUT reads it) may
+/// clear, and is tried again.
 pub(crate) const fn fetch_is_permanent(err: &MailboxError) -> bool {
-	matches!(err, MailboxError::NotFound | MailboxError::Mismatch | MailboxError::BadName)
+	matches!(
+		err,
+		MailboxError::NotFound | MailboxError::Mismatch | MailboxError::BadName | MailboxError::TooBig | MailboxError::Decode(_)
+	)
 }
 
 /// The asks listed (`seq`, name), read newest first: bodies are fetched
@@ -1301,7 +1306,13 @@ mod tests {
 	/// Which failed fetches pass an ask over for good, and which hold it.
 	#[test]
 	fn only_an_ask_that_is_gone_or_garbled_is_passed_over() {
-		for permanent in [MailboxError::NotFound, MailboxError::Mismatch, MailboxError::BadName] {
+		for permanent in [
+			MailboxError::NotFound,
+			MailboxError::Mismatch,
+			MailboxError::BadName,
+			MailboxError::TooBig,
+			MailboxError::Decode("a listing is not { items }"),
+		] {
 			assert!(fetch_is_permanent(&permanent), "{permanent}");
 		}
 		for transient in [
@@ -1313,6 +1324,31 @@ mod tests {
 		] {
 			assert!(!fetch_is_permanent(&transient), "{transient}");
 		}
+	}
+
+	/// A newer ask is read before an older one that keeps failing: the older
+	/// is never fetched, so it can never hold the newer back.
+	#[test]
+	fn a_newer_ask_goes_through_past_an_older_one_that_cannot_be_read() {
+		let listed = [(1, "deploy-204.json".to_owned()), (2, "deploy-205.json".to_owned())];
+		let mut fetched = Vec::new();
+		let asks = read_newest(&listed, &mut |name| {
+			fetched.push(name.to_owned());
+			if name == "deploy-204.json" {
+				Err(MailboxError::Transport("down".to_owned()))
+			} else {
+				Ok(br#"{"serial": 205}"#.to_vec())
+			}
+		});
+		assert_eq!(fetched, ["deploy-205.json"]);
+		let mut side = FakeSide {
+			asks,
+			main: 205,
+			applied: Some(204),
+			..FakeSide::default()
+		};
+		assert_eq!(run(&mut side).0, 0);
+		assert_eq!((side.marker, side.cursor), (Some((205, 2)), 2));
 	}
 
 	#[test]
