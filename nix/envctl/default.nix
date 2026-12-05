@@ -39,6 +39,8 @@ in
     # apps/envctl/src/main.rs). Aborted, the marker stays and the path unit
     # starts the deploy again at once, without end.
     buildType = "debug";
+    # And dev unwinds whatever Cargo.toml's [profile.dev] comes to say.
+    CARGO_PROFILE_DEV_PANIC = "unwind";
     doCheck = false;
     # nixos-24.05's cargo-auditable cannot read `cargo metadata` once a
     # dependency is on edition 2024 (it panics on "unknown variant `2024`").
