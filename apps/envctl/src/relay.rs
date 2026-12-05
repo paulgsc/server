@@ -99,6 +99,9 @@ pub(crate) struct Ask {
 	pub(crate) seq: i64,
 	pub(crate) serial: Option<u64>,
 	pub(crate) unread: Option<String>,
+	/// The fetch that failed may succeed next tick (the mailbox unreachable
+	/// or answering 5xx): the ask is read again, the cursor held below it.
+	pub(crate) transient: bool,
 }
 
 /// The serial an ask's body names: `{"serial": <n>, ...}`, a whole number.
@@ -113,17 +116,28 @@ pub(crate) fn serial_of(body: &[u8]) -> Option<u64> {
 /// reads: older asks are superseded by a newer one whatever they say.
 pub(crate) const FETCHED: usize = 5;
 
+/// Whether an ask's fetch failed for good (the item is gone, or is not what
+/// its listing said): passed over, so it can never hold the relay. Anything
+/// else (unreachable, 5xx, a token refused) may clear, and is tried again.
+pub(crate) const fn fetch_is_permanent(err: &MailboxError) -> bool {
+	matches!(
+		err,
+		MailboxError::NotFound | MailboxError::Mismatch | MailboxError::BadName | MailboxError::TooBig | MailboxError::Decode(_) | MailboxError::Refused(_)
+	)
+}
+
 /// The asks listed (`seq`, name), read newest first: bodies are fetched
 /// until one names a serial, at most [`FETCHED`]. A body that cannot be
-/// fetched is `unread`, never a reason to stop: one bad item can never hold
-/// back a newer ask, or every ask after it.
-pub(crate) fn read_newest(listed: &[(i64, String)], get: &mut dyn FnMut(&str) -> Result<Vec<u8>, String>) -> Vec<Ask> {
+/// fetched is `unread`; one that failed for good never holds back a newer
+/// ask, or every ask after it, and one that may yet be read is `transient`.
+pub(crate) fn read_newest(listed: &[(i64, String)], get: &mut dyn FnMut(&str) -> Result<Vec<u8>, MailboxError>) -> Vec<Ask> {
 	let mut asks: Vec<Ask> = listed
 		.iter()
 		.map(|(seq, _)| Ask {
 			seq: *seq,
 			serial: None,
 			unread: None,
+			transient: false,
 		})
 		.collect();
 	let mut order: Vec<usize> = (0..listed.len()).collect();
@@ -136,7 +150,10 @@ pub(crate) fn read_newest(listed: &[(i64, String)], get: &mut dyn FnMut(&str) ->
 					break;
 				}
 			}
-			Err(err) => asks[at].unread = Some(format!("{}: {err}", listed[at].1)),
+			Err(err) => {
+				asks[at].transient = !fetch_is_permanent(&err);
+				asks[at].unread = Some(format!("{}: {err}", listed[at].1));
+			}
 		}
 	}
 	asks
@@ -162,7 +179,10 @@ pub(crate) fn post_walk(serial: u64, put: &mut dyn FnMut(&str) -> Result<Put, Ma
 			// An earlier report of the same release: the next name.
 			Ok(Put::Conflict) => {}
 			Err(err) => {
-				let permanent = matches!(err, MailboxError::Refused(_) | MailboxError::TooBig | MailboxError::BadName);
+				// A 422 is not one of these: the body's shape is fixed, so a
+				// refusal is a mailbox not yet (or no longer) taking it, which
+				// a deploy of the Worker clears. It stays, counted.
+				let permanent = matches!(err, MailboxError::TooBig | MailboxError::BadName);
 				return Err(PostFailure { why: err.to_string(), permanent });
 			}
 		}
@@ -190,9 +210,10 @@ pub(crate) trait Side {
 	/// The highest `seq` consumed; an error when its record cannot be read.
 	fn cursor(&mut self) -> Result<i64, String>;
 	fn set_cursor(&mut self, seq: i64);
-	/// Why a marker cannot be written now (one waits, the pull gap holds, or
-	/// the record that says when the last pull was cannot be read).
-	fn waiting(&mut self) -> Option<String>;
+	/// Why a marker cannot be written now (one waits, or the pull gap holds);
+	/// an error when the record that says when the last pull was cannot be
+	/// read.
+	fn waiting(&mut self) -> Result<Option<String>, String>;
 	/// Main's current release's serial (`git fetch origin main`).
 	fn main_serial(&mut self) -> Result<u64, String>;
 	/// The serial of the release home last applied, None when none is
@@ -289,13 +310,27 @@ pub(crate) fn tick(side: &mut dyn Side, say: &mut dyn FnMut(&str)) -> u8 {
 			return EXIT_FAILED;
 		}
 	};
-	let unread: Vec<&String> = asks.iter().filter_map(|ask| ask.unread.as_ref()).collect();
+	let unread: Vec<&Ask> = asks.iter().filter(|ask| ask.unread.is_some()).collect();
 	if !unread.is_empty() {
-		for why in &unread {
-			say(&format!("relay: an ask could not be read ({why}); it is passed over"));
-		}
 		side.count("relay_failed");
 		failed = true;
+		if unread.iter().any(|ask| ask.transient) {
+			// Never pass over an ask that may read next tick: the cursor
+			// stays, so it and everything after it are read again.
+			for ask in unread.iter().filter(|ask| ask.transient) {
+				say(&format!(
+					"relay: an ask could not be read ({}); it is read again next tick",
+					ask.unread.as_deref().unwrap_or_default()
+				));
+			}
+			return EXIT_FAILED;
+		}
+		for ask in &unread {
+			say(&format!(
+				"relay: an ask could not be read ({}); it is passed over for good",
+				ask.unread.as_deref().unwrap_or_default()
+			));
+		}
 	}
 	let Some(highest) = asks.iter().map(|ask| ask.seq).max() else {
 		return done(failed);
@@ -310,9 +345,18 @@ pub(crate) fn tick(side: &mut dyn Side, say: &mut dyn FnMut(&str)) -> u8 {
 
 	// 3. Waiting keeps the ask: the cursor stays, so the next tick reads it
 	//    again.
-	if let Some(why) = side.waiting() {
-		say(&format!("relay: not now ({why}); the ask is read again next tick"));
-		return done(failed);
+	match side.waiting() {
+		Ok(None) => {}
+		Ok(Some(why)) => {
+			say(&format!("relay: not now ({why}); the ask is read again next tick"));
+			return done(failed);
+		}
+		Err(err) => {
+			// Not counted (the count lives in the record that cannot be read;
+			// file_host's HomeFailuresOpen says so), but never a quiet wait.
+			say(&format!("relay: {err}; the ask is read again next tick"));
+			return EXIT_FAILED;
+		}
 	}
 	let main = match side.main_serial() {
 		Ok(main) => main,
@@ -659,8 +703,8 @@ impl Side for RealSide<'_> {
 			}
 		}
 		Ok(read_newest(&listed, &mut |name| {
-			let item = items.iter().find(|item| item.name == name).ok_or_else(|| "not listed".to_owned())?;
-			block_on(mailbox.get(Folder::Deploy, item)).map_err(|err| err.to_string())
+			let item = items.iter().find(|item| item.name == name).ok_or(MailboxError::NotFound)?;
+			block_on(mailbox.get(Folder::Deploy, item))
 		}))
 	}
 
@@ -672,20 +716,19 @@ impl Side for RealSide<'_> {
 		self.host.set_relay_cursor(seq);
 	}
 
-	fn waiting(&mut self) -> Option<String> {
+	fn waiting(&mut self) -> Result<Option<String>, String> {
 		if self.demand.read_marker().is_some() {
-			return Some("a deploy is already asked for".to_owned());
+			return Ok(Some("a deploy is already asked for".to_owned()));
 		}
-		let state = match self.demand.read_state_strict() {
-			Ok(state) => state,
-			Err(err) => return Some(err),
+		let state = self.demand.read_state_strict()?;
+		let Some(last_pull) = state.get("last_pull_at").and_then(Value::as_i64) else {
+			return Ok(None);
 		};
-		let last_pull = state.get("last_pull_at").and_then(Value::as_i64)?;
 		#[allow(clippy::cast_precision_loss)] // Unix seconds, far below 2^52
 		let since = self.wall - last_pull as f64;
 		#[allow(clippy::cast_precision_loss)] // 600
 		let gap = deploy::PULL_GAP_SECONDS as f64;
-		(since < gap).then(|| format!("the last pull was under {} s ago", deploy::PULL_GAP_SECONDS))
+		Ok((since < gap).then(|| format!("the last pull was under {} s ago", deploy::PULL_GAP_SECONDS)))
 	}
 
 	fn main_serial(&mut self) -> Result<u64, String> {
@@ -740,12 +783,21 @@ pub(crate) fn record(host: &RealHost, code: u8, skipped: bool, tried: Option<(u6
 		println!("deploy: main's release could not be read, so there is no release to report to the mailbox");
 		return;
 	};
-	let (outbox, last) = match (host.outbox(), host.last_reported()) {
-		(Ok(outbox), Ok(last)) => (outbox, last),
-		(Err(err), _) | (_, Err(err)) => {
+	let outbox = match host.outbox() {
+		Ok(outbox) => outbox,
+		Err(err) => {
 			// Not written anew from nothing: the relay counts it each tick.
 			println!("deploy: release {}'s outcome is not queued for the mailbox: {err}", report.serial);
 			return;
+		}
+	};
+	// A record that cannot be read only costs the check for a repeat: the
+	// report is queued all the same, never lost for it.
+	let last = match host.last_reported() {
+		Ok(last) => last,
+		Err(err) => {
+			println!("deploy: the last report cannot be read ({err}); queuing this one regardless");
+			None
 		}
 	};
 	if repeats(last.as_ref(), &report) {
@@ -839,6 +891,7 @@ mod tests {
 		Refused,
 		Asks,
 		Applied,
+		State,
 	}
 
 	#[derive(Default)]
@@ -900,8 +953,11 @@ mod tests {
 			self.cursor = seq;
 		}
 
-		fn waiting(&mut self) -> Option<String> {
-			self.waiting.clone()
+		fn waiting(&mut self) -> Result<Option<String>, String> {
+			if self.down == Some(Down::State) {
+				return Err("state.json is not JSON".to_owned());
+			}
+			Ok(self.waiting.clone())
 		}
 
 		fn main_serial(&mut self) -> Result<u64, String> {
@@ -940,6 +996,7 @@ mod tests {
 			seq,
 			serial: Some(serial),
 			unread: None,
+			transient: false,
 		}
 	}
 
@@ -1016,6 +1073,7 @@ mod tests {
 				seq: 4,
 				serial: None,
 				unread: None,
+				transient: false,
 			}],
 			main: 205,
 			..FakeSide::default()
@@ -1141,6 +1199,7 @@ mod tests {
 					seq: 2,
 					serial: None,
 					unread: Some("deploy-206.json: a fetched item is not what its listing said".to_owned()),
+					transient: false,
 				},
 			],
 			main: 205,
@@ -1161,20 +1220,21 @@ mod tests {
 		let asks = read_newest(&listed, &mut |name| {
 			fetched.push(name.to_owned());
 			match name {
-				"deploy-40.json" => Err("mismatch".to_owned()),
+				"deploy-40.json" => Err(MailboxError::Mismatch),
 				"deploy-39.json" => Ok(b"not json".to_vec()),
 				_ => Ok(br#"{"serial": 38}"#.to_vec()),
 			}
 		});
 		assert_eq!(fetched, ["deploy-40.json", "deploy-39.json", "deploy-38.json"]);
 		assert_eq!(asks.len(), 40);
-		assert_eq!(asks[39].unread.as_deref(), Some("deploy-40.json: mismatch"));
+		assert_eq!(asks[39].unread.as_deref(), Some("deploy-40.json: a fetched item is not what its listing said"));
+		assert!(!asks[39].transient, "a mismatch is for good");
 		assert_eq!((asks[38].serial, asks[37].serial, asks[0].serial), (None, Some(38), None));
 		// None reads: at most FETCHED are asked for.
 		let mut tries = 0;
 		read_newest(&listed, &mut |_| {
 			tries += 1;
-			Err("down".to_owned())
+			Err(MailboxError::Transport("down".to_owned()))
 		});
 		assert_eq!(tries, FETCHED);
 	}
@@ -1194,9 +1254,49 @@ mod tests {
 		assert_eq!(post_walk(205, &mut |_| Ok(Put::Unchanged { seq: 3 })), Ok("deployed-205.json".to_owned()));
 		let full = post_walk(205, &mut |_| Ok(Put::Conflict)).unwrap_err();
 		assert!(full.permanent);
-		assert!(post_walk(205, &mut |_| Err(MailboxError::Refused("schema".to_owned()))).unwrap_err().permanent);
+		// A 422 is a mailbox not (yet) taking the shape: kept for a deploy of
+		// the Worker, counted meanwhile.
+		assert!(!post_walk(205, &mut |_| Err(MailboxError::Refused("schema".to_owned()))).unwrap_err().permanent);
+		assert!(post_walk(205, &mut |_| Err(MailboxError::TooBig)).unwrap_err().permanent);
 		assert!(!post_walk(205, &mut |_| Err(MailboxError::Transport("down".to_owned()))).unwrap_err().permanent);
 		assert!(!post_walk(205, &mut |_| Err(MailboxError::Http(503))).unwrap_err().permanent);
+	}
+
+	/// An ask the mailbox could not give back this tick, but may next, is
+	/// never passed over: the cursor stays below it, counted.
+	#[test]
+	fn an_ask_that_may_read_next_tick_holds_the_cursor() {
+		let mut side = FakeSide {
+			asks: vec![
+				ask(1, 204),
+				Ask {
+					seq: 2,
+					serial: None,
+					unread: Some("deploy-205.json: the mailbox could not be reached".to_owned()),
+					transient: true,
+				},
+			],
+			main: 205,
+			applied: Some(203),
+			..FakeSide::default()
+		};
+		assert_eq!(run(&mut side).0, EXIT_FAILED);
+		assert_eq!((side.marker, side.cursor, side.fetched), (None, 0, false));
+		assert_eq!(side.counts, ["relay_failed"]);
+	}
+
+	/// A record that cannot say when the last pull was is never a quiet
+	/// wait: the tick fails, so the unit says so, every tick until it reads.
+	#[test]
+	fn an_unreadable_record_fails_the_tick_and_keeps_the_ask() {
+		let mut side = FakeSide {
+			asks: vec![ask(1, 205)],
+			main: 205,
+			down: Some(Down::State),
+			..FakeSide::default()
+		};
+		assert_eq!(run(&mut side).0, EXIT_FAILED);
+		assert_eq!((side.marker, side.cursor), (None, 0));
 	}
 
 	#[test]

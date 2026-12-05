@@ -287,8 +287,8 @@ choice of a deploy only the owner starts.
   `refused` (nothing was replaced, or it failed here before) or `stuck`
   (nothing ready: the owner has to look); `reason`, for all but `ready`, is
   fixed words, never a log line. A pass that could not read main tried no
-  release and reports nothing. A report the mailbox will never take (it
-  refuses it, or the release has used its 99 names) is dropped and counted;
+  release and reports nothing. A report the mailbox will never take (too
+  big, or the release has used its 99 names) is dropped and counted;
   one it cannot take yet stays, in order. A deploy never waits on the
   mailbox or fails for it.
 - **Loud.** A tick that cannot start (its lock, its host), read the asks,
@@ -296,9 +296,11 @@ choice of a deploy only the owner starts.
   and a report that cannot be put, are counted in `state.json`
   (`relay_failed`, `report_failed`), exported as
   `home_deploy_relay_failures{step}`; `DeployRelayFailing` fires at 3 in an
-  hour. An ask whose body cannot be fetched is counted and passed over:
-  only the newest five are fetched, newest first, so no one item holds the
-  relay. Nothing the relay reads is taken as empty when it cannot be read:
+  hour. Only the newest five asks are fetched, newest first. One that is
+  gone or not what its listing said is counted and passed over, so no one
+  item holds the relay; one the mailbox could not give back this tick
+  (unreachable, 5xx) holds the cursor, counted, and is read again. A report
+  the mailbox refuses (422) stays queued, counted, for a Worker that takes it. Nothing the relay reads is taken as empty when it cannot be read:
   `state.json`, the outbox and the release applied each stop the step,
   counted, never written anew from nothing.
 - **Its reach.** Whoever holds the token that writes asks can at most have
