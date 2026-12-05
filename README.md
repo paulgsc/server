@@ -640,7 +640,8 @@ relay, step 6). The deploy itself polls nothing (the owner's ask,
    or tried a release (this unit's or `make home-deploy`'s), the relay puts
    `deployed-<serial>.json`, `{schema, serial, commit, at, outcome,
    reason?}`, in `deployed` (paulgsc/some-ui#3677), so
-   the coordinator reads what home runs from the mailbox. It reads
+   the coordinator reads what home runs from the mailbox (at once after an
+   on-demand pass; within 15 minutes after a `make home-deploy`). It reads
    `file_host`'s own `MAILBOX_URL` and `MAILBOX_TOKEN` from
    `deploy/home/file_host.sops.env`; a failed tick or report is counted
    (`DeployRelayFailing`), and never fails a deploy.

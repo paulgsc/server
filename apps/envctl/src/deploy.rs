@@ -1140,6 +1140,20 @@ fn relayed(host: &mut dyn Host, demand: &mut dyn Demand, asked: u64, options: &O
 		));
 		return finish(demand, &mut state, &mut counts, EXIT_DEPLOYED, "superseded").map(Pass::only);
 	}
+	// Another pass (`make home-deploy`) may have applied it between the
+	// relay's check and this one: nothing to pull or restart, and its own
+	// report already said so.
+	let applied = host.applied().and_then(|commit| match host.at(&commit) {
+		Ok(found) => Some(found.release.serial),
+		Err(err) => {
+			say(&format!("deploy: the release last applied (main {commit}) cannot be read ({err}); applying as asked"));
+			None
+		}
+	});
+	if applied.is_some_and(|applied| applied >= asked) {
+		say(&format!("deploy: release {asked} is already applied here; nothing to do"));
+		return finish(demand, &mut state, &mut counts, EXIT_DEPLOYED, "superseded").map(Pass::only);
+	}
 	bump(&mut counts, "pulls", 1);
 	state.insert("last_pull_at".to_owned(), json!(whole(wall())));
 	let outcome = apply(host, &target, options, clock, say);
@@ -1431,15 +1445,7 @@ impl RealHost {
 	/// `wait` (the on-demand unit, whose marker would start it again at once
 	/// if it gave up) it waits for the other pass; without, it refuses.
 	pub(crate) fn lock(&self, wait: bool) -> Result<std::fs::File> {
-		self.make_dir(&self.state);
-		let path = self.state.join(".lock");
-		let file = std::fs::OpenOptions::new()
-			.create(true)
-			.truncate(false)
-			.write(true)
-			.open(&path)
-			.with_context(|| format!("opening {}", path.display()))?;
-		self.hand_to_owner(&path);
+		let (file, path) = self.lock_file()?;
 		if wait {
 			file.lock().with_context(|| format!("locking {}", path.display()))?;
 			return Ok(file);
@@ -1449,6 +1455,30 @@ impl RealHost {
 			Err(std::fs::TryLockError::WouldBlock) => anyhow::bail!("another deploy is running ({} is held); nothing was done", path.display()),
 			Err(std::fs::TryLockError::Error(err)) => Err(err).with_context(|| format!("locking {}", path.display())),
 		}
+	}
+
+	/// The lock, when no one holds it: `Ok(None)` only when another pass
+	/// does. Any other failure is an error, never a reason to wait.
+	pub(crate) fn try_lock(&self) -> Result<Option<std::fs::File>> {
+		let (file, path) = self.lock_file()?;
+		match file.try_lock() {
+			Ok(()) => Ok(Some(file)),
+			Err(std::fs::TryLockError::WouldBlock) => Ok(None),
+			Err(std::fs::TryLockError::Error(err)) => Err(err).with_context(|| format!("locking {}", path.display())),
+		}
+	}
+
+	fn lock_file(&self) -> Result<(std::fs::File, PathBuf)> {
+		self.make_dir(&self.state);
+		let path = self.state.join(".lock");
+		let file = std::fs::OpenOptions::new()
+			.create(true)
+			.truncate(false)
+			.write(true)
+			.open(&path)
+			.with_context(|| format!("opening {}", path.display()))?;
+		self.hand_to_owner(&path);
+		Ok((file, path))
 	}
 
 	/// A directory and its parents, made as the owner, so none above the
@@ -1514,11 +1544,24 @@ impl RealHost {
 		tree.join(".git").exists().then_some(tree)
 	}
 
+	/// A file of the state directory: None when there is none, an error when
+	/// it is there and does not read as JSON. Never "none" for a file that
+	/// cannot be read: the relay's records are counted, not reset.
+	fn state_file(&self, name: &str) -> Result<Option<Value>, String> {
+		let path = self.state.join(name);
+		match std::fs::read_to_string(&path) {
+			Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(None),
+			Err(err) => Err(format!("{} cannot be read: {err}", path.display())),
+			Ok(text) => serde_json::from_str(&text).map(Some).map_err(|err| format!("{} is not JSON: {err}", path.display())),
+		}
+	}
+
 	/// The reports not yet in the mailbox, oldest first.
-	pub(crate) fn outbox(&self) -> Vec<Value> {
-		match read_json(&self.state.join(OUTBOX_FILE)) {
-			Some(Value::Array(reports)) => reports,
-			_ => Vec::new(),
+	pub(crate) fn outbox(&self) -> Result<Vec<Value>, String> {
+		match self.state_file(OUTBOX_FILE)? {
+			None => Ok(Vec::new()),
+			Some(Value::Array(reports)) => Ok(reports),
+			Some(_) => Err(format!("{OUTBOX_FILE} is not a list")),
 		}
 	}
 
@@ -1526,15 +1569,44 @@ impl RealHost {
 		self.write_state_file(OUTBOX_FILE, &Value::Array(reports.to_vec()));
 	}
 
-	/// The highest ask `seq` the relay consumed; 0 before any.
-	pub(crate) fn relay_cursor(&self) -> i64 {
-		read_json(&self.state.join(RELAY_FILE))
-			.and_then(|relay| relay.get("cursor").and_then(Value::as_i64))
-			.unwrap_or(0)
+	fn relay_record(&self) -> Result<Map<String, Value>, String> {
+		match self.state_file(RELAY_FILE)? {
+			None => Ok(Map::new()),
+			Some(Value::Object(record)) => Ok(record),
+			Some(_) => Err(format!("{RELAY_FILE} is not an object")),
+		}
 	}
 
+	fn set_relay_record(&self, key: &str, value: Value) -> Result<(), String> {
+		let mut record = self.relay_record()?;
+		record.insert(key.to_owned(), value);
+		self.write_state_file(RELAY_FILE, &Value::Object(record));
+		Ok(())
+	}
+
+	/// The highest ask `seq` the relay consumed; 0 before any.
+	pub(crate) fn relay_cursor(&self) -> Result<i64, String> {
+		Ok(self.relay_record()?.get("cursor").and_then(Value::as_i64).unwrap_or(0))
+	}
+
+	/// The cursor; a record that cannot be read is replaced, since the
+	/// cursor is all it is for and its loss is harmless (`relay.rs`).
 	pub(crate) fn set_relay_cursor(&self, seq: i64) {
-		self.write_state_file(RELAY_FILE, &json!({ "cursor": seq }));
+		if let Err(err) = self.set_relay_record("cursor", json!(seq)) {
+			println!("relay: {err}; writing it anew");
+			self.write_state_file(RELAY_FILE, &json!({ "cursor": seq }));
+		}
+	}
+
+	/// The last report queued: its serial and outcome.
+	pub(crate) fn last_reported(&self) -> Result<Option<(u64, String)>, String> {
+		let record = self.relay_record()?;
+		let last = record.get("last");
+		Ok(last.and_then(|last| Some((last.get("serial")?.as_u64()?, last.get("outcome")?.as_str()?.to_owned()))))
+	}
+
+	pub(crate) fn set_last_reported(&self, serial: u64, outcome: &str) -> Result<(), String> {
+		self.set_relay_record("last", json!({ "serial": serial, "outcome": outcome }))
 	}
 }
 
@@ -1709,7 +1781,8 @@ impl RealDemand {
 	/// False when another got there first.
 	pub(crate) fn request_release(&self, serial: u64, ask: i64, at: i64) -> Result<bool> {
 		use std::os::unix::fs::PermissionsExt as _;
-		std::fs::create_dir_all(&self.folder).with_context(|| format!("making {}", self.folder.display()))?;
+		// Never made here: the folder is file_host's uid's, and one root made
+		// would refuse file_host's own marker. A missing one is an error.
 		let temp = self.folder.join(format!(".wanted-relay-{}", std::process::id()));
 		let mut text = json!({ RELAY_RELEASE: serial, "ask": ask, "at": at }).to_string();
 		text.push('\n');
@@ -1723,6 +1796,21 @@ impl RealDemand {
 			Ok(()) => Ok(true),
 			Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => Ok(false),
 			Err(err) => Err(err).with_context(|| format!("linking {}", self.marker().display())),
+		}
+	}
+
+	/// `state.json`, strictly: empty when there is none, an error when it is
+	/// there and cannot be read, so nothing writes it anew from nothing
+	/// (#1224) and no pull gap is read as passed.
+	pub(crate) fn read_state_strict(&self) -> Result<Map<String, Value>, String> {
+		match std::fs::read_to_string(self.state()) {
+			Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(Map::new()),
+			Err(err) => Err(format!("state.json cannot be read: {err}")),
+			Ok(text) => match serde_json::from_str::<Value>(&text) {
+				Ok(Value::Object(state)) => Ok(state),
+				Ok(_) => Err("state.json is not an object".to_owned()),
+				Err(err) => Err(format!("state.json is not JSON: {err}")),
+			},
 		}
 	}
 }
@@ -3139,6 +3227,20 @@ mod tests {
 		assert_eq!(host.running["file-host"].0, "sha256:file-host-1");
 		assert!(!host.calls.iter().any(|call| call.starts_with("pull")));
 		assert!(demand.cleared);
+		assert_eq!(demand.state["counts"], json!({"superseded": 1}));
+	}
+
+	/// `make home-deploy` applied the release between the relay's check and
+	/// this pass: nothing is pulled or restarted again.
+	#[test]
+	fn the_relays_marker_for_a_release_already_applied_does_nothing() {
+		let mut host = serving_contract(1);
+		publish_contract(&mut host, "c2", 2, 1);
+		host.applied = Some("c2".to_owned());
+		let mut demand = FakeDemand::new(Some(json!({"release": 2, "ask": 7})));
+		let pass = run_pass(&mut host, &mut demand);
+		assert_eq!((pass.code, pass.applied), (EXIT_DEPLOYED, None));
+		assert!(!host.calls.iter().any(|call| call.starts_with("pull")));
 		assert_eq!(demand.state["counts"], json!({"superseded": 1}));
 	}
 

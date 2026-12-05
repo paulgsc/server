@@ -686,27 +686,43 @@ fn run_relay(repo: PathBuf, shell: &IndexMap<String, String>, command: Command) 
 	else {
 		bail!("not a relay");
 	};
-	let as_user_name = as_user.clone();
-	let as_user = match as_user.as_deref() {
-		Some(user) => deploy::runuser_prefix(user, runtime_dir.as_deref())?,
-		None => Vec::new(),
-	};
-	let home = match &as_user_name {
-		Some(user) => Some(deploy::home_of(user)?),
-		None => shell.get("HOME").cloned(),
-	};
-	let state_dir = relay::state_dir_of(state_dir, home.as_deref())?;
-	let sops = relay::sops_as(&as_user, shell);
-	let mut host = deploy::RealHost::new(repo, &state_dir, &role, as_user_name, as_user)?;
-	// Never beside a deploy: one running is a reason to wait, not to fail.
-	let _held = match host.lock(false) {
-		Ok(file) => file,
+	let mut demand = deploy::RealDemand::new(deploy_dir);
+	// Whatever stops a tick before it starts is counted, never only printed:
+	// a relay that cannot start is one DeployRelayFailing must see.
+	let set_up = (|| -> Result<(deploy::RealHost, Vec<String>)> {
+		let as_user_name = as_user.clone();
+		let as_user = match as_user.as_deref() {
+			Some(user) => deploy::runuser_prefix(user, runtime_dir.as_deref())?,
+			None => Vec::new(),
+		};
+		let home = match &as_user_name {
+			Some(user) => Some(deploy::home_of(user)?),
+			None => shell.get("HOME").cloned(),
+		};
+		let state_dir = relay::state_dir_of(state_dir, home.as_deref())?;
+		let sops = relay::sops_as(&as_user, shell);
+		Ok((deploy::RealHost::new(repo, &state_dir, &role, as_user_name, as_user)?, sops))
+	})();
+	let (mut host, sops) = match set_up {
+		Ok(set_up) => set_up,
 		Err(err) => {
-			println!("relay: {err:#}; the next tick tries again");
-			return Ok(ExitCode::SUCCESS);
+			relay::count_early(&mut demand, &format!("the tick could not start: {err:#}"));
+			return Ok(ExitCode::from(relay::EXIT_FAILED));
 		}
 	};
-	let mut demand = deploy::RealDemand::new(deploy_dir);
+	// Never beside a deploy: one running is a reason to wait, not to fail.
+	// Any other failure to lock is counted.
+	let _held = match host.try_lock() {
+		Ok(Some(file)) => file,
+		Ok(None) => {
+			println!("relay: a deploy is running; the next tick tries again");
+			return Ok(ExitCode::SUCCESS);
+		}
+		Err(err) => {
+			relay::count_early(&mut demand, &format!("the deploy's lock could not be taken: {err:#}"));
+			return Ok(ExitCode::from(relay::EXIT_FAILED));
+		}
+	};
 	let mut side = relay::RealSide::new(&mut host, &mut demand, sops, role, deploy::wall_now());
 	let code = relay::tick(&mut side, &mut |line| println!("{line}"));
 	Ok(ExitCode::from(code))

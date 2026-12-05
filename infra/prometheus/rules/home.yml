@@ -699,10 +699,12 @@ groups:
         # HD2: the deploy relay (`envctl relay`, a 15-minute timer; RELAY,
         # #787) could not read the coordinator's asks from the mailbox, read
         # main's release or write the marker (`check`), or could not post
-        # what a deploy did (`report`; it stays for the next tick). Each
-        # failed tick is counted in state.json, never absorbed. Three in an
-        # hour (of four ticks), so one blip of the mailbox is not a page; the
-        # coordinator then hears nothing of home's deploys.
+        # what a deploy did (`report`; it stays for the next tick), or could
+        # not start at all. Each failure is counted in state.json, once per
+        # step per tick, never absorbed. Three failures in an hour, so one blip
+        # of the mailbox is not a page; a tick that fails both steps (the
+        # mailbox down with a report waiting) counts two, so two such ticks
+        # page. The coordinator then hears nothing of home's deploys.
         expr: sum(increase(home_deploy_relay_failures[1h])) >= 3
         labels:
           objective: HD2

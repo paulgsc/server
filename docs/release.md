@@ -276,8 +276,10 @@ choice of a deploy only the owner starts.
   reads no contract epoch. A release that failed here is not applied again.
 - **The report.** Every pass that applied (or tried to apply) a release, the
   on-demand unit's and `make home-deploy`'s, leaves a report in the state
-  directory's outbox (`reports.json`); the next tick, started at once by the
-  unit when a pass ends, puts it in `deployed` as `deployed-<serial>.json`
+  directory's outbox (`reports.json`), unless it says what the last one
+  said (the same release, the same outcome); the next tick (started at once
+  when an on-demand pass ends; a `make home-deploy`'s waits up to 15
+  minutes) puts it in `deployed` as `deployed-<serial>.json`
   (later reports of the same release `deployed-<serial>-<n>.json`, n up to
   99), `{schema, serial, commit, at, outcome, reason?}`. `serial` and
   `commit` are the release the pass tried (main's); `outcome` is `ready`
@@ -285,13 +287,20 @@ choice of a deploy only the owner starts.
   `refused` (nothing was replaced, or it failed here before) or `stuck`
   (nothing ready: the owner has to look); `reason`, for all but `ready`, is
   fixed words, never a log line. A pass that could not read main tried no
-  release and reports nothing. A deploy never waits on the mailbox or fails
-  for it.
-- **Loud.** A tick that cannot read the asks or main, or write the marker,
+  release and reports nothing. A report the mailbox will never take (it
+  refuses it, or the release has used its 99 names) is dropped and counted;
+  one it cannot take yet stays, in order. A deploy never waits on the
+  mailbox or fails for it.
+- **Loud.** A tick that cannot start (its lock, its host), read the asks,
+  its cursor, main or the release applied, or write the marker,
   and a report that cannot be put, are counted in `state.json`
   (`relay_failed`, `report_failed`), exported as
   `home_deploy_relay_failures{step}`; `DeployRelayFailing` fires at 3 in an
-  hour. A report that failed stays in the outbox (the newest 20).
+  hour. An ask whose body cannot be fetched is counted and passed over:
+  only the newest five are fetched, newest first, so no one item holds the
+  relay. Nothing the relay reads is taken as empty when it cannot be read:
+  `state.json`, the outbox and the release applied each stop the step,
+  counted, never written anew from nothing.
 - **Its reach.** Whoever holds the token that writes asks can at most have
   home apply main's current release once per ask, the reach `/compat`
   already has: an ask's serial is compared, never followed, and names no
