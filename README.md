@@ -12,7 +12,7 @@ a claim can be checked against code rather than taken on faith.
 | Area | What's implemented | Where |
 | --- | --- | --- |
 | **HTTP API** | Axum routes registered on a `RouteTable` that records each route as it registers it, so the route inventory is read from the same tables the server serves rather than kept alongside them; a raw `Router::route` call is a clippy error. CI (`routes.yml`) checks every PR's snapshot against the client repo's contracts, runs those contracts against the PR's own `file_host`, and opens the sync PR there on merge | [`apps/servers/file_host/src/routes`](./apps/servers/file_host/src/routes), [route inventory](./apps/servers/file_host/docs/route-inventory.md) |
-| **SQLx repositories** | Typed repositories with compile-time-checked queries and paired migrations, one crate per domain (activity, capture, engagement, mood event, presence, push, session) | [`crates/db`](./crates/db), [`migrations`](./migrations) |
+| **SQLx repositories** | Typed repositories with compile-time-checked queries and paired migrations, one crate per domain (activity, capture, mood event, session, …) | [`crates/db`](./crates/db), [`migrations`](./migrations) |
 | **Redis caching** | A dedup/cache layer fronting read-heavy lookups, independent of the NATS job pipeline below | [`crates/some-cache`](./crates/some-cache), [`apps/servers/file_host/src/cache.rs`](./apps/servers/file_host/src/cache.rs) |
 | **NATS JetStream publishing** | Axum handlers publish job envelopes (e.g. tab-capture processing) to JetStream, and `some-transport` provides reusable ack/nak/redelivery primitives (`AckHandle`) for a consumer to use — no in-repo consumer instantiates them yet, per `infra/prometheus/inventory.yml`'s own note that the `tabsched-pipeline` worker "has no compose file or crate in this repo yet" | [`crates/some-transport`](./crates/some-transport) |
 | **WebSockets** | Connections with heartbeat/staleness detection and broadcast isolation; shutdown disconnects every tracked connection and gives cleanup a fixed grace window (individual removals aren't themselves timeout-bounded). State is in-memory only — a restart drops every connection and subscription, with no resume token or reconnection path (unlike the NATS client, which does reconnect automatically, a separate mechanism this doesn't extend to WebSockets) | [`apps/servers/file_host/src/websocket`](./apps/servers/file_host/src/websocket), [`crates/ws-connection`](./crates/ws-connection), [`crates/ws-conn-manager`](./crates/ws-conn-manager) |
@@ -42,23 +42,19 @@ rather than its in-process helpers.
 ```text
 apps/
 ├── servers/file_host/  Axum HTTP + WebSocket backend: routes, rate limiting,
-│                       metrics, nudge scheduling, streaming
+│                       metrics, streaming
 ├── orchestrator/       Supervises per-stream orchestrators over the
 │                       NATS-backed transport
 └── some-obs/           OBS WebSocket automation service
 
 crates/
 ├── db/                 One SQLx repository crate per domain (activity,
-│                       capture, engagement, mood_event, presence, push,
-│                       session)
+│                       capture, mood_event, session, …)
 ├── ws-connection/, ws-conn-manager/, ws-events/
 │                       WebSocket connection lifecycle and event types
 ├── some-cache/, some-transport/, some-metrics/, some-services/, some-shutdown/
 │                       Shared caching, NATS transport, metrics, service
 │                       abstractions, and the shutdown signal
-├── push_kit/           Web Push (VAPID) actuation
-├── intervention/, study_domain/
-│                       Domain logic for when and what the system intervenes on
 └── cursorium/, obs-websocket/
                         Supporting libraries
 
@@ -755,7 +751,7 @@ silent:
 * **Marked.** Each one carries the word `HOST-SPECIFIC` where it is defined:
   `grep -rn HOST-SPECIFIC infra/ apps/ crates/` lists every value
   a new host (a VPS, say) must replace.
-* **Required where no default is right.** `ALLOWED_ORIGINS`, `APP_BASE_URL`,
+* **Required where no default is right.** `ALLOWED_ORIGINS`,
   `NATS_URL` and `REDIS_URL` have no default (#406, #617): a host sets its
   own, and `make preflight` names them if it does not. The dev host's values
   are its role's, in `deploy/dev/`, not defaults in the code. The compose files' host paths (`STORAGE`,
@@ -851,11 +847,11 @@ container when it stops, reloading the page either way. The listen address
 itself is `listen::BIND`/`listen::PORT` (default `0.0.0.0:3000`). `make dev`
 runs it on `deploy/dev/file_host.sops.env`, decrypted into its environment
 alone (`envctl run`), a variable the shell already sets winning
-(`NUDGE_ENABLED=false make dev`). Write that file once with
+(`MAILBOX_ENABLED=false make dev`). Write that file once with
 `sops edit deploy/dev/file_host.sops.env`; file_host itself names every
 variable it lacks or refuses at start. (The preflight checks a container's
-view, with compose's own wiring, so it does not cover `make dev`.) Pointed at the container's database and VAPID keys, it
-would run a second nudge waker beside the container's, so give dev its own
+view, with compose's own wiring, so it does not cover `make dev`.) Pointed at the container's database, it
+would run a second set of pollers beside the container's, so give dev its own
 (`DATABASE_URL=sqlite://<checkout>/dev.db`, migrated as above). It names
 its NATS and Redis too, which have no default since #617: beside the
 compose stack, `NATS_URL=nats://localhost:4222` and
@@ -871,10 +867,11 @@ compose stack, `NATS_URL=nats://localhost:4222` and
 
 ### Backend design
 * [Route inventory](./apps/servers/file_host/docs/route-inventory.md) – the generated, tested HTTP surface
-* [Fault conditions](./docs/fault-conditions.md) – the six fault states and how each is observed
+* [Fault conditions](./docs/fault-conditions.md) – the fault states and how each is observed
 * [Dashboard honesty](./docs/dashboard-honesty.md) – why missing data must never render as healthy
 * [WebSocket Service SLA](./apps/servers/file_host/docs/sla/WebsSocket_Service_SLA.md)
-* [Study nudge design](./docs/study-nudge.md)
+* [The study app on home](./docs/study-app.md) – sessions, outcomes, curriculum, the shelf
+* [The web study nudge (retired)](./docs/study-nudge.md)
 
 ### Caveats
 * [⚠️ Important Warnings](./docs/WARNING.md)

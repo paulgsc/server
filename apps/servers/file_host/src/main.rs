@@ -10,7 +10,7 @@ use file_host::metrics::refusals;
 use file_host::rate_limiter::{rate_limit_middleware, HttpLimiter};
 use file_host::routes::{inventory, metrics::get_metrics};
 use file_host::trace::RouteSpan;
-use file_host::{admission, nudge, perform_health_check, AppState, Config, API_V1_BASE_PATH};
+use file_host::{admission, perform_health_check, AppState, Config, API_V1_BASE_PATH};
 use some_services::rate_limiter::MonotonicClock;
 use sqlx::sqlite::SqlitePoolOptions;
 use std::{net::SocketAddr, sync::Arc};
@@ -291,39 +291,15 @@ async fn main() -> Result<()> {
 	// `Router::layer` call rather than folding it into the chain above.
 	let app = app.layer(from_fn(track_body_limit_refusals));
 
-	// Only starts when the deployment asked for it *and* has a usable VAPID
-	// identity — `AppState::build` has already refused to boot if those two
-	// disagree, so reaching here with `nudge_enabled` and no context is
-	// impossible rather than merely unlikely.
-	//
-	// Not a scheduler. The waker runs `WHERE eligible_at <= now` — an index
-	// probe over instants the arithmetic already solved — so this interval is
-	// the resolution at which decided work is picked up, not a cadence at which
-	// anything is decided. See `nudge::waker`.
-	if app_state.nudge.is_some() && config.nudge_enabled {
-		// One-time reconciliation: a subscription recorded before #278 landed
-		// has no reason to be re-sent, so without this pass it would never
-		// reach `engagement_gate` at all. See `observe::backfill_first_contact`.
-		match nudge::observe::backfill_first_contact(&app_state.core.shared_db).await {
-			Ok(seeded) => tracing::info!(seeded, "first-contact backfill complete"),
-			Err(err) => tracing::error!(error = %err, "first-contact backfill failed; existing subscribers may stay ungated until next boot"),
-		}
-		nudge::waker::spawn(&app_state, nudge::WAKER_INTERVAL);
-		file_host::metrics::waker::record_enabled(true);
-	} else {
-		file_host::metrics::waker::record_enabled(false);
-		tracing::info!("engagement waker is not running; /api/v1/push and /api/v1/signals still work");
-	}
-
-	// The polls, unlike the waker: the mailbox, the transcriber and the game
-	// feed. See `file_host::start_polls`.
+	// The polls: the mailbox, the transcriber, the game feed and the rest.
+	// See `file_host::start_polls`.
 	file_host::start_polls(&app_state);
 
 	file_host::storage::spawn(&app_state);
 
 	// #227 (C2) / #228 (C3): `connected`/`live`/`subscribed`, guard
-	// occupancy, and SQLite pool gauges — unconditional, unlike the nudge
-	// waker above, since none of them depend on optional configuration.
+	// occupancy, and SQLite pool gauges — unconditional, since none of them
+	// depend on optional configuration.
 	// `file_host::websocket::STALE_TIMEOUT` is the same "recently heard
 	// from" window the WS message loop already uses for its own stale
 	// check, so `live` here and the connections it actually closes agree on

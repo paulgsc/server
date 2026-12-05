@@ -17,9 +17,9 @@
 //!   one check: it is a JSON object or array within [`SHELF_BODY_CEILING`]
 //!   ([`validate`]). What the item *is* stays the client's to check (canon
 //!   Def. 8.3: the server never parses a lesson).
-//! - **Nowhere near the corpus.** Nothing here reads or writes `curriculum`,
-//!   `curriculum_publication` or `leetype_round`, so a kept item is never
-//!   served to anyone else and never announced by the study nudge. This crate
+//! - **Nowhere near the corpus.** Nothing here reads or writes `curriculum`
+//!   or `leetype_round`, so a kept item is never served to anyone else. This
+//!   crate
 //!   borrows two pure functions from `curriculum_repo` ([`is_plain_key`],
 //!   [`content_hash`]) so a key and a hash mean the same thing everywhere;
 //!   it runs none of that crate's queries.
@@ -29,7 +29,7 @@
 //!   account deletion: its generic sweep of `SUBJECT_SCOPED_TABLES`, and
 //!   the migration's trigger on `account` for a rolled-back binary whose
 //!   list predates this table (docs/identity.md invariant 12). A
-//!   `git grep -n learner_shelf -- '*.rs'` shows no other writer: no waker
+//!   `git grep -n learner_shelf -- '*.rs'` shows no other writer: no background
 //!   pass, importer or binary touches it.
 
 use curriculum_repo::content_hash;

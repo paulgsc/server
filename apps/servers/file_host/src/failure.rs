@@ -78,13 +78,12 @@ pub enum Process {
 	RustRoundsRuns,
 	SnipsPickup,
 	StudioVideoQueue,
-	StudyNudge,
 	TemplatePreview,
 }
 
 impl Process {
 	/// Every process, for tests and for anything that lists them.
-	pub const ALL: [Self; 16] = [
+	pub const ALL: [Self; 15] = [
 		Self::BiteMatched,
 		Self::CallWeeks,
 		Self::CardsEssays,
@@ -99,7 +98,6 @@ impl Process {
 		Self::RustRoundsRuns,
 		Self::SnipsPickup,
 		Self::StudioVideoQueue,
-		Self::StudyNudge,
 		Self::TemplatePreview,
 	];
 
@@ -121,7 +119,6 @@ impl Process {
 			Self::RustRoundsRuns => "rust-rounds-runs",
 			Self::SnipsPickup => "snips-pickup",
 			Self::StudioVideoQueue => "studio-video-queue",
-			Self::StudyNudge => "study-nudge",
 			Self::TemplatePreview => "template-preview",
 		}
 	}
@@ -230,11 +227,6 @@ steps! {
 	/// answer in time), kept as one loss; the last loss it is allowed keeps it
 	/// as `runner-lost`. Counted once per loss kept.
 	RustRoundsRunLost => RustRoundsRuns, "run_lost";
-	/// A study nudge was claimed and sent, no device confirmed it, and a
-	/// delivery timed out: the intervention is spent and kept, never sent
-	/// again (#1180). Counted when it is kept; a process that dies between
-	/// the claim and the verdict leaves the claim spent and uncounted.
-	StudyNudgeDeliveryTimedOut => StudyNudge, "delivery_timed_out";
 	/// Open: the call's render signals a tick of the call weeks worker could
 	/// not read: what the worker made of the weeks held (a storage error),
 	/// the worker's `last-pass`, each job's cache warnings, and the drive's
@@ -249,16 +241,6 @@ steps! {
 	/// read, so `call_weeks_next_overdue` is unknown (`NaN`) and
 	/// `CallWeekOverdue` is silent while it is open (#1179, #1207).
 	CallWeeksNextOverdue => CallWeeks, "next_overdue", open;
-	/// A study nudge claimed and tried on its subject's devices, refused by
-	/// each, none timing out. The claim is handed back, and the subject is
-	/// tried again only at its next eligibility, a new attempt, so each
-	/// attempt is counted once (#1180, Codex on #1221).
-	StudyNudgeNoDeviceAccepted => StudyNudge, "no_device_accepted";
-	/// A device that did not take an intervention another device accepted:
-	/// its push service refused it or did not answer in time. The
-	/// intervention is spent, so that device never gets it. Counted once per
-	/// device, when the intervention is marked sent (#1180).
-	StudyNudgeDeviceMissed => StudyNudge, "device_missed";
 	/// Open: clip frames and walk sides a clips pass could not take (an
 	/// index or frame that does not read, a frame whose bytes are not its
 	/// digest, the drive), each asked again by the next pass, except a walk
@@ -300,11 +282,6 @@ steps! {
 	/// that may clear (a timeout, the drive), each asked again next pass
 	/// (#1177).
 	SnipsPickupRetry => SnipsPickup, "retry", open;
-	/// A browser the study nudge set aside after failures of its own in a
-	/// row (`strikes::SET_ASIDE_AFTER`; the owner's "a few timeouts" on
-	/// #1180): no longer sent to but for a daily probe, until it accepts one
-	/// or subscribes again. Counted once, when the mark is written.
-	StudyNudgeDeviceSetAside => StudyNudge, "device_set_aside";
 	/// A phone the Jobs notice set aside after failures of its own in a row
 	/// (#1222, `strikes`), as `device_set_aside`. Counted once, when the
 	/// mark is written.

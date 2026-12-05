@@ -9,8 +9,7 @@ use serde::{Deserialize, Serialize};
 /// once (`app_config::schema::parse`), and the schema
 /// (`infra/env/file_host.json`) carries it to `make preflight` (#504, #580).
 /// The feature code checks the same again as its own guard
-/// (`auth::configured_relying_party`, `mailbox::Mailbox::from_config`,
-/// `build_nudge`). `MAILBOX_SUBJECT` is not here: home knows its owner (#595).
+/// (`auth::configured_relying_party`, `mailbox::Mailbox::from_config`). `MAILBOX_SUBJECT` is not here: home knows its owner (#595).
 pub const REQUIRED_WHEN: &[RequiredWhen] = &[
 	RequiredWhen {
 		variable: "WEBAUTHN_RP_ID",
@@ -30,16 +29,6 @@ pub const REQUIRED_WHEN: &[RequiredWhen] = &[
 	RequiredWhen {
 		variable: "MAILBOX_TOKEN",
 		when: "MAILBOX_ENABLED",
-		is: "true",
-	},
-	RequiredWhen {
-		variable: "VAPID_PUBLIC_KEY",
-		when: "NUDGE_ENABLED",
-		is: "true",
-	},
-	RequiredWhen {
-		variable: "VAPID_PRIVATE_KEY",
-		when: "NUDGE_ENABLED",
 		is: "true",
 	},
 ];
@@ -99,46 +88,6 @@ pub const CLASSES: &[Classed] = &[
 		variable: "DATABASE_URL",
 		class: Class::Deployment,
 		why: "A per-machine path to this deployment's database.",
-	},
-	Classed {
-		variable: "NUDGE_ENABLED",
-		class: Class::Policy,
-		why: "Whether the nudge sends, paused or resumed while running: a switch (proposed on #617, 2026-11-13).",
-	},
-	Classed {
-		variable: "VAPID_PUBLIC_KEY",
-		class: Class::Deployment,
-		why: "Every push subscription is bound to it; the owner's own example (#613).",
-	},
-	Classed {
-		variable: "VAPID_PRIVATE_KEY",
-		class: Class::Deployment,
-		why: "A secret, paired with the public key.",
-	},
-	Classed {
-		variable: "NUDGE_TIMEZONE",
-		class: Class::Policy,
-		why: "The quiet hours' zone, which moves with the learner: a lever (confirmed on #617).",
-	},
-	Classed {
-		variable: "NUDGE_QUIET_HOURS_START",
-		class: Class::Policy,
-		why: "When nudges stop: a lever (confirmed on #617).",
-	},
-	Classed {
-		variable: "NUDGE_QUIET_HOURS_END",
-		class: Class::Policy,
-		why: "When nudges resume: a lever (confirmed on #617).",
-	},
-	Classed {
-		variable: "RECOMMENDER_USES_OUTCOMES",
-		class: Class::Policy,
-		why: "A decision made on real data, not a deploy: a lever (confirmed on #617).",
-	},
-	Classed {
-		variable: "APP_BASE_URL",
-		class: Class::Deployment,
-		why: "This deployment's app URL, for the nudge's deep link.",
 	},
 	Classed {
 		variable: "AUTH_ENABLED",
@@ -330,14 +279,13 @@ pub struct Config {
 	#[arg(long, env = "TRUSTED_PROXIES", value_delimiter = ',', value_parser = crate::net::validate_trusted_proxy, help_heading = "Server")]
 	pub trusted_proxies: Vec<String>,
 
-	/// Comma-separated list of allowed CORS origins for browser-facing read routes
-	/// (push and sessions). Other routes deliberately allow any origin
-	/// (extensions, etc.) and are unaffected by this setting.
+	/// Comma-separated list of allowed CORS origins for browser-facing routes
+	/// that send credentials (sessions, among others). Other routes
+	/// deliberately allow any origin (extensions, etc.) and are unaffected by
+	/// this setting.
 	///
 	/// Required: no list is right on every host (#406). Include the HTTPS origin
-	/// the study app is served from, not only Storybook's `:6006`: service
-	/// workers, `Notification`, and `PushManager` are all gated on a secure
-	/// context, so a subscription is posted from an HTTPS origin.
+	/// the study app is served from, not only Storybook's `:6006`.
 	#[arg(long, env = "ALLOWED_ORIGINS", value_delimiter = ',', required = true, help_heading = "Server")]
 	pub allowed_origins: Vec<String>,
 
@@ -354,71 +302,6 @@ pub struct Config {
 	/// mounts, a dev run opens the container's live database.
 	#[arg(long, env = "DATABASE_URL", hide_env_values = true, help_heading = "Server")]
 	pub database_url: String,
-
-	// ── Study nudge ──────────────────────────────────────────────────────────
-	//
-	// See `docs/study-nudge.md`. Everything below is off by default: this is a
-	// feature that speaks without being spoken to, and one that turns itself on
-	// because a container happened to have a database is worse than one that
-	// never runs.
-	/// Whether the daily nudge tick runs at all.
-	///
-	/// With this off, the `/push` routes still work — a browser can subscribe and
-	/// a manual send can be triggered — but nothing fires on a schedule. On,
-	/// the server refuses to start without a usable VAPID pair. A dev run
-	/// beside the container keeps it off, or a learner is nudged twice.
-	#[arg(long, env = "NUDGE_ENABLED", default_value_t = false, action = clap::ArgAction::Set, help_heading = "Study nudge")]
-	pub nudge_enabled: bool,
-
-	/// VAPID public key, base64url, uncompressed P-256 point.
-	///
-	/// Handed to the browser as `applicationServerKey`. It is baked into every
-	/// subscription made with it, so changing it does not re-key them — it
-	/// silently invalidates all of them. Treat rotation as a migration.
-	/// Generate a pair with `npx web-push generate-vapid-keys`.
-	#[arg(long, env = "VAPID_PUBLIC_KEY", help_heading = "Study nudge")]
-	pub vapid_public_key: Option<String>,
-
-	/// VAPID private key, base64url, the raw 32-byte P-256 scalar. Secret.
-	#[arg(long, env = "VAPID_PRIVATE_KEY", hide_env_values = true, help_heading = "Study nudge")]
-	pub vapid_private_key: Option<String>,
-
-	/// IANA timezone name deciding when a day starts and when quiet hours apply.
-	///
-	/// Deliberately an `Option` with no default. A container is UTC unless told
-	/// otherwise, and a silent UTC fallback is how an evening reminder arrives at
-	/// 3am; leaving this unset is allowed but is logged as the choice it is. A
-	/// name that is not an IANA zone (`America/Denvr`) stops the server at
-	/// start (#407); it used to fall back to UTC.
-	#[arg(long, env = "NUDGE_TIMEZONE", value_parser = parse_timezone, help_heading = "Study nudge")]
-	pub nudge_timezone: Option<String>,
-
-	/// Local hour, 0-23, at which nudges stop.
-	#[arg(long, env = "NUDGE_QUIET_HOURS_START", default_value = "22", help_heading = "Study nudge")]
-	pub nudge_quiet_hours_start: u32,
-
-	/// Local hour, 0-23, at which nudges resume. May be less than the start hour;
-	/// the range wraps midnight. Equal bounds mean no quiet hours at all.
-	#[arg(long, env = "NUDGE_QUIET_HOURS_END", default_value = "8", help_heading = "Study nudge")]
-	pub nudge_quiet_hours_end: u32,
-
-	/// Whether the recommender ranks a provisioned session with this subject's
-	/// outcome history (#289, TEL4). **Off by default, and meant to stay off
-	/// until someone has looked at real data** — see `docs/study-nudge.md`,
-	/// "Outcome stats and the flag that gates them", for what would justify
-	/// turning it on. Off, the recommender sees every activity as unplayed,
-	/// exactly as it did before `activity_outcome` existed.
-	#[arg(long, env = "RECOMMENDER_USES_OUTCOMES", default_value_t = false, action = clap::ArgAction::Set, help_heading = "Study nudge")]
-	pub recommender_uses_outcomes: bool,
-
-	/// Base URL of the study app, used to build the notification's deep link.
-	/// Must end with a slash: the client builds `${BASE_URL}sessions/${id}` and
-	/// the server has to produce the same shape or clicks land on the dashboard.
-	///
-	/// Required: no URL is right on every host (#406). The dev host sets
-	/// `https://nixos.local:5173/`.
-	#[arg(long, env = "APP_BASE_URL", help_heading = "Study nudge")]
-	pub app_base_url: String,
 
 	// ── Passkey auth ──────────────────────────────────────────────────────────
 	//
@@ -628,23 +511,14 @@ impl Config {
 	}
 }
 
-/// Refuses a name `chrono-tz` does not know, so a misspelled `NUDGE_TIMEZONE`
-/// stops the server at start, naming the variable, instead of running the
-/// nudge on UTC (#407).
-fn parse_timezone(name: &str) -> Result<String, Box<dyn std::error::Error + Send + Sync>> {
-	name
-		.parse::<chrono_tz::Tz>()
-		.map(|_| name.to_owned())
-		.map_err(|_| "not an IANA zone name, e.g. America/Denver".into())
-}
-
 /// Variables a retired setup left set that nothing reads any more.
 ///
 /// The retired transcriber's `WHISPER_*` three (#407), and
 /// `OTEL_SERVICE_NAME`, which the binary's own name replaced (#617), and
 /// `RUST_ROUNDS_ENABLED`, which the operator's recording switch replaced
 /// (`settings::RustRounds`, paulgsc/some-ui#2357), and `GAME_FEED_ENABLED`,
-/// which the operator's following switch replaced (`settings::GameFeed`).
+/// which the operator's following switch replaced (`settings::GameFeed`), and
+/// the web study nudge's eight, retired with it (paulgsc/some-ui#3691).
 /// Startup
 /// warns with their names, so a stale deployment file is never silent
 /// (#476).
@@ -666,6 +540,14 @@ fn retired_variables_in(var: impl Fn(&str) -> Option<String>) -> Vec<&'static st
 		"OTEL_SERVICE_NAME",
 		"RUST_ROUNDS_ENABLED",
 		"GAME_FEED_ENABLED",
+		"NUDGE_ENABLED",
+		"VAPID_PUBLIC_KEY",
+		"VAPID_PRIVATE_KEY",
+		"NUDGE_TIMEZONE",
+		"NUDGE_QUIET_HOURS_START",
+		"NUDGE_QUIET_HOURS_END",
+		"RECOMMENDER_USES_OUTCOMES",
+		"APP_BASE_URL",
 	]
 	.into_iter()
 	.filter(|name| var(name).is_some())
@@ -682,15 +564,11 @@ mod tests {
 		Config::command().debug_assert();
 	}
 
-	const REFUSED: [(&str, &str); 17] = [
+	const REFUSED: [(&str, &str); 12] = [
 		("RUST_LOG", "info,=[bad"),
 		("RATE_LIMIT", "-1"),
 		("RATE_LIMIT", "0"),
 		("TRUSTED_PROXIES", "caddy"),
-		("NUDGE_ENABLED", "on"),
-		("NUDGE_QUIET_HOURS_START", "10pm"),
-		("NUDGE_QUIET_HOURS_END", "8am"),
-		("RECOMMENDER_USES_OUTCOMES", "on"),
 		("AUTH_ENABLED", "off"),
 		("AUTH_OPEN_SIGNUP", "on"),
 		("AUTH_SESSION_DAYS", "a month"),
@@ -699,18 +577,14 @@ mod tests {
 		("MAILBOX_ARCHIVE_DAYS", "90d"),
 		("TRANSCRIBE_ENABLED", "on"),
 		("MEANING_ENABLED", "on"),
-		("NUDGE_TIMEZONE", "America/Denvr"),
 	];
 	// The URLs, keys and paths are checked by what uses them, which refuses
 	// to start on a bad one, as the mailbox does `ROUTINE_SCHEDULE`.
-	const FREE_TEXT: [&str; 19] = [
+	const FREE_TEXT: [&str; 16] = [
 		"ALLOWED_ORIGINS",
 		"REDIS_URL",
 		"NATS_URL",
 		"DATABASE_URL",
-		"VAPID_PUBLIC_KEY",
-		"VAPID_PRIVATE_KEY",
-		"APP_BASE_URL",
 		"WEBAUTHN_RP_ID",
 		"WEBAUTHN_ORIGINS",
 		"OPERATOR_SUBJECTS",
@@ -745,7 +619,7 @@ mod tests {
 		let stale = |name: &str| {
 			matches!(
 				name,
-				"WHISPER_MODELS_PATH" | "WHISPER_MODEL" | "WHISPER_THREADS" | "OTEL_SERVICE_NAME" | "RUST_ROUNDS_ENABLED" | "GAME_FEED_ENABLED"
+				"WHISPER_MODELS_PATH" | "WHISPER_MODEL" | "WHISPER_THREADS" | "OTEL_SERVICE_NAME" | "RUST_ROUNDS_ENABLED" | "GAME_FEED_ENABLED" | "VAPID_PRIVATE_KEY"
 			)
 			.then(String::new)
 		};
@@ -757,7 +631,8 @@ mod tests {
 				"WHISPER_THREADS",
 				"OTEL_SERVICE_NAME",
 				"RUST_ROUNDS_ENABLED",
-				"GAME_FEED_ENABLED"
+				"GAME_FEED_ENABLED",
+				"VAPID_PRIVATE_KEY"
 			]
 		);
 	}
@@ -777,8 +652,6 @@ mod tests {
 			"sqlite::memory:",
 			"--allowed-origins",
 			"https://app.example",
-			"--app-base-url",
-			"https://app.example/",
 			"--nats-url",
 			"nats://nats:4222",
 			"--redis-url",

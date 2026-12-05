@@ -57,7 +57,7 @@ pub struct Response {
 
 /// Put a request on the wire.
 ///
-/// A generic bound, never a trait object, as `push_kit::PushTransport` is,
+/// A generic bound, never a trait object, as `fcm_kit::FcmTransport` is,
 /// and for the same reasons. Implementors do not
 /// interpret the response: mapping a status to a meaning is
 /// [`crate::Mailbox`]'s job.

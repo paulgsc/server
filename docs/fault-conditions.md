@@ -6,7 +6,7 @@
 it's broken into predicates — each one either true or not, each separately
 observable and separately falsifiable. Before this epic, the only thing
 claiming to answer this question was `/health`, and it answered with a
-string literal that consulted nothing. A service in any of the six states
+string literal that consulted nothing. A service in any of the states
 below looked identical to a healthy one.
 
 **Resource pressure is not a fault state.** High CPU, high RSS, and a
@@ -16,7 +16,7 @@ faulted, it is expensive. The only overlap with sizing is condition #4
 below, and only where saturation is *observed as refused work*, never
 inferred from a resource ceiling.
 
-## The six conditions
+## The conditions
 
 ### 1. Unreachable {#unreachable}
 
@@ -109,33 +109,21 @@ database connection within 3 s, or the 8 s reached) is answered `503`
 
 ### 5. Stalled {#stalled}
 
-No background pass has *started* within 3× its interval, or the last one to
-finish failed. The `nudge` waker (see the [PUSH] epic, #236) is designed so
-a quiet day and a dead loop produce byte-identical output: nothing. A
-last-attempt timestamp gauge turns "nothing happened" into a comparison
-against a known interval instead of a silence nobody can distinguish from
-correctness.
+A background loop has stopped starting passes, or its passes keep failing.
+A quiet loop and a dead one produce the same output, nothing, so each loop
+stamps when its last pass started and whether it failed, and is judged
+against its own interval.
 
-Those are two different faults, and LOOPS names which: `STALLED` means
-nothing is running to fail (the task died, or a pass is hung), while
-`FAILING · <class>` means passes run and error, with the class
-(`schema`/`locked`/`io`/`pool`/`other`, from
-`nudge_waker_pass_failing{error}`) naming what to go and fix. A single
-last-*success* timestamp read the same for both, so a database missing a
-migration once looked exactly like a dead loop.
-
-Not every deployment has a loop to judge. Nudges are off by default
-(`NUDGE_ENABLED=false`), and a waker that was never started exports none of
-its gauges — which LOOPS used to render as a blank tile and SIGNAL as
-BLIND, on a perfectly healthy server. `nudge_waker_enabled` (0 or 1, set at
-boot either way) makes "switched off" a stated fact: LOOPS reads `off` in
-blue, neither green nor red, and SIGNAL stops expecting the waker's series.
+The HEALTH row has no tile for this any more: the one loop it judged, the
+web study nudge's waker, was retired (paulgsc/some-ui#3690). Home's
+remaining loops are judged one by one by the `*Stale` and `*Failing` alerts
+in `infra/prometheus/rules/home.yml`, not by a tile here.
 
 ### 6. Blind {#blind}
 
 A series the dashboard depends on has no data. Established by the [GLANCE]
 epic (#212, `docs/dashboard-honesty.md`). Listed here because being unable
-to evaluate conditions #1–#5 is itself a fault state — and, before #212, was
+to evaluate conditions #1–#4 is itself a fault state — and, before #212, was
 the one this repo was actually in. A monitoring system that cannot
 distinguish "nothing is wrong" from "I cannot tell" is not a monitoring
 system.
@@ -143,9 +131,9 @@ system.
 ## Where this is enforced
 
 The HEALTH row at the top of `infra/grafana/dashboards/dashboard.jsonnet`
-(#225/F5) renders all six as one row of stat panels: UP (#1), DEPS (#2),
-ERRORS (#3), REFUSALS (#4), LOOPS (#5), SIGNAL (#6 — red the instant any of
-the other five goes grey, so "five greens" and "five greys" can never be
+(#225/F5) renders #1–#4 and #6 as one row of stat panels: UP (#1), DEPS
+(#2), ERRORS (#3), REFUSALS (#4), SIGNAL (#6 — red the instant any of
+the other four goes grey, so "four greens" and "four greys" can never be
 mistaken for each other at a glance, and naming the first signal it lost —
 `BLIND · deps` — rather than only that it lost one). Each panel links back to
 its condition's anchor on this page.
@@ -153,9 +141,9 @@ its condition's anchor on this page.
 Two rules keep the row legible rather than merely complete. **One cause, one
 red:** ERRORS excludes `/ready`, whose 503 is DEPS's finding repeated to the
 container healthcheck — counting it turned one down dependency into two red
-panels. **The red names the cause:** DEPS and LOOPS render their finding as
-text (`schema down`, `FAILING · schema`) rather than a count or a bare
-STALLED, so the row answers "what", not only "whether". A text-mode tile has
-one more obligation: Grafana hides its own "no data" placeholder in that
-mode, so each one returns an explicit grey `no data` row when its source is
-absent rather than rendering blank.
+panels. **The red names the cause:** DEPS and SIGNAL render their finding
+as text (`schema down`, `BLIND · deps`) rather than a count or a bare red,
+so the row answers "what", not only "whether". A text-mode tile has one more
+obligation: Grafana hides its own "no data" placeholder in that mode, so DEPS
+returns an explicit grey `no data` row when its source is absent rather than
+rendering blank, and SIGNAL always returns a row (`ok` at the least).

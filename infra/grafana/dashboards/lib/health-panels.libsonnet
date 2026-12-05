@@ -1,6 +1,6 @@
 // health-panels.libsonnet
 //
-// The HEALTH row — #213/#225 (F5). Six conditions, six stat panels, all
+// The HEALTH row — #213/#225 (F5). Five conditions, five stat panels, all
 // boring: green/red/grey and nothing else. See docs/fault-conditions.md for
 // the strict definition each panel renders a verdict on; each panel below
 // links back to its own condition's anchor there.
@@ -8,14 +8,8 @@ local panelDefaults = import 'panel-defaults.libsonnet';
 
 local docsUrl = 'https://github.com/paulgsc/server/blob/main/docs/fault-conditions.md';
 
-// #216/P4 (#236) exports the live configured interval, when the most recent
-// pass started, and whether the last one that finished failed (and in which
-// class — see metrics/waker.rs). An empty pass counts as successful: quiet
-// success and a stopped task are precisely the two states this signal must
-// separate, and a failing pass is a third that must not read as either.
-
 // A verdict panel says what is wrong, not only that something is: DEPS and
-// LOOPS each return exactly one series per finding, carrying the finding in
+// SIGNAL each return exactly one series per finding, carrying the finding in
 // a `state` label, and render it with `textMode: 'name'` (the same
 // mechanism `buildInfo` below uses for its labels). The value only picks the
 // color. `label_replace(x, "state", "…", "__name__", ".*")` is the idiom
@@ -129,55 +123,8 @@ local docLink(anchor) = [
     options: { colorMode: 'value', graphMode: 'area', justifyMode: 'center', orientation: 'horizontal', reduceOptions: { calcs: ['lastNotNull'], values: false }, textMode: 'value' },
   },
 
-  // LOOPS — condition #5 (stalled). Three states, most severe first:
-  // STALLED (no pass has *started* in three configured intervals — the task
-  // died or a pass is hung), FAILING · <class> (passes run, and the last one
-  // returned an error — the class names what to fix, e.g. `schema` for a
-  // database missing migrations), ok. Deriving the threshold from the
-  // exported interval keeps a tuned deployment honest. Below those, three
-  // states that aren't findings about the loop: NOT RUNNING (enabled, but no
-  // pass has ever started), off (`NUDGE_ENABLED` is false — the default — so
-  // there is no loop to judge; before `nudge_waker_enabled` existed this
-  // rendered blank, and SIGNAL called it BLIND), and no data. `textMode:
-  // 'name'` hides Grafana's own "no data" placeholder, which is why that one
-  // is an explicit row rather than left to `harden()`. The stall predicate
-  // is repeated rather than factored into a jsonnet local on purpose:
-  // scripts/check_metric_contract.py reads metric names lexically out of
-  // `expr:` strings, and an interpolated name is one it can't see.
-  loops: {
-    title: 'LOOPS',
-    type: 'stat',
-    id: 904,
-    links: docLink('stalled'),
-    targets: [{
-      expr: |||
-        label_replace((time() - max(nudge_waker_last_attempt_timestamp_seconds)) > 3 * max(nudge_waker_interval_seconds), "state", "STALLED", "__name__", ".*")
-        or (label_replace(max by (error) (nudge_waker_pass_failing == 1), "state", "FAILING · $1", "error", "(.*)") unless on() ((time() - max(nudge_waker_last_attempt_timestamp_seconds)) > 3 * max(nudge_waker_interval_seconds)))
-        or (label_replace(0 * max(nudge_waker_last_attempt_timestamp_seconds), "state", "ok", "__name__", ".*") unless on() (((time() - max(nudge_waker_last_attempt_timestamp_seconds)) > 3 * max(nudge_waker_interval_seconds)) or max(nudge_waker_pass_failing == 1)))
-        or label_replace((max(nudge_waker_enabled) == 1) unless on() max(nudge_waker_last_attempt_timestamp_seconds), "state", "NOT RUNNING", "__name__", ".*")
-        or label_replace((max(nudge_waker_enabled) == 0) - 1, "state", "off", "__name__", ".*")
-        or (label_replace(vector(-2), "state", "no data", "__name__", ".*") unless on() max(nudge_waker_enabled))
-      |||,
-      legendFormat: '{{state}}',
-      instant: true,
-      refId: 'A',
-    }],
-    fieldConfig: {
-      defaults: {
-        unit: 'none',
-        color: { mode: 'thresholds' },
-        // -2 no data (grey) / -1 off (blue: the deployment chose not to
-        // run the waker — `nudge_waker_enabled` 0, see metrics/waker.rs) /
-        // 0 ok / 1 STALLED, FAILING or NOT RUNNING.
-        thresholds: { mode: 'absolute', steps: [{ color: panelDefaults.unknownColor, value: null }, { color: 'blue', value: -1 }, { color: 'green', value: 0 }, { color: 'red', value: 1 }] },
-      },
-      overrides: [],
-    },
-    options: { colorMode: 'value', graphMode: 'none', justifyMode: 'center', orientation: 'horizontal', reduceOptions: { calcs: ['lastNotNull'], values: false }, textMode: 'name' },
-  },
-
-  // SIGNAL — condition #6 (blind). Red the instant any of the five panels
-  // above has lost the series it reads, and — unlike the first version,
+  // SIGNAL — condition #6 (blind). Red the instant any of the four panels
+  // to its left has lost the series it reads, and — unlike the first version,
   // which only said BLIND — naming which one, so the tile says where to look
   // rather than only that something is wrong. One `absent()` term per
   // signal, each stamped with its name (`label_replace`, same idiom as DEPS)
@@ -188,31 +135,24 @@ local docLink(anchor) = [
   // writing `up{job="file_host"} 0` for an unreachable target, so `absent()`
   // alone never fired and the stale app series surfaced as "deps". The
   // `ok` row competes at 0, so it wins exactly when nothing is absent.
-  //
-  // The waker's three series only count when `nudge_waker_enabled` says the
-  // waker runs: a deployment with nudges off (the default) exports none of
-  // them, and reading that as blindness is how this tile sat at BLIND on a
-  // perfectly healthy server. `nudge_waker_enabled` itself must exist either
-  // way — main.rs sets it on both branches of the nudge gate.
+  // Condition #5 (stalled) has no tile: the loop it judged, the web study
+  // nudge's waker, is retired (paulgsc/some-ui#3690), and the numbering is
+  // kept so docs/fault-conditions.md's anchors stay put.
   signal: {
     title: 'SIGNAL',
     type: 'stat',
     id: 905,
     links: docLink('blind'),
     targets: [{
-      // Same reasoning as LOOPS above about writing the metric names out
-      // literally rather than interpolating them.
+      // The metric names are written out literally rather than
+      // interpolated: scripts/check_metric_contract.py reads them lexically
+      // out of `expr:` strings, and an interpolated name is one it can't see.
       expr: |||
         topk(1,
           label_replace((absent(up{job="file_host"}) or on() ((max(up{job="file_host"}) == 0) + 1)) * 7, "state", "BLIND · scrape", "__name__", ".*")
           or label_replace(absent(dependency_up) * 6, "state", "BLIND · deps", "__name__", ".*")
           or label_replace(absent(http_requests_total) * 5, "state", "BLIND · http", "__name__", ".*")
           or label_replace(absent(refusals_total) * 4, "state", "BLIND · refusals", "__name__", ".*")
-          or label_replace(absent(nudge_waker_enabled) * 3, "state", "BLIND · waker", "__name__", ".*")
-          or label_replace(
-            (absent(nudge_waker_last_attempt_timestamp_seconds) or absent(nudge_waker_pass_failing) or absent(nudge_waker_interval_seconds)) * 2
-              and on() (max(nudge_waker_enabled) == 1),
-            "state", "BLIND · loops", "__name__", ".*")
           or label_replace(vector(0), "state", "ok", "__name__", ".*")
         )
       |||,

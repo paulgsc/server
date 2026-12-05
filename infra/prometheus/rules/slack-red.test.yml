@@ -52,7 +52,7 @@ tests:
     interval: 1m
     input_series:
       # A target's first error: its series is born at 1 (file-host-errors.yml).
-      - series: 'tracing_events_total{level="error", target="file_host::nudge"}'
+      - series: 'tracing_events_total{level="error", target="file_host::mailbox"}'
         values: '_x20 1x60'
       # A target that has been steady for longer than the window is quiet.
       - series: 'tracing_events_total{level="error", target="file_host::old"}'

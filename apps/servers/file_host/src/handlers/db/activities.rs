@@ -135,8 +135,7 @@ pub(crate) async fn get_activity(State(state): State<AppState>, headers: HeaderM
 /// #271's own acceptance criteria, made concrete against the pure logic this
 /// module can test without an `AppState` — building one needs a real NATS
 /// connection ([`AppState::build`]'s `NatsTransport::connect_pooled`), so
-/// (matching `nudge::waker`'s test module, which exercises `Engine`
-/// directly rather than a live `AppState` for the same reason) these test
+/// these test
 /// the conditional-request decision and the error mapping, not the axum
 /// wiring around them — the wiring is thin enough that a successful build
 /// under `#[axum::debug_handler]` already checks its shape.

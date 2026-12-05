@@ -170,11 +170,7 @@ the shortest life that works, and nothing recreated leaves its old copy behind.
 ## Drift is loud, not silent
 
 Before implementing a story, and again before fixing any review finding, check the change
-against the written invariants of the subsystem it touches. For the study nudge that is
-`docs/study-nudge.md`, "Scaling invariants": O(1) work per signal, O(1) state per subject, no
-(signal × subject) table, the waker's only query being an indexed range read, and every pass
-bounded by `BATCH` and the pass deadline alone — no mechanism-specific cap, cursor or deadline
-checks. For identity, peer addresses and anything logged or stored about a person it is
+against the written invariants of the subsystem it touches. For identity, peer addresses and anything logged or stored about a person it is
 `docs/identity.md`, "Privacy invariants" — including that `SubjectId` is the only identity and a
 `PeerKey`/`ClientId` never is. For anything that runs on home or changes what a service
 takes of it (a new service, a cap, a worker loop), it is `docs/home-compute.md`, "Invariants":

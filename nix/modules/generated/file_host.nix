@@ -16,47 +16,12 @@
     ALLOWED_ORIGINS = lib.mkOption {
       type = lib.types.nullOr (lib.types.listOf lib.types.str);
       default = null;
-      description = "Comma-separated list of allowed CORS origins for browser-facing read routes (push and sessions). Other routes deliberately allow any origin (extensions, etc.) and are unaffected by this setting.\n\nRequired: no list is right on every host (#406). Include the HTTPS origin the study app is served from, not only Storybook's `:6006`: service workers, `Notification`, and `PushManager` are all gated on a secure context, so a subscription is posted from an HTTPS origin.\n\nUnset (null), the binary's own behaviour for an unset variable. Required.";
+      description = "Comma-separated list of allowed CORS origins for browser-facing routes that send credentials (sessions, among others). Other routes deliberately allow any origin (extensions, etc.) and are unaffected by this setting.\n\nRequired: no list is right on every host (#406). Include the HTTPS origin the study app is served from, not only Storybook's `:6006`.\n\nUnset (null), the binary's own behaviour for an unset variable. Required.";
     };
     REDIS_URL = lib.mkOption {
       type = lib.types.nullOr lib.types.str;
       default = null;
       description = "Redis URL for caching.\n\nRequired: no address is right on every host (#617).\n\nUnset (null), the binary's own behaviour for an unset variable. Required.";
-    };
-    NUDGE_ENABLED = lib.mkOption {
-      type = lib.types.nullOr lib.types.bool;
-      default = null;
-      description = "Whether the daily nudge tick runs at all.\n\nWith this off, the `/push` routes still work — a browser can subscribe and a manual send can be triggered — but nothing fires on a schedule. On, the server refuses to start without a usable VAPID pair. A dev run beside the container keeps it off, or a learner is nudged twice.\n\nUnset (null), the binary's default: `false`.";
-    };
-    VAPID_PUBLIC_KEY = lib.mkOption {
-      type = lib.types.nullOr lib.types.str;
-      default = null;
-      description = "VAPID public key, base64url, uncompressed P-256 point.\n\nHanded to the browser as `applicationServerKey`. It is baked into every subscription made with it, so changing it does not re-key them — it silently invalidates all of them. Treat rotation as a migration. Generate a pair with `npx web-push generate-vapid-keys`.\n\nUnset (null), the binary's own behaviour for an unset variable. Required while NUDGE_ENABLED is true.";
-    };
-    NUDGE_TIMEZONE = lib.mkOption {
-      type = lib.types.nullOr lib.types.str;
-      default = null;
-      description = "IANA timezone name deciding when a day starts and when quiet hours apply.\n\nDeliberately an `Option` with no default. A container is UTC unless told otherwise, and a silent UTC fallback is how an evening reminder arrives at 3am; leaving this unset is allowed but is logged as the choice it is. A name that is not an IANA zone (`America/Denvr`) stops the server at start (#407); it used to fall back to UTC.\n\nUnset (null), the binary's own behaviour for an unset variable.";
-    };
-    NUDGE_QUIET_HOURS_START = lib.mkOption {
-      type = lib.types.nullOr lib.types.ints.u32;
-      default = null;
-      description = "Local hour, 0-23, at which nudges stop\n\nUnset (null), the binary's default: `22`.";
-    };
-    NUDGE_QUIET_HOURS_END = lib.mkOption {
-      type = lib.types.nullOr lib.types.ints.u32;
-      default = null;
-      description = "Local hour, 0-23, at which nudges resume. May be less than the start hour; the range wraps midnight. Equal bounds mean no quiet hours at all\n\nUnset (null), the binary's default: `8`.";
-    };
-    RECOMMENDER_USES_OUTCOMES = lib.mkOption {
-      type = lib.types.nullOr lib.types.bool;
-      default = null;
-      description = "Whether the recommender ranks a provisioned session with this subject's outcome history (#289, TEL4). **Off by default, and meant to stay off until someone has looked at real data** — see `docs/study-nudge.md`, \"Outcome stats and the flag that gates them\", for what would justify turning it on. Off, the recommender sees every activity as unplayed, exactly as it did before `activity_outcome` existed\n\nUnset (null), the binary's default: `false`.";
-    };
-    APP_BASE_URL = lib.mkOption {
-      type = lib.types.nullOr lib.types.str;
-      default = null;
-      description = "Base URL of the study app, used to build the notification's deep link. Must end with a slash: the client builds `\${BASE_URL}sessions/\${id}` and the server has to produce the same shape or clicks land on the dashboard.\n\nRequired: no URL is right on every host (#406). The dev host sets `https://nixos.local:5173/`.\n\nUnset (null), the binary's own behaviour for an unset variable. Required.";
     };
     AUTH_ENABLED = lib.mkOption {
       type = lib.types.nullOr lib.types.bool;
@@ -156,16 +121,12 @@
   };
 
   # The variables the binary refuses to start without.
-  required = [ "ALLOWED_ORIGINS" "REDIS_URL" "DATABASE_URL" "APP_BASE_URL" "NATS_URL" ];
+  required = [ "ALLOWED_ORIGINS" "REDIS_URL" "DATABASE_URL" "NATS_URL" ];
   # Its secrets: no option, only `environmentFiles`.
-  secrets = [ "DATABASE_URL" "VAPID_PRIVATE_KEY" "MAILBOX_TOKEN" "MAILBOX_ARCHIVE_TOKEN" "SNIPS_GITHUB_TOKEN" ];
+  secrets = [ "DATABASE_URL" "MAILBOX_TOKEN" "MAILBOX_ARCHIVE_TOKEN" "SNIPS_GITHUB_TOKEN" ];
   # The binary's defaults, for the conditions below.
   defaults = {
     RATE_LIMIT = "60";
-    NUDGE_ENABLED = "false";
-    NUDGE_QUIET_HOURS_START = "22";
-    NUDGE_QUIET_HOURS_END = "8";
-    RECOMMENDER_USES_OUTCOMES = "false";
     AUTH_ENABLED = "true";
     AUTH_SESSION_DAYS = "30";
     AUTH_OPEN_SIGNUP = "false";
@@ -180,8 +141,6 @@
   };
   # Required while another variable has a value (the binary's RULES).
   requiredWhen = [
-    { variable = "VAPID_PUBLIC_KEY"; when = "NUDGE_ENABLED"; is = "true"; }
-    { variable = "VAPID_PRIVATE_KEY"; when = "NUDGE_ENABLED"; is = "true"; }
     { variable = "WEBAUTHN_RP_ID"; when = "AUTH_ENABLED"; is = "true"; }
     { variable = "WEBAUTHN_ORIGINS"; when = "AUTH_ENABLED"; is = "true"; }
     { variable = "MAILBOX_URL"; when = "MAILBOX_ENABLED"; is = "true"; }

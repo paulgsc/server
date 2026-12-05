@@ -30,7 +30,7 @@ an account deletion should first make a durable copy (invariants 9 and 22).
 That is a statement about what the code asks for. It is not a promise about
 what people choose to send it (a kept shelf item or a captured page can say
 anything), and it says nothing about what sits outside this process: the
-reverse proxy, the container log driver, the push services and the passkey
+reverse proxy, the container log driver, FCM and the passkey
 provider. "What is still exposed" lists each, stated rather than assumed.
 
 This document says who owns identity in `file_host`, lists the invariants that
@@ -183,7 +183,7 @@ once).
   every table in `subject::SUBJECT_SCOPED_TABLES`, in one transaction. The
   deletion first waits for every write already in flight for a subject, and
   holds new ones off until it commits (`auth::DeletionLock`, held by
-  `SubjectId` for the whole request and by the waker around each write). So a write resolved
+  `SubjectId` for the whole request and by each background writer around each write). So a write resolved
   before the deletion is deleted with the rest, and one after it finds no
   session. Nothing in the subject tables references `account`, so the lock is
   what stops a write outliving its account.
@@ -200,7 +200,7 @@ above the button that deletes (invariant 22):
 |---|---|
 | Sessions | `sessions` |
 | Saved shelf items | `learner_shelf` |
-| Reminders and progress | `activity_outcome`, `engagement_charge`, `engagement_gate`, `intervention_log`, `presence_leases`, `push_subscriptions` |
+| Reminders and progress | `activity_outcome`, `intervention_log` (the retired web nudge's decisions, no longer written) |
 | aph | `aph_entry`, `aph_settings` |
 | The Jobs record | `jobs_event` |
 | Telling the phone a morning run is in | `jobs_notice_device`, `jobs_notice_sent` |
@@ -440,7 +440,7 @@ new exposure. The owner's box needs no id anywhere: its one account is the
 operator. A deployment that sets `OPERATOR_SUBJECTS` finds an id as before: a
 refused subject is logged by id at `info`, and the operator, who configures the
 server and reads its log, copies it from there. Subject ids are random and name
-nobody; the nudge waker logs them already.
+nobody; other log lines carry them already.
 
 ### Conventions
 
@@ -555,18 +555,11 @@ nowhere is marked as such and belongs to review.
    In-flight writes are covered by one rule: **every writer of subject-scoped
    rows holds `auth::DeletionLock` across its check that the subject still
    exists and its write.** A deletion, or a sign-out everywhere, holds it
-   exclusively for its one transaction. There are seven such writers today:
+   exclusively for its one transaction. There are six such writers today (the web
+   study nudge's waker was a seventh until it retired, paulgsc/some-ui#3691):
    - requests, through `SubjectId`, which takes the lock before looking up
      the session and holds it for the whole request
      (`a_write_already_in_flight_does_not_outlive_the_account_it_was_for`);
-   - the nudge waker, through `actuate::unless_deleted`, which takes the lock
-     around one re-check of the subject's `engagement_gate` row and one write
-     (`a_write_for_a_deleted_subject_is_skipped_and_waits_out_a_deletion`).
-     It wraps the writes that check nothing a deletion removes: the
-     provisioned `sessions` draft, and a charge save. It never holds the lock
-     across a push delivery, so a deletion waits for writes, not for a pass.
-     The claim and its log entry need no wrapper: they share a transaction
-     with an `UPDATE engagement_gate … WHERE subject_id = ?`.
    - redeeming a pairing code (`/auth/pairing/finish`), which acts for no
      `SubjectId` and so takes the hold itself, from taking the code to
      making the phone's session; sign-out everywhere takes the exclusive
@@ -636,7 +629,7 @@ nowhere is marked as such and belongs to review.
     LeetType session log, the Korean record and Studio's log, invariants 15,
     16, 18, 25 and 26, are the others): items
     they generated and chose to keep (`PUT /shelf/:activity/:key`,
-    docs/study-nudge.md, "Learner shelf").
+    docs/study-app.md, "Learner shelf").
     A row is the subject, the activity, the item's key, its content hash, when
     it was kept, and the body verbatim: what storing and listing it needs, and
     no survey, flag, outcome, title or anything derived from play. It is
@@ -661,10 +654,20 @@ nowhere is marked as such and belongs to review.
     first and recreates it word for word once the rebuilt table holds its
     name again, as `20261028000100_add_game_bite_to_voice_note` does for
     `voice_note`.
+    **The exception is a migration that drops a subject-scoped table.** An
+    older binary's sweep still names the table, so against the newer schema
+    its account deletion fails, whole and closed: one transaction, nothing
+    deleted. That binary needs the drop's down migration, which recreates the
+    table empty, before it can delete an account again. There is one such
+    migration so far: `20261205000100_retire_web_study_nudge`, which drops
+    `presence_leases`, `push_subscriptions`, `engagement_charge` and
+    `engagement_gate` with the web study nudge (paulgsc/some-ui#3691). Its
+    rollback cost is in `schema::Drift`'s doc. A new drop names itself here.
     *Enforced by* `file_host::privacy`'s
     `every_table_newer_than_account_deletion_leaves_with_the_account`, which
     fails on a subject-scoped table outside the #395 list with no such
-    trigger.
+    trigger. Its sweep of the #395 list leaves out the dropped tables, so it
+    models a binary rolled back with the drop's down migration applied.
 
 13. **HTTP spans name a route, not a URL.** tower-http's default span records
     the whole URI at DEBUG, query string included. `TraceLayer` is built with
@@ -679,40 +682,14 @@ nowhere is marked as such and belongs to review.
     keeps it from passing vacuously. *It proves* the span this layer builds. It
     does not cover a handler that logs its own arguments (invariant 6).
 
-14. **A push endpoint is never logged; the log names a recognised push
-    service, or `other`.** An endpoint is a per-browser address, and
-    `validate()` accepts any `https://` host, so even its host can be the
-    client's own choice (a device-specific name, a token in a subdomain).
-    `PushSubscription::service()` therefore returns one of a fixed set of
-    labels for the browsers' own providers (`fcm.googleapis.com`,
-    `updates.push.services.mozilla.com`, `web.push.apple.com`,
-    `notify.windows.com`) and the word `other` for everything else, lookalikes
-    included. That says which provider answered when it is one of those, which
-    is what a log line and a failure need, and nothing the client chose. The
-    HTTP client's own connection logs name the host and port of every outbound
-    connection at debug and trace level, a push endpoint's included, so
-    `auth::loggable` keeps `hyper_util::client` and `reqwest` below `warn` out
-    of the log whatever `RUST_LOG` asks for, as it already does for
-    `webauthn_rs`. `ReqwestTransport` strips the URL from its errors with
-    `reqwest::Error::without_url`, because a transport error's text names the
-    URL it failed on and `SendOutcome::Transport` is logged. A push service's
-    own words are not logged either: the waker logs `SendOutcome::log_detail()`
-    (a status, a number of seconds, or text this process produced), never the
-    outcome's `Debug`, because `Rejected`, `ServiceError` and `RateLimited`
-    hold a response body and a `Retry-After` that a provider may fill with the
-    URI or token it was sent.
-    *Enforced by* `waker`'s
-    `no_push_endpoint_reaches_a_log_line_whatever_the_delivery_outcome`, which
-    makes one device time out, one refuse the connection, one accept and three
-    answer 400, 503 and 429 with the request line quoted in the body and the
-    `Retry-After`, and fails if any endpoint, its host or its per-browser path
-    appears in anything captured; and by `push_kit`'s tests of
-    `PushSubscription::service` (a device-specific host and lookalikes are
-    `other`) and of `SendOutcome::log_detail`; the same test runs under the
-    production filter, and a control test shows the HTTP client's connection
-    log does name the host without it. *It proves* the waker's delivery paths. The subscribe route's
-    single log line names the service by the same method, and is covered by
-    review.
+14. **Retired: a push endpoint is never logged.** It held while the web study nudge sent
+    Web Push to browsers; that retired with `push_subscriptions` and `push_kit`
+    (paulgsc/some-ui#3691). What outlives it: the HTTP client's own connection
+    logs name the host and port of every outbound connection at debug and trace
+    level, so `auth::loggable` keeps `hyper_util::client` and `reqwest` below
+    `warn` out of the log whatever `RUST_LOG` asks for, as it does for
+    `webauthn_rs`, and a transport's errors carry no URL (`fcm_kit`'s
+    `ReqwestTransport`, invariant 24).
 
 15. **The aph record is append-only, and holds what the owner logged.**
     `aph_entry` and `aph_settings` keep the owner's aph log once the phone is
@@ -2021,13 +1998,12 @@ nowhere is marked as such and belongs to review.
     home tells it is fixed text.** `jobs_notice_device` holds the FCM
     registration token of each phone that asked (`PUT /jobs/notice`) to be
     told when a morning run's record arrives (paulgsc/server#470). The token
-    names that install of the app to Google, as a push endpoint names a
-    browser (invariant 14). It is filed under the caller's `SubjectId` and
+    names that install of the app to Google. It is filed under the caller's `SubjectId` and
     found only by it; nothing reads one as who is calling (invariant 4).
     `fcm_kit::DeviceToken` and the access token print as `[redacted]`, the
     token travels only in a message's body (never a URL), and `jobs_notice`
     logs counts, statuses and the transport's words (`ReqwestTransport`
-    strips URLs, as `push_kit`'s does), never a token or FCM's own words.
+    strips URLs), never a token or FCM's own words.
     What it sends is one of three fixed notices (`jobs_notice::PICKS`,
     `PARTLY`, `STOPPED`): whether the picks are at home or the run couldn't
     finish, and nothing of the picks, counts or reasons, since FCM carries
@@ -2037,8 +2013,7 @@ nowhere is marked as such and belongs to review.
     (`expired`: its window closed with no phone told, #1176), and records
     what was said and to how many phones, never which. A phone that keeps
     failing on its own is set aside (`strikes`, `set_aside_at`,
-    `set_aside_why`, `last_probe_at` on `jobs_notice_device` and
-    `push_subscriptions`, #1180): the reason is a fixed label, never the
+    `set_aside_why`, `last_probe_at` on `jobs_notice_device`, #1180): the reason is a fixed label, never the
     service's words. A token FCM calls
     `UNREGISTERED`, or one the phone withdraws (`DELETE /jobs/notice`), is
     deleted. Both tables leave with the account (invariant 12).
@@ -2944,12 +2919,8 @@ the way `CLAUDE.md`'s "Drift is loud" asks.
 
 ## What is still exposed
 
-- **Push endpoints.** A `push_subscriptions.endpoint` is a URL that is stable
-  per browser, and the push service that issued it (Google, Mozilla, Apple) can
-  tie it to a browser install. Payloads are encrypted end to end (RFC 8291), but
-  the push service sees delivery timing.
 - **FCM tokens and the arrival notice.** A `jobs_notice_device.token` names
-  one install of the app to Google, which issued it. Unlike a web push, an FCM
+  one install of the app to Google, which issued it. An FCM
   notice is not end-to-end encrypted: Google sees its fixed text ("This
   morning's picks are at home", "This morning's run couldn't finish"), the
   Firebase project and service account it came from, and when, so it learns
@@ -3097,17 +3068,16 @@ the way `CLAUDE.md`'s "Drift is loud" asks.
   pointed, and nothing in this repository controls backups, a log shipper or a
   collector.
 - **Behaviour is stored under the subject.** The sessions a subject builds,
-  when they start, finish or abandon them, the scores and elapsed times the
-  nudge reads, a presence lease per open session and the engagement state
-  derived from all of it are joined to the subject id. That is what an account
+  when they start, finish or abandon them, and the scores and elapsed times
+  of each block are joined to the subject id. That is what an account
   is for, and it is what makes an account pseudonymous rather than anonymous:
   whoever can link the id to a person can read what that person studied, and
   when.
-- **Logs and traces carry the subject id.** The waker logs subject ids, a
-  refused operator is logged by id, and the OpenTelemetry layer exports span
+- **Logs and traces carry the subject id.** A refused operator is logged by
+  id, and the OpenTelemetry layer exports span
   fields to whatever `OTEL_EXPORTER_OTLP_ENDPOINT` names. Ids are random and
   name nobody on their own; they are the join key above. Request bodies, query
-  strings and push endpoints are not logged (invariants 6, 13 and 14).
+  strings and FCM tokens are not logged (invariants 6, 13 and 24).
 - **Unauthenticated surfaces.** `tabs`, `mood_events`, `POST /now-playing`,
   `POST /utter` and `/ws` need no session. They hold or relay content that
   belongs to no subject (page URLs and titles, the video playing, text a
@@ -3133,8 +3103,7 @@ the way `CLAUDE.md`'s "Drift is loud" asks.
   home's, and went with the account.
 - **Retention that runs only sometimes.** `tabs` has a 30-day prune behind
   `POST /tabs/prune`, which nothing calls. Expired `auth_session` rows are
-  deleted when someone next signs in, not on a timer. `engagement_*`,
-  `sessions`, the shelf, the aph and Jobs records, the LeetType session log,
+  deleted when someone next signs in, not on a timer. `sessions`, the shelf, the aph and Jobs records, the LeetType session log,
   the mailbox copy, `intervention_log` and `activity_outcome` have no horizon:
-  the waker's sweep of the last two is gone (S12 call 1, #492; the owner,
+  the retired nudge waker's sweep of the last two is gone (S12 call 1, #492; the owner,
   2026-11-29: "Stop deleting, keep all").

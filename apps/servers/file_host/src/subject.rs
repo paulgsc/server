@@ -53,8 +53,6 @@ pub const SUBJECT_SCOPED_TABLES: &[(&str, &str)] = &[
 		"bite_match",
 		"which play each of the owner's game bites was matched to (paulgsc/some-ui#2081, GWB7): the bite by id, the scenario, ESPN's play id or why none, the seconds between them, the engine's version, and when; see docs/identity.md invariant 23",
 	),
-	("engagement_charge", "engagement model state"),
-	("engagement_gate", "the waker's due index"),
 	(
 		"game_bite",
 		"what each of the owner's game bites (a voice note said while watching a game) was said about and what the screen showed: the scenario and how it came to be said, the offer, the live strip and context line, whether they were watching, when they started saying it, the phone's clock offset, the mode and the scenario set's version; see docs/identity.md invariant 23",
@@ -79,7 +77,7 @@ pub const SUBJECT_SCOPED_TABLES: &[(&str, &str)] = &[
 		"idea_set_aside",
 		"each of the owner's ideas the owner set aside (STUDIO ST26), and when home recorded it; the idea itself is kept; see docs/identity.md invariant 32",
 	),
-	("intervention_log", "what the waker decided and when"),
+	("intervention_log", "what the web nudge's waker decided and when; kept, no longer written"),
 	(
 		"interview_essay_video_deletion",
 		"each step of a week of mock interview's essay video let go (paulgsc/some-ui#2937, IW6): the week, video or rest, whether the owner let it go or a take it played was deleted (that take's voice-note id), its YouTube id, the bytes that went and when. See docs/identity.md invariant 23",
@@ -149,11 +147,6 @@ pub const SUBJECT_SCOPED_TABLES: &[(&str, &str)] = &[
 		"which of what home heard in the owner's voice notes it filed for the mailbox: the note, the model that heard it, the number its file's name carries, and when; see docs/identity.md invariant 19",
 	),
 	("passkey", "the account's passkeys: public keys and counters, no attestation"),
-	("presence_leases", "which session a subject is looking at, right now"),
-	(
-		"push_subscriptions",
-		"a browser's push endpoint — stable per browser, and known to its push service; see docs/identity.md",
-	),
 	(
 		"report_video_deletion",
 		"each step of a week's engagement report video let go (paulgsc/some-ui ENG12, #2700): the week, video or rest, its YouTube id, the bytes that went and when. See docs/identity.md invariant 34",
@@ -328,9 +321,9 @@ pub const SUBJECT_SCOPED_TABLES: &[(&str, &str)] = &[
 /// while the request runs (`AuthContext::hold_against_deletion`), so a write
 /// a handler makes through it cannot outlive the account.
 ///
-/// Background work that already holds a stored subject id (the waker reads
-/// them back from `engagement_gate`) works with that `&str` directly; it is
-/// not deciding who a request is for, so it has no reason to mint one.
+/// Background work that already holds a stored subject id works with that
+/// `&str` directly; it is not deciding who a request is for, so it has no
+/// reason to mint one.
 #[derive(Debug, Clone)]
 pub struct SubjectId {
 	id: String,

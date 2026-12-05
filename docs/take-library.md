@@ -173,9 +173,8 @@ writes them. docs/identity.md invariant 35 is what it keeps.
 - It holds nothing but the note's id, the model and the vector: no `ref`, no
   text, no time.
 
-The study nudge's scaling invariants (docs/study-nudge.md) do not reach it:
-it reads no signal and holds nothing per subject beyond the subject's own
-takes. The identity doc's do, as above.
+It holds nothing per subject beyond the subject's own takes. The identity
+doc's invariants reach it, as above.
 
 ## What uses each take (INUSE)
 

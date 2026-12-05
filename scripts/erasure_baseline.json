@@ -521,11 +521,6 @@
       "fn retired_variables_set": {
         "retired_variables_in(|name| std::env::var(name).ok())": 1
       }
-    },
-    "clippy::map_err_ignore": {
-      "fn parse_timezone": {
-        ".map_err(|_| \"not an IANA zone name, e.g. America/Denver\".into())": 1
-      }
     }
   },
   "apps/servers/file_host/src/contention.rs": {
@@ -1395,71 +1390,6 @@
       }
     }
   },
-  "apps/servers/file_host/src/nudge/actuate.rs": {
-    "clippy::disallowed_methods": {
-      "fn send": {
-        "let serialized = serde_json::to_string(&action).unwrap_or_default();": 1
-      }
-    }
-  },
-  "apps/servers/file_host/src/nudge/clock.rs": {
-    "clippy::disallowed_methods": {
-      "fn parse_timestamp": {
-        "DateTime::parse_from_rfc3339(raw).ok().map(|parsed| parsed.with_timezone(&Utc))": 1
-      }
-    }
-  },
-  "apps/servers/file_host/src/nudge/deadline.rs": {
-    "clippy::disallowed_methods": {
-      "fn timeout": {
-        "tokio::time::timeout(budget, work).await.ok()": 1
-      }
-    }
-  },
-  "apps/servers/file_host/src/nudge/propose.rs": {
-    "clippy::disallowed_methods": {
-      "fn materialize_provisioned_session": {
-        ".map(|activity| serde_json::to_value(activity).unwrap_or(serde_json::Value::Null))": 1
-      }
-    }
-  },
-  "apps/servers/file_host/src/nudge/waker.rs": {
-    "clippy::disallowed_methods": {
-      "fn classify_pass_error": {
-        "match db.code().and_then(|code| code.parse::<i32>().ok()).map(|code| code & 0xff) {": 1
-      }
-    }
-  },
-  "apps/servers/file_host/src/nudge/waker/tests.rs": {
-    "clippy::disallowed_methods": {
-      "fn echoing_push_service": {
-        ".and_then(|value| value.trim().parse::<usize>().ok())": 1
-      },
-      "fn loopback_push_service": {
-        ".and_then(|value| value.trim().parse::<usize>().ok())": 1
-      }
-    },
-    "clippy::let_underscore_must_use": {
-      "fn echoing_push_service": {
-        "let _ = stream.flush();": 1,
-        "let _ = stream.write_all(response.as_bytes());": 1
-      },
-      "fn lines_for_one_connection": {
-        "let _ = listener.accept();": 1,
-        "let _ = outbound::client(outbound::Caller::Nudge).no_proxy().build().unwrap().get(&url).send().await;": 1
-      },
-      "fn loopback_push_service": {
-        "let _ = stream.flush();": 1,
-        "let _ = stream.write_all(b\"HTTP/1.1 201 Created\\r\\nContent-Length: 0\\r\\nConnection: close\\r\\n\\r\\n\");": 1
-      },
-      "fn numbered": {
-        "let _ = write!(s, \"{i}\");": 1
-      },
-      "fn one_pass_reads_at_most_one_row_per_due_subject": {
-        "let _ = write!(id, \"{i}-{j}\");": 1
-      }
-    }
-  },
   "apps/servers/file_host/src/previews.rs": {
     "clippy::disallowed_methods": {
       "fn asked_at": {
@@ -1884,20 +1814,6 @@
       }
     }
   },
-  "crates/db/activity/src/naming.rs": {
-    "clippy::let_underscore_must_use": {
-      "fn default_session_name": {
-        "let _ = write!(name, \" \u00d7{count}\");": 1
-      }
-    }
-  },
-  "crates/db/activity/src/recommender.rs": {
-    "clippy::disallowed_methods": {
-      "fn published_at": {
-        "DateTime::parse_from_rfc3339(&activity.published_at).ok().map(|dt| dt.with_timezone(&Utc))": 1
-      }
-    }
-  },
   "crates/db/activity/src/repository.rs": {
     "clippy::let_underscore_must_use": {
       "fn fingerprint": {
@@ -2185,16 +2101,6 @@
       },
       "fn parse_key": {
         "Some((season.to_owned(), team.to_owned(), week.parse().ok()?))": 1
-      }
-    }
-  },
-  "crates/db/push/src/repository/subscription.rs": {
-    "clippy::disallowed_methods": {
-      "fn from": {
-        ".unwrap_or_default()": 1
-      },
-      "fn upsert": {
-        "serde_json::to_string(&names).unwrap_or_else(|_| \"[]\".to_owned())": 1
       }
     }
   },
@@ -2653,28 +2559,6 @@
       }
     }
   },
-  "crates/push_kit/src/identity.rs": {
-    "clippy::map_err_ignore": {
-      "fn from_config": {
-        "let signer = VapidSignatureBuilder::from_base64_no_sub(private_key).map_err(|_| VapidError::UnreadablePrivateKey)?;": 1
-      }
-    }
-  },
-  "crates/push_kit/src/outcome.rs": {
-    "clippy::disallowed_methods": {
-      "fn log_detail": {
-        ".and_then(|value| value.trim().parse::<u64>().ok())": 1
-      }
-    }
-  },
-  "crates/push_kit/src/transport.rs": {
-    "clippy::disallowed_methods": {
-      "fn deliver": {
-        ".and_then(|value| value.to_str().ok())": 1,
-        "body: response.text().await.unwrap_or_default(),": 1
-      }
-    }
-  },
   "crates/rust_rounds_wire/src/protocol.rs": {
     "clippy::disallowed_methods": {
       "fn read_answer": {
@@ -2890,13 +2774,6 @@
       },
       "fn test_nats_receiver_recv": {
         "client.publish(\"test.subject\", bytes.into()).await.ok();": 1
-      }
-    }
-  },
-  "crates/study_domain/src/signal.rs": {
-    "clippy::disallowed_methods": {
-      "fn delta": {
-        "let minutes = f64::from(u32::try_from((*elapsed_ms).clamp(0, 3_600_000)).unwrap_or(0)) / 60_000.0;": 1
       }
     }
   },

@@ -88,8 +88,7 @@ struct Inner {
 /// its check that the subject still exists and its write:
 /// - a request, from before its session is looked up until it finishes
 ///   (`subject::SubjectId`);
-/// - the nudge waker, around each write plus a re-check of the subject's gate
-///   row (`nudge::actuate::unless_deleted`), never across a push delivery.
+/// - a background worker writing a subject's rows, around each write.
 ///
 /// Every hold is short, and the lock is fair, so nothing waits behind more
 /// than one deletion, and a deletion never waits for more than the writes in
@@ -201,7 +200,7 @@ pub enum RelyingPartyError {
 impl AuthContext {
 	/// Build from configuration.
 	///
-	/// Like the study nudge with `NUDGE_ENABLED` on, auth that is on but not
+	/// Auth that is on but not
 	/// configured is a startup error, not a warning. It used to boot and log
 	/// one: the server looked up while every sign-in failed with "Passkey
 	/// sign-in isn't set up on this server yet", which is discovering a
@@ -337,7 +336,7 @@ impl AuthContext {
 	}
 
 	/// The lock account deletion shares with every writer of subject-scoped
-	/// rows; the nudge waker gets its copy from here.
+	/// rows; a background worker gets its copy from here.
 	#[must_use]
 	pub fn deletion_lock(&self) -> DeletionLock {
 		self.inner.deletion.clone()

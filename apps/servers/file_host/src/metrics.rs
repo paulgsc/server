@@ -24,7 +24,6 @@ pub mod rust_essays;
 pub mod stage;
 pub mod storage;
 pub mod transcribe;
-pub mod waker;
 
 #[allow(unused_imports)]
 pub use observability::{ObservabilityError, OtelGuard};

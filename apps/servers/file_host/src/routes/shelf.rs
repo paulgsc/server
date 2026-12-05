@@ -17,10 +17,9 @@
 //! another subject's key is a `404` (or a `204` on delete), never a `403`, so
 //! whether someone else kept something is not observable.
 //!
-//! Per person, never corpus: nothing here reads or writes `curriculum`,
-//! `curriculum_publication` or `leetype_round`, so a kept item is never
-//! served to anyone else or announced by the study nudge. See
-//! `handlers::shelf` for the rest, and docs/study-nudge.md, "Learner shelf".
+//! Per person, never corpus: nothing here reads or writes `curriculum` or
+//! `leetype_round`, so a kept item is never served to anyone else. See
+//! `handlers::shelf` for the rest, and docs/study-app.md, "Learner shelf".
 
 use crate::auth::AuthContext;
 use crate::handlers::shelf as handlers;

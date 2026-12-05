@@ -6,7 +6,7 @@
 //! ```
 //!
 //! An operator command, run offline — see `curriculum_repo::importer` for why
-//! it is not a startup hook or an endpoint, and `docs/study-nudge.md`
+//! it is not a startup hook or an endpoint, and `docs/study-app.md`
 //! ("Importing lesson content") for when to run it. Nothing in `main.rs` calls
 //! it, waits on it, or knows it exists.
 //!

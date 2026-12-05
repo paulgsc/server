@@ -317,8 +317,6 @@ mod tests {
 			"false",
 			"--allowed-origins",
 			"https://app.example",
-			"--app-base-url",
-			"https://app.example/",
 			"--nats-url",
 			"nats://nats:4222",
 			"--redis-url",

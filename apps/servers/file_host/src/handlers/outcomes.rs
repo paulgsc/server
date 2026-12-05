@@ -6,24 +6,13 @@
 //!                    plannedMs, elapsedMs, outcome, score? }
 //! ```
 //!
-//! Not another `/signals` call. `/signals` is the engine's front door and takes
-//! a signal directly; an outcome is a richer fact a signal is *derived* from,
-//! and the derivation lives on this side of the wire
-//! (`study_domain::signal_for_block`, beside the calibration numbers) so no
-//! applet has to know the domain's thresholds. The route does two things:
+//! The route writes the `activity_outcome` row: durable, and what #289 reads.
+//! It used to derive a signal from it as well and fold that into the study
+//! nudge's charge; that retired with the web nudge (paulgsc/some-ui#3691).
 //!
-//! 1. writes the `activity_outcome` row — durable, and what #289 reads;
-//! 2. derives a signal from it, if the policy says there is one, and folds it
-//!    in through `observe::observe`.
-//!
-//! **Idempotent in both halves.** `(session_id, block_index)` is the key
+//! **Idempotent.** `(session_id, block_index)` is the key
 //! (`OutcomeRepository::record`): of any number of replays, exactly one inserts
-//! the row, and only that one folds a signal. A replay therefore writes no
-//! second row *and* drains no second time — the difference between a harmless
-//! duplicate and a doubled charge that changes when someone is interrupted. The
-//! two halves are ordered the same way the waker orders claim-before-send: the
-//! row first, then the signal. A failure between them costs that one signal —
-//! the retry is a replay and folds nothing — rather than ever doubling it.
+//! the row.
 //!
 //! **Refused, never clamped.** A block index outside the session's activity
 //! list, an activity that is not the one at that index, an `elapsedMs` beyond
@@ -72,15 +61,8 @@ pub(crate) struct OutcomeRequest {
 #[serde(rename_all = "camelCase")]
 pub(crate) struct OutcomeAccepted {
 	/// `true` when this block already had exactly this outcome recorded — a
-	/// retry. Nothing was written and no signal was folded.
+	/// retry. Nothing was written.
 	pub replayed: bool,
-	/// The `kind` of the signal derived and folded in, if the policy produced
-	/// one (`scored-below-target` today). Always `None` on a replay.
-	pub signal: Option<&'static str>,
-	/// The subject's re-solved eligibility, when a signal moved it — the same
-	/// field `/signals` returns, for the same reason: it makes the arithmetic
-	/// observable without waiting for a notification.
-	pub eligible_at: Option<String>,
 }
 
 /// `POST /outcomes`
@@ -123,21 +105,7 @@ pub(crate) async fn record_outcome(db: &SqlitePool, subject_id: &str, request: O
 		// A concurrent report of the same block won the insert between the
 		// `get` above and this write.
 		Recorded::Existing(stored) => replay(&stored, &record),
-		Recorded::New => {
-			let Some(signal) = study_domain::signal_for_block(&record.activity_id, record.outcome == OutcomeKind::Completed, record.score) else {
-				return Ok(OutcomeAccepted {
-					replayed: false,
-					signal: None,
-					eligible_at: None,
-				});
-			};
-			let eligible_at = crate::nudge::observe::observe(db, subject_id, &signal).await?;
-			Ok(OutcomeAccepted {
-				replayed: false,
-				signal: Some(signal.kind()),
-				eligible_at: Some(eligible_at.to_rfc3339()),
-			})
-		}
+		Recorded::New => Ok(OutcomeAccepted { replayed: false }),
 	}
 }
 
@@ -145,11 +113,7 @@ pub(crate) async fn record_outcome(db: &SqlitePool, subject_id: &str, request: O
 /// identical one is a harmless retry, a different one is refused.
 fn replay(stored: &OutcomeRecord, record: &OutcomeRecord) -> Result<OutcomeAccepted, FileHostError> {
 	if stored == record {
-		Ok(OutcomeAccepted {
-			replayed: true,
-			signal: None,
-			eligible_at: None,
-		})
+		Ok(OutcomeAccepted { replayed: true })
 	} else {
 		Err(FileHostError::Conflict("this block already has a different outcome recorded"))
 	}
@@ -253,12 +217,9 @@ fn validate_against_session(record: &OutcomeRecord, session: &session_repo::Sess
 mod tests {
 	use super::{record_outcome, OutcomeAccepted, OutcomeRequest};
 	use crate::FileHostError;
-	use engagement_repo::EngagementRepository;
-	use intervention::{Charge, Selector};
 	use session_repo::{LayoutMode, SessionOrigin, SessionRecord, SessionRepository, SessionStatus};
 	use sqlx::sqlite::SqlitePoolOptions;
 	use sqlx::SqlitePool;
-	use study_domain::{EngagementClass, StudyAction, StudyCalibration, StudySelector, StudyV1};
 
 	static MIGRATOR: sqlx::migrate::Migrator = sqlx::migrate!("../../../migrations");
 	const SUBJECT: &str = "subject-local";
@@ -304,18 +265,6 @@ mod tests {
 		}
 	}
 
-	async fn stored_levels(pool: &SqlitePool) -> Vec<(i64, f64)> {
-		let mut levels: Vec<(i64, f64)> = EngagementRepository::new(pool.clone())
-			.charge(SUBJECT)
-			.await
-			.unwrap()
-			.into_iter()
-			.map(|row| (row.class, row.level))
-			.collect();
-		levels.sort_by_key(|(class, _)| *class);
-		levels
-	}
-
 	async fn rows(pool: &SqlitePool) -> i64 {
 		sqlx::query_scalar!(r#"SELECT COUNT(*) AS "count!: i64" FROM activity_outcome"#)
 			.fetch_one(pool)
@@ -332,60 +281,24 @@ mod tests {
 		fields
 	}
 
-	/// End to end: a poor score is written, derives `ScoredBelowTarget`,
-	/// drains `Mastery`, and a subject with a session prepared is then offered
-	/// review — the case that should produce *review*, not *more*.
+	/// A block is written once, and answered as new.
 	#[tokio::test]
-	async fn a_poor_score_drains_mastery_and_selects_review() {
+	async fn a_block_is_recorded() {
 		let pool = pool().await;
 		let accepted = record_outcome(&pool, SUBJECT, request(Some(0.1))).await.unwrap();
-		assert!(!accepted.replayed);
-		assert_eq!(accepted.signal, Some("scored-below-target"));
-		assert!(accepted.eligible_at.is_some());
+		assert_eq!(accepted, OutcomeAccepted { replayed: false });
 		assert_eq!(rows(&pool).await, 1);
-
-		let stored = EngagementRepository::new(pool.clone()).charge(SUBJECT).await.unwrap();
-		#[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-		let levels: Vec<(u16, f64)> = stored.iter().map(|row| (row.class as u16, row.level)).collect();
-		let as_of = chrono::DateTime::parse_from_rfc3339(&stored[0].as_of).unwrap().with_timezone(&chrono::Utc);
-		let charge = Charge::<StudyV1>::from_storage::<StudyCalibration>(&levels, as_of);
-		let deficits = charge.deficits::<StudyCalibration>(as_of);
-		assert_eq!(
-			deficits.first().map(|deficit| deficit.class),
-			Some(EngagementClass::Mastery),
-			"mastery is what a poor score drains"
-		);
-
-		let selector = StudySelector {
-			prepared_session: Some("session-next".to_owned()),
-		};
-		assert_eq!(
-			selector.select(&deficits),
-			Some(StudyAction::SuggestReview {
-				session_id: "session-next".to_owned()
-			})
-		);
 	}
 
-	/// A replay writes no second row and folds no second signal: the charge
-	/// after two identical posts equals the charge after one.
+	/// A replay writes no second row.
 	#[tokio::test]
-	async fn a_replay_writes_nothing_and_drains_nothing() {
+	async fn a_replay_writes_nothing() {
 		let pool = pool().await;
 		record_outcome(&pool, SUBJECT, request(Some(0.1))).await.unwrap();
-		let after_one = stored_levels(&pool).await;
 
 		let replay = record_outcome(&pool, SUBJECT, request(Some(0.1))).await.unwrap();
-		assert_eq!(
-			replay,
-			OutcomeAccepted {
-				replayed: true,
-				signal: None,
-				eligible_at: None
-			}
-		);
+		assert_eq!(replay, OutcomeAccepted { replayed: true });
 		assert_eq!(rows(&pool).await, 1, "no second row");
-		assert_eq!(stored_levels(&pool).await, after_one, "no second drain");
 	}
 
 	/// An identical retry is recognised against what was recorded, even after
@@ -413,28 +326,10 @@ mod tests {
 	async fn a_contradictory_replay_is_a_conflict() {
 		let pool = pool().await;
 		record_outcome(&pool, SUBJECT, request(Some(0.1))).await.unwrap();
-		let after_one = stored_levels(&pool).await;
 
 		let err = record_outcome(&pool, SUBJECT, request(Some(0.9))).await.unwrap_err();
 		assert!(matches!(err, FileHostError::Conflict(_)), "got {err:?}");
-		assert_eq!(stored_levels(&pool).await, after_one);
-	}
-
-	/// At or above target, or not assessed at all: the row is written and
-	/// nothing is folded — finishing is already `SessionCompleted`'s to credit.
-	#[tokio::test]
-	async fn a_good_or_unassessed_block_is_recorded_without_a_signal() {
-		let pool = pool().await;
-		let good = record_outcome(&pool, SUBJECT, request(Some(0.9))).await.unwrap();
-		assert_eq!(good.signal, None);
-
-		let mut unassessed = request(None);
-		unassessed.block_index = 1;
-		unassessed.activity_id = "leetype".to_owned();
-		assert_eq!(record_outcome(&pool, SUBJECT, unassessed).await.unwrap().signal, None);
-
-		assert_eq!(rows(&pool).await, 2);
-		assert!(stored_levels(&pool).await.is_empty(), "no signal, so no charge row was ever written");
+		assert_eq!(rows(&pool).await, 1);
 	}
 
 	/// Every refusal names its field, and none of them writes anything.

@@ -22,32 +22,23 @@
 //! The `toSceneProps` replacement (#272) stays out of scope for this crate --
 //! see #269's own out-of-scope note.
 //!
-//! [`recommender::recommend`] (#280, RCM3) turns this catalogue into a
-//! proposal; [`provisioning::provision`] (#281, RCM4) is what decides how
-//! long each proposed activity actually runs -- its floor, never its
-//! default. Wiring either into a provisioned session is RCM5's job (#282),
-//! not this crate's.
+//! The recommender, provisioning and naming that turned this catalogue into a
+//! session the study nudge proposed (#280-#282) retired with the web nudge
+//! (paulgsc/some-ui#3691): nothing proposes a session any more.
 
 pub mod duration;
 pub mod model;
-pub mod naming;
-pub mod provisioning;
-pub mod recommender;
 pub mod repository;
 
 pub use duration::derive_min_duration_ms;
 pub use model::{ActivityMaturity, ActivityRecord, LayoutTree};
-pub use naming::default_session_name;
-pub use provisioning::{provision, total_duration_ms, ProvisionedActivity, CLIENT_MAX_TOTAL_DURATION_MS, CLIENT_MIN_ACTIVITY_DURATION_MS};
-pub use recommender::{recommend, ActivityHistory, ActivityOutcome, DEFAULT_RECOMMENDATION_COUNT};
 pub use repository::{ActivityRepoError, ActivityRepository, CATALOG_CEILING};
 
 /// #269's acceptance criteria, made concrete against a real database rather
 /// than argued about in the abstract: the migration's columns, the UNIQUE
 /// constraint on `registry_key`, and the model's `parse` functions all agree
 /// with each other. Embedded and run against a fresh in-memory database per
-/// test, same reasoning as `session_repo`'s and `nudge::waker`'s test
-/// modules: the externally-applied `DATABASE_URL` scratch database
+/// test, same reasoning as `session_repo`'s test module: the externally-applied `DATABASE_URL` scratch database
 /// `cargo test` needs for `sqlx::query!` to compile is one file shared by
 /// every crate's tests in one `rust_ci` run, and a table only this test
 /// writes to needs its own.

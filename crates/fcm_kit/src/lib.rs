@@ -9,8 +9,8 @@
 //! ## The seam
 //!
 //! [`Sender`] turns `(device, notice)` into [`Request`]s, and an
-//! [`FcmTransport`] puts each on the wire. As in `push_kit` and
-//! `mailbox_kit`, the transport is a generic parameter, never a trait object.
+//! [`FcmTransport`] puts each on the wire. As in `mailbox_kit`, the
+//! transport is a generic parameter, never a trait object.
 //!
 //! ## What never prints
 //!

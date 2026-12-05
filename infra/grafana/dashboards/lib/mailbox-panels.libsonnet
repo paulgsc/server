@@ -7,8 +7,7 @@
 // apps/servers/file_host/src/metrics/mailbox.rs.
 //
 // The healthy state is quiet: one digest a day, most passes finding nothing.
-// So, as on the NUDGE row, "nothing kept" must not read like "nothing
-// running": READING says whether the deployment runs the poller at all,
+// So "nothing kept" must not read like "nothing running": READING says whether the deployment runs the poller at all,
 // SINCE LAST READ says whether it is still asking, and FAILING says whether
 // the last pass ended early and why. No data stays grey (panel-defaults).
 

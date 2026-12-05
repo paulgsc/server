@@ -10,7 +10,7 @@ pub mod importer;
 pub mod model;
 pub mod repository;
 
-pub use importer::{import_dir, ImportError, ImportReport, PUBLICATION_SOURCE};
+pub use importer::{import_dir, ImportError, ImportReport};
 pub use model::{content_hash, is_plain_key, CurriculumEntry, Level, ManifestEntry};
 pub use repository::{Change, CurriculumRepository, LESSON_BYTES_CEILING, MANIFEST_CEILING, OPERATOR_LISTING_CEILING};
 

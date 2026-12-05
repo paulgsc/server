@@ -7,7 +7,7 @@
 //! ```
 //!
 //! An operator command, run offline, like `import-curriculum`: see
-//! `leetype_round_repo::importer` for the rules, and `docs/study-nudge.md`
+//! `leetype_round_repo::importer` for the rules, and `docs/study-app.md`
 //! (the rounds section of "The HTTP surface") for when to run it. Nothing in
 //! `main.rs` calls it, waits on it, or knows it exists.
 //!

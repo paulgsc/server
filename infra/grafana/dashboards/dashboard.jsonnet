@@ -3,7 +3,6 @@ local utils = import 'lib/utils.libsonnet';
 local panelDefaults = import 'lib/panel-defaults.libsonnet';
 local health = import 'lib/health-panels.libsonnet';
 local clients = import 'lib/clients-panels.libsonnet';
-local nudge = import 'lib/nudge-panels.libsonnet';
 local abuse = import 'lib/abuse-panels.libsonnet';
 local overview = import 'lib/overview-panels.libsonnet';
 local stagePanels = import 'lib/stage-panels.libsonnet';
@@ -75,16 +74,16 @@ local dashboard = {
   // it, up to the next row).
   panels: panelDefaults.hardenAll(stagePanels.row(0, 970) + shift(stagePanels.height, [row('file_host', 0, 967)] + shift(1, [
     // =============== HEALTH (#213/#225) ===============
-    // Six conditions, six panels, ordered by diagnostic precedence — UP
-    // before DEPS before the rest, so the leftmost red is the one to
-    // investigate. See docs/fault-conditions.md; each panel links to its
-    // own condition there.
+    // Five panels, ordered by diagnostic precedence — UP before DEPS
+    // before the rest, so the leftmost red is the one to investigate. See
+    // docs/fault-conditions.md; each panel links to its own condition
+    // there. DEPS and SIGNAL name their finding in text, so they take the
+    // extra width.
     health.up { gridPos: utils.gridPos(0, 0, 4, 4) },
-    health.deps { gridPos: utils.gridPos(4, 0, 4, 4) },
-    health.errors { gridPos: utils.gridPos(8, 0, 4, 4) },
-    health.refusals { gridPos: utils.gridPos(12, 0, 4, 4) },
-    health.loops { gridPos: utils.gridPos(16, 0, 4, 4) },
-    health.signal { gridPos: utils.gridPos(20, 0, 4, 4) },
+    health.deps { gridPos: utils.gridPos(4, 0, 6, 4) },
+    health.errors { gridPos: utils.gridPos(10, 0, 4, 4) },
+    health.refusals { gridPos: utils.gridPos(14, 0, 4, 4) },
+    health.signal { gridPos: utils.gridPos(18, 0, 6, 4) },
 
     // =============== GOLDEN SIGNALS ===============
     overview.traffic { gridPos: utils.gridPos(0, 4, 4, 4), id: 940 },
@@ -145,21 +144,11 @@ local dashboard = {
       abuse.invariant { gridPos: utils.gridPos(0, 56, 24, 4), id: 928 },
     ]),
 
-    // Is the engagement waker's tick (LOOPS, above) actually landing
-    // notifications, and if not, why not. See nudge-panels.libsonnet.
-    collapsedRow('Nudge waker', 46, 965, [
-      // No config-errors panel: its one source, an unparseable NUDGE_TIMEZONE,
-      // now stops file_host at start instead of running on UTC (#407).
-      nudge.due { gridPos: utils.gridPos(0, 47, 9, 4), id: 931 },
-      nudge.outcomesByVerdict { gridPos: utils.gridPos(9, 47, 15, 4), id: 932 },
-      nudge.passDuration { gridPos: utils.gridPos(0, 51, 24, 4), id: 934 },
-    ]),
-
-    collapsedRow('Cache, storage & operations', 47, 966, [
-      clients.cacheHitMissByNamespace { gridPos: utils.gridPos(0, 48, 12, 6), id: 916 },
-      clients.sqlitePool { gridPos: utils.gridPos(12, 48, 12, 6), id: 917 },
-      panels.operationDuration { gridPos: utils.gridPos(0, 54, 12, 6) },
-      panels.probeDuration { gridPos: utils.gridPos(12, 54, 12, 6), id: 11 },
+    collapsedRow('Cache, storage & operations', 46, 966, [
+      clients.cacheHitMissByNamespace { gridPos: utils.gridPos(0, 47, 12, 6), id: 916 },
+      clients.sqlitePool { gridPos: utils.gridPos(12, 47, 12, 6), id: 917 },
+      panels.operationDuration { gridPos: utils.gridPos(0, 53, 12, 6) },
+      panels.probeDuration { gridPos: utils.gridPos(12, 53, 12, 6), id: 11 },
     ]),
   ]))),
   refresh: '5s',

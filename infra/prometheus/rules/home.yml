@@ -12,8 +12,8 @@
 #
 # A watcher that is switched off is not stale: every stale rule requires its
 # `*_enabled` gauge at 1, and its value is the age of its last stamp. A
-# mailbox poller or nudge waker that is on with its stamp gone is its own
-# alert, and so is file_host itself not answering a scrape.
+# mailbox poller that is on with its stamp gone is its own alert, and so is
+# file_host itself not answering a scrape.
 #
 # A watcher whose passes start but keep failing still stamps every attempt,
 # so its stale rule never sees it: each `*Failing` rule fires on its
@@ -32,7 +32,7 @@ groups:
         expr: (max(up{job="file_host"}) == 0) or absent(up{job="file_host"})
         for: 2m
         labels:
-          objective: MI3 NW2 GA4 RR2 AV2
+          objective: MI3 GA4 RR2 AV2
           says: "Home's server has not answered for 2 minutes, so nothing on it is being watched."
 
       - alert: RendersIntakeDown
@@ -141,42 +141,6 @@ groups:
         labels:
           objective: MI3
           says: "Home has not held its connection to the mailbox's bell for 30 minutes, so files reach it only on the 15-minute backstop, not in seconds; the MAILBOX dashboard's bell row says why."
-
-      - alert: NudgeWakerStale
-        # NW2: no pass started within the waker's interval, its pass deadline
-        # and 60 s.
-        expr: |
-          (time() - max(nudge_waker_last_attempt_timestamp_seconds))
-            > max(nudge_waker_interval_seconds) + max(nudge_waker_pass_deadline_seconds) + 60
-          and on() max(nudge_waker_enabled) == 1
-        labels:
-          objective: NW2
-          says: "The study nudge waker has not started a pass within its interval, its deadline and a minute."
-
-      - alert: NudgeWakerMetricsMissing
-        expr: |
-          max(nudge_waker_enabled) == 1
-          unless on() max(nudge_waker_last_attempt_timestamp_seconds)
-        for: 5m
-        labels:
-          objective: NW2
-          says: "The study nudge waker is on, but home reports no pass at all."
-
-      - alert: NudgeWakerFailing
-        # NW2: passes start but every one fails (a database missing a
-        # migration, a locked or full disk), which NudgeWakerStale cannot
-        # see: a failing pass still stamps its attempt (#644). Three passes
-        # of WAKER_INTERVAL (300 s, a source constant: nudge.rs) in a row.
-        # Any class at all, as MailboxPollerFailing: a per-class timer would
-        # restart each time the class changed. The file_host dashboard's
-        # LOOPS panel names the class (FAILING · <class>).
-        expr: |
-          max(nudge_waker_pass_failing) == 1
-          and on() max(nudge_waker_enabled) == 1
-        for: 15m
-        labels:
-          objective: NW2
-          says: "The study nudge waker has failed every pass for 15 minutes; the file_host dashboard's LOOPS panel says why."
 
       - alert: TranscriberFailing
         # VH1: every pass ends on a storage failure, so no note is heard or
@@ -805,10 +769,9 @@ groups:
         # own alerts do not see this, since a pass that gets no answer still
         # completes and stamps. An answer of any status, a refusal included,
         # clears it: a host that refuses is reached, and a refusal is the
-        # worker's own to judge (the game feed backs off on a 429, GA2; a push
-        # service's 410 is a browser that left). A caller that sends fewer
-        # than three requests in 30 minutes (the game feed between games, a
-        # rare push) is not judged by it. The health probe exits before any
+        # worker's own to judge (the game feed backs off on a 429, GA2). A
+        # caller that sends fewer than three requests in 30 minutes (the game
+        # feed between games) is not judged by it. The health probe exits before any
         # scrape, so it never has a series here. Labels, not a URL: host is a
         # fixed name per caller (crates/outbound, Caller::host).
         expr: |
@@ -827,8 +790,7 @@ groups:
         # would otherwise hear. A timeout among the refusals does not clear it
         # (OutboundNoAnswer is cleared by a refusal, so a mix of the two would
         # otherwise fire neither); one ok answer does. Other callers are left
-        # out: a push service's 410 is a browser that left, which the nudge
-        # handles, and the pollers' own failing alerts read their refusals.
+        # out: the pollers' own failing alerts read their refusals.
         expr: |
           sum by (caller, host) (increase(outbound_requests_total{caller="game_feed",outcome=~"refused_4xx|refused_5xx"}[30m])) >= 3
           unless on (caller, host)

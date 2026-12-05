@@ -36,7 +36,6 @@ pub mod meaning;
 pub mod metrics;
 pub mod migrate;
 pub mod net;
-pub mod nudge;
 pub mod phrases;
 pub(crate) mod previews;
 #[cfg(test)]
@@ -99,46 +98,10 @@ pub struct RealtimeContext {
 	pub game_live: websocket::game_live::GameLive,
 }
 
-/// Everything the study nudge needs, or `None` when the deployment has not
-/// configured it.
-///
-/// An `Option` rather than a set of `Option` fields inside `CoreContext`,
-/// because "push is configured" is a single fact: without a VAPID keypair
-/// there is no identity to sign with, and every part of the feature is
-/// downstream of that. Callers check once.
-#[derive(Clone)]
-pub struct NudgeContext {
-	pub clock: nudge::clock::NudgeClock,
-	pub vapid: push_kit::VapidIdentity,
-	pub sender: Arc<push_kit::Sender<push_kit::ReqwestTransport>>,
-	pub enabled: bool,
-	pub quiet_hours_start: u32,
-	pub quiet_hours_end: u32,
-	pub presence_lease_ttl: std::time::Duration,
-	pub base_url: String,
-	/// #264 (SLI3): the bound on one `Sender::deliver` — see
-	/// `Config::push_delivery_timeout_ms`.
-	pub delivery_timeout: std::time::Duration,
-	/// #264 (SLI3): the bound on one waker pass — see
-	/// `Config::waker_pass_deadline_ms`.
-	pub pass_deadline: std::time::Duration,
-	/// #289 (TEL4): whether provisioning ranks with this subject's outcome
-	/// history — see `Config::recommender_uses_outcomes`.
-	pub recommender_uses_outcomes: bool,
-	/// Account deletion's lock, shared with `AppState::auth`, which the waker
-	/// holds around its writes (`docs/identity.md` invariant 9).
-	pub deletion: auth::DeletionLock,
-}
-
 #[derive(Clone)]
 pub struct AppState {
 	pub core: CoreContext,
 	pub realtime: RealtimeContext,
-	/// `None` when `VAPID_*` is unset. The `/push` routes answer `503` in that
-	/// case and the tick never starts, which is deliberately different from
-	/// failing: a deployment that does not want notifications should not have
-	/// to configure them to boot.
-	pub nudge: Option<NudgeContext>,
 	/// `None` unless `MAILBOX_ENABLED`: no poller runs, and
 	/// `GET /api/v1/jobs/digests` answers from whatever copy home holds.
 	pub mailbox: Option<mailbox::MailboxContext>,
@@ -215,7 +178,6 @@ impl AppState {
 			game_live,
 		};
 
-		let nudge = Self::build_nudge(&config, auth.deletion_lock())?;
 		let mailbox = mailbox::MailboxContext::from_config(&config, auth.deletion_lock())?;
 		let meaning = meaning::MeaningContext::from_config(&config)?;
 		let transcribe = transcribe::TranscribeContext::from_config(&config, auth.deletion_lock(), meaning.as_ref())?;
@@ -225,7 +187,6 @@ impl AppState {
 		Ok(Self {
 			core,
 			realtime,
-			nudge,
 			mailbox,
 			transcribe,
 			meaning,
@@ -235,73 +196,6 @@ impl AppState {
 			interactive: call_weeks::lane::Interactive::default(),
 			auth,
 		})
-	}
-
-	/// Validate the nudge's configuration once, at startup.
-	///
-	/// Two rules, and both are about failing at a moment someone is watching:
-	///
-	/// - Keys absent and `NUDGE_ENABLED` off — fine, the feature is simply not
-	///   deployed here. Logged so nobody wonders why nothing arrives.
-	/// - Keys absent and `NUDGE_ENABLED` on — a hard error. Discovering a
-	///   missing `VAPID_PRIVATE_KEY` at the first send is discovering it hours
-	///   later, in a log nobody is reading, from a feature whose only symptom
-	///   is silence.
-	///
-	/// A mismatched keypair fails here too. It is the failure with the longest
-	/// fuse: every subscription is made with one public key, and signing with
-	/// the other returns `403` on all of them, forever, until every browser
-	/// re-subscribes.
-	fn build_nudge(config: &Config, deletion: auth::DeletionLock) -> anyhow::Result<Option<NudgeContext>> {
-		use push_kit::VapidIdentity;
-
-		let identity = VapidIdentity::from_config(config.vapid_private_key.as_deref(), config.vapid_public_key.as_deref(), nudge::VAPID_SUBJECT);
-
-		let identity = match identity {
-			Ok(identity) => identity,
-			Err(err) if config.nudge_enabled => {
-				anyhow::bail!("NUDGE_ENABLED is set but the VAPID identity is unusable: {err}");
-			}
-			Err(err) => {
-				tracing::warn!(reason = %err, "study nudge is not configured; /api/v1/push will answer 503 and no tick will run");
-				return Ok(None);
-			}
-		};
-
-		let (clock, zone_source) = nudge::clock::NudgeClock::resolve(config.nudge_timezone.as_deref());
-		match &zone_source {
-			nudge::clock::ZoneSource::Configured(name) => {
-				tracing::info!(zone = %name, "study nudge is using the configured timezone");
-			}
-			nudge::clock::ZoneSource::Unset => {
-				// Not an error, but never silent: a container is UTC by default,
-				// and a UTC day boundary is how an evening reminder arrives at 3am.
-				tracing::warn!("NUDGE_TIMEZONE is unset; the day boundary and quiet hours will be evaluated in UTC");
-			}
-			// `Config` refuses such a name before anything starts (#407); this
-			// is that rule again, for a clock resolved some other way.
-			nudge::clock::ZoneSource::Unparseable(name) => {
-				anyhow::bail!("NUDGE_TIMEZONE is not an IANA zone name: {name}");
-			}
-		}
-
-		Ok(Some(NudgeContext {
-			clock,
-			sender: Arc::new(push_kit::Sender::new(
-				identity.clone(),
-				push_kit::ReqwestTransport::new(outbound::client(outbound::Caller::Nudge).build()?),
-			)),
-			vapid: identity,
-			enabled: config.nudge_enabled,
-			quiet_hours_start: config.nudge_quiet_hours_start,
-			quiet_hours_end: config.nudge_quiet_hours_end,
-			presence_lease_ttl: nudge::PRESENCE_LEASE_TTL,
-			base_url: config.app_base_url.clone(),
-			delivery_timeout: nudge::DELIVERY_TIMEOUT,
-			pass_deadline: nudge::PASS_DEADLINE,
-			recommender_uses_outcomes: config.recommender_uses_outcomes,
-			deletion,
-		}))
 	}
 }
 

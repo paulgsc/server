@@ -46,9 +46,7 @@ impl LayoutTree {
 /// How finished an activity is, in a person's terms rather than a
 /// developer's (`ActivityMaturity` in `types.ts`).
 ///
-/// The recommender filters on this directly -- an `early` construction zone
-/// is a poor thing to propose unprompted -- so an unrecognised value is
-/// refused rather than quietly treated as `Ready`, the same argument
+/// An unrecognised value is refused rather than quietly treated as `Ready`, the same argument
 /// `SessionStatus::parse` makes for not defaulting to `Draft`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]

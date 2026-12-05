@@ -26,7 +26,6 @@
 //! Every mutating call returns the full record, because the client's
 //! repositories already do and its react-query cache depends on it.
 
-use crate::nudge::clock::parse_timestamp;
 use crate::subject::SubjectId;
 use crate::{AppState, FileHostError};
 use axum::{
@@ -83,7 +82,11 @@ const CREATED_AT_AHEAD: TimeDelta = TimeDelta::minutes(5);
 /// # Errors
 /// What is wrong with it, for the `422` naming `createdAt`.
 fn created_at_of(sent: &str, now: DateTime<Utc>) -> Result<String, &'static str> {
-	let at = parse_timestamp(sent).ok_or("is an RFC 3339 time")?;
+	let at = match DateTime::parse_from_rfc3339(sent) {
+		Ok(at) => at.with_timezone(&Utc),
+		// Returned, as the `422` that names the field.
+		Err(_) => return Err("is an RFC 3339 time"),
+	};
 	if at > now + CREATED_AT_AHEAD {
 		return Err("is no more than five minutes past home's clock");
 	}
@@ -144,17 +147,13 @@ pub(crate) async fn create_session(State(state): State<AppState>, subject: Subje
 	let record = SessionRecord {
 		id,
 		name: input.name,
-		// Everything starts as a draft. The client's `create` did the same, and
-		// a session that could be born `scheduled` would be one the nudge could
-		// offer before anyone had finished composing it.
+		// Everything starts as a draft, as the client's `create` did.
 		status: SessionStatus::Draft,
 		// A session created through this endpoint is always someone composing
-		// it themselves — the waker's own path (`nudge::waker::
-		// materialize_provisioned_session`) never calls `create_session`, it
-		// writes directly through `SessionRepository::provision_if_absent`.
+		// it themselves.
 		origin: SessionOrigin::User,
 		// Computed here rather than trusted from the body: a client that
-		// forgets sends a zero, and the nudge then offers a "~1 min" session.
+		// forgets sends a zero, and the session then shows as "~1 min".
 		total_duration_ms: total_duration_of(&input.scenes),
 		activities: input.activities,
 		scenes: input.scenes,
@@ -290,12 +289,11 @@ pub(crate) async fn set_status(State(state): State<AppState>, subject: SubjectId
 /// The reset semantics are the client's and are preserved deliberately: the
 /// copy is a `draft` with `startedAt`/`completedAt` cleared and `(copy)`
 /// appended. Carrying the timestamps over would make a fresh copy read as
-/// "studied today" and silence the nudge for a day nobody studied.
+/// "studied today" for a day nobody studied.
 ///
 /// **`origin: user`, always** — a real, deliberate departure from the plain
 /// `..source` spread every other field uses. Pressing "duplicate" is an
-/// action nobody but a person can take (the waker's own path never calls
-/// this handler), so a duplicate of a `system` proposal is not a second
+/// action nobody but a person can take, so a duplicate of a `system` proposal is not a second
 /// proposal, it is something that person just did — the same class of
 /// judgment PRO1 (`paulgsc/some-ui#1052`) makes for renaming, only stronger:
 /// minting a whole new row is a clearer act of ownership than editing an
