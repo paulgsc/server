@@ -15,7 +15,7 @@
 //! ## The seam
 //!
 //! Putting a request on the wire is a [`MailboxTransport`], a generic
-//! parameter as `push_kit`'s transport is: one per binary, known when it is
+//! parameter as `fcm_kit`'s transport is: one per binary, known when it is
 //! compiled. [`ReqwestTransport`] is the one shipped, behind the
 //! `reqwest-transport` feature; a test brings its own.
 //!

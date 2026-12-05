@@ -79,23 +79,17 @@ allow = [
 [advisories]
 ignore = [
   # Marvin Attack (timing side-channel key recovery). Reachable only via
-  # `web-push 0.11.0` -> `jwt-simple 0.12.17` (feature `pure-rust`, not
-  # optional -- confirmed via `cargo tree -e features -i rsa@0.9.10`) ->
-  # `superboring` -> `rsa`. `web-push` has no newer release (0.11.0 is
-  # latest on crates.io) and doesn't feature-gate `jwt-simple`/`rsa` out,
-  # so there is no version bump or feature trim that removes it -- the
-  # only escape is dropping `push_kit`'s web-push functionality entirely.
-  # `push_kit` is genuinely used (`file_host`, `push_repo`; confirmed via
-  # `grep -rln web_push crates/push_kit/src/`), so that's a product
-  # decision, not a dependency-hygiene one.
-  { id = "RUSTSEC-2023-0071", reason = "rsa via jwt-simple's non-optional pure-rust feature -> superboring, reached two ways: web-push 0.11.0 (push_kit) and fcm_kit's own RS256 service-account JWT. Both sign on home, with keys home holds, on home's own schedule, so nobody can time the private-key operation the Marvin attack needs; no fixed rsa release (S7 #487 re-checked the graph)" },
+  # `fcm_kit`'s `jwt-simple 0.12.17` (feature `pure-rust`, not optional) ->
+  # `superboring` -> `rsa`, for its own RS256 service-account JWT. It was
+  # also reached through `web-push` until `push_kit` retired with the web
+  # study nudge (paulgsc/some-ui#3691).
+  { id = "RUSTSEC-2023-0071", reason = "rsa via jwt-simple's non-optional pure-rust feature -> superboring, reached through fcm_kit's own RS256 service-account JWT. It signs on home, with keys home holds, on home's own schedule, so nobody can time the private-key operation the Marvin attack needs; no fixed rsa release (S7 #487 re-checked the graph)" },
   # Constant-time arithmetic that can branch on secrets in `crypto-bigint`
-  # 0.5.5. Reachable only via `web-push 0.11.0` -> `jwt-simple 0.12.17` ->
+  # 0.5.5. Reachable only via `fcm_kit`'s `jwt-simple 0.12.17` ->
   # `elliptic-curve 0.13` (k256, p256, p384). The fix is 0.7.6, on the
-  # `elliptic-curve` 0.14 line that `jwt-simple` 0.13+ uses, but `web-push`
-  # 0.11.0 is the latest release and pins `jwt-simple` 0.12, so no version
-  # bump reaches it. Accepted by the owner (2026-10-24), as above.
-  { id = "RUSTSEC-2026-0387", reason = "crypto-bigint 0.5.5 via web-push 0.11.0 (latest) -> jwt-simple 0.12 -> elliptic-curve 0.13; fixed only in the 0.7 line, which web-push does not reach; push_kit genuinely uses web-push" },
+  # `elliptic-curve` 0.14 line that `jwt-simple` 0.13+ uses. Accepted by the
+  # owner (2026-10-24), as above.
+  { id = "RUSTSEC-2026-0387", reason = "crypto-bigint 0.5.5 via fcm_kit's jwt-simple 0.12 -> elliptic-curve 0.13; fixed only in the 0.7 line, which jwt-simple 0.12 does not reach" },
   # `paste` is unmaintained (archived by its author), not vulnerable: the
   # advisory is informational and names no flaw. It is a proc-macro, so it
   # runs only at compile time and nothing of it is in the binary. Reachable
@@ -106,8 +100,7 @@ ignore = [
   # `chrono` and `chrono-tz` are unmaintained (chronotope/chrono#1768), not
   # vulnerable: the advisories name no flaw, and every version is affected,
   # so no bump clears them. Both are direct dependencies of file_host and
-  # about fifteen workspace crates, and chrono also comes in through
-  # `web-push` 0.11.0 (the latest). Moving to `jiff` or `time` is #1018;
+  # about fifteen workspace crates. Moving to `jiff` or `time` is #1018;
   # remove both entries once `cargo tree -i chrono` is empty.
   { id = "RUSTSEC-2026-0543", reason = "chrono unmaintained, no flaw named and no safe upgrade; migration to jiff or time is #1018" },
   { id = "RUSTSEC-2026-0555", reason = "chrono-tz unmaintained, no flaw named and no safe upgrade; goes with chrono in #1018" },

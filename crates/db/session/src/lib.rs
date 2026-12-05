@@ -12,12 +12,10 @@
 //! duration the client used to compute for it.
 //!
 //! Crate layout and `SQLite` habits follow `capture_repo`. Applying the
-//! migrations is documented in `docs/study-nudge.md`.
+//! migrations is `file_host --migrate` (`crate::migrate` there).
 
 pub mod model;
 pub mod repository;
 
-pub use model::{
-	is_session_id, new_session_id, session_abandonment_is_real, total_duration_of, CreateSession, LayoutMode, SessionOrigin, SessionRecord, SessionStatus, UpdateSession,
-};
+pub use model::{is_session_id, new_session_id, total_duration_of, CreateSession, LayoutMode, SessionOrigin, SessionRecord, SessionStatus, UpdateSession};
 pub use repository::{Created, SessionRepository};

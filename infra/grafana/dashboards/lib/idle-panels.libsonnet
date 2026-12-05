@@ -6,8 +6,8 @@
 // interactive work held in its 5 s tick (no voice note being heard, no Rust
 // Rounds program being recorded) and no batch work in progress (no render
 // job named, no attempt of a job's running). Everything else keeps running at
-// rest, and is counted: the polls (mailbox, call weeks, game feed, the nudge
-// waker), requests, and every container staying up. That is the cost the
+// rest, and is counted: the polls (mailbox, call weeks, game feed),
+// requests, and every container staying up. That is the cost the
 // row measures.
 //
 // Each panel keeps a series only at the moments the lane said rest

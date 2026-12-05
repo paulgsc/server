@@ -144,12 +144,8 @@ says what holds it, or **Planned** with its issue where nothing does yet.
    are in the same closed `Step` table, marked `open`, and a step is one or
    the other, never both. A condition that ends in a loss is an event at the
    end: a refused file a newer kept file passes is never read again, so the
-   pass whose keep passes it counts it once (`passed_over`); a study nudge
-   one device accepted is spent, so each device that did not take it is
-   counted once (`device_missed`). So is what no later pass meets again,
-   though it was never kept: a nudge attempt every device refused, whose
-   subject is tried again only at its next eligibility (`no_device_accepted`),
-   and a walk render the clips pass rejected and removed (`walk_rejected`);
+   pass whose keep passes it counts it once (`passed_over`). So is what no
+   later pass meets again, though it was never kept: a walk render the clips pass rejected and removed (`walk_rejected`);
    a level for either would read 0 at the next pass while nothing was fixed
    (Codex on #1221). The open steps beyond the mailbox's (#1179, #809): the
    call's, the report weeks' and the cards essays' render
@@ -524,7 +520,7 @@ running, which the worker marks with a
 by an attempt that was killed counts until that key's next attempt ends,
 when that key's next attempt ends).
 The polls (mailbox, call weeks,
-game feed, the nudge waker), the mailbox's held bell connection (a `ping`
+game feed), the mailbox's held bell connection (a `ping`
 every 30 seconds), requests and scrapes keep running at rest:
 they are part of what keeping home up costs, and are counted.
 

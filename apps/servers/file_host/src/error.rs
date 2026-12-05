@@ -150,7 +150,7 @@ pub enum FileHostError {
 	Busy(Shed),
 
 	// A feature this build supports but this deployment has not configured —
-	// the study nudge without its VAPID keys, for instance. Distinct from an
+	// the meaning index with `MEANING_ENABLED` off, for instance. Distinct from an
 	// error on purpose: nothing is broken, and a client that gets a 500 here
 	// will report an outage rather than a missing environment variable.
 	#[error("feature not configured: {0}")]

@@ -45,8 +45,6 @@ pub const RECEIVED_METRIC: &str = "outbound_received_bytes_total";
 ///
 /// The exporter's defaults top out at 10 s; the pollers' timeouts run to
 /// 30 s, so a timed-out request needs a bucket above it or it is only `+Inf`.
-/// The nudge's client has no timeout of its own (as before this crate), so a
-/// push that hangs past 60 s lands in `+Inf`.
 pub const DURATION_BUCKETS: &[f64] = &[0.025, 0.05, 0.1, 0.25, 0.5, 1.0, 2.5, 5.0, 10.0, 20.0, 30.0, 60.0];
 
 /// Who is asking: one case per worker that reaches outside home.
@@ -62,8 +60,6 @@ pub enum Caller {
 	Mailbox,
 	/// `file_host::jobs_notice`: FCM's token and send, for a phone's notice.
 	Notice,
-	/// `file_host::nudge`: Web Push to each browser's push service.
-	Nudge,
 	/// `file_host::snips`: the snips bundle of a commit, or the public pages
 	/// or walks bundle of a run, a waiting cards essay names, from GitHub's
 	/// Actions API (SNIPS2, some-ui#3395, some-ui#3476), with
@@ -77,13 +73,12 @@ pub enum Caller {
 
 impl Caller {
 	/// Every caller, for a test or a check that walks the family.
-	pub const ALL: [Self; 8] = [
+	pub const ALL: [Self; 7] = [
 		Self::GameFeed,
 		Self::CallWeeks,
 		Self::CardsEssays,
 		Self::Mailbox,
 		Self::Notice,
-		Self::Nudge,
 		Self::Snips,
 		Self::HealthProbe,
 	];
@@ -97,7 +92,6 @@ impl Caller {
 			Self::CardsEssays => "cards_essays",
 			Self::Mailbox => "mailbox",
 			Self::Notice => "notice",
-			Self::Nudge => "nudge",
 			Self::Snips => "snips",
 			Self::HealthProbe => "health_probe",
 		}
@@ -111,7 +105,6 @@ impl Caller {
 			Self::CallWeeks | Self::CardsEssays => Host::GithubRaw,
 			Self::Mailbox => Host::MailboxWorker,
 			Self::Notice => Host::Googleapis,
-			Self::Nudge => Host::WebPush,
 			Self::Snips => Host::GithubApi,
 			Self::HealthProbe => Host::Loopback,
 		}
@@ -132,9 +125,6 @@ pub enum Host {
 	MailboxWorker,
 	/// `oauth2.googleapis.com` and `fcm.googleapis.com`.
 	Googleapis,
-	/// Each subscribed browser's push service (FCM, Mozilla's, Apple's):
-	/// one name for all of them, since the endpoint is per browser.
-	WebPush,
 	/// `127.0.0.1`: home asking itself.
 	Loopback,
 }
@@ -149,7 +139,6 @@ impl Host {
 			Self::GithubApi => "github_api",
 			Self::MailboxWorker => "mailbox_worker",
 			Self::Googleapis => "googleapis",
-			Self::WebPush => "web_push",
 			Self::Loopback => "loopback",
 		}
 	}

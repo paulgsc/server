@@ -6,8 +6,9 @@
 //! only a newer migration adds type-checks fine — and then fails at runtime
 //! against a local `SQLite` file nobody ran `sqlx migrate run` on. Before
 //! this, that surfaced as whatever happened to query the missing table
-//! first: the waker's `no such table: engagement_gate`, one `error!` line
-//! per tick, and a LOOPS panel that said STALLED without saying why.
+//! first: the study nudge's waker's `no such table: engagement_gate`, one
+//! `error!` line per tick, and a LOOPS panel that said STALLED without saying
+//! why.
 //!
 //! [`MIGRATOR`] embeds `migrations/` at compile time — the same `.up.sql`
 //! set CI migrates its scratch database with — so the binary knows exactly
@@ -38,7 +39,11 @@ pub static MIGRATOR: Migrator = sqlx::migrate!("../../../migrations");
 /// The one that is not, `20261031000400_drop_sharing_choice`, drops a table
 /// only older binaries read: one rolled back past it answers the phone's aph,
 /// Jobs, voice-note and Korean writes `500` until that migration's down
-/// recreates the table (empty, so it refuses nothing).
+/// recreates the table (empty, so it refuses nothing). So does
+/// `20261205000100_retire_web_study_nudge`, which drops the web nudge's five
+/// tables (paulgsc/some-ui#3691): a binary rolled back past it fails its
+/// waker's passes and account deletion, whose sweep names them, until that
+/// migration's down recreates them, empty.
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct Drift {
 	/// Expected but not applied, oldest first — what `sqlx migrate run`

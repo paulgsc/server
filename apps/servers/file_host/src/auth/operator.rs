@@ -28,8 +28,8 @@
 //! `GET /auth/session` answers only when the session ends, and giving page
 //! script a stable, cross-device id it has never needed would be a new
 //! exposure for the sake of a one-time setup step the operator, who reads the
-//! log anyway, can do without it. The log already carries subject ids (the
-//! nudge waker's decisions), which are random and name nobody. The owner's
+//! log anyway, can do without it. The log already carries subject ids,
+//! which are random and name nobody. The owner's
 //! box needs none of this: its one account is the operator.
 
 use super::{AuthContext, OperatorVerdict};

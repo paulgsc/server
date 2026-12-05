@@ -88,7 +88,7 @@ local perMinute(by) = '60 * sum by (' + by + ') (rate(outbound_requests_total[5m
 
   failedToday: stat(
     'NOT OK, 24H',
-    'Requests in the last 24 hours that were refused (4xx, 5xx) or got no answer\'s headers (timeout, no_answer); a body that fails after its headers is counted by its status, and shows on the worker\'s own dashboard (GAME FEED\'s timeout and transport kinds). Some are normal: a push service answers 410 for a browser that left, ESPN rate-limits.',
+    'Requests in the last 24 hours that were refused (4xx, 5xx) or got no answer\'s headers (timeout, no_answer); a body that fails after its headers is counted by its status, and shows on the worker\'s own dashboard (GAME FEED\'s timeout and transport kinds). Some are normal: ESPN rate-limits.',
     'sum(increase(outbound_requests_total{outcome!="ok"}[24h]))',
     'none',
     [{ color: 'green', value: null }, { color: 'orange', value: 1 }],
@@ -112,7 +112,7 @@ local perMinute(by) = '60 * sum by (' + by + ') (rate(outbound_requests_total[5m
 
   byCaller: series(
     'Requests per minute, by caller',
-    'Each worker that reaches outside home: game_feed (ESPN), call_weeks and cards_essays (paulgsc/testing on GitHub), mailbox (the Jobs mailbox Worker), notice (FCM), nudge (Web Push), snips (the snips bundle of a commit, from the Actions API of GitHub), health_probe (file_host asking itself; never scraped).',
+    'Each worker that reaches outside home: game_feed (ESPN), call_weeks and cards_essays (paulgsc/testing on GitHub), mailbox (the Jobs mailbox Worker), notice (FCM), snips (the snips bundle of a commit, from the Actions API of GitHub), health_probe (file_host asking itself; never scraped).',
     [{ expr: perMinute('caller'), legendFormat: '{{caller}}', refId: 'A' }],
     'none',
     true,
@@ -135,7 +135,7 @@ local perMinute(by) = '60 * sum by (' + by + ') (rate(outbound_requests_total[5m
 
   latency: series(
     'Wait for an answer, p95 by caller',
-    'From send to the answer\'s headers, or to the failure, over 15 minutes. A caller at its timeout (20 s for the game feed, 30 s for the pollers) is getting no answer; the nudge has no timeout, so a hung push sits above the top bucket (60 s).',
+    'From send to the answer\'s headers, or to the failure, over 15 minutes. A caller at its timeout (20 s for the game feed, 30 s for the pollers) is getting no answer; anything slower than the top bucket (60 s) sits above it.',
     [{ expr: 'histogram_quantile(0.95, sum by (caller, le) (rate(outbound_request_duration_seconds_bucket[15m])))', legendFormat: '{{caller}}', refId: 'A' }],
     's',
   ),

@@ -1587,7 +1587,7 @@ mod tests {
 			move |subject: SubjectId| async move {
 				resolved.notify_one();
 				go.notified().await;
-				sqlx::query("INSERT INTO presence_leases (subject_id, context_key, observed_at) VALUES (?1, 'k', 'now')")
+				sqlx::query("INSERT INTO intervention_log (subject_id, action_kind, action, decided_at) VALUES (?1, 'k', '{}', 'now')")
 					.bind(subject.as_str())
 					.execute(&pool)
 					.await
@@ -1618,7 +1618,7 @@ mod tests {
 		go.notify_one();
 		assert_eq!(in_flight.await.unwrap().0, StatusCode::OK);
 		assert_eq!(deletion.await.unwrap().0, StatusCode::OK);
-		let leftover: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM presence_leases").fetch_one(&pool).await.unwrap();
+		let leftover: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM intervention_log").fetch_one(&pool).await.unwrap();
 		assert_eq!(leftover, 0, "the write landed first, so the deletion took it too");
 		let (status, _, _) = call(&app, Method::POST, "/write", Some(&browser.cookie), None).await;
 		assert_eq!(status, StatusCode::UNAUTHORIZED, "and a write after it finds no session");
@@ -1629,13 +1629,9 @@ mod tests {
 	// claim about all of them, and not only about the ones it happened to
 	// fill: an empty table passes both halves.
 	const OTHER_SCOPED_ROWS: &[&str] = &[
-		"INSERT INTO engagement_charge (subject_id, class, level, as_of) VALUES (?1, 0, 0.5, 'now')",
-		"INSERT INTO engagement_gate (subject_id, eligible_at) VALUES (?1, 'now')",
 		"INSERT INTO intervention_log (subject_id, action_kind, action, decided_at) VALUES (?1, 'k', '{}', 'now')",
 		"INSERT INTO activity_outcome (subject_id, session_id, activity_id, block_index, started_at, ended_at, planned_ms, elapsed_ms, outcome)
 		 VALUES (?1, 's-' || ?1, 'a', 0, 't0', 't1', 1000, 900, 'completed')",
-		"INSERT INTO push_subscriptions (endpoint, subject_id, p256dh, auth, consented_at, created_at)
-		 VALUES ('https://push.example.test/' || ?1, ?1, 'p', 'a', 'now', 'now')",
 		"INSERT INTO aph_entry (subject_id, entry_id, revision, day, checkpoint, plain, body, written_at) VALUES (?1, 'e', 1, 'd', NULL, 0, '{}', 'now')",
 		"INSERT INTO aph_settings (subject_id, revision, body, written_at) VALUES (?1, 1, '{}', 'now')",
 		"INSERT INTO jobs_event (subject_id, event_id, at, body, written_at) VALUES (?1, 'e', 'now', '{}', 'now')",
@@ -1725,11 +1721,6 @@ mod tests {
 			.execute(&pool)
 			.await
 			.unwrap();
-			sqlx::query("INSERT INTO presence_leases (subject_id, context_key, observed_at) VALUES (?1, 'k', 'now')")
-				.bind(subject)
-				.execute(&pool)
-				.await
-				.unwrap();
 			sqlx::query("INSERT INTO learner_shelf (subject_id, activity_id, key, content_hash, saved_at, body) VALUES (?1, 'topik', 'k', 'h', 'now', '{}')")
 				.bind(subject)
 				.execute(&pool)

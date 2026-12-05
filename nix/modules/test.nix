@@ -41,9 +41,7 @@
       environmentFiles = ["/run/secrets/file-host.env"];
       settings = {
         AUTH_ENABLED = false;
-        NUDGE_TIMEZONE = "America/Denver";
         ALLOWED_ORIGINS = ["https://a.example" "https://b.example"];
-        APP_BASE_URL = "https://a.example/";
         NATS_URL = "nats://nats:4222";
         REDIS_URL = "redis://redis:6379";
       };
@@ -110,7 +108,6 @@ in
       "settings.DATABASE_URL is required (a secret"
       "settings.WEBAUTHN_RP_ID is required while AUTH_ENABLED is true"
       "settings.ALLOWED_ORIGINS is required"
-      "settings.APP_BASE_URL is required"
       "settings.NATS_URL is required"
       "settings.REDIS_URL is required"
     ]))
@@ -120,9 +117,7 @@ in
     (expect "set settings reach the container as strings, unset ones not at all" (container.environment
       == {
         AUTH_ENABLED = "false";
-        NUDGE_TIMEZONE = "America/Denver";
         ALLOWED_ORIGINS = "https://a.example,https://b.example";
-        APP_BASE_URL = "https://a.example/";
         NATS_URL = "nats://nats:4222";
         REDIS_URL = "redis://redis:6379";
       }))

@@ -212,7 +212,6 @@ mod tests {
 		Router,
 	};
 	use learner_shelf_repo::{SHELF_BODY_CEILING, SHELF_CAP};
-	use publication_repo::PublicationRepository;
 	use serde_json::{json, Value};
 	use sqlx::{sqlite::SqlitePoolOptions, SqlitePool};
 	use std::collections::BTreeMap;
@@ -534,12 +533,10 @@ mod tests {
 		rendered
 	}
 
-	/// #387, "never in `curriculum`, never in `curriculum_publication`": a
-	/// shelf write changes no other table (so no corpus row, no publication,
-	/// no engagement epoch or watermark), and detection finds nothing new
-	/// after it, even when the kept key is a corpus lesson's key.
+	/// #387, "never in `curriculum`": a shelf write changes no other table
+	/// (so no corpus row), even when the kept key is a corpus lesson's key.
 	#[tokio::test]
-	async fn a_shelf_write_moves_no_epoch_and_touches_no_other_table() {
+	async fn a_shelf_write_touches_no_other_table() {
 		let state = state().await;
 		let cookie = signed_in(&state, A).await;
 		let pool = state.pool.clone();
@@ -552,18 +549,8 @@ mod tests {
 		.execute(&pool)
 		.await
 		.unwrap();
-		let publications = PublicationRepository::new(pool.clone());
-		publications.detect_activity_publications("now").await.unwrap();
-		publications.detect_curriculum_publications("now").await.unwrap();
-		let epoch = publications.newest().await.unwrap().unwrap().id;
-		sqlx::query("INSERT INTO engagement_gate (subject_id, eligible_at, curriculum_epoch) VALUES (?1, 'later', ?2)")
-			.bind(A)
-			.bind(epoch)
-			.execute(&pool)
-			.await
-			.unwrap();
 		let before = every_other_table(&pool).await;
-		assert!(before["curriculum_publication"].contains("'lesson-1'"), "sanity: the corpus lesson was published");
+		assert!(before["curriculum"].contains("'lesson-1'"), "sanity: the corpus lesson is there");
 
 		for (method, path, body) in [
 			(Method::PUT, "/shelf/topik/lesson-1", &b"{\"mine\":true}"[..]),
@@ -576,9 +563,6 @@ mod tests {
 		}
 
 		assert_eq!(every_other_table(&pool).await, before, "a shelf write touched another table");
-		assert_eq!(publications.detect_activity_publications("later").await.unwrap(), 0);
-		assert_eq!(publications.detect_curriculum_publications("later").await.unwrap(), 0);
-		assert_eq!(publications.newest().await.unwrap().unwrap().id, epoch, "the epoch did not move");
 		let rows: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM learner_shelf").fetch_one(&pool).await.unwrap();
 		assert_eq!(rows, 2, "sanity: the writes landed on the shelf");
 	}

@@ -15,7 +15,7 @@
 //! for the recorder as it is kept, and `GET /api/v1/rust-weeks` serves it.
 //!
 //! **When a pass runs** (MBP2, paulgsc/server#500). This repo leans against
-//! cron-shaped design (`nudge::waker`'s header): a timer should pick up work
+//! cron-shaped design: a timer should pick up work
 //! that something already decided, not go looking for it. The mailbox cannot
 //! call in, because home makes only outbound connections, so home opens one
 //! and holds it: the mailbox's bell ([`bell`]), which rings when the routine
@@ -204,7 +204,7 @@ impl MailboxContext {
 	/// Validate the mailbox's configuration once, at startup.
 	///
 	/// Off is fine and logged. On with anything missing or unusable is a hard
-	/// error, as `NUDGE_ENABLED` without its keys is: the only symptom of a
+	/// error, as `AUTH_ENABLED` without its relying party is: the only symptom of a
 	/// mailbox that never reads is a phone whose picks never arrive. The error
 	/// names the variable, never its value.
 	///

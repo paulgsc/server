@@ -9,9 +9,7 @@
 //! (#211).
 //!
 //! `limiter` is fixed at `"http"` today — the only limiter this server has —
-//! but the label exists from the start because the push path already
-//! receives its own `429`s from browser push services
-//! (`push_kit::SendOutcome::RateLimited`) and a future story can reuse this
+//! but the label exists from the start so a future limiter can reuse this
 //! same shape rather than inventing a second metric name.
 //!
 //! `client_id` never appears as a label on any of these: it is the

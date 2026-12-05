@@ -24,14 +24,10 @@ pub enum SessionStatus {
 	Completed,
 }
 
-/// Whether a session was composed by a person or proposed by the waker
-/// (`nudge::propose::materialize_provisioned_session`, `#279`/`#282`).
-///
-/// `Momentum` reads this to decide whether a `paused` transition is a real
-/// abandonment (see `session_abandonment_is_real`): a proposal nobody
-/// opened was never abandoned, it was offered and not taken, and crediting
-/// that as abandonment would drain momentum for a person who has not
-/// actually studied. Two values, not an inferred boolean derived from
+/// Whether a session was composed by a person or proposed by the web study
+/// nudge's waker (`#279`/`#282`), which retired with the web nudge
+/// (paulgsc/some-ui#3691): nothing writes `system` any more, and the rows it
+/// wrote keep it. Two values, not an inferred boolean derived from
 /// `name`/`started_at` — see `SessionOrigin::parse`'s own doc comment for
 /// why an unrecognised value is refused rather than guessed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

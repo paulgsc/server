@@ -20,22 +20,18 @@
 //! `public/topiks` served over nginx answers a missing file with `index.html`
 //! at 200; reading from disk cannot be fooled that way.
 //!
-//! **The first import is a baseline, not news.** Into an empty `curriculum`
-//! table, what is being imported is what the app has served all along; every
-//! lesson it writes is recorded in `curriculum_publication` as a baseline row —
-//! seen, so #277 never mistakes it for new, but not an epoch, so nobody falls
-//! behind it. Later imports leave new and changed lessons for #277 to announce.
-//! Nobody has to remember a flag.
+//! **The first import is all or nothing.** Into an empty `curriculum` table,
+//! what is being imported is what the app has served all along, so a first
+//! import with a failed lesson writes nothing, and the re-run after the fix is
+//! still the first import. (It also used to be recorded as a baseline in
+//! `curriculum_publication`, for the study nudge's "new material"; both
+//! retired with the web nudge, paulgsc/some-ui#3691.)
 
 use crate::model::{is_plain_key, ManifestEntry};
 use crate::repository::{Change, CurriculumRepository};
-use publication_repo::PublicationRepository;
 use serde::Deserialize;
 use sqlx::SqlitePool;
 use std::path::Path;
-
-/// `curriculum_publication.source` for lessons (#277).
-pub const PUBLICATION_SOURCE: &str = publication_repo::LESSON_SOURCE;
 
 #[derive(Debug, Deserialize)]
 struct ManifestFile {
@@ -53,11 +49,10 @@ pub struct ImportReport {
 	pub unchanged: Vec<String>,
 	/// `(lesson key or manifest position, why)` for every lesson that failed.
 	pub failed: Vec<(String, String)>,
-	/// Whether this run was the corpus's first import, recorded as a baseline.
+	/// Whether this run was the corpus's first import, into an empty table.
 	pub baseline: bool,
 	/// Whether the run was rolled back: a first import with any failed lesson
-	/// writes nothing, so the fixed re-run is still the first import and still
-	/// the baseline (a real `chatgpt-codex-connector` finding on #367). The
+	/// writes nothing, so the fixed re-run is still the first import (a real `chatgpt-codex-connector` finding on #367). The
 	/// lists above then say what *would* have been written.
 	pub rolled_back: bool,
 }
@@ -101,7 +96,7 @@ impl From<sqlx::Error> for ImportError {
 
 /// Import every lesson `dir/manifest.json` lists, from `dir/<key>.json`, for
 /// `activity_id`. With `dry_run`, reports what would change and writes
-/// nothing — not even the baseline.
+/// nothing.
 ///
 /// # Errors
 /// Only for a manifest that cannot be read or is not a manifest at all, or a
@@ -111,14 +106,11 @@ pub async fn import_dir(pool: &SqlitePool, dir: &Path, activity_id: &str, now: &
 	let manifest_bytes = std::fs::read(dir.join("manifest.json")).map_err(ImportError::Manifest)?;
 	let manifest: ManifestFile = serde_json::from_slice(&manifest_bytes).map_err(ImportError::ManifestShape)?;
 
-	// One transaction for the whole import. The first import's baseline rows
-	// and the lessons they cover must land together: an import interrupted
-	// between them would leave lessons that a retry — seeing a non-empty
-	// table — no longer treats as the baseline, and #277 would then announce
-	// the whole existing corpus to everyone (a real `chatgpt-codex-connector`
-	// finding on #365). `BEGIN IMMEDIATE` also means no waker pass can detect
-	// a lesson mid-import. The lock is held for local file reads and at most
-	// `MANIFEST_CEILING` small writes; this is an offline operator command.
+	// One transaction for the whole import, so a first import interrupted
+	// part-way leaves nothing and a retry still sees an empty table (a real
+	// `chatgpt-codex-connector` finding on #365). The lock is held for local
+	// file reads and at most `MANIFEST_CEILING` small writes; this is an
+	// offline operator command.
 	let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
 	let mut report = ImportReport {
 		baseline: CurriculumRepository::count(&mut tx).await? == 0,
@@ -140,9 +132,6 @@ pub async fn import_dir(pool: &SqlitePool, dir: &Path, activity_id: &str, now: &
 				continue;
 			}
 		};
-		if report.baseline && !dry_run {
-			PublicationRepository::record_baseline(&mut tx, PUBLICATION_SOURCE, &entry.key, 1, now).await?;
-		}
 		match CurriculumRepository::upsert(&mut tx, activity_id, &entry, &body, now, dry_run).await? {
 			Change::Inserted => report.inserted.push(entry.key),
 			Change::ContentChanged => report.content_changed.push(entry.key),
@@ -153,9 +142,8 @@ pub async fn import_dir(pool: &SqlitePool, dir: &Path, activity_id: &str, now: &
 
 	// A first import is all or nothing. Committing the lessons that worked
 	// would leave the table non-empty, so a re-run after fixing the failed
-	// ones would no longer be the baseline — and the repaired lessons, which
-	// belong to the original corpus, would be announced as new. Later imports
-	// keep per-lesson isolation: nothing about them is a baseline.
+	// ones would no longer be the first import. Later imports keep per-lesson
+	// isolation.
 	if dry_run {
 		tx.rollback().await?;
 	} else if report.baseline && !report.failed.is_empty() {
@@ -195,7 +183,6 @@ fn read_lesson(dir: &Path, key: &str) -> Result<Vec<u8>, String> {
 #[cfg(test)]
 mod tests {
 	use super::import_dir;
-	use publication_repo::PublicationRepository;
 	use sqlx::sqlite::SqlitePoolOptions;
 	use sqlx::SqlitePool;
 	use std::path::Path;
@@ -244,20 +231,9 @@ mod tests {
 		std::fs::write(dir.path().join("beginner.json"), br#"{"batches":[1]}"#).unwrap();
 		std::fs::write(dir.path().join("intermediate.json"), br#"{"batches":[2]}"#).unwrap();
 
-		let epoch_before = PublicationRepository::new(pool.clone()).newest().await.unwrap();
 		let first = import_dir(&pool, dir.path(), "topik", "2026-09-01T00:00:00+00:00", false).await.unwrap();
 		assert_eq!(first.inserted.len(), 2);
 		assert!(first.baseline, "an empty table's first import is the baseline");
-		let baselined: i64 = sqlx::query_scalar!(r#"SELECT COUNT(*) AS "count!: i64" FROM curriculum_publication WHERE source = 'curriculum' AND baseline = 1"#)
-			.fetch_one(&pool)
-			.await
-			.unwrap();
-		assert_eq!(baselined, 2, "and is recorded as seen, so #277 never mistakes it for new");
-		assert_eq!(
-			PublicationRepository::new(pool.clone()).newest().await.unwrap(),
-			epoch_before,
-			"without moving the epoch, so nobody falls behind it"
-		);
 
 		let second = import_dir(&pool, dir.path(), "topik", "2026-09-02T00:00:00+00:00", false).await.unwrap();
 		assert_eq!(second.writes(), 0, "unchanged input, zero writes: {second:?}");
@@ -305,21 +281,13 @@ mod tests {
 			.await
 			.unwrap();
 		assert!(import_dir(&pool, dir.path(), "topik", "2026-09-01T00:00:00+00:00", false).await.is_err());
-		let written: (i64, i64) = sqlx::query_as("SELECT (SELECT COUNT(*) FROM curriculum), (SELECT COUNT(*) FROM curriculum_publication WHERE source = 'curriculum')")
-			.fetch_one(&pool)
-			.await
-			.unwrap();
-		assert_eq!(written, (0, 0), "nothing from the failed run survives");
+		let written: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM curriculum").fetch_one(&pool).await.unwrap();
+		assert_eq!(written, 0, "nothing from the failed run survives");
 
 		sqlx::query("DROP TRIGGER fail_boom").execute(&pool).await.unwrap();
 		let retry = import_dir(&pool, dir.path(), "topik", "2026-09-01T00:00:00+00:00", false).await.unwrap();
 		assert!(retry.baseline, "the retry is still the first import");
 		assert_eq!(retry.inserted.len(), 3);
-		let baselined: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM curriculum_publication WHERE source = 'curriculum' AND baseline = 1")
-			.fetch_one(&pool)
-			.await
-			.unwrap();
-		assert_eq!(baselined, 3, "and every lesson is baselined");
 	}
 
 	/// Re-running with a corrected `--activity` over unchanged bytes and
@@ -396,11 +364,8 @@ mod tests {
 		std::fs::write(dir.path().join("repaired.json"), b"{}").unwrap();
 		let retry = import_dir(&pool, dir.path(), "topik", "2026-09-01T00:00:00+00:00", false).await.unwrap();
 		assert!(retry.baseline && !retry.rolled_back, "{retry:?}");
-		let baselined: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM curriculum_publication WHERE source = 'curriculum' AND baseline = 1")
-			.fetch_one(&pool)
-			.await
-			.unwrap();
-		assert_eq!(baselined, 2, "the repaired lesson is part of the baseline, not news");
+		let written: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM curriculum").fetch_one(&pool).await.unwrap();
+		assert_eq!(written, 2, "the repaired lesson is part of the first import");
 	}
 
 	/// `--dry-run` reports what would change and writes nothing at all.

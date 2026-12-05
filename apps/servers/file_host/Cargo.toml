@@ -14,12 +14,7 @@ edition.workspace = true
 # Declared explicitly because the extra binaries need names Cargo would not
 # derive from their filenames. `dump-routes` emits the HTTP surface as JSON
 # or, with `--ts`, TypeScript, for the client repo's contract harness; see
-# `src/routes/inventory.rs` and `src/routes/ts_emitter.rs`. `dump-proposed-session`
-# emits a real RCM3+RCM4 provisioned session's `activities` for the client
-# repo's `checkSessionDuration` fixture; see `src/bin/dump_proposed_session.rs`.
-# `dump-provisioned-session` emits a full RCM5 provisioned `SessionRecord`
-# for the client repo's round-trip fixture; see
-# `src/bin/dump_provisioned_session.rs`.
+# `src/routes/inventory.rs` and `src/routes/ts_emitter.rs`.
 [[bin]]
 name = "file_host"
 path = "src/main.rs"
@@ -32,14 +27,6 @@ path = "src/bin/dump_routes.rs"
 name = "dump-types"
 path = "src/bin/dump_types.rs"
 required-features = ["ts"]
-
-[[bin]]
-name = "dump-proposed-session"
-path = "src/bin/dump_proposed_session.rs"
-
-[[bin]]
-name = "dump-provisioned-session"
-path = "src/bin/dump_provisioned_session.rs"
 
 [[bin]]
 name = "import-curriculum"
@@ -173,11 +160,7 @@ learner_shelf_repo = { workspace = true }
 # Only `src/bin/record_leetype_runs.rs` uses it; `tests/leetype_runs.rs`
 # fails if anything else in `src/` names it.
 leetype_runner = { workspace = true }
-push_repo = { workspace = true }
-engagement_repo = { workspace = true }
 outcome_repo = { workspace = true }
-publication_repo = { workspace = true }
-presence_repo = { workspace = true }
 session_repo = { workspace = true }
 voice_repo = { workspace = true }
 # Rust Rounds' store, and the half of the rust-runner a client links: its
@@ -196,9 +179,6 @@ safetensors = { workspace = true }
 # database for the waker's lock-classification test: two connections to
 # `:memory:` would be two databases, not one contended one.
 tempfile = { workspace = true }
-push_kit = { workspace = true, features = ["reqwest-transport"] }
-intervention = { workspace = true }
-study_domain = { workspace = true }
 chrono-tz = "0.10"
 # `statvfs` on the database's filesystem, for the daily storage sample's
 # free-space row (`storage`).

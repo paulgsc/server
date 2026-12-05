@@ -127,8 +127,8 @@ routes-check: ## Run the route inventory's own tests (duplicates, nesting, assem
 #
 # Its variables are deploy/dev/file_host.sops.env (#614), decrypted into its
 # environment only, never to a file. A variable the shell already sets wins
-# (`FOO=bar make dev`). Pointed at the container's database and VAPID keys,
-# it would run a second nudge waker beside the container's, so dev's file
+# (`FOO=bar make dev`). Pointed at the container's database, it would run
+# a second set of pollers beside the container's, so dev's file
 # gives it its own (README.md, "Development").
 
 DEV_PORT_FILE ?= $(or $(XDG_RUNTIME_DIR),/tmp)/file_host/dev-port.json
@@ -161,7 +161,7 @@ DEV_PORT_FILE ?= $(or $(XDG_RUNTIME_DIR),/tmp)/file_host/dev-port.json
 
 ROLE = $(or $(DEPLOY),home)
 # make dev's own role, apart from DEPLOY: an exported DEPLOY=home must never
-# run a second file_host on home's values (its VAPID keys, its waker).
+# run a second file_host on home's values (its database, its pollers).
 DEV_DEPLOY ?= dev
 REPO_ROOT := $(CURDIR)
 TARGET_DIR := $(abspath $(or $(CARGO_TARGET_DIR),target))

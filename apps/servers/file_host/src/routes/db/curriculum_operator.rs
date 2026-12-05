@@ -11,8 +11,8 @@
 //! `import-curriculum` (#275) stays the way to bring a corpus across in bulk;
 //! these routes are the way to change one lesson without a shell. Both write
 //! through `CurriculumRepository::upsert`, so a lesson's content hash, version
-//! and `published_at` mean the same thing whichever way it arrived, and the
-//! waker announces what either one publishes (#277). The manifest serves the
+//! and `published_at` mean the same thing whichever way it arrived. The
+//! manifest serves the
 //! **listed** lessons, so the listed set is the operator's weekly batch:
 //! retiring takes a lesson out of it without deleting it, since a learner's
 //! resume point or survey may still name it (`GET /curriculum/:key` still
@@ -25,7 +25,7 @@
 //! `auth::operator::Operator`: a passkey session (`401` without one, the
 //! origin check on writes) whose subject is listed in `OPERATOR_SUBJECTS`
 //! (`403` otherwise, and for everyone while that is unset). Anyone can make an
-//! account, so a session alone would gate nothing (`docs/study-nudge.md`,
+//! account, so a session alone would gate nothing (`docs/study-app.md`,
 //! "Trust model, stated plainly"). The client puts its CRM in a LAN-only
 //! build too, which is a bundling choice and not an access control. The
 //! subject is who may write, never whose the lesson is: a lesson is

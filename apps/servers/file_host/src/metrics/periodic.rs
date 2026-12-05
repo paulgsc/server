@@ -17,8 +17,8 @@ use std::time::Duration;
 use tracing::{debug, info};
 
 /// Spawn the periodic gauge refresh, cancelled through the shared token.
-/// Unconditional — unlike the nudge waker, there is no configuration under
-/// which these gauges shouldn't run.
+/// Unconditional: there is no configuration under which these gauges
+/// shouldn't run.
 ///
 /// `rate_limiter` rides this same cadence for two reasons: its state gauges
 /// (#215/#230) are cheap atomic reads batched in with everything else here,

@@ -81,16 +81,19 @@ pub(crate) async fn subject_stats(db: &SqlitePool, subject_id: &str) -> Result<S
 			StatsError::Storage(err) => FileHostError::Sqlite(err),
 		})?;
 
+	// A stamp home wrote itself that does not parse is a fault, answered as
+	// one, never a play quietly left out.
 	let history = stats
 		.iter()
-		.filter_map(|activity| {
-			let at = crate::nudge::clock::parse_timestamp(activity.last_played_at.as_deref()?)?;
-			Some(ActivityPlay {
+		.filter_map(|activity| Some((activity, activity.last_played_at.as_deref()?)))
+		.map(|(activity, raw)| {
+			let at = chrono::DateTime::parse_from_rfc3339(raw).map_err(|err| FileHostError::operation(&err, None))?;
+			Ok(ActivityPlay {
 				activity_id: activity.activity_id.clone(),
 				at: at.timestamp_millis(),
 			})
 		})
-		.collect();
+		.collect::<Result<Vec<_>, FileHostError>>()?;
 	let activities = stats
 		.into_iter()
 		.map(|stats| ActivityStatsView {

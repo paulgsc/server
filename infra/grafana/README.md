@@ -14,14 +14,14 @@ Every panel's query is checked against what this workspace actually emits
 by `scripts/check_metric_contract.py` (#217) — see
 `docs/dashboard-honesty.md` for the rule that check exists to enforce, and
 why "no data" and "healthy" have to be visually different states.
-`docs/fault-conditions.md` (#213) is the companion definition for the six
+`docs/fault-conditions.md` (#213) is the companion definition for the
 conditions `dashboard.jsonnet`'s HEALTH row renders a verdict on.
 
 ## Active dashboards
 
 | Dashboard | Answers | Backed by | Owning epic |
 |---|---|---|---|
-| `dashboard.jsonnet` | First screen: is file_host in a fault state (six conditions, `docs/fault-conditions.md`); what are its traffic, real WS clients, p95 latency, availability and restarts (golden signals, with trend sparklines); are the other services up, and when weren't they (a per-service timeline). Below: traffic/latency/errors, what each service costs the host (CPU and memory vs its limit, disk I/O, disk space), and the WebSocket internals. Collapsed drill-downs: connection lifecycle, rate limiting, the nudge waker, cache/storage. Panel layer: `lib/health-panels`, `lib/overview-panels` (+ `lib/glance` constructors). | `up`, `dependency_up`, `http_requests_total`/`http_request_duration_seconds`, `refusals_total`, `service_info`, `process_start_time_seconds`, `ws_connections`/`ws_connection_lifecycle_total`/`ws_connection_duration_seconds`/`ws_client_connections{client_type="probe"\|...}`, `sqlite_pool_size`/`sqlite_pool_idle`, `rate_limit_decisions_total`/`rate_limit_tokens_available`/`rate_limit_active_clients`/`rate_limit_capacity_per_minute` (file_host, `metrics` facade), `nudge_waker_due_subjects`/`nudge_waker_verdicts_total`/`nudge_waker_enabled` (file_host `nudge::waker`, `metrics` facade), `container_*` (cadvisor) and `namedprocess_*` (process-exporter) for the Metal row, `node_filesystem_*` (node_exporter), `redis_up` (redis_exporter), `gnatsd_varz_*` (nats-exporter), `cache_hits_total`/`cache_misses_total` (some-cache), `probe_success`/`probe_duration_seconds` (blackbox-exporter), `operation_duration_seconds` | #212 (G2/G3), #213 (F1–F5), #214 (C1–C4), #215 (A1–A3) |
+| `dashboard.jsonnet` | First screen: is file_host in a fault state (`docs/fault-conditions.md`); what are its traffic, real WS clients, p95 latency, availability and restarts (golden signals, with trend sparklines); are the other services up, and when weren't they (a per-service timeline). Below: traffic/latency/errors, what each service costs the host (CPU and memory vs its limit, disk I/O, disk space), and the WebSocket internals. Collapsed drill-downs: connection lifecycle, rate limiting, cache/storage. Panel layer: `lib/health-panels`, `lib/overview-panels` (+ `lib/glance` constructors). | `up`, `dependency_up`, `http_requests_total`/`http_request_duration_seconds`, `refusals_total`, `service_info`, `process_start_time_seconds`, `ws_connections`/`ws_connection_lifecycle_total`/`ws_connection_duration_seconds`/`ws_client_connections{client_type="probe"\|...}`, `sqlite_pool_size`/`sqlite_pool_idle`, `rate_limit_decisions_total`/`rate_limit_tokens_available`/`rate_limit_active_clients`/`rate_limit_capacity_per_minute` (file_host, `metrics` facade), `container_*` (cadvisor) and `namedprocess_*` (process-exporter) for the Metal row, `node_filesystem_*` (node_exporter), `redis_up` (redis_exporter), `gnatsd_varz_*` (nats-exporter), `cache_hits_total`/`cache_misses_total` (some-cache), `probe_success`/`probe_duration_seconds` (blackbox-exporter), `operation_duration_seconds` | #212 (G2/G3), #213 (F1–F5), #214 (C1–C4), #215 (A1–A3) |
 | `pipelines.jsonnet` ("PIPELINES") | How long has Slack been red over 30 days, against the 1% it may be (SLACK RED, SR1; `lib/slack-red-panels`)? Is any step of a chained process broken, and which one? Each process of the assurance ledger as a node graph (`lib/pipelines.json`, drawn by `lib/pipeline-panels`): red while one of a step's alerts fires, orange while one is pending, green while none is, gray for a step someone else runs. Click a node for the alerts it reads and its dashboard. `scripts/check_pipeline_graph.py` holds the graphs to the ledger's segments and to the alert rules. | `ALERTS`, `slack:red`/`slack:red:ratio30d` (`rules/slack-red.yml`) | server#692 |
 | `sys-dashboard.jsonnet` | Is the host itself healthy — CPU, memory, disk, network? | `node_*` (node_exporter) | #212 (G2/G3) |
 | `processor.jsonnet` ("WHO DUNNIT") | Mechanical sympathy: is any resource busy (utilisation) or making anything wait (PSI, throttling), who is responsible (ranked per process and per container), and can the process numbers be trusted (CPU ACCOUNTED). AT REST: what home and each container cost while nothing is being worked on, its idle footprint (`docs/home-compute.md`, "At rest"). Collapsed: the original hang forensics. Panel layer: `lib/sympathy-panels` (+ `lib/glance`), `lib/idle-panels`, `lib/forensic-panels`. | `namedprocess_*` (process-exporter), `container_*` (cadvisor), `node_*` incl. `node_pressure_*`, `lane_idle` (file_host `call_weeks::lane`), `up`, `ALERTS` | #212 (G2/G3) |
@@ -59,8 +59,8 @@ Two paths reach the owner, both through the Slack contact point in
 `provisioning/alerting/file-host-errors.yml` (`FILE_HOST_ALERT_SLACK_WEBHOOK_URL`):
 
 - **ERROR-level events**, counted by target (`file-host-errors.yml`).
-- **What home owes and did not do** (AS7, #525): a stopped mailbox poller,
-  nudge waker or game feed, a watcher whose stamp is gone, a watcher whose
+- **What home owes and did not do** (AS7, #525): a stopped mailbox poller
+  or game feed, a watcher whose stamp is gone, a watcher whose
   every pass fails (the voice-note transcriber's too), a routine run that
   never came, file_host not answering, and a host that has stopped answering
   one of home's workers (`OutboundNoAnswer`) or keeps refusing the game feed
@@ -87,7 +87,7 @@ resolving and its resolved message.
 on the webhook set on home. Test it once after deploying, and again whenever
 the contact point changes: in Grafana, Alerting → Contact points →
 `file-host-operations` → Test. Record the date on paulgsc/some-ui's ledger
-(MI3, NW2, GA4, RR2): until then, those promises can't say an alert reaches
+(MI3, GA4, RR2): until then, those promises can't say an alert reaches
 the owner.
 
 ## Parked

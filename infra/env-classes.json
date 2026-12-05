@@ -57,30 +57,6 @@
   },
   {
    "app": "file_host",
-   "variable": "NUDGE_TIMEZONE",
-   "class": "policy",
-   "issue": "paulgsc/some-ui#2357"
-  },
-  {
-   "app": "file_host",
-   "variable": "NUDGE_QUIET_HOURS_START",
-   "class": "policy",
-   "issue": "paulgsc/some-ui#2357"
-  },
-  {
-   "app": "file_host",
-   "variable": "NUDGE_QUIET_HOURS_END",
-   "class": "policy",
-   "issue": "paulgsc/some-ui#2357"
-  },
-  {
-   "app": "file_host",
-   "variable": "RECOMMENDER_USES_OUTCOMES",
-   "class": "policy",
-   "issue": "paulgsc/some-ui#2357"
-  },
-  {
-   "app": "file_host",
    "variable": "AUTH_SESSION_DAYS",
    "class": "policy",
    "issue": "paulgsc/some-ui#2357"
@@ -108,12 +84,6 @@
    "variable": "MAILBOX_ARCHIVE_DAYS",
    "class": "policy",
    "issue": "paulgsc/some-ui#2357"
-  },
-  {
-   "app": "file_host",
-   "variable": "NUDGE_ENABLED",
-   "class": "policy",
-   "issue": "paulgsc/server#617"
   },
   {
    "app": "file_host",

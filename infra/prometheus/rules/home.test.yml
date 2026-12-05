@@ -247,61 +247,6 @@ tests:
         alertname: MailboxPollerFailing
         exp_alerts: []
 
-  - name: a nudge waker whose every pass fails alerts after three passes, whatever the class (#644)
-    interval: 1m
-    input_series:
-      - series: 'nudge_waker_enabled{job="file_host"}'
-        values: '1x21'
-      - series: 'nudge_waker_interval_seconds{job="file_host"}'
-        values: '300x21'
-      - series: 'nudge_waker_pass_deadline_seconds{job="file_host"}'
-        values: '120x21'
-      - series: 'nudge_waker_last_attempt_timestamp_seconds{job="file_host"}'
-        values: '0+60x21'
-      - series: 'nudge_waker_pass_failing{job="file_host",error="schema"}'
-        values: '1x4 0x5 1x4 0x5'
-      - series: 'nudge_waker_pass_failing{job="file_host",error="locked"}'
-        values: '0x4 1x5 0x4 1x5'
-      - series: 'nudge_waker_pass_failing{job="file_host",error="io"}'
-        values: '0x21'
-    alert_rule_test:
-      - eval_time: 14m
-        alertname: NudgeWakerFailing
-        exp_alerts: []
-      - eval_time: 16m
-        alertname: NudgeWakerFailing
-        exp_alerts:
-          - exp_labels:
-              objective: NW2
-              says: "The study nudge waker has failed every pass for 15 minutes; the file_host dashboard's LOOPS panel says why."
-      - eval_time: 16m
-        alertname: NudgeWakerStale
-        exp_alerts: []
-
-  - name: one failing nudge pass that recovers does not alert
-    interval: 1m
-    input_series:
-      - series: 'nudge_waker_enabled{job="file_host"}'
-        values: '1x30'
-      - series: 'nudge_waker_pass_failing{job="file_host",error="schema"}'
-        values: '1x4 0x25'
-    alert_rule_test:
-      - eval_time: 25m
-        alertname: NudgeWakerFailing
-        exp_alerts: []
-
-  - name: a failing nudge waker that is switched off does not alert
-    interval: 1m
-    input_series:
-      - series: 'nudge_waker_enabled{job="file_host"}'
-        values: '0x30'
-      - series: 'nudge_waker_pass_failing{job="file_host",error="schema"}'
-        values: '1x30'
-    alert_rule_test:
-      - eval_time: 25m
-        alertname: NudgeWakerFailing
-        exp_alerts: []
-
   # The transcriber's gauge has no class: storage is its one way to fail.
   - name: a transcriber whose every pass fails alerts after three passes (#644)
     interval: 1m
@@ -491,22 +436,11 @@ tests:
         values: '900x40'
       - series: 'mailbox_poll_last_attempt_timestamp_seconds{job="file_host"}'
         values: '0+60x40'
-      - series: 'nudge_waker_enabled{job="file_host"}'
-        values: '0x40'
-      - series: 'nudge_waker_interval_seconds{job="file_host"}'
-        values: '60x40'
-      - series: 'nudge_waker_pass_deadline_seconds{job="file_host"}'
-        values: '30x40'
-      - series: 'nudge_waker_last_attempt_timestamp_seconds{job="file_host"}'
-        values: '0x40'
       - series: 'game_feed_last_attempt_timestamp_seconds{job="file_host"}'
         values: '0+60x40'
     alert_rule_test:
       - eval_time: 30m
         alertname: MailboxPollerStale
-        exp_alerts: []
-      - eval_time: 30m
-        alertname: NudgeWakerStale
         exp_alerts: []
       - eval_time: 30m
         alertname: GameFeedStale
@@ -523,14 +457,9 @@ tests:
         values: '900x40'
       - series: 'mailbox_poll_last_attempt_timestamp_seconds{job="file_host"}'
         values: '0x40'
-      - series: 'nudge_waker_enabled{job="file_host"}'
-        values: '0x40'
     alert_rule_test:
       - eval_time: 30m
         alertname: MailboxPollerStale
-        exp_alerts: []
-      - eval_time: 30m
-        alertname: NudgeWakerMetricsMissing
         exp_alerts: []
 
   - name: a watcher that is on with no stamp at all is its own alert
@@ -539,8 +468,6 @@ tests:
       - series: 'up{job="file_host"}'
         values: '1x20'
       - series: 'mailbox_poll_enabled{job="file_host"}'
-        values: '1x20'
-      - series: 'nudge_waker_enabled{job="file_host"}'
         values: '1x20'
     alert_rule_test:
       - eval_time: 4m
@@ -552,34 +479,6 @@ tests:
           - exp_labels:
               objective: MI3
               says: "The Jobs mailbox poller is on, but home reports no pass at all."
-      - eval_time: 6m
-        alertname: NudgeWakerMetricsMissing
-        exp_alerts:
-          - exp_labels:
-              objective: NW2
-              says: "The study nudge waker is on, but home reports no pass at all."
-
-  - name: a nudge waker that stopped is stale past interval + deadline + 60 s
-    interval: 1m
-    input_series:
-      - series: 'nudge_waker_enabled{job="file_host"}'
-        values: '1x10'
-      - series: 'nudge_waker_interval_seconds{job="file_host"}'
-        values: '60x10'
-      - series: 'nudge_waker_pass_deadline_seconds{job="file_host"}'
-        values: '30x10'
-      - series: 'nudge_waker_last_attempt_timestamp_seconds{job="file_host"}'
-        values: '0x10'
-    alert_rule_test:
-      - eval_time: 2m
-        alertname: NudgeWakerStale
-        exp_alerts: []
-      - eval_time: 3m
-        alertname: NudgeWakerStale
-        exp_alerts:
-          - exp_labels:
-              objective: NW2
-              says: "The study nudge waker has not started a pass within its interval, its deadline and a minute."
 
   # Paused or following: the worker always runs and stamps every wake, so a
   # paused feed (game_feed_enabled 0) that stops waking is stale too.
@@ -657,7 +556,7 @@ tests:
         alertname: FileHostDown
         exp_alerts:
           - exp_labels:
-              objective: MI3 NW2 GA4 RR2 AV2
+              objective: MI3 GA4 RR2 AV2
               says: "Home's server has not answered for 2 minutes, so nothing on it is being watched."
 
   - name: the renders intake, which runs alone, is down
@@ -689,7 +588,7 @@ tests:
         exp_alerts:
           - exp_labels:
               job: file_host
-              objective: MI3 NW2 GA4 RR2 AV2
+              objective: MI3 GA4 RR2 AV2
               says: "Home's server has not answered for 2 minutes, so nothing on it is being watched."
 
   - name: a database behind its build for 5 minutes is DatabaseBehindBuild
@@ -1692,10 +1591,10 @@ tests:
         values: '0+1x60'
       - series: 'outbound_requests_total{job="file_host",caller="game_feed",host="espn",outcome="timeout"}'
         values: '0x60'
-      # The nudge: two pushes in the hour, both with no answer.
-      - series: 'outbound_requests_total{job="file_host",caller="nudge",host="web_push",outcome="no_answer"}'
+      # The notice: two sends in the hour, both with no answer.
+      - series: 'outbound_requests_total{job="file_host",caller="notice",host="googleapis",outcome="no_answer"}'
         values: '0x20 1x20 2x20'
-      - series: 'outbound_requests_total{job="file_host",caller="nudge",host="web_push",outcome="ok"}'
+      - series: 'outbound_requests_total{job="file_host",caller="notice",host="googleapis",outcome="ok"}'
         values: '0x60'
     alert_rule_test:
       - eval_time: 45m
@@ -1778,12 +1677,12 @@ tests:
         alertname: OutboundRefused
         exp_alerts: []
 
-  - name: the nudge's 410s and a poller's refusals never fire it (OB3)
+  - name: the notice's and a poller's refusals never fire it (OB3)
     interval: 1m
     input_series:
-      - series: 'outbound_requests_total{job="file_host",caller="nudge",host="web_push",outcome="refused_4xx"}'
+      - series: 'outbound_requests_total{job="file_host",caller="notice",host="googleapis",outcome="refused_4xx"}'
         values: '0+1x60'
-      - series: 'outbound_requests_total{job="file_host",caller="nudge",host="web_push",outcome="ok"}'
+      - series: 'outbound_requests_total{job="file_host",caller="notice",host="googleapis",outcome="ok"}'
         values: '0x60'
       - series: 'outbound_requests_total{job="file_host",caller="mailbox",host="mailbox_worker",outcome="refused_5xx"}'
         values: '0+1x60'

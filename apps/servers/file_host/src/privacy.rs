@@ -114,7 +114,6 @@ const NOT_SUBJECT_SCOPED: &[(&str, &str)] = &[
 		"each fill of Playoff Delta and its season, as paulgsc/testing served them — what was said about public NFL games, nobody's record",
 	),
 	("curriculum", "lesson content — corpus-wide"),
-	("curriculum_publication", "curriculum release ledger"),
 	(
 		"game_feed_body",
 		"each distinct body ESPN's public NFL feed answered, once, by its SHA-256 — public game data, nobody's record",
@@ -224,18 +223,11 @@ async fn the_migrated_schema_has_no_identifying_column_names_and_every_table_is_
 /// `SUBJECT_SCOPED_TABLES` as it stood when account deletion first shipped
 /// (#395): what the oldest binary that serves `DELETE /auth/account` sweeps.
 /// Never add to this: a table created since needs the trigger below instead.
-const SWEPT_SINCE_ACCOUNT_DELETION: &[&str] = &[
-	"account",
-	"activity_outcome",
-	"auth_session",
-	"engagement_charge",
-	"engagement_gate",
-	"intervention_log",
-	"passkey",
-	"presence_leases",
-	"push_subscriptions",
-	"sessions",
-];
+/// `engagement_charge`, `engagement_gate`, `presence_leases` and
+/// `push_subscriptions` left it when the web nudge's tables were dropped
+/// (paulgsc/some-ui#3691): a binary that old fails account deletion against
+/// this schema, as `schema::Drift` says.
+const SWEPT_SINCE_ACCOUNT_DELETION: &[&str] = &["account", "activity_outcome", "auth_session", "intervention_log", "passkey", "sessions"];
 
 /// docs/identity.md invariant 12: account deletion removes every
 /// subject-scoped row on any binary that can run against this schema,

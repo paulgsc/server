@@ -2152,7 +2152,7 @@ mod tests {
 	async fn a_disabled_mailbox_spawns_nothing() {
 		use crate::Config;
 		use clap::Parser;
-		const REQUIRED: [&str; 13] = [
+		const REQUIRED: [&str; 11] = [
 			"file_host",
 			"--database-url",
 			"sqlite::memory:",
@@ -2160,8 +2160,6 @@ mod tests {
 			"false",
 			"--allowed-origins",
 			"https://app.example",
-			"--app-base-url",
-			"https://app.example/",
 			"--nats-url",
 			"nats://nats:4222",
 			"--redis-url",

@@ -141,10 +141,7 @@ fn validate(key: &str, request: &LessonWrite) -> Result<(), FileHostError> {
 ///
 /// The same `CurriculumRepository::upsert` the importer uses, so content hash,
 /// version and `published_at` mean one thing whichever way a lesson arrived.
-/// Unlike the importer's first run, a write is never a baseline: a lesson the
-/// operator writes here is one nobody has seen, and the waker's next detection
-/// pass announces it (`PublicationRepository::detect_curriculum_publications`)
-/// if it is listed. A retired lesson stays retired.
+/// A retired lesson stays retired.
 ///
 /// Adding a lesson past [`MANIFEST_CEILING`] listed is refused here, so the
 /// manifest never starts refusing because of a write.

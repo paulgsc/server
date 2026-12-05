@@ -112,7 +112,6 @@ link and a let-go receipt are still written for an episode rendered before (`fee
    - `activity_outcome.session_id` → `sessions`;
    - `activity_outcome.activity_id`, `curriculum.activity_id` and `learner_shelf.activity_id` →
      `activities`;
-   - `curriculum_publication.curriculum_id` → `activities` or `curriculum`, depending on `source`;
    - `note_id` → `voice_note`, from `voice_note_audio`, `voice_transcript`,
      `voice_transcript_word`, `voice_transcript_verdict`, `voice_note_meaning`,
      `voice_note_set_aside`, `voice_note_attention`, `voice_note_hear_again_supersedes`,
@@ -139,7 +138,13 @@ not rows: `file_host::migrate`'s prune of its `backups/` copies beyond the newes
 since C1620, Litestream's retention of its replica's snapshots (`infra/litestream/litestream.yml`;
 docs/identity.md, invariant 9). The two history sweeps it listed (`activity_outcome` after 365
 days, `intervention_log` after 90) are gone: S12 call 1 (#492), the owner, 2026-11-29, "Stop
-deleting, keep all". Invariant 3 is what this repository
+deleting, keep all". One migration is a site of its own:
+`20261205000100_retire_web_study_nudge` drops `presence_leases`, `push_subscriptions`,
+`engagement_charge`, `engagement_gate` and `curriculum_publication` with the web study nudge
+(the owner, 2026-12-05: "Phone only, retire presence and the web nudge"; paulgsc/some-ui#3690,
+#3691). They held leases, browser push subscriptions, derived engagement state and derived
+publication epochs, none of it the owner's record, and none append-only. `intervention_log`,
+which that call 1 keeps, stays standing with no writer. Invariant 3 is what this repository
 adds to that list: an append-only table has no discard site except deletion with its account
 and the sites `APPEND_ONLY_REWRITES` names, and a new one fails until it is named.
 

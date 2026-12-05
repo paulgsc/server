@@ -1,6 +1,6 @@
 //! Liveness and work metrics for the Jobs mailbox poller (`crate::mailbox`).
 //!
-//! Shaped like `metrics::waker`, for the same reason: a pass that finds
+//! Shaped like the retired study nudge's waker metrics: a pass that finds
 //! nothing new is the healthy case, so "nothing kept" must not read the same
 //! as "nothing running". `mailbox_poll_last_attempt_timestamp_seconds` moves
 //! when a pass starts, so stale means the task died or a pass hangs;

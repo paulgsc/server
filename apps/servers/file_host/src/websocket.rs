@@ -33,16 +33,12 @@ use broadcast::spawn_event_forwarder;
 use connection::{clear_connection, client_type_label, establish_connection, instrument, send_initial_handshake};
 use message::spawn_process_incoming_messages;
 
-/// How long a connection's message-processing loop will let it sit without
-/// inbound activity before treating it as stale — see
-/// `message::handlers::process_incoming_messages`. Also the "freshness"
+/// How long a connection may sit without inbound activity before it is stale.
+///
+/// Read by the message-processing loop
+/// (`message::handlers::process_incoming_messages`), and the "freshness"
 /// window `connection_gauges` uses for `live`, read by the periodic gauge
-/// sweep for the CLIENTS dashboard row (#214/#227). `nudge::presence` no
-/// longer shares this window: presence moved to a client-written lease with
-/// its own TTL (`NUDGE_PRESENCE_LEASE_TTL_SECONDS`), because a WebSocket
-/// connection's staleness was never actually the same question as "does this
-/// subject have a fresh presence lease" — the old code sharing one constant
-/// for both was a coincidence of implementation, not a real invariant.
+/// sweep for the CLIENTS dashboard row (#214/#227).
 pub const STALE_TIMEOUT: Duration = Duration::from_secs(120);
 
 /// `GET /ws`, the upgrade, and `GET /ws/game-week`, the phone's game day.

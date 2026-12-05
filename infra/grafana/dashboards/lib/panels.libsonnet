@@ -50,8 +50,7 @@ local utils = import 'utils.libsonnet';
   },
 
   // Every ERROR-level tracing event, workspace-wide, broken down by the
-  // module (`target`) that logged it — the general counterpart to nudge's
-  // configErrors (nudge-panels.libsonnet). `ErrorEventMetricsLayer`
+  // module (`target`) that logged it. `ErrorEventMetricsLayer`
   // (metrics/observability.rs) mirrors every ERROR event into
   // `tracing_events_total` rather than requiring each call site to
   // remember to record its own counter, so a fault in a WS handler, a REST
@@ -62,7 +61,7 @@ local utils = import 'utils.libsonnet';
   // infra/grafana/provisioning/alerting/file-host-errors.yml, which alerts
   // on exactly this series.
   // `increase(...[5m])` is a count per five minutes, not a rate — 'short'
-  // and the title say so. Under 'ops' a waker failing once per 300s tick
+  // and the title say so. Under 'ops' a loop failing once per 300s tick
   // read as "1 ops/s", three hundred times what was happening.
   tracingErrors: {
     datasource: config.prometheusDataSource,

@@ -40,8 +40,8 @@
 use super::table::Module;
 use super::{
 	admin_settings, aph, app_events, auth, cards_essays, clips, compat, conversations, db, episode_notes, feed_videos, games, health, ideas, interview_weeks, jobs, korean,
-	leetype_files, leetype_log, outcomes, phrases, presence, previews, push, readiness, renders, routine, rust_rounds, shelf, signals, studio_log, studio_videos, study_notes,
-	subjects, sync, tab_metadata, utterance, voice,
+	leetype_files, leetype_log, outcomes, phrases, previews, readiness, renders, routine, rust_rounds, shelf, studio_log, studio_videos, study_notes, subjects, sync,
+	tab_metadata, utterance, voice,
 };
 use crate::{auth::AuthContext, websocket, AppState, Config, API_V1_BASE_PATH};
 use axum::{extract::FromRef, Router};
@@ -159,9 +159,6 @@ where
 		db::curriculum(),
 		db::curriculum_operator(),
 		admin_settings::admin_settings(),
-		push::push(),
-		presence::presence(),
-		signals::signals(),
 		outcomes::outcomes(),
 		shelf::shelf(),
 		subjects::subjects(),

@@ -584,8 +584,8 @@ round, and neither can see the other's.
 
 **The pass's invariants.** Declared per this repo's `CLAUDE.md` ("Drift is
 loud, not silent"), in the shape of EX1, EX2 and RX1–RX4; they are the
-study nudge's scaling rules ("Scaling invariants", `docs/study-nudge.md`)
-applied to this pass. "The pass" is `rust_rounds::pass::run_once`.
+retired study nudge's scaling rules (`docs/study-nudge.md`, "Its
+invariants") applied to this pass. "The pass" is `rust_rounds::pass::run_once`.
 
 - **RP1: no request waits on a compile, and file_host spawns no process.**
   - _Claim:_ no handler asks the runner: `handlers::rust_rounds` reads and

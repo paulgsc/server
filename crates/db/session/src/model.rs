@@ -2,12 +2,10 @@ use serde::{Deserialize, Deserializer};
 
 /// `session-<uuid>`, mirroring the client's `generateId("session")`.
 ///
-/// Lives with the record rather than with either of its two callers — the
-/// `/sessions` handlers and the waker (#279/RCM2), which provisions sessions
-/// of its own — so that ids stay indistinguishable between a session the
-/// client created and one the waker did (`#283`/RCM6 makes that distinction
-/// real, through [`SessionRecord::origin`], not through the id), and so the
-/// waker does not have to depend on the HTTP layer to mint one (#372).
+/// Lives with the record rather than with the `/sessions` handlers, so ids
+/// stay indistinguishable between a session the client created and one the
+/// retired web nudge proposed ([`SessionRecord::origin`] tells them apart,
+/// not the id), and nothing that mints one depends on the HTTP layer (#372).
 #[must_use]
 pub fn new_session_id() -> String {
 	String::from("session-") + &uuid::Uuid::new_v4().to_string()
@@ -43,7 +41,7 @@ impl SessionStatus {
 	///
 	/// A row whose status is not one of the five is a row written by something
 	/// that is not this schema, and reading it as `Draft` would quietly make it
-	/// a nudge candidate. `None` lets the caller refuse it instead.
+	/// look composable. `None` lets the caller refuse it instead.
 	#[must_use]
 	pub fn parse(raw: &str) -> Option<Self> {
 		match raw {
@@ -192,50 +190,12 @@ pub struct UpdateSession {
 	pub created_at: Option<String>,
 }
 
-/// Whether a `paused` transition for this session is a real abandonment.
-///
-/// Mirrors the gate `signalForTransition`'s `paused → session-abandoned`
-/// mapping needs (`study-nudge/signals.ts`, `paulgsc/some-ui`, PRO1's own job
-/// to land client-side; `paulgsc/some-ui#1052`) and pins the same invariant
-/// server-side, per `#283`'s own acceptance criterion.
-///
-/// `false` in exactly one case: `origin` is [`SessionOrigin::System`] *and*
-/// `started_at` is `None`. That pair is precisely "a proposal nobody
-/// opened" — the person did not abandon anything, they were offered
-/// something and did not take it, and crediting that as abandonment would
-/// drain `Momentum` for someone who has never studied, inverting the entire
-/// point of the epic (`#257`).
-///
-/// A `system`-origin session that *was* opened (`started_at: Some`) is a
-/// real abandonment if paused thereafter — starting it is a real action,
-/// even if renaming it (PRO1's own "what counts as an edit" question) is
-/// not, so `origin` alone is not sufficient to suppress the signal; both
-/// conditions have to hold together.
-///
-/// No caller derives `StudySignal::SessionAbandoned` from an ordinary
-/// status transition yet — `SessionRepository::upsert`/`set_status_many`
-/// (the only server code paths that can drive a session's `status` today)
-/// write the column and nothing else; the only signal the waker itself
-/// emits is the hardcoded `StudySignal::SessionProvisioned` in
-/// `nudge::waker::consider`. Wiring engagement into an ordinary status PATCH
-/// is a real, currently-unfiled gap — the same kind #282 named for
-/// materialising `scenes` before Start — and this predicate is written now,
-/// pure and tested, so that whichever future story adds that wiring cannot
-/// get the origin check wrong or forget it, the same "pure function landed
-/// before its caller" discipline `recommend()`/`derive_min_duration_ms`
-/// already established.
-#[must_use]
-pub const fn session_abandonment_is_real(origin: SessionOrigin, started_at: Option<&String>) -> bool {
-	!(matches!(origin, SessionOrigin::System) && started_at.is_none())
-}
-
 /// `max(start_time + duration)` across scenes, mirroring `totalDurationOf` in
 /// `sessions-repository.ts`.
 ///
 /// This moved server-side with the data on purpose. If the server stores
 /// `total_duration_ms` but leaves its computation to the client, a client that
-/// forgets stores a zero, and the nudge then cheerfully offers you a "~1 min"
-/// session. A scene missing either field contributes nothing rather than
+/// forgets stores a zero, and the session then shows as "~1 min". A scene missing either field contributes nothing rather than
 /// failing the write — the fields are the client's, and a schema mismatch
 /// should cost a duration estimate, not the session.
 #[must_use]
@@ -253,7 +213,7 @@ pub fn total_duration_of(scenes: &[serde_json::Value]) -> i64 {
 
 #[cfg(test)]
 mod tests {
-	use super::{is_session_id, new_session_id, session_abandonment_is_real, total_duration_of, SessionOrigin, SessionRecord};
+	use super::{is_session_id, new_session_id, total_duration_of, SessionOrigin, SessionRecord};
 	use serde_json::json;
 
 	#[test]
@@ -338,27 +298,5 @@ mod tests {
 			"an unrecognised origin must be refused, the same way SessionStatus::parse refuses an unknown status, \
 			 rather than quietly read as `user`"
 		);
-	}
-
-	#[test]
-	fn a_never_opened_system_session_is_not_a_real_abandonment() {
-		assert!(
-			!session_abandonment_is_real(SessionOrigin::System, None),
-			"a proposal nobody opened was never abandoned — it was offered and not taken"
-		);
-	}
-
-	#[test]
-	fn a_system_session_that_was_actually_opened_is_a_real_abandonment_if_paused() {
-		assert!(
-			session_abandonment_is_real(SessionOrigin::System, Some(&"2026-01-01T00:00:00Z".to_owned())),
-			"starting a proposed session is a real action, even if renaming it is not — origin alone must not suppress the signal once started_at is set"
-		);
-	}
-
-	#[test]
-	fn a_user_session_is_always_a_real_abandonment_regardless_of_started_at() {
-		assert!(session_abandonment_is_real(SessionOrigin::User, None));
-		assert!(session_abandonment_is_real(SessionOrigin::User, Some(&"2026-01-01T00:00:00Z".to_owned())));
 	}
 }
