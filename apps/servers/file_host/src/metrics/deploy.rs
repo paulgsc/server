@@ -118,8 +118,13 @@ pub fn record_state(last: &mut Last, recorded: &std::io::Result<Recorded>, marke
 			("failed", counts.failed),
 			("no_newer_image", counts.no_newer_image),
 			("deferred", counts.deferred),
+			("superseded", counts.superseded),
 		] {
 			metrics::gauge!("home_deploy_runs", "outcome" => outcome).set(as_f64(value));
+		}
+		// The deploy relay's failures (`envctl relay`): DeployRelayFailing.
+		for (step, value) in [("check", counts.relay_failed), ("report", counts.report_failed)] {
+			metrics::gauge!("home_deploy_relay_failures", "step" => step).set(as_f64(value));
 		}
 		metrics::gauge!("home_deploy_pulls").set(as_f64(counts.pulls));
 		metrics::gauge!("home_deploy_pulled_bytes").set(as_f64(counts.pulled_bytes));
@@ -235,6 +240,22 @@ mod tests {
 
 		let healed = gauges(&mut last, &Ok(recorded(1)), &Ok(None));
 		assert_eq!(value(&healed, "home_deploy_runs/rolled_back"), Some(1.0), "written anew: a reset, then its own outcome");
+	}
+
+	/// The deploy relay's failures are read as the runs are (RELAY, #787).
+	#[test]
+	fn the_relays_failures_are_exported_by_step() {
+		let recorded = Recorded {
+			counts: Counts {
+				relay_failed: 2,
+				report_failed: 1,
+				..Counts::default()
+			},
+			..Recorded::default()
+		};
+		let read = gauges(&mut Last::default(), &Ok(recorded), &Ok(None));
+		assert_eq!(value(&read, "home_deploy_relay_failures/check"), Some(2.0), "{read:?}");
+		assert_eq!(value(&read, "home_deploy_relay_failures/report"), Some(1.0));
 	}
 
 	/// HD3 (#1208), invariant 9: each unreadable file is held open, as a

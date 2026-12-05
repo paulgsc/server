@@ -16,6 +16,9 @@ anyhow = { workspace = true }
 clap = { workspace = true }
 crossterm = "0.29"
 indexmap = "2"
+# The deploy relay (`relay.rs`) speaks the Jobs mailbox through it, over
+# curl: no async runtime and no HTTP client of envctl's own.
+mailbox_kit = { workspace = true }
 regex = { workspace = true }
 rustix = { version = "1.1.5", features = ["process"] }
 serde = { workspace = true }

@@ -77,6 +77,18 @@
     };
   };
   deployUnit = deploy.config.systemd.services.home-deploy;
+  # The relay (RELAY, #787): on with the module, a 15-minute timer; off when
+  # asked.
+  relayUnit = deploy.config.systemd.services.home-deploy-relay;
+  noRelay = eval {
+    services.home-deploy = {
+      enable = true;
+      user = "dev";
+      checkout = "/home/dev/server";
+      storage = "/mnt/storage/hopium";
+      relay = false;
+    };
+  };
 in
   lib.all (x: x) [
     (expect "a bare file-host names its required settings and secrets" (lib.all (gap: builtins.any (lib.hasInfix gap) bare) [
@@ -134,5 +146,20 @@ in
         && !(lib.hasInfix "python" (deployUnit.serviceConfig.ExecStartPre + deployUnit.serviceConfig.ExecStart))))
     # HD1: a deploy that hangs is stopped after 30 minutes (#782).
     (expect "a hung deploy is stopped at 30 minutes" (deployUnit.serviceConfig.TimeoutStartSec == "30min"))
+    # The deploy itself still runs on no timer; only the relay's check does (the
+    # owner, 2026-12-05; some-ui#3677). The name stays: some-ui's assurance
+    # ledger names it (HD1) until it moves to the relay's proofs below.
     (expect "nothing runs on a timer" (!(deploy.config.systemd.timers ? home-deploy)))
+    (expect "the relay ticks every 15 minutes, never stacking" (deploy.config.systemd.timers.home-deploy-relay.timerConfig.OnUnitInactiveSec == "15min"
+        && deploy.config.systemd.timers.home-deploy-relay.wantedBy == ["timers.target"]))
+    (expect "the relay runs envctl relay, as root, with make and sops as the user" (!(relayUnit.serviceConfig ? User)
+        && lib.hasInfix "/home/dev/server/target/debug/envctl --repo /home/dev/server relay --deploy-dir /mnt/storage/hopium/deploy --as-user dev" relayUnit.serviceConfig.ExecStart
+        && relayUnit.serviceConfig.ExecStartPre == deployUnit.serviceConfig.ExecStartPre))
+    (expect "the relay runs no python" (!(lib.any (package: lib.hasPrefix "python" (lib.getName package)) relayUnit.path)
+        && !(lib.hasInfix "python" (relayUnit.serviceConfig.ExecStartPre + relayUnit.serviceConfig.ExecStart))))
+    (expect "a deploy pass starts a relay tick when it ends" (deployUnit.serviceConfig.ExecStopPost == ["${deploy.pkgs.systemd}/bin/systemctl start --no-block home-deploy-relay.service"]))
+    (expect "relay = false declares no relay" (!(noRelay.config.systemd.timers ? home-deploy-relay)
+        && !(noRelay.config.systemd.services ? home-deploy-relay)
+        && noRelay.config.systemd.services.home-deploy.serviceConfig.ExecStopPost == []))
+    (expect "an off home-deploy declares no relay" (!(off.config.systemd.timers ? home-deploy-relay)))
   ]

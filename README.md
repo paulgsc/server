@@ -572,8 +572,9 @@ one proves itself. Two instances behind Caddy is #409 (deferred) and AS20
 (#566).
 
 **On demand, with nobody typing it.** Home stays on the image it runs until
-a client needs a newer one; nothing polls, and with no client newer than
-home, home sends no request anywhere (the owner's ask, 2026-11-10):
+a client needs a newer one, or the coordinator asks for main's release (the
+relay, step 6). The deploy itself polls nothing (the owner's ask,
+2026-11-10); only the relay's lazy check does (the owner, 2026-12-05):
 
 1. **The contract epoch.** `apps/servers/file_host/src/contract.rs` holds
    `CONTRACT_EPOCH`, an ordered number that rises with every route change
@@ -617,7 +618,8 @@ home, home sends no request anywhere (the owner's ask, 2026-11-10):
    gap and the 6 hours hold nothing back until a deploy writes it anew. A
    record envctl can't replace (a directory in its place, no permission)
    keeps every newer ask pulling until someone repairs it (#1208, #1224).
-5. **Loud.** Four alerts reach the owner: `DeployFailed` (a deploy rolled
+5. **Loud.** Five alerts reach the owner (the fifth, `DeployRelayFailing`,
+   is the relay's, step 6): `DeployFailed` (a deploy rolled
    back or failed in the last hour), `DeployStuck` (a marker 30 minutes
    unanswered), `DeployCannotRequest` (an ask whose marker could not be
    written, in the last hour), and `HomeFailuresOpen` on `home-deploy`'s
@@ -626,6 +628,24 @@ home, home sends no request anywhere (the owner's ask, 2026-11-10):
    dashboard's Deploy row draws the pattern's footprint: asks by answer,
    runs by outcome, pulls per 6 hours against Docker Hub's limit and their
    projection, bytes pulled, and the backups against the disk.
+6. **The relay** (RELAY, #787; docs/release.md, "The relay"). The owner
+   (2026-12-05): "The coordinator knows a new release is out and writes it to
+   the mailbox. Home, on a lazy cron, sees the ask and runs the deploy
+   itself." A timer (`home-deploy-relay.timer`, every 15 minutes) runs
+   `envctl relay`: it reads the newest ask in the Jobs mailbox's
+   `deploy` folder and writes the same marker, `{release, ask}`, only when
+   the ask is main's current release and it is newer than the one home last
+   applied; the deploy then applies main's release whole while it is still
+   that serial, whatever its contract epoch. After every pass that applied
+   or tried a release (this unit's or `make home-deploy`'s), the relay puts
+   `deployed-<serial>.json`, `{schema, serial, commit, at, outcome,
+   reason?}`, in `deployed` (paulgsc/some-ui#3677), so
+   the coordinator reads what home runs from the mailbox. It reads
+   `file_host`'s own `MAILBOX_URL` and `MAILBOX_TOKEN` from
+   `deploy/home/file_host.sops.env`; a failed tick or report is counted
+   (`DeployRelayFailing`), and never fails a deploy.
+   `systemctl status home-deploy-relay.timer` and
+   `journalctl -u home-deploy-relay` show it; `relay = false` turns it off.
 
 **Once, to install it (paulgsc/dotfiles).** With this flake as an input
 named `server` (`inputs.server.url = "github:paulgsc/server";`, if

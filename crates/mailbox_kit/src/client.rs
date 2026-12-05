@@ -49,14 +49,22 @@ pub enum Folder {
 	/// The routine's answer to a pickup, `picked-<note>-<seq>.json`: the
 	/// issue it filed the take as.
 	Picked,
+	/// The coordinator's ask that home deploy a release,
+	/// `deploy-<serial>(-<n>).json` (RELAY, epic #787; some-ui#3677): read
+	/// by envctl's relay on home, never by `file_host`.
+	Deploy,
+	/// What home's deploy did to a release, `deployed-<serial>(-<n>).json`:
+	/// put by envctl's relay on home, never by `file_host`.
+	Deployed,
 }
 
 impl Folder {
 	/// Every folder. A pass's archiving walks all of them but [`Self::Index`],
-	/// home's index, a view the mailbox keeps only the latest of, and
-	/// [`Self::Pickup`] and [`Self::Picked`], which it does not archive yet
-	/// (`file_host`'s `mailbox::pass::ARCHIVES`).
-	pub const ALL: [Self; 16] = [
+	/// home's index, a view the mailbox keeps only the latest of,
+	/// [`Self::Pickup`] and [`Self::Picked`], which it does not archive yet,
+	/// and the deploy relay's two, which envctl reads and puts, not
+	/// `file_host` (`file_host`'s `mailbox::pass::ARCHIVES`).
+	pub const ALL: [Self; 18] = [
 		Self::Brief,
 		Self::Decisions,
 		Self::Scout,
@@ -73,6 +81,8 @@ impl Folder {
 		Self::Feedback,
 		Self::Pickup,
 		Self::Picked,
+		Self::Deploy,
+		Self::Deployed,
 	];
 
 	/// The name in the mailbox's URLs, and in `mailbox_repo`'s rows.
@@ -95,6 +105,8 @@ impl Folder {
 			Self::Feedback => "feedback",
 			Self::Pickup => "pickup",
 			Self::Picked => "picked",
+			Self::Deploy => "deploy",
+			Self::Deployed => "deployed",
 		}
 	}
 }

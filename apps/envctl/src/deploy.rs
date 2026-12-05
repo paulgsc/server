@@ -391,8 +391,26 @@ fn unmet_here(host: &mut dyn Host, ids: &BTreeMap<String, String>) -> Vec<String
 }
 
 /// One pass: see the module's documentation. Resolves main's release and
-/// applies it.
+/// applies it, and says what it did as an on-demand [`Pass`] does, for the
+/// relay's report.
+pub(crate) fn deploy_pass(host: &mut dyn Host, options: &Options, clock: &dyn Clock, say: &mut dyn FnMut(&str)) -> Pass {
+	let mut tried = None;
+	let outcome = deploy_tried(host, options, clock, say, &mut tried);
+	Pass {
+		code: outcome.code,
+		tried,
+		applied: Some(outcome),
+	}
+}
+
+/// [`deploy_pass`]'s outcome alone, as the tests read it.
+#[cfg(test)]
 pub(crate) fn deploy(host: &mut dyn Host, options: &Options, clock: &dyn Clock, say: &mut dyn FnMut(&str)) -> Outcome {
+	deploy_tried(host, options, clock, say, &mut None)
+}
+
+/// `make home-deploy`'s pass; `tried` is main's serial once it is read.
+fn deploy_tried(host: &mut dyn Host, options: &Options, clock: &dyn Clock, say: &mut dyn FnMut(&str), tried: &mut Option<(u64, String)>) -> Outcome {
 	let target = match host.newest() {
 		Ok(target) => target,
 		Err(err) => {
@@ -403,6 +421,7 @@ pub(crate) fn deploy(host: &mut dyn Host, options: &Options, clock: &dyn Clock, 
 			};
 		}
 	};
+	*tried = Some((target.release.serial, target.commit.clone()));
 	apply(host, &target, options, clock, say)
 }
 
@@ -851,8 +870,10 @@ pub(crate) fn stuck_note(backup: Option<&str>) -> String {
 // the epoch is above the running one, records what it did in state.json
 // beside the marker (which file_host reads for its answers and metrics, and
 // the DeployFailed and DeployStuck alerts from those), and removes the
-// marker. Nothing else ever pulls: with no client newer than home, home sends
-// no request anywhere.
+// marker. The relay (`relay.rs`; RELAY, #787) writes the same marker, naming
+// the release the coordinator asked for (`{release, ask}`), and this pass
+// then applies main's release while it is still that serial, reading no
+// epoch ([`relayed`]). Nothing else ever pulls.
 
 /// The shortest time between two pulls: `deploy.rs`'s `PULL_GAP`, checked here
 /// again so a marker written by hand cannot make home pull twice in a row.
@@ -887,21 +908,21 @@ fn as_int(value: Option<&Value>, default: i64) -> i64 {
 }
 
 /// state.json's `counts`, each value an integer.
-fn counts_of(state: &Map<String, Value>) -> Map<String, Value> {
+pub(crate) fn counts_of(state: &Map<String, Value>) -> Map<String, Value> {
 	match state.get("counts") {
 		Some(Value::Object(raw)) => raw.iter().map(|(key, value)| (key.clone(), json!(as_int(Some(value), 0)))).collect(),
 		_ => Map::new(),
 	}
 }
 
-fn bump(counts: &mut Map<String, Value>, key: &str, by: i64) {
+pub(crate) fn bump(counts: &mut Map<String, Value>, key: &str, by: i64) {
 	let next = as_int(counts.get(key), 0) + by;
 	counts.insert(key.to_owned(), json!(next));
 }
 
 /// Seconds since the epoch, whole, as state.json records them.
 #[allow(clippy::cast_possible_truncation)] // Unix seconds, far inside i64
-const fn whole(seconds: f64) -> i64 {
+pub(crate) const fn whole(seconds: f64) -> i64 {
 	seconds as i64
 }
 
@@ -915,15 +936,42 @@ fn epoch_of(host: &mut dyn Host, demand: &mut dyn Demand, image_id: &str) -> Opt
 	labelled.or_else(|| demand.image_epoch(image_id))
 }
 
+/// What an on-demand pass did: its exit status, and, when it applied (or
+/// tried to apply) a release, the serial it tried and what [`apply`] said,
+/// which the relay reports (`relay::record`).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct Pass {
+	pub(crate) code: u8,
+	/// The release it tried: main's serial and commit.
+	pub(crate) tried: Option<(u64, String)>,
+	pub(crate) applied: Option<Outcome>,
+}
+
+impl Pass {
+	const fn only(code: u8) -> Self {
+		Self { code, tried: None, applied: None }
+	}
+}
+
 /// The on-demand pass. An error is state.json that could not be written;
 /// the caller records the failure and clears the marker
 /// ([`record_crash`]).
 #[allow(clippy::too_many_lines)] // one pass, read top to bottom
-pub(crate) fn on_demand(host: &mut dyn Host, demand: &mut dyn Demand, options: &Options, wall: &dyn Fn() -> f64, clock: &dyn Clock, say: &mut dyn FnMut(&str)) -> Result<u8> {
+pub(crate) fn on_demand(
+	host: &mut dyn Host,
+	demand: &mut dyn Demand,
+	options: &Options,
+	wall: &dyn Fn() -> f64,
+	clock: &dyn Clock,
+	say: &mut dyn FnMut(&str),
+) -> Result<Pass> {
 	let Some(marker) = demand.read_marker() else {
 		say("deploy: no deploy is wanted; nothing to do");
-		return Ok(EXIT_DEPLOYED);
+		return Ok(Pass::only(EXIT_DEPLOYED));
 	};
+	if let Some(asked) = marker.get(RELAY_RELEASE).and_then(Value::as_u64) {
+		return relayed(host, demand, asked, options, wall, clock, say);
+	}
 	let needs = as_int(marker.get("needs"), 0);
 	let mut running = as_int(marker.get("running"), -1);
 	if running < 0 {
@@ -939,20 +987,20 @@ pub(crate) fn on_demand(host: &mut dyn Host, demand: &mut dyn Demand, options: &
 	if running < 0 {
 		say("deploy: the marker does not say which epoch home runs, and the serving image cannot either; not deploying");
 		demand.clear_marker();
-		return Ok(EXIT_NOT_DEPLOYED);
+		return Ok(Pass::only(EXIT_NOT_DEPLOYED));
 	}
 	say(&format!("deploy: a client needs contract epoch {needs}; home runs {running}"));
 
 	let mut state = demand.read_state();
 	let mut counts = counts_of(&state);
 
-	let finish = |demand: &mut dyn Demand, state: &mut Map<String, Value>, counts: &mut Map<String, Value>, code: u8, outcome: &str| -> Result<u8> {
+	let finish = |demand: &mut dyn Demand, state: &mut Map<String, Value>, counts: &mut Map<String, Value>, code: u8, outcome: &str| -> Result<Pass> {
 		bump(counts, outcome, 1);
 		state.insert("counts".to_owned(), Value::Object(counts.clone()));
 		state.insert("last_run".to_owned(), json!({"at": whole(wall()), "exit": code, "outcome": outcome, "needs": needs}));
 		demand.write_state(state)?;
 		demand.clear_marker();
-		Ok(code)
+		Ok(Pass::only(code))
 	};
 
 	if let Some(Value::Number(last_pull)) = state.get("last_pull_at") {
@@ -1020,14 +1068,97 @@ pub(crate) fn on_demand(host: &mut dyn Host, demand: &mut dyn Demand, options: &
 	if let Some(previous) = outcome.previous {
 		state.insert("previous_release".to_owned(), json!(previous));
 	}
+	let tried = Some((target.release.serial, target.commit.clone()));
 	if outcome.skipped {
 		// What the client needs is the release that failed here: nothing
 		// newer was applied, which is a failure to meet the need, not a
 		// deploy.
 		say(&format!("deploy: release {} failed here before, so epoch {needs} is not served yet", target.name()));
-		return finish(demand, &mut state, &mut counts, EXIT_NOT_DEPLOYED, "failed");
+		let code = finish(demand, &mut state, &mut counts, EXIT_NOT_DEPLOYED, "failed")?.code;
+		return Ok(Pass {
+			code,
+			tried,
+			applied: Some(outcome),
+		});
 	}
-	finish(demand, &mut state, &mut counts, outcome.code, outcome_of_exit(outcome.code))
+	let code = finish(demand, &mut state, &mut counts, outcome.code, outcome_of_exit(outcome.code))?.code;
+	Ok(Pass {
+		code,
+		tried,
+		applied: Some(outcome),
+	})
+}
+
+/// The relay's marker names the release the coordinator asked for
+/// (`relay.rs`): `{"release": <serial>, "ask": <seq>, "at": <seconds>}`.
+pub(crate) const RELAY_RELEASE: &str = "release";
+
+/// The relay's pass: main's release, applied whole as `make home-deploy`
+/// applies it, but only while main's release is still the serial the
+/// coordinator asked for (`relay::decide` checked it when it wrote the
+/// marker; main may have moved since). No epoch is read: the ask is for the
+/// release, not for a contract. The pull gap holds as for a client's ask.
+fn relayed(host: &mut dyn Host, demand: &mut dyn Demand, asked: u64, options: &Options, wall: &dyn Fn() -> f64, clock: &dyn Clock, say: &mut dyn FnMut(&str)) -> Result<Pass> {
+	say(&format!("deploy: the coordinator asked for release {asked} (the mailbox's relay)"));
+	let mut state = demand.read_state();
+	let mut counts = counts_of(&state);
+	let finish = |demand: &mut dyn Demand, state: &mut Map<String, Value>, counts: &mut Map<String, Value>, code: u8, outcome: &str| -> Result<u8> {
+		bump(counts, outcome, 1);
+		state.insert("counts".to_owned(), Value::Object(counts.clone()));
+		state.insert("last_run".to_owned(), json!({"at": whole(wall()), "exit": code, "outcome": outcome, "release": asked}));
+		demand.write_state(state)?;
+		demand.clear_marker();
+		Ok(code)
+	};
+	if let Some(last_pull) = state.get("last_pull_at").and_then(Value::as_i64) {
+		#[allow(clippy::cast_precision_loss)] // Unix seconds and 600, far below 2^52
+		let (since, gap) = (wall() - last_pull as f64, PULL_GAP_SECONDS as f64);
+		if since < gap {
+			say(&format!(
+				"deploy: the last pull was {} s ago, under the {PULL_GAP_SECONDS} s gap; not pulling",
+				whole(since)
+			));
+			return finish(demand, &mut state, &mut counts, EXIT_DEPLOYED, "deferred").map(Pass::only);
+		}
+	}
+	let target = match host.newest() {
+		Ok(target) => target,
+		Err(err) => {
+			say(&format!("deploy: main's release could not be read: {err}; nothing was replaced"));
+			let code = finish(demand, &mut state, &mut counts, EXIT_NOT_DEPLOYED, "failed")?;
+			return Ok(Pass {
+				code,
+				tried: None,
+				applied: Some(Outcome { code, ..Outcome::default() }),
+			});
+		}
+	};
+	if target.release.serial != asked {
+		say(&format!(
+			"deploy: main's release is now {}, not the {asked} asked for; nothing was replaced (the coordinator asks again)",
+			target.name()
+		));
+		return finish(demand, &mut state, &mut counts, EXIT_DEPLOYED, "superseded").map(Pass::only);
+	}
+	bump(&mut counts, "pulls", 1);
+	state.insert("last_pull_at".to_owned(), json!(whole(wall())));
+	let outcome = apply(host, &target, options, clock, say);
+	state.insert("release".to_owned(), json!(outcome.serving));
+	if let Some(previous) = outcome.previous {
+		state.insert("previous_release".to_owned(), json!(previous));
+	}
+	let (code, counted) = if outcome.skipped {
+		say(&format!("deploy: release {} failed here before; it is not applied again", target.name()));
+		(EXIT_NOT_DEPLOYED, "failed")
+	} else {
+		(outcome.code, outcome_of_exit(outcome.code))
+	};
+	let code = finish(demand, &mut state, &mut counts, code, counted)?;
+	Ok(Pass {
+		code,
+		tried: Some((asked, target.commit.clone())),
+		applied: Some(outcome),
+	})
 }
 
 /// Never leave the marker behind a crash: the path unit would start the pass
@@ -1366,6 +1497,47 @@ impl RealHost {
 	}
 }
 
+/// The relay's bookkeeping in the state directory: its cursor and outbox
+/// (`relay.rs`), the owner's like every other record here.
+const RELAY_FILE: &str = "relay.json";
+const OUTBOX_FILE: &str = "reports.json";
+
+impl RealHost {
+	/// The owner's checkout.
+	pub(crate) fn checkout(&self) -> &Path {
+		&self.checkout
+	}
+
+	/// The tree of the release last applied, when it is here.
+	pub(crate) fn applied_tree(&self) -> Option<PathBuf> {
+		let tree = self.state.join("releases").join(applied_in(&self.state)?);
+		tree.join(".git").exists().then_some(tree)
+	}
+
+	/// The reports not yet in the mailbox, oldest first.
+	pub(crate) fn outbox(&self) -> Vec<Value> {
+		match read_json(&self.state.join(OUTBOX_FILE)) {
+			Some(Value::Array(reports)) => reports,
+			_ => Vec::new(),
+		}
+	}
+
+	pub(crate) fn set_outbox(&self, reports: &[Value]) {
+		self.write_state_file(OUTBOX_FILE, &Value::Array(reports.to_vec()));
+	}
+
+	/// The highest ask `seq` the relay consumed; 0 before any.
+	pub(crate) fn relay_cursor(&self) -> i64 {
+		read_json(&self.state.join(RELAY_FILE))
+			.and_then(|relay| relay.get("cursor").and_then(Value::as_i64))
+			.unwrap_or(0)
+	}
+
+	pub(crate) fn set_relay_cursor(&self, seq: i64) {
+		self.write_state_file(RELAY_FILE, &json!({ "cursor": seq }));
+	}
+}
+
 impl Host for RealHost {
 	fn newest(&mut self) -> Result<Target, String> {
 		self.git(&["fetch", "-q", "origin", "main"])?;
@@ -1527,6 +1699,31 @@ impl RealDemand {
 
 	fn state(&self) -> PathBuf {
 		self.folder.join("state.json")
+	}
+}
+
+impl RealDemand {
+	/// The relay's marker, written exclusively, as `file_host` writes its
+	/// own (`apps/servers/file_host/src/deploy.rs`, `request`): to a file of
+	/// its own, then linked to `wanted`, which fails when one is there.
+	/// False when another got there first.
+	pub(crate) fn request_release(&self, serial: u64, ask: i64, at: i64) -> Result<bool> {
+		use std::os::unix::fs::PermissionsExt as _;
+		std::fs::create_dir_all(&self.folder).with_context(|| format!("making {}", self.folder.display()))?;
+		let temp = self.folder.join(format!(".wanted-relay-{}", std::process::id()));
+		let mut text = json!({ RELAY_RELEASE: serial, "ask": ask, "at": at }).to_string();
+		text.push('\n');
+		std::fs::write(&temp, text).with_context(|| format!("writing {}", temp.display()))?;
+		std::fs::set_permissions(&temp, std::fs::Permissions::from_mode(0o644))?;
+		let linked = std::fs::hard_link(&temp, self.marker());
+		if let Err(err) = std::fs::remove_file(&temp) {
+			println!("relay: {} stays behind: {err}", temp.display());
+		}
+		match linked {
+			Ok(()) => Ok(true),
+			Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => Ok(false),
+			Err(err) => Err(err).with_context(|| format!("linking {}", self.marker().display())),
+		}
 	}
 }
 
@@ -2871,7 +3068,9 @@ mod tests {
 	fn run_on_demand(host: &mut FakeHost, demand: &mut FakeDemand) -> (u8, Vec<String>) {
 		let mut said = Vec::new();
 		let clock = host.clock.clone();
-		let code = on_demand(host, demand, &Options::default(), &|| WALL, &clock, &mut |line| said.push(line.to_owned())).unwrap();
+		let code = on_demand(host, demand, &Options::default(), &|| WALL, &clock, &mut |line| said.push(line.to_owned()))
+			.unwrap()
+			.code;
 		(code, said)
 	}
 
@@ -2903,6 +3102,89 @@ mod tests {
 			.map(|(service, behaviour, provides, requires)| (*service, behaviour.clone(), provides.as_str(), *requires))
 			.collect();
 		serving(&borrowed)
+	}
+
+	fn run_pass(host: &mut FakeHost, demand: &mut FakeDemand) -> Pass {
+		let clock = host.clock.clone();
+		on_demand(host, demand, &Options::default(), &|| WALL, &clock, &mut |_| {}).unwrap()
+	}
+
+	/// The relay's marker applies main's release whatever its epoch: the
+	/// coordinator asked for the release, not for a contract.
+	#[test]
+	fn the_relays_marker_applies_mains_release_of_the_same_epoch() {
+		let mut host = serving_contract(1);
+		publish_contract(&mut host, "c2", 2, 1);
+		let mut demand = FakeDemand::new(Some(json!({"release": 2, "ask": 7, "at": 0})));
+		let pass = run_pass(&mut host, &mut demand);
+		assert_eq!((pass.code, pass.tried), (EXIT_DEPLOYED, Some((2, "c2".to_owned()))));
+		assert_eq!(pass.applied.map(|outcome| outcome.serving), Some(Some(2)));
+		assert_eq!(host.running["file-host"].0, "sha256:file-host-2");
+		assert!(demand.cleared);
+		assert_eq!(demand.state["counts"], json!({"pulls": 1, "deployed": 1}));
+		assert_eq!(demand.state["last_run"], json!({"at": wall(), "exit": 0, "outcome": "deployed", "release": 2}));
+		assert_eq!(demand.state["last_pull_at"], json!(wall()));
+	}
+
+	/// Main moved on between the ask and the pass: nothing is applied, not
+	/// even main's newer release, which nobody asked for.
+	#[test]
+	fn the_relays_marker_for_a_release_main_no_longer_holds_applies_nothing() {
+		let mut host = serving_contract(1);
+		publish_contract(&mut host, "c2", 2, 2);
+		publish_contract(&mut host, "c3", 3, 2);
+		let mut demand = FakeDemand::new(Some(json!({"release": 2, "ask": 7, "at": 0})));
+		let pass = run_pass(&mut host, &mut demand);
+		assert_eq!((pass.code, pass.applied), (EXIT_DEPLOYED, None));
+		assert_eq!(host.running["file-host"].0, "sha256:file-host-1");
+		assert!(!host.calls.iter().any(|call| call.starts_with("pull")));
+		assert!(demand.cleared);
+		assert_eq!(demand.state["counts"], json!({"superseded": 1}));
+	}
+
+	#[test]
+	fn the_relays_marker_keeps_the_pull_gap() {
+		let mut host = serving_contract(1);
+		publish_contract(&mut host, "c2", 2, 1);
+		let state = json!({"last_pull_at": wall() - 60});
+		let mut demand = FakeDemand::new(Some(json!({"release": 2, "ask": 7}))).with_state(&state);
+		let pass = run_pass(&mut host, &mut demand);
+		assert_eq!((pass.code, pass.applied), (EXIT_DEPLOYED, None));
+		assert!(host.calls.is_empty());
+		assert_eq!(demand.state["counts"], json!({"deferred": 1}));
+	}
+
+	/// A release that failed here is not applied again for an ask: the pass
+	/// stays on the previous one and says so, as for a client's need.
+	#[test]
+	fn the_relays_marker_for_a_failed_release_is_refused() {
+		let mut host = serving_contract(1);
+		publish_contract(&mut host, "c2", 2, 1);
+		let key = host.at("c2").unwrap().key;
+		host.failed.push(key);
+		let mut demand = FakeDemand::new(Some(json!({"release": 2, "ask": 7})));
+		let pass = run_pass(&mut host, &mut demand);
+		assert_eq!(pass.code, EXIT_NOT_DEPLOYED);
+		assert!(pass.applied.is_some_and(|outcome| outcome.skipped));
+		assert_eq!(host.running["file-host"].0, "sha256:file-host-1");
+		// Counted as a client's need is: DeployFailed reads this total.
+		assert_eq!(demand.state["counts"]["failed"], json!(1));
+	}
+
+	/// A relay-started release that does not come up is rolled back and
+	/// counted `rolled_back` in `state.json`, as a client's is, so
+	/// `DeployFailed` (`home_deploy_runs`) fires for it too.
+	#[test]
+	fn the_relays_rollback_is_counted_for_deploy_failed() {
+		let mut host = serving_contract(1);
+		publish_contract(&mut host, "c2", 2, 1);
+		host.up_fails_for = Some(2);
+		let mut demand = FakeDemand::new(Some(json!({"release": 2, "ask": 7})));
+		let pass = run_pass(&mut host, &mut demand);
+		assert_eq!(pass.code, EXIT_ROLLED_BACK);
+		assert_eq!(demand.state["counts"]["rolled_back"], json!(1));
+		assert_eq!(demand.state["last_run"]["outcome"], json!("rolled_back"));
+		assert_eq!(host.running["file-host"].0, "sha256:file-host-1");
 	}
 
 	#[test]

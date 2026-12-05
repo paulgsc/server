@@ -94,6 +94,17 @@ pub struct Counts {
 	pub no_newer_image: u64,
 	#[serde(default)]
 	pub deferred: u64,
+	/// The relay's pass found main had moved past the release asked for.
+	#[serde(default)]
+	pub superseded: u64,
+	/// Ticks of the deploy relay (`envctl relay`) that could not read the
+	/// mailbox's asks, main's release, or write the marker.
+	#[serde(default)]
+	pub relay_failed: u64,
+	/// Reports of a deploy the relay could not put in the mailbox; each
+	/// stays for the next tick.
+	#[serde(default)]
+	pub report_failed: u64,
 }
 
 /// What an ask is answered with, besides whether it is supported.
