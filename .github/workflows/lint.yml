@@ -165,9 +165,10 @@ jobs:
   # build: nix/modules/test.nix throws unless a bare module names every gap,
   # an off one does nothing, and a complete one renders the container. No
   # path gate: it is a few seconds of evaluation once nixpkgs is fetched.
-  # Then envctl as home builds it (`packages.envctl`, server#1333): the
-  # home-deploy module's units run it, so a source nix cannot build fails
-  # home's nightly upgrade, and only here does anything see that first.
+  # Then envctl as home builds it (`packages.envctl`, server#1333), a few
+  # minutes more: the home-deploy module's units run it, so a source nix
+  # cannot build fails home's nightly upgrade, and only here does anything
+  # see that first.
   nixos_modules:
     name: NixOS modules
     runs-on: ubuntu-latest

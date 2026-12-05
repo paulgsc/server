@@ -38,7 +38,8 @@
 # and makes each release's worktree from, and STATE_ROOT (RL10).
 #
 # It runs as root, since ${STORAGE} is file_host's uid's and docker is
-# root's, and runs sops as `user`, who holds the age key (call C83). Home's own configuration (paulgsc/dotfiles) imports this and
+# root's, and runs sops, git and the release's compose as `user`, who holds
+# the age key (call C83). Home's own configuration (paulgsc/dotfiles) imports this and
 # sets the three values only home knows.
 {
   config,
@@ -78,7 +79,8 @@ in {
       description = ''
         envctl, as every unit here runs it. Set by the flake's
         `nixosModules.home-deploy` to the flake's own `packages.envctl`, built
-        from the same commit as this module (server#1333); a host sets nothing.
+        from the same commit as this module, and asserted there (server#1333);
+        a host sets nothing.
       '';
     };
     relay = lib.mkOption {
@@ -135,6 +137,10 @@ in {
         pkgs.util-linux
       ];
       environment.DEPLOY = cfg.role;
+      # envctl's store path moves with every bump of the `server` input, so
+      # the unit changes with it. The upgrade that switches to it never stops
+      # a running pass midway (RL11); the next start runs the new envctl.
+      restartIfChanged = false;
       serviceConfig = {
         Type = "oneshot";
         WorkingDirectory = cfg.checkout;
@@ -179,6 +185,10 @@ in {
         pkgs.util-linux
       ];
       environment.DEPLOY = cfg.role;
+      # envctl's store path moves with every bump of the `server` input, so
+      # the unit changes with it. The upgrade that switches to it never stops
+      # a running pass midway (RL11); the next start runs the new envctl.
+      restartIfChanged = false;
       serviceConfig = {
         Type = "oneshot";
         WorkingDirectory = cfg.checkout;

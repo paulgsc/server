@@ -313,7 +313,11 @@ choice of a deploy only the owner starts.
 - **Its binary.** Every unit the module declares (the relay and the
   on-demand deploy) runs the envctl built from the commit the module itself
   came from: the flake's `packages.envctl` (`nix/envctl`), which
-  `nixosModules.home-deploy` sets and a host cannot replace. Home builds it
+  `nixosModules.home-deploy` sets and asserts, so a host cannot replace it
+  (not even with `mkForce`). Built with the dev profile, as `make envctl`
+  did: release's `panic = "abort"` would skip the on-demand deploy's crash
+  record and leave its marker. The units are not restarted by the upgrade
+  that changes them, so no pass is stopped midway. Home builds it
   in the nightly upgrade that installs the module, never on a tick or a
   deploy, and never in the owner's checkout, which the deploy does not move
   (C118): a build there ran whatever the owner last pulled, so the relay,

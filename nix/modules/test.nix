@@ -86,6 +86,15 @@
   # The relay (RELAY, #787): on with the module, a 15-minute timer; off when
   # asked.
   relayUnit = deploy.config.systemd.services.home-deploy-relay;
+  forcedEnvctl = failed (eval {
+    services.home-deploy = {
+      enable = true;
+      user = "dev";
+      checkout = "/home/dev/server";
+      storage = "/mnt/storage/hopium";
+      package = lib.mkForce deploy.pkgs.hello;
+    };
+  });
   noRelay = eval {
     services.home-deploy = {
       enable = true;
@@ -152,15 +161,12 @@ in
         && !(unit.serviceConfig ? ExecStartPre)
         && !(lib.hasInfix "/home/dev/server/target" unit.serviceConfig.ExecStart)
         && !(lib.any (package: lib.getName package == "gnumake") unit.path)) [deployUnit relayUnit]))
-    (expect "a host cannot point the units at another envctl" (!(builtins.tryEval (builtins.seq (eval {
-        services.home-deploy = {
-          enable = true;
-          user = "dev";
-          checkout = "/home/dev/server";
-          storage = "/mnt/storage/hopium";
-          package = deploy.pkgs.hello;
-        };
-      }).config.systemd.services.home-deploy.serviceConfig.ExecStart true)).success))
+    (expect "a host cannot point the units at another envctl, not even forced" (builtins.any (lib.hasInfix "services.home-deploy.package is the server flake's own envctl") forcedEnvctl))
+    # The dev profile: release's panic = "abort" skips run_deploy's
+    # catch_unwind, so a crash would leave the marker and loop the deploy.
+    (expect "envctl unwinds on a panic (the dev profile)" (flake.packages.x86_64-linux.envctl.cargoBuildType == "debug"))
+    # An upgrade that changes envctl's store path never stops a pass (RL11).
+    (expect "an upgrade never restarts a running deploy or tick" (!deployUnit.restartIfChanged && !relayUnit.restartIfChanged))
     # Home has no python3 (server#786): nothing the unit runs or puts on its
     # PATH may be python. apps/envctl/tests/home_runs_no_python.rs holds the
     # Makefile and the modules' text to the same.

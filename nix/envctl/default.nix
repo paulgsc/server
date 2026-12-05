@@ -33,6 +33,12 @@ in
     };
     cargoLock.lockFile = ../../Cargo.lock;
     cargoBuildFlags = ["--package" "envctl"];
+    # The dev profile, as `make envctl` builds it, never release: release
+    # sets `panic = "abort"`, and `envctl deploy --on-demand` catches a
+    # panic to record the crash and clear the marker (`run_deploy`,
+    # apps/envctl/src/main.rs). Aborted, the marker stays and the path unit
+    # starts the deploy again at once, without end.
+    buildType = "debug";
     doCheck = false;
     # nixos-24.05's cargo-auditable cannot read `cargo metadata` once a
     # dependency is on edition 2024 (it panics on "unknown variant `2024`").

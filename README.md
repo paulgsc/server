@@ -659,7 +659,8 @@ services.home-deploy = { enable = true; user = "<who runs make up>"; checkout = 
 ```
 
 then `nixos-rebuild switch`. The unit runs as root (`${STORAGE}` is
-file_host's uid's) and runs sops as `user` (who holds the sops key). It
+file_host's uid's) and runs sops, git and compose as `user` (who holds the
+sops key). It
 never builds or pulls in the checkout: envctl comes with the module, so the
 first `nixos-rebuild` after a bump of the `server` input builds it once;
 `systemctl status home-deploy.path home-deploy` and
