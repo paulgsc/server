@@ -1,6 +1,8 @@
-# `services.home-deploy`: home pulls a newer file_host image on demand, when
-# a client needs a newer server than home runs, and only then (the owner's
-# ask, 2026-11-10; README.md, "Deploying to home"). No timer and no polling:
+# `services.home-deploy`: home applies main's release on demand: when a
+# client needs a newer server than home runs (the owner's ask, 2026-11-10;
+# README.md, "Deploying to home"), or when the coordinator asks for main's
+# release through the Jobs mailbox (the relay, below; 2026-12-05). The deploy
+# itself has no timer; only the relay's 15-minute check does:
 #
 # - a client asks `GET /compat?needs=<epoch>`; when the epoch is above the
 #   running one (and the bounds in apps/servers/file_host/src/deploy.rs
@@ -14,6 +16,18 @@
 #   The applied and failed releases and their worktrees are the user's
 #   (~user/.local/state/server-deploy), shared with `make home-deploy`. It never restores the database. Nothing here runs python:
 #   home has none (apps/envctl/tests/home_runs_no_python.rs).
+#
+# The relay (RELAY, epic #787; the owner, 2026-12-05: "Home, on a lazy cron,
+# sees the ask and runs the deploy itself"): a timer, every 15 minutes, runs
+# `envctl relay` (apps/envctl/src/relay.rs), its own process, never inside
+# file_host. Under the deploy's lock it posts what home's deploys did to the
+# Jobs mailbox (`deployed`), and, when the coordinator's newest ask in
+# `deploy` is main's current release and newer than the one home last
+# applied, writes the same marker, `{release, ask}`, which starts the
+# deploy above. It reads file_host's own MAILBOX_URL and MAILBOX_TOKEN from
+# the release's deploy/<role>/file_host.sops.env, through sops as `user`.
+# Each deploy pass starts one tick when it ends, so its report goes out at
+# once rather than on the next tick.
 #
 # It runs as root, since ${STORAGE} is file_host's uid's and docker is
 # root's, and runs `make` (envctl, sops) as `user`, who holds the age key
@@ -52,9 +66,23 @@ in {
       default = "home";
       description = "The role under deploy/ (DEPLOY), as for `make up`.";
     };
+    relay = lib.mkOption {
+      type = lib.types.bool;
+      default = true;
+      description = ''
+        The deploy relay (`envctl relay`, every 15 minutes): deploy the release
+        the coordinator asks for through the Jobs mailbox, when it is main's
+        current one and newer than home's, and tell the mailbox what home's
+        deploys did. On with the module (the owner's ask, 2026-12-05).
+      '';
+    };
   };
 
-  config = lib.mkIf cfg.enable {
+  config = let
+    # envctl is built as `user`, into the checkout's target/, the way
+    # `make up` builds it: root never writes there.
+    buildEnvctl = "${pkgs.util-linux}/bin/runuser -u ${cfg.user} -- ${pkgs.bash}/bin/bash -c 'HOME=~${cfg.user} exec make -s envctl'";
+  in lib.mkIf cfg.enable {
     assertions = [
       {
         assertion = cfg.user != "";
@@ -104,9 +132,7 @@ in {
         # envctl's decrypted files: tmpfs, handed to `user` by envctl deploy.
         RuntimeDirectory = "home-deploy";
         RuntimeDirectoryMode = "0700";
-        # envctl is built as `user`, into the checkout's target/, the way
-        # `make up` builds it: root never writes there.
-        ExecStartPre = "${pkgs.util-linux}/bin/runuser -u ${cfg.user} -- ${pkgs.bash}/bin/bash -c 'HOME=~${cfg.user} exec make -s envctl'";
+        ExecStartPre = buildEnvctl;
         ExecStart = lib.concatStringsSep " " [
           "${cfg.checkout}/target/debug/envctl"
           "--repo ${cfg.checkout}"
@@ -123,6 +149,60 @@ in {
         # 180 s of waiting, twice when it rolls back. A step that runs past
         # this is stopped with the pass; the old file-host still serves.
         TimeoutStartSec = "30min";
+        # The pass's report (outbox, reports.json) goes to the mailbox now,
+        # not on the relay's next tick. --no-block: never waits on it.
+        ExecStopPost = lib.optional cfg.relay "${pkgs.systemd}/bin/systemctl start --no-block home-deploy-relay.service";
+      };
+    };
+
+    systemd.services.home-deploy-relay = lib.mkIf cfg.relay {
+      description = "Home's deploy relay: the coordinator's deploy asks from the Jobs mailbox, and what home's deploys did back to it";
+      after = ["network-online.target"];
+      wants = ["network-online.target"];
+      # What `make envctl` and `envctl relay` call: curl for the mailbox,
+      # git for main's release, sops (as `user`) for the mailbox's token.
+      path = [
+        pkgs.bash
+        pkgs.coreutils
+        pkgs.curl
+        pkgs.git
+        pkgs.gnumake
+        pkgs.openssh
+        pkgs.sops
+        pkgs.util-linux
+        config.nix.package
+      ];
+      environment.DEPLOY = cfg.role;
+      serviceConfig = {
+        Type = "oneshot";
+        WorkingDirectory = cfg.checkout;
+        # sops' runtime directory: tmpfs, handed to `user` by envctl.
+        RuntimeDirectory = "home-deploy-relay";
+        RuntimeDirectoryMode = "0700";
+        ExecStartPre = buildEnvctl;
+        ExecStart = lib.concatStringsSep " " [
+          "${cfg.checkout}/target/debug/envctl"
+          "--repo ${cfg.checkout}"
+          "relay"
+          "--deploy-dir ${cfg.storage}/deploy"
+          "--as-user ${cfg.user}"
+          "--role ${cfg.role}"
+          "--runtime-dir /run/home-deploy-relay"
+        ];
+        # Maybe envctl's first build, one git fetch, a few mailbox requests
+        # (30 s each at most).
+        TimeoutStartSec = "15min";
+      };
+    };
+
+    systemd.timers.home-deploy-relay = lib.mkIf cfg.relay {
+      description = "The deploy relay, every 15 minutes";
+      wantedBy = ["timers.target"];
+      timerConfig = {
+        OnBootSec = "5min";
+        # 15 minutes after the last tick ended, so ticks never stack.
+        OnUnitInactiveSec = "15min";
+        RandomizedDelaySec = "1min";
       };
     };
   };

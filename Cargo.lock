@@ -1678,6 +1678,7 @@ dependencies = [
  "clap",
  "crossterm",
  "indexmap 2.14.2",
+ "mailbox_kit",
  "regex",
  "rustix",
  "serde",

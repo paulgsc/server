@@ -122,7 +122,10 @@ per CLAUDE.md, "Drift is loud, not silent".
   release drops, and a rollback does not stop one the failed release added
   (#861).
 - **RL12. One way onto home** (R6, #795). Home starts nothing outside its
-  release, and only `make home-deploy` moves it. `scripts/check_home_guard.py`
+  release, and only `envctl deploy` moves it: `make home-deploy`, or the
+  on-demand unit, which runs the same pass when a client needs a newer
+  contract or the coordinator asks for main's release through the mailbox
+  (the relay, below). Each applies main's own release and nothing else. `scripts/check_home_guard.py`
   (Lint's `Home guard`, every PR) reads the home stack as compose itself reads
   it (`docker compose config --no-interpolate`: every include, anchor, merge
   and `extends:` resolved) and refuses a service whose image is not
@@ -244,6 +247,74 @@ render carries its own stage slice. kokoro writes both labels empty.
   unreadable registry on such a day fails the run, as RL2's runs fail
   loudly. caddy runs at NixOS level and is not in the release.
 
+## The relay (RELAY, #787)
+
+The owner (2026-12-05): "When I'm not available, can't reach home, or can't
+be bothered to watch for a new release and run `make home-deploy`, have a
+relay. The coordinator knows a new release is out and writes it to the
+mailbox. Home, on a lazy cron, sees the ask and runs the deploy itself. When
+it runs a release, home writes to the mailbox which release it's running,
+and the coordinator just checks the mailbox." This moves the epic's earlier
+choice of a deploy only the owner starts.
+
+- **The ask.** The coordinator puts `deploy-<serial>.json` (a re-ask of the
+  same serial `deploy-<serial>-<n>.json`), `{schema, serial, commit,
+  askedAt, by}`, in the Jobs mailbox's `deploy` folder (paulgsc/some-ui
+  `apps/mailbox`, some-ui#3677, which holds the shapes). Home reads its
+  `serial` only; the commit it applies is main's own.
+- **The check.** `envctl relay` (`apps/envctl/src/relay.rs`), a systemd timer
+  every 15 minutes (`nix/modules/home-deploy.nix`), its own process, never in
+  `file_host`, under the deploy's lock. It reads the asks after the last it
+  consumed and acts on the newest: it writes the on-demand marker
+  (`${STORAGE}/deploy/wanted`, `{release, ask, at}`) only when the ask is
+  main's current release **and** that release is newer than the one home last
+  applied (`relay::decide`, held by a table of cases). Anything else consumes
+  the ask and does nothing. While a deploy is asked for or running, or a pull
+  ran in the last 10 minutes, it keeps the ask for the next tick.
+- **The deploy.** The marker starts the on-demand unit, which applies main's
+  release whole (RL11) only while main's release is still that serial; it
+  reads no contract epoch. A release that failed here is not applied again.
+- **The report.** Every pass that applied (or tried to apply) a release, the
+  on-demand unit's and `make home-deploy`'s, leaves a report in the state
+  directory's outbox (`reports.json`), unless it says what the last one
+  said (the same release, the same outcome); the next tick (started at once
+  when an on-demand pass ends; a `make home-deploy`'s waits up to 15
+  minutes) puts it in `deployed` as `deployed-<serial>.json`
+  (later reports of the same release `deployed-<serial>-<n>.json`, n up to
+  99), `{schema, serial, commit, at, outcome, reason?}`. `serial` and
+  `commit` are the release the pass tried (main's); `outcome` is `ready`
+  (home runs it), `rolled-back` (the previous release was put back),
+  `refused` (nothing was replaced, or it failed here before) or `stuck`
+  (nothing ready: the owner has to look); `reason`, for all but `ready`, is
+  fixed words, never a log line. A pass that could not read main tried no
+  release and reports nothing. A report the mailbox will never take (too
+  big, or the release has used its 99 names) is dropped and counted;
+  one it cannot take yet stays, in order. A deploy never waits on the
+  mailbox or fails for it.
+- **Loud.** A tick that cannot start (its lock, its host), read the asks,
+  its cursor, main or the release applied, or write the marker,
+  and a report that cannot be put, are counted in `state.json`
+  (`relay_failed`, `report_failed`), exported as
+  `home_deploy_relay_failures{step}`; `DeployRelayFailing` fires at 3 in an
+  hour. Only the newest five asks are fetched, newest first. One that is
+  gone or not what its listing said is counted and passed over, so no one
+  item holds the relay; one the mailbox could not give back this tick
+  (unreachable, 5xx) holds the cursor, counted, and is read again. A report
+  the mailbox refuses (422) stays queued, counted, for a Worker that takes it. Nothing the relay reads is taken as empty when it cannot be read:
+  `state.json`, the outbox and the release applied each stop the step,
+  counted, never written anew from nothing.
+- **Its reach.** Whoever holds the token that writes asks can at most have
+  home apply main's current release once per ask, the reach `/compat`
+  already has: an ask's serial is compared, never followed, and names no
+  commit, image or path. The mailbox is reached with `file_host`'s own
+  `MAILBOX_URL` and `MAILBOX_TOKEN`, decrypted from the applied release's
+  `deploy/home/file_host.sops.env` by sops as the checkout's user, through
+  curl with the token on its standard input: no new variable.
+- **Gaps.** The relay's cursor (`relay.json`) lost reads every ask again,
+  which is harmless: only the newest counts, and an applied release is not
+  newer. Nothing archives the two folders yet; they grow by one item per ask
+  and per deploy.
+
 ## What a turned-down release means
 
 A release pull request someone closes is not remembered. The next run
@@ -265,5 +336,6 @@ carry, against RL2.
 | The set check | `scripts/check_release.py` (CI), `apps/envctl/src/release/constraints.rs` (deploy) |
 | Each image's labels | `infra/docker/Dockerfile.*`; render's in some-ui (U2, #792) |
 | The deploy applies a release whole | `apps/envctl/src/deploy.rs` (`make home-deploy`, `nix/modules/home-deploy.nix`) |
+| The relay: the coordinator's asks, home's reports | `apps/envctl/src/relay.rs` (`envctl relay`, `nix/modules/home-deploy.nix`'s timer), paulgsc/some-ui `apps/mailbox` |
 | What compose may mount from a release's tree | `apps/envctl/src/mounts.rs` (RL10) |
 | The guard (RL12) | `scripts/check_home_guard.py` (Lint's `Home guard`), `apps/envctl/src/compose.rs` (`home_refusal`), `infra/compose/dev.build.yml` |

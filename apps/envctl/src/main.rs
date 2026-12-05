@@ -26,6 +26,7 @@ mod nix;
 mod peers;
 mod preflight;
 mod prune;
+mod relay;
 mod release;
 mod schema;
 mod sops;
@@ -178,6 +179,29 @@ enum Command {
 		#[arg(long)]
 		as_user: Option<String>,
 		/// With --as-user: a tmpfs directory for envctl, chowned to the user.
+		#[arg(long, requires = "as_user")]
+		runtime_dir: Option<PathBuf>,
+	},
+	/// One tick of the deploy relay (RELAY, #787; `nix/modules/home-deploy.nix`'s
+	/// timer): post what home's deploys did to the Jobs mailbox, and ask for a
+	/// deploy (`DEPLOY_DIR/wanted`) when the coordinator asked for main's
+	/// current release and it is newer than home's. Exit 0, or 1 when
+	/// anything failed (each failure counted in `DEPLOY_DIR/state.json`).
+	Relay {
+		/// `${STORAGE}/deploy`: the marker and the record the on-demand
+		/// unit reads.
+		#[arg(long, value_name = "DEPLOY_DIR")]
+		deploy_dir: PathBuf,
+		/// As `envctl deploy`'s.
+		#[arg(long)]
+		state_dir: Option<PathBuf>,
+		/// The role under deploy/ whose release and mailbox are read.
+		#[arg(long, default_value = "home")]
+		role: String,
+		/// Run git and sops as this user (the timer's unit runs as root).
+		#[arg(long)]
+		as_user: Option<String>,
+		/// With --as-user: a tmpfs directory for sops, chowned to the user.
 		#[arg(long, requires = "as_user")]
 		runtime_dir: Option<PathBuf>,
 	},
@@ -473,6 +497,9 @@ fn run(cli: Cli) -> Result<ExitCode> {
 	if matches!(cli.command, Command::Deploy { .. }) {
 		return run_deploy(repo, &shell, cli.command);
 	}
+	if matches!(cli.command, Command::Relay { .. }) {
+		return run_relay(repo, &shell, cli.command);
+	}
 	// Home's `up` and `compose` read the release's tree, its schemas included.
 	let (repo, project, _applied) = stack_of(repo, &cli.command, cli.release_state.as_deref(), &shell)?;
 	let schemas = schema::load(&repo.join("infra/env"))?;
@@ -562,7 +589,7 @@ fn run(cli: Cli) -> Result<ExitCode> {
 			import::run(&repo, &schemas, &role, &containers, dry_run, &sops_program)?;
 			Ok(ExitCode::SUCCESS)
 		}
-		Command::Deploy { .. } => unreachable!("handled above, before the schemas are read"),
+		Command::Deploy { .. } | Command::Relay { .. } => unreachable!("handled above, before the schemas are read"),
 	}
 }
 
@@ -615,13 +642,13 @@ fn run_deploy(repo: PathBuf, shell: &IndexMap<String, String>, command: Command)
 	};
 	let clock = deploy::Monotonic::new();
 	let mut say = |line: &str| println!("{line}");
-	let code = if let Some(folder) = on_demand {
+	let pass = if let Some(folder) = on_demand {
 		let mut demand = deploy::RealDemand::new(folder);
 		let ran = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
 			deploy::on_demand(&mut host, &mut demand, &options, &deploy::wall_now, &clock, &mut say)
 		}));
 		match ran {
-			Ok(Ok(code)) => code,
+			Ok(Ok(pass)) => pass,
 			failed => {
 				// Never leave the marker behind a crash: the path unit would
 				// start this again at once. The failure is recorded for the
@@ -630,12 +657,74 @@ fn run_deploy(repo: PathBuf, shell: &IndexMap<String, String>, command: Command)
 				if let Ok(Err(err)) = failed {
 					eprintln!("envctl deploy: {err:#}");
 				}
-				deploy::EXIT_NOT_DEPLOYED
+				deploy::Pass {
+					code: deploy::EXIT_NOT_DEPLOYED,
+					..deploy::Pass::default()
+				}
 			}
 		}
 	} else {
-		deploy::deploy(&mut host, &options, &clock, &mut say).code
+		deploy::deploy_pass(&mut host, &options, &clock, &mut say)
 	};
+	// What a pass that applied (or tried to) did goes to the mailbox, by the
+	// relay's next tick: never from here, so the deploy never waits on it.
+	if let Some(applied) = &pass.applied {
+		relay::record(&host, applied.code, applied.skipped, pass.tried.clone(), deploy::whole(deploy::wall_now()));
+	}
+	Ok(ExitCode::from(pass.code))
+}
+
+/// `envctl relay`: one tick, under the deploy's lock.
+fn run_relay(repo: PathBuf, shell: &IndexMap<String, String>, command: Command) -> Result<ExitCode> {
+	let Command::Relay {
+		deploy_dir,
+		state_dir,
+		role,
+		as_user,
+		runtime_dir,
+	} = command
+	else {
+		bail!("not a relay");
+	};
+	let mut demand = deploy::RealDemand::new(deploy_dir);
+	// Whatever stops a tick before it starts is counted, never only printed:
+	// a relay that cannot start is one DeployRelayFailing must see.
+	let set_up = (|| -> Result<(deploy::RealHost, Vec<String>)> {
+		let as_user_name = as_user.clone();
+		let as_user = match as_user.as_deref() {
+			Some(user) => deploy::runuser_prefix(user, runtime_dir.as_deref())?,
+			None => Vec::new(),
+		};
+		let home = match &as_user_name {
+			Some(user) => Some(deploy::home_of(user)?),
+			None => shell.get("HOME").cloned(),
+		};
+		let state_dir = relay::state_dir_of(state_dir, home.as_deref())?;
+		let sops = relay::sops_as(&as_user, shell);
+		Ok((deploy::RealHost::new(repo, &state_dir, &role, as_user_name, as_user)?, sops))
+	})();
+	let (mut host, sops) = match set_up {
+		Ok(set_up) => set_up,
+		Err(err) => {
+			relay::count_early(&mut demand, &format!("the tick could not start: {err:#}"));
+			return Ok(ExitCode::from(relay::EXIT_FAILED));
+		}
+	};
+	// Never beside a deploy: one running is a reason to wait, not to fail.
+	// Any other failure to lock is counted.
+	let _held = match host.try_lock() {
+		Ok(Some(file)) => file,
+		Ok(None) => {
+			println!("relay: a deploy is running; the next tick tries again");
+			return Ok(ExitCode::SUCCESS);
+		}
+		Err(err) => {
+			relay::count_early(&mut demand, &format!("the deploy's lock could not be taken: {err:#}"));
+			return Ok(ExitCode::from(relay::EXIT_FAILED));
+		}
+	};
+	let mut side = relay::RealSide::new(&mut host, &mut demand, sops, role, deploy::wall_now());
+	let code = relay::tick(&mut side, &mut |line| println!("{line}"));
 	Ok(ExitCode::from(code))
 }
 

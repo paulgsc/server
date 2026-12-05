@@ -866,6 +866,39 @@ tests:
         alertname: DeployCannotRequest
         exp_alerts: []
 
+  - name: a relay failing three ticks in an hour is DeployRelayFailing
+    interval: 1m
+    input_series:
+      - series: 'home_deploy_relay_failures{job="file_host",step="check"}'
+        values: '0x15 1x15 2x15 3x90'
+      - series: 'home_deploy_relay_failures{job="file_host",step="report"}'
+        values: '0x135'
+    alert_rule_test:
+      - eval_time: 40m
+        alertname: DeployRelayFailing
+        exp_alerts: []
+      - eval_time: 50m
+        alertname: DeployRelayFailing
+        exp_alerts:
+          - exp_labels:
+              objective: HD2
+              says: "Home's deploy relay failed 3 times in the last hour, so the coordinator's deploy asks or home's reports are not getting through: `journalctl -u home-deploy-relay` says why."
+      - eval_time: 130m
+        alertname: DeployRelayFailing
+        exp_alerts: []
+
+  - name: one failed relay tick an hour is not DeployRelayFailing
+    interval: 1m
+    input_series:
+      - series: 'home_deploy_relay_failures{job="file_host",step="report"}'
+        values: '0x30 1x60 2x60 3x60'
+      - series: 'home_deploy_relay_failures{job="file_host",step="check"}'
+        values: '0x210'
+    alert_rule_test:
+      - eval_time: 200m
+        alertname: DeployRelayFailing
+        exp_alerts: []
+
   - name: the call weeks worker that stopped stamping is stale past 2 hours (CW2)
     interval: 1m
     input_series:
