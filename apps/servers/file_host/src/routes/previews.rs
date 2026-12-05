@@ -8,8 +8,10 @@
 //! GET  /previews/:template/:id/video → the preview's video, streamed, with ranges
 //! ```
 //!
-//! `:template` is `conference-call`, `playoff-delta-legend` or
-//! `playoff-delta-week` (`previews::TEMPLATES`); any other is `404`.
+//! `:template` is `conference-call`, `engagement-report` or `rust-essay`
+//! (`previews::TEMPLATES`); any other is `404`, Playoff Delta's retired
+//! `playoff-delta-legend` and `playoff-delta-week` included
+//! (`previews::RETIRED`).
 //!
 //! **Trust model:** a paired phone's only, as `routes::feed_videos`'. Every
 //! handler takes a `Paired`, so a request without a session is `401` and a

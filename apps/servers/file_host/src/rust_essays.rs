@@ -53,7 +53,7 @@
 //! given is left alone: the mailbox never rewrites a kept file.
 //!
 //! **What it says.** Each minute, what the worker has made of the essays
-//! given ([`observe`]), as Playoff Delta's (`pd_fills::render`): the CALL
+//! given ([`observe`]), as the call's (`call_weeks::render`): the CALL
 //! dashboard and the `RustEssay*` alerts in `infra/prometheus/rules/home.yml`,
 //! which reach the owner on Slack. A failed render is the worker's
 //! `<week>.failed.log`, as every job's.

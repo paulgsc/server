@@ -17,7 +17,7 @@
 //! - **The preview.** The worker keeps it whole in
 //!   `renders/preview/<id>/` ([`RENDERS_FOLDER`]): `preview.mp4` ([`VIDEO`])
 //!   and the sample it recorded, which names the template's pinned version
-//!   (the call's week, `week.json`; Playoff Delta's fill, `narration.json`). A failed attempt's output is
+//!   (the call's week, `week.json`). A failed attempt's output is
 //!   `renders/preview-worker/<id>.failed.log`. A failed preview is never
 //!   tried again: the owner asks for another.
 //! - **Its state** is read from those files and the lane's `job.state`
@@ -70,7 +70,15 @@ pub(crate) const VIDEO: &str = "preview.mp4";
 /// The templates a preview may be of: paulgsc/some-ui
 /// `packages/video-render/src/templates.ts`, `TEMPLATE_IDS`, and the render
 /// worker's `PREVIEW_ID`. Any other is `404`.
-pub(crate) const TEMPLATES: [&str; 5] = ["conference-call", "engagement-report", "playoff-delta-legend", "playoff-delta-week", "rust-essay"];
+pub(crate) const TEMPLATES: [&str; 3] = ["conference-call", "engagement-report", "rust-essay"];
+
+/// Templates no longer previewed: Playoff Delta's, whose legacy show the owner
+/// retired on 2026-12-05 (paulgsc/some-ui#3598), so the worker renders them no
+/// more. A request for one is `404`, as any unknown template's, but a preview
+/// of one asked for before is still read and pruned as any other
+/// ([`template_of`], [`prune`]), so its files go within a day rather than
+/// staying on the drive for good.
+pub(crate) const RETIRED: [&str; 2] = ["playoff-delta-legend", "playoff-delta-week"];
 
 /// How long a preview lives after it is made, and a failed one after it
 /// failed.
@@ -169,7 +177,8 @@ pub(crate) struct Preview {
 	pub failed: Option<&'static str>,
 }
 
-/// `id`'s template, if `id` is `<template>-<yyyymmddThhmmssZ>` of a known one.
+/// `id`'s template, if `id` is `<template>-<yyyymmddThhmmssZ>` of a known one,
+/// retired ([`RETIRED`]) or not.
 #[must_use]
 pub(crate) fn template_of(id: &str) -> Option<&'static str> {
 	let (template, stamp) = id.rsplit_once('-')?;
@@ -178,7 +187,7 @@ pub(crate) fn template_of(id: &str) -> Option<&'static str> {
 	if !stamped {
 		return None;
 	}
-	TEMPLATES.iter().copied().find(|known| *known == template)
+	TEMPLATES.iter().chain(RETIRED.iter()).copied().find(|known| *known == template)
 }
 
 /// The id of a preview of `template` asked for at `now`.
@@ -274,16 +283,10 @@ pub(crate) fn failure_class(log: &str) -> &'static str {
 }
 
 /// The template's pinned version a finished preview was made from, as its
-/// sample names it: the call's sample week (`week.json`, its `template`), or
-/// Playoff Delta's fill as recorded (`narration.json`, its `format`), each
+/// sample names it: the call's sample week (`week.json`, its `template`),
 /// only when it names `template`.
 async fn version_of(folder: &Path, template: &str) -> Option<u32> {
-	for (file, key) in [("week.json", "template"), ("narration.json", "format")] {
-		if let Some(version) = named_version(&folder.join(file), key, template).await {
-			return Some(version);
-		}
-	}
-	None
+	named_version(&folder.join("week.json"), "template", template).await
 }
 
 /// The `version` of `path`'s `key` object, when its `id` is `template`.
@@ -428,7 +431,7 @@ pub(crate) async fn prune(folders: &Folders, now: SystemTime) -> std::io::Result
 	let _held = FOLDERS.lock().await;
 	let mut pruned = Pruned::default();
 	let running = job_in_progress(folders).await.map(|(key, ..)| key);
-	for template in TEMPLATES {
+	for template in TEMPLATES.iter().chain(RETIRED.iter()) {
 		let ids = ids_of(folders, template).await?;
 		let mut previews = Vec::with_capacity(ids.len());
 		for id in &ids {

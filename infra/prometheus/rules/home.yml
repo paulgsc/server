@@ -287,27 +287,6 @@ groups:
           objective: CW2
           says: "The weekly call's week is past its Friday and has not reached home: the weekly routine wrote none to paulgsc/testing (Studio's Renders page shows it overdue under Coming)."
 
-      - alert: PlayoffDeltaFillsStale
-        # PK2 (some-ui#2647): the Playoff Delta fills worker reads
-        # paulgsc/testing's index every hour (pd_fills::INTERVAL), sooner
-        # after a failure, and stamps each pass it starts, as the call weeks
-        # worker does (CallWeeksStale).
-        expr: |
-          (time() - max(pd_fills_last_attempt_timestamp_seconds)) > 7200
-        labels:
-          objective: PK2
-          says: "Home has not read Playoff Delta's fills for 2 hours (it reads them hourly)."
-
-      - alert: PlayoffDeltaFillsFailing
-        # PK2: every pass for 3 hours failed, on storage or on a fill or
-        # season it could not read; retried as CallWeeksFailing's are.
-        expr: |
-          max(pd_fills_pass_failing) == 1
-        for: 3h
-        labels:
-          objective: PK2
-          says: "Every pass reading Playoff Delta's fills has failed for 3 hours; file-host-server's log names what failed."
-
       - alert: CallRenderFailed
         # CW5: a week home holds has no video and the render worker's last
         # attempt at it failed (infra/render/render-calls.sh keeps that
@@ -335,30 +314,6 @@ groups:
         labels:
           objective: CW5
           says: "A week of the call has waited 3 hours for its video with no failed attempt: the render worker is not running or is stuck, or home has had no room for it (the CALL dashboard's LANE row; docker logs render)."
-
-      - alert: PlayoffDeltaRenderFailed
-        # PK5 (some-ui#2647): a voiced fill home holds has no video and the
-        # render worker's last attempt at it failed (render-calls.sh's
-        # playoff-delta job keeps that attempt's whole output, and removes it
-        # once the episode renders). file_host reads that each minute
-        # (pd_fills::render). The worker tries again hourly (a refusal by the render policy, once what it was refused for changes).
-        expr: |
-          max(pd_render_episodes_failed) > 0
-        labels:
-          objective: PK5
-          says: "A week of Playoff Delta failed to render: renders/playoff-delta-worker/<key>.failed.log on home's database drive has the whole attempt. It is tried again hourly, or, refused as too long, too large or past the frame, once what it was refused for changes (its input, its cap, the render or speaker image, or the brand files)."
-
-      - alert: PlayoffDeltaRenderOverdue
-        # PK5: a voiced fill has waited 3 hours since home took it, with no
-        # failed attempt, so the worker is not trying it, as
-        # CallRenderOverdue reads the call's weeks.
-        expr: |
-          max(pd_render_episodes_waiting) > 0
-          and on() (time() - max(pd_render_oldest_waiting_taken_timestamp_seconds)) > 10800
-          and on() max(pd_render_episodes_failed) == 0
-        labels:
-          objective: PK5
-          says: "A week of Playoff Delta has waited 3 hours for its video with no failed attempt: the render worker is not running or is stuck, or home has had no room for it (the CALL dashboard's LANE row; docker logs render)."
 
       - alert: RustEssayRenderFailed
         # RR16 (some-ui#2691): an essay home gave the render worker has no

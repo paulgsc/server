@@ -17,8 +17,8 @@ says what holds it, or **Planned** with its issue where nothing does yet.
 
 1. **At most one batch job runs on home at a time, across every kind.** The
    render worker is the one batch worker. It runs one job at a time and
-   names it in `<lane>/job`, one file for every kind (the call, Playoff
-   Delta, previews, essays, clip walks, cards essays, engagement reports, and an
+   names it in `<lane>/job`, one file for every kind (the call,
+   previews, essays, clip walks, cards essays, engagement reports, and an
    episode's asset made alone),
    and the lane admits
    one job per run (LA2). Held by `crates/lane`'s tests and `render-calls.test.sh`. A
@@ -152,7 +152,7 @@ says what holds it, or **Planned** with its issue where nothing does yet.
    and a walk render the clips pass rejected and removed (`walk_rejected`);
    a level for either would read 0 at the next pass while nothing was fixed
    (Codex on #1221). The open steps beyond the mailbox's (#1179, #809): the
-   call's, Playoff Delta's, the report weeks' and the cards essays' render
+   call's, the report weeks' and the cards essays' render
    signals a tick could not read (`report-weeks` and `cards-essays`
    `observe`, #1227; the report's also when its worker's last pass does
    not read), the
@@ -337,8 +337,10 @@ how long, and `CallRenderOverdue` fires on the week left waiting.
 ### What the render worker does
 
 `infra/render/render-calls.sh` (L4c #708), for each of its jobs alike (the
-call's, Playoff Delta's, a template's preview's, a Rust Rounds essay's, a
-clip's walk, a cards essay's and an episode's asset alone). A clip's walk (paulgsc/some-ui#2670's clips) is batch class
+call's, a template's preview's, a Rust Rounds essay's, a
+clip's walk, a cards essay's and an episode's asset alone; Playoff Delta's
+job went when the owner retired its legacy show on 2026-12-05,
+paulgsc/some-ui#3598, and its finished episodes still take an asset). A clip's walk (paulgsc/some-ui#2670's clips) is batch class
 like the others: the motion replays an app's scripted walk in Chromium and
 keeps its stills, no speaker and no video, so it is the smallest job the
 lane admits, measured like any other once it has run. A cards essay
@@ -497,8 +499,8 @@ way; CI runs it on every PR.
   in progress for good.
 - Each recorder run has its own `TMPDIR`, removed after it, killed or not:
   a killed Chromium leaves its profile behind, and `/tmp` is held in memory.
-- **A template's preview** (SFEED12, paulgsc/some-ui#2757) is its third job,
-  after the call's and Playoff Delta's, with no priority over either: the
+- **A template's preview** (SFEED12, paulgsc/some-ui#2757) is its second job,
+  after the call's, with no priority over it: the
   owner asks for one from Studio (`POST /previews/:template`), file_host
   writes the request to `${STORAGE}/preview-requests`, and the worker makes
   it from the template's sample under the lane like any episode, counted
@@ -516,8 +518,8 @@ way; CI runs it on every PR.
 Home's idle footprint is what its services take while nobody's work is
 running. The lane knows when that is, so it says it: `lane_idle` is 1 in a
 tick with no interactive work held and no batch work in progress (a job
-named in `job`, or an attempt of either of the render worker's jobs
-running, the call's or Playoff Delta's, which the worker marks with a
+named in `job`, or an attempt of any of the render worker's jobs
+running, which the worker marks with a
 `.<key>.log` in that job's status folder until the attempt ends; a log left
 by an attempt that was killed counts until that key's next attempt ends,
 when that key's next attempt ends).

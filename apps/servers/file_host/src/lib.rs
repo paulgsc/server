@@ -37,7 +37,6 @@ pub mod metrics;
 pub mod migrate;
 pub mod net;
 pub mod nudge;
-pub(crate) mod pd_fills;
 pub mod phrases;
 pub(crate) mod previews;
 #[cfg(test)]

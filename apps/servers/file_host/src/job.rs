@@ -23,7 +23,7 @@
 //! serving: `auth::DeletionLock` (docs/identity.md invariant 9) and the
 //! lane's `Interactive` (LA1) both are, and #1280 says what each needs first.
 
-use crate::{call_weeks, clips, game_feed, handlers::readiness::of_workers, pd_fills, routes::metrics::get_metrics, Config};
+use crate::{call_weeks, clips, game_feed, handlers::readiness::of_workers, routes::metrics::get_metrics, Config};
 use axum::{
 	http::{StatusCode, Uri},
 	response::IntoResponse,
@@ -42,9 +42,11 @@ use tokio_util::sync::CancellationToken;
 #[serde(rename_all = "kebab-case")]
 pub enum Job {
 	/// What `paulgsc/testing` holds for the render worker: the call's weeks
-	/// (`call_weeks`), Playoff Delta's fills (`pd_fills`) and the clips'
-	/// frames (`clips`), each read hourly and written to the folders the
-	/// render worker reads. One job: they read one source with one client.
+	/// (`call_weeks`) and the clips' frames (`clips`), each read hourly and
+	/// written to the folders the render worker reads. One job: they read one
+	/// source with one client. Playoff Delta's fills were a third until the
+	/// owner retired that show's legacy intake (2026-12-05,
+	/// paulgsc/some-ui#3598).
 	RendersIntake,
 }
 
@@ -97,10 +99,6 @@ fn start(job: Job, db: SqlitePool, cancel: CancellationToken) -> anyhow::Result<
 				Worker {
 					name: "call-weeks",
 					handle: call_weeks::start(&intake),
-				},
-				Worker {
-					name: "pd-fills",
-					handle: pd_fills::start(&intake),
 				},
 				Worker {
 					name: "clips",
@@ -237,7 +235,7 @@ mod tests {
 		let lib = include_str!("lib.rs");
 		let start_polls = &lib[lib.find("pub fn start_polls").unwrap()..];
 		let start_polls = &start_polls[..start_polls.find("\n}\n").unwrap()];
-		for moved in ["call_weeks::start(", "pd_fills::start(", "clips::start("] {
+		for moved in ["call_weeks::start(", "clips::start("] {
 			assert!(!start_polls.contains(moved), "start_polls no longer starts {moved}: it runs as its own job");
 		}
 	}

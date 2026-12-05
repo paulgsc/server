@@ -178,7 +178,7 @@ const TABLE_LIFECYCLE: &[(&str, Lifecycle, &str)] = &[
 		"NFL-era editorial events, edited and deleted in place; whether it stays is S12 (#492) call 2",
 	),
 	("passkey", State, "an account's passkeys; the counter and serialised passkey are rewritten on each sign-in"),
-	("pd_fill", AppendOnly, "each Playoff Delta fill as home first kept it (FEED4); never deleted"),
+	("pd_fill", AppendOnly, "each Playoff Delta fill as home first kept it (FEED4); intake stopped 2026-12-05, rows kept; never deleted"),
 	("pd_video_deletion", AppendOnly, "a receipt per step of a Playoff Delta video going; never deleted"),
 	("pd_video_link", AppendOnly, "each Playoff Delta video's YouTube link; never deleted"),
 	("phrase_hunch", AppendOnly, "each hunch no phrase did, as the owner asked it (KP4); deleted only with its account"),

@@ -1,7 +1,9 @@
 //! The feeds home renders and the owner watches on the phone.
 //!
 //! FEED4, paulgsc/some-ui#2647: the weekly call (`call_weeks`) and Playoff
-//! Delta (`pd_fills`), Rust Rounds' and mock interview's essays (`rust_essays`, RR16,
+//! Delta ([`playoff_delta`], whose legacy intake and render the owner
+//! retired on 2026-12-05, paulgsc/some-ui#3598: its episodes and record
+//! stay), Rust Rounds' and mock interview's essays (`rust_essays`, RR16,
 //! paulgsc/some-ui#2691), and cards essays (`cards_essays`, CARDS7 #854;
 //! EXPLAIN6 #878), and the weekly engagement report (`report_weeks`, ENG12,
 //! paulgsc/some-ui#2700, #821). Each keeps its episodes, links and receipts in its own
@@ -39,6 +41,7 @@
 //! answer only that subject's weeks.
 
 pub mod mp4;
+pub(crate) mod playoff_delta;
 pub mod renders;
 pub mod videos;
 
@@ -47,8 +50,7 @@ use sqlx::SqliteConnection;
 use std::collections::BTreeMap;
 use std::path::Path;
 
-/// Held by an export pass for a whole pass (`call_weeks::pass`,
-/// `pd_fills::render::export`), by an episode's let go for a whole step
+/// Held by an export pass for a whole pass (`call_weeks::pass`), by an episode's let go for a whole step
 /// ([`videos::let_go`]), and by each essay tidy (`rust_essays::tidy`,
 /// `cards_essays::pass::tidy`), so none writes or removes an episode's files
 /// in the middle of another. Taken only through [`hold_folders`].
@@ -166,7 +168,7 @@ impl Feed {
 	pub fn renders(self) -> &'static Path {
 		Path::new(match self {
 			Self::Call => crate::call_weeks::render::RENDERS_FOLDER,
-			Self::PlayoffDelta => crate::pd_fills::render::RENDERS_FOLDER,
+			Self::PlayoffDelta => playoff_delta::RENDERS_FOLDER,
 			Self::RustEssay => crate::rust_essays::RENDERS_FOLDER,
 			Self::InterviewEssay => crate::rust_essays::INTERVIEW_RENDERS_FOLDER,
 			Self::CardsEssay => crate::cards_essays::RENDERS_FOLDER,
@@ -179,7 +181,7 @@ impl Feed {
 	pub fn input(self) -> &'static Path {
 		Path::new(match self {
 			Self::Call => crate::call_weeks::RENDER_FOLDER,
-			Self::PlayoffDelta => crate::pd_fills::render::EPISODES_FOLDER,
+			Self::PlayoffDelta => playoff_delta::EPISODES_FOLDER,
 			Self::RustEssay => crate::rust_essays::ESSAYS_FOLDER,
 			Self::InterviewEssay => crate::rust_essays::INTERVIEW_ESSAYS_FOLDER,
 			Self::CardsEssay => crate::cards_essays::ESSAYS_FOLDER,
@@ -192,7 +194,7 @@ impl Feed {
 	pub const fn video(self) -> &'static str {
 		match self {
 			Self::Call => crate::call_weeks::render::VIDEO,
-			Self::PlayoffDelta => crate::pd_fills::render::VIDEO,
+			Self::PlayoffDelta => playoff_delta::VIDEO,
 			Self::RustEssay | Self::InterviewEssay => crate::rust_essays::VIDEO,
 			Self::CardsEssay => crate::cards_essays::VIDEO,
 			Self::Report => crate::report_weeks::VIDEO,

@@ -1336,13 +1336,6 @@
       }
     }
   },
-  "apps/servers/file_host/src/metrics/pd_fills.rs": {
-    "clippy::disallowed_methods": {
-      "fn count": {
-        "as_f64(i64::try_from(value).unwrap_or(i64::MAX))": 1
-      }
-    }
-  },
   "apps/servers/file_host/src/metrics/rust_essays.rs": {
     "clippy::disallowed_methods": {
       "fn count": {
@@ -1464,19 +1457,6 @@
       },
       "fn one_pass_reads_at_most_one_row_per_due_subject": {
         "let _ = write!(id, \"{i}-{j}\");": 1
-      }
-    }
-  },
-  "apps/servers/file_host/src/pd_fills/pass.rs": {
-    "clippy::disallowed_methods": {
-      "fn fetched": {
-        ".ok()": 1
-      },
-      "fn fill_version": {
-        "let fill: Value = serde_json::from_slice(body).ok()?;": 1
-      },
-      "fn read_index": {
-        "let index: Value = serde_json::from_slice(body).ok()?;": 1
       }
     }
   },

@@ -205,7 +205,7 @@ impl Seen<'static> {
 /// A failing read makes its gauges unknown (`NaN`, never the last values or
 /// 0, #1207) and logs, and each signal not read (the renders, the worker's
 /// `last-pass`, each job's cache warnings, the drive) is held open until a
-/// tick reads it (#1179). The newest cache warning combines six jobs'
+/// tick reads it (#1179). The newest cache warning combines five jobs'
 /// folders: a warning time read in any of them is kept, a lower bound,
 /// whatever another folder holds. With a folder unreadable and no warning
 /// read in any other (none read, or those that read hold none), it is
@@ -221,10 +221,10 @@ async fn observe_renders(db: &sqlx::SqlitePool, seen: &Seen<'_>) {
 		crate::metrics::call_weeks::record_renders_unknown();
 		unread += 1;
 	}
-	// The worker's Playoff Delta job keeps its videos, work and cache
-	// warnings on the same drive, so the drive's numbers, and
-	// CallRenderCacheFull, count both jobs.
-	let pd = crate::pd_fills::render::disk().await;
+	// Playoff Delta's videos, made before the owner retired its render lane
+	// (2026-12-05, paulgsc/some-ui#3598), still lie on the same drive, so the
+	// videos' bytes count them; it has no work or cache warnings any more.
+	let pd_videos = render::bytes_under(std::path::Path::new(crate::feeds::playoff_delta::RENDERS_FOLDER)).await;
 	let essays = crate::rust_essays::disk(crate::rust_essays::Kind::RustRounds).await;
 	let interview = crate::rust_essays::disk(crate::rust_essays::Kind::Interview).await;
 	let cards = crate::cards_essays::disk().await;
@@ -232,11 +232,12 @@ async fn observe_renders(db: &sqlx::SqlitePool, seen: &Seen<'_>) {
 	let own = render::disk(renders, work, status).await;
 	// Each job's cache warnings that can't be read, though a warning another
 	// job's folder read still tells (`Reading::newest`).
-	unread += [&own, &pd, &essays, &interview, &cards, &report]
+	unread += [&own, &essays, &interview, &cards, &report]
 		.iter()
 		.filter(|disk| disk.cache_warning_at == render::Reading::Unreadable)
 		.count();
-	let disk = own.and(&pd).and(&essays).and(&interview).and(&cards).and(&report);
+	let mut disk = own.and(&essays).and(&interview).and(&cards).and(&report);
+	disk.videos_bytes = disk.videos_bytes.saturating_add(pd_videos);
 	crate::metrics::call_weeks::record_disk(&disk);
 	unread += usize::from(disk.drive.is_none());
 	crate::failure::open(crate::failure::Step::CallWeeksObserve, unread);

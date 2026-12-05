@@ -37,6 +37,11 @@ not as it might become, and none is a ruling on whether it should stay that way.
 `activities` (call 5, the seed). Call 1 is decided (the owner, 2026-11-29: "Stop deleting, keep
 all"): `activity_outcome` is append-only and `intervention_log` is state, neither swept.
 
+`pd_fill`, `pd_video_link` and `pd_video_deletion` (Playoff Delta's legacy show, FEED4) stay
+append-only and keep every row, though `pd_fill` takes no new ones: the owner retired the show's
+fill intake and render on 2026-12-05 (paulgsc/some-ui#3598), so nothing writes a fill since. A
+link and a let-go receipt are still written for an episode rendered before (`feeds::videos`).
+
 ## Invariants
 
 1. **Every table has a lifecycle.** *Enforced by*

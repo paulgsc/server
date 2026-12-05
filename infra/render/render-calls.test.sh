@@ -217,25 +217,6 @@ overflow() {
     exit 1
   fi
 }
-# Playoff Delta (PK5): `tsx tests/record/playoff-delta.ts … --season-file <f>
-# --narration <f> --week <n> --out <w>/<key>` writes episode.mp4 into
-# <w>/<key>/<season>-week-NN. Each run is counted in $FAKE/pd-runs as <out>.
-if [ "$1" = tests/record/playoff-delta.ts ]; then
-  out= week=
-  while [ $# -gt 0 ]; do
-    case $1 in
-      --out) out=$2; shift ;;
-      --week) week=$2; shift ;;
-    esac
-    shift
-  done
-  echo "$out" >> "$fake/pd-runs"
-  overflow
-  key=$(basename "$out")
-  mkdir -p "$out/${key%%-*}-week-$(printf '%02d' "$week")"
-  echo "episode of $key" > "$out/${key%%-*}-week-$(printf '%02d' "$week")/episode.mp4"
-  exit 0
-fi
 # A preview (SFEED12): `tsx tests/record/preview.ts … --template <t> --out
 # <w>/<id>` writes preview.mp4, its sample week (naming the template's
 # version) and a cache into <w>/<id>, or fails as the real one does for a
@@ -565,7 +546,7 @@ fresh() {
   rm -f "$FAKE"/fail-* "$FAKE"/bulk-* "$FAKE/warn" "$FAKE/runs" "$FAKE/steps" "$FAKE/slow" "$FAKE/hold-at" "$FAKE/silent" \
     "$FAKE/pid" "$FAKE/child" "$FAKE/held-child" "$FAKE/seen-job" "$FAKE/no-sample" "$FAKE/preview-runs" "$FAKE/no-take" "$FAKE/essay-runs" "$FAKE/essay-weeks" "$FAKE/correct-mid-render" \
     "$FAKE"/args-* "$FAKE/times" "$FAKE/too-large" "$FAKE/walk-runs" "$FAKE/cards-runs" "$FAKE/cards-takes" "$FAKE/not-cards" "$FAKE/report-runs" "$FAKE/under-way" \
-    "$FAKE"/parts-* "$FAKE/parts-refuse" "$FAKE"/minutes-* "$FAKE/refuse-once" "$FAKE/overflow" "$FAKE/overflow-prefix" "$FAKE/pd-runs" \
+    "$FAKE"/parts-* "$FAKE/parts-refuse" "$FAKE"/minutes-* "$FAKE/refuse-once" "$FAKE/overflow" "$FAKE/overflow-prefix" \
     "$FAKE/asset-runs" "$FAKE/asset-fail" "$FAKE/asset-crash"
   echo "$ROOT" > "$SCRATCH/root"
   : > "$SCRATCH/saw"
@@ -1006,11 +987,11 @@ check "and marks nothing with no job" test ! -e "$ROOT/renders/call-worker/job.t
 
 # Attempt logs a killed attempt left are cleared between jobs; cache logs stay.
 fresh stale-logs 2026-10-30
-mkdir -p "$ROOT/renders/call-worker" "$ROOT/renders/playoff-delta-worker"
-touch "$ROOT/renders/call-worker/.2026-10-23.log" "$ROOT/renders/playoff-delta-worker/.2026-SF-09.log" \
+mkdir -p "$ROOT/renders/call-worker" "$ROOT/renders/rust-essay-worker"
+touch "$ROOT/renders/call-worker/.2026-10-23.log" "$ROOT/renders/rust-essay-worker/.2026-w46.log" \
   "$ROOT/renders/call-worker/.2026-10-23.cache.log" "$ROOT/renders/call-worker/2026-10-23.cache.log"
 resume_left > /dev/null 2>&1
-check "an attempt log left by a killed attempt is cleared" test ! -e "$ROOT/renders/call-worker/.2026-10-23.log" -a ! -e "$ROOT/renders/playoff-delta-worker/.2026-SF-09.log"
+check "an attempt log left by a killed attempt is cleared" test ! -e "$ROOT/renders/call-worker/.2026-10-23.log" -a ! -e "$ROOT/renders/rust-essay-worker/.2026-w46.log"
 check "cache logs are not" test -e "$ROOT/renders/call-worker/.2026-10-23.cache.log" -a -e "$ROOT/renders/call-worker/2026-10-23.cache.log"
 
 # A new job's id is never one given before.
@@ -1099,7 +1080,7 @@ check "the essay's template is previewed too (RR16)" test -e "$ROOT/renders/prev
 # another, under a new id.
 fresh preview-failed
 mkdir -p "$ROOT/previews"
-ID=playoff-delta-week-20261108T074500Z
+ID=engagement-report-20261108T074500Z
 echo '{}' > "$ROOT/previews/$ID.json"
 touch "$FAKE/no-sample"
 run_job preview > "$SCRATCH/pass.out" 2>&1
@@ -1554,16 +1535,14 @@ check "a week a part of which is made is not" bash -c '! grep -qx "$1" "$2"' _ "
 
 # RF1 widened (#975): scenes that don't fit the frame are the policy's
 # refusal too, for every job that records stills (the call, a Rust Rounds
-# essay, a mock interview's essay, Playoff Delta, a week's engagement report). Each is refused, its scenes
+# essay, a mock interview's essay, a week's engagement report). Each is refused, its scenes
 # kept, held past RETRY_AFTER, and tried again once its input changes.
 fresh overflow 2026-10-30
 RETRY_AFTER=0
 printf 'dive-2\nbeside-2\ndive-3\n' > "$FAKE/overflow"
-mkdir -p "$ROOT/essays/2026-w46/takes" "$ROOT/interview-essays/2026-w47/takes" "$ROOT/episodes/2026-SF-09"
+mkdir -p "$ROOT/essays/2026-w46/takes" "$ROOT/interview-essays/2026-w47/takes"
 echo '{}' > "$ROOT/essays/2026-w46/essay.json"
 echo '{}' > "$ROOT/interview-essays/2026-w47/essay.json"
-echo '{}' > "$ROOT/episodes/2026-SF-09/fill.json"
-echo '{}' > "$ROOT/episodes/2026-SF-09/season.json"
 mkdir -p "$ROOT/report-weeks"
 echo '{}' > "$ROOT/report-weeks/2026-W46.json"
 # job, key, its runs so far
@@ -1572,11 +1551,10 @@ overflow_runs() {
     call) runs_of "$2" ;;
     rust-essay) grep -c "/essays/$2/" "$FAKE/essay-runs" ;;
     interview-essay) grep -c "/interview-essays/$2/" "$FAKE/essay-runs" ;;
-    playoff-delta) grep -c "/$2\$" "$FAKE/pd-runs" ;;
     report) grep -c "/report-weeks/$2.json " "$FAKE/report-runs" ;;
   esac
 }
-for job_key in call:2026-10-30 rust-essay:2026-w46 interview-essay:2026-w47 playoff-delta:2026-SF-09 report:2026-W46; do
+for job_key in call:2026-10-30 rust-essay:2026-w46 interview-essay:2026-w47 report:2026-W46; do
   job=${job_key%%:*} key=${job_key#*:}
   run_job "$job" > "$SCRATCH/pass.out" 2>&1
   use_job "$job"

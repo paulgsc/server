@@ -20,7 +20,7 @@ scrape_configs:
     metrics_path: '/metrics'
     scrape_interval: 5s
   # file_host's renders intake, a job that runs alone (S15, #1280): the
-  # call_weeks_*, pd_fills_* and clips' series, and call_render_*.
+  # call_weeks_* and clips' series, and call_render_*.
   - job_name: 'file_host_renders_intake'
     static_configs:
       - targets: ['file-host-renders-intake:3000']
