@@ -654,10 +654,20 @@ nowhere is marked as such and belongs to review.
     first and recreates it word for word once the rebuilt table holds its
     name again, as `20261028000100_add_game_bite_to_voice_note` does for
     `voice_note`.
+    **The exception is a migration that drops a subject-scoped table.** An
+    older binary's sweep still names the table, so against the newer schema
+    its account deletion fails, whole and closed: one transaction, nothing
+    deleted. That binary needs the drop's down migration, which recreates the
+    table empty, before it can delete an account again. There is one such
+    migration so far: `20261205000100_retire_web_study_nudge`, which drops
+    `presence_leases`, `push_subscriptions`, `engagement_charge` and
+    `engagement_gate` with the web study nudge (paulgsc/some-ui#3691). Its
+    rollback cost is in `schema::Drift`'s doc. A new drop names itself here.
     *Enforced by* `file_host::privacy`'s
     `every_table_newer_than_account_deletion_leaves_with_the_account`, which
     fails on a subject-scoped table outside the #395 list with no such
-    trigger.
+    trigger. Its sweep of the #395 list leaves out the dropped tables, so it
+    models a binary rolled back with the drop's down migration applied.
 
 13. **HTTP spans name a route, not a URL.** tower-http's default span records
     the whole URI at DEBUG, query string included. `TraceLayer` is built with

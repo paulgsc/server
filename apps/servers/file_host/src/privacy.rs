@@ -224,9 +224,11 @@ async fn the_migrated_schema_has_no_identifying_column_names_and_every_table_is_
 /// (#395): what the oldest binary that serves `DELETE /auth/account` sweeps.
 /// Never add to this: a table created since needs the trigger below instead.
 /// `engagement_charge`, `engagement_gate`, `presence_leases` and
-/// `push_subscriptions` left it when the web nudge's tables were dropped
-/// (paulgsc/some-ui#3691): a binary that old fails account deletion against
-/// this schema, as `schema::Drift` says.
+/// `push_subscriptions` are left out: the web nudge's migration dropped them
+/// (paulgsc/some-ui#3691). A binary that old still names them, and fails its
+/// account deletion against this schema until that migration's down
+/// recreates them. That is invariant 12's one exception (docs/identity.md),
+/// and this list models the rest of its sweep.
 const SWEPT_SINCE_ACCOUNT_DELETION: &[&str] = &["account", "activity_outcome", "auth_session", "intervention_log", "passkey", "sessions"];
 
 /// docs/identity.md invariant 12: account deletion removes every

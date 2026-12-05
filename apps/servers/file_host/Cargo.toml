@@ -175,9 +175,7 @@ flate2 = { workspace = true }
 # tokenizer and its matrix.
 tokenizers = { workspace = true }
 safetensors = { workspace = true }
-# The transcriber's private scratch directory, and (in tests) a real on-disk
-# database for the waker's lock-classification test: two connections to
-# `:memory:` would be two databases, not one contended one.
+# The transcriber's private scratch directory, and scratch directories in tests.
 tempfile = { workspace = true }
 chrono-tz = "0.10"
 # `statvfs` on the database's filesystem, for the daily storage sample's

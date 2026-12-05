@@ -161,6 +161,22 @@ mod tests {
 
 	static MIGRATOR: sqlx::migrate::Migrator = sqlx::migrate!("../../../migrations");
 
+	/// A play whose stamp does not read is a fault home answers, never a play
+	/// quietly left out of `history` (home writes every stamp itself, as
+	/// RFC 3339, so only a hand-made row can get here).
+	#[tokio::test]
+	async fn a_play_whose_stamp_does_not_read_is_an_error_not_a_gap() {
+		let pool = SqlitePoolOptions::new().max_connections(1).connect("sqlite::memory:").await.unwrap();
+		MIGRATOR.run(&pool).await.unwrap();
+		sqlx::query(
+			"INSERT INTO activity_outcome (subject_id, session_id, activity_id, block_index, started_at, ended_at, planned_ms, elapsed_ms, outcome, score) VALUES ('subject-local', 's1', 'honeycomb', 0, 'x', '2099-01-01 not a time', 60000, 60000, 'completed', NULL)",
+		)
+		.execute(&pool)
+		.await
+		.unwrap();
+		assert!(matches!(subject_stats(&pool, "subject-local").await, Err(crate::FileHostError::OperationError(_))));
+	}
+
 	#[tokio::test]
 	async fn stats_map_onto_ranking_signals_and_exclude_unassessed_scores_from_the_mean() {
 		let pool = SqlitePoolOptions::new().max_connections(1).connect("sqlite::memory:").await.unwrap();

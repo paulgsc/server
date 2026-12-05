@@ -448,22 +448,15 @@ story required a schema change.
 
 **The `scenes` consequence, faced honestly.** If the server does not write
 `props`, it cannot write playable `scenes` either — and `scenes` is `NOT
-NULL`. A session this server provisions therefore writes `scenes` as `'[]'`:
-a real, valid empty JSON array, not a guess dressed up as a placeholder and
-not the string `'null'`. That is a session state nothing before this story
-produced — `activities` non-empty, `scenes` empty — and it is deliberate, not
-an oversight: turning `activities` into playable `scenes` is the client's
-job, using the same `sequenceScenes` pipeline a Basic-composer session
-already runs, at whatever point the client chooses to materialise them
-(closing that loop is `paulgsc/some-ui#1038`'s PRO1, not this story).
-**RCM5 (#282)** is where a provisioned row actually gets written, and its own
-"the hard one" section already arrives at the same three options this
-paragraph does; #282 is expected to cite this decision rather than re-argue
-it. The combination consistent with the conclusion above is #282's option 1
-(`scenes: []`) for what the server writes, materialised later by #282's
-option 2 (the client computing real scenes and writing them back) rather
-than option 3's half-measure of structurally-complete scenes with empty
-`props` — a shape that would look valid and would not be.
+NULL`. So the sessions the retired waker provisioned (RCM5, #282) were written
+with `scenes` as `'[]'`: a real, valid empty JSON array, not a guess dressed up
+as a placeholder and not the string `'null'`, with `activities` non-empty.
+Turning `activities` into playable `scenes` is the client's job, using the same
+`sequenceScenes` pipeline a Basic-composer session already runs. Those rows
+keep that shape. Anything that composes a session on the server again writes
+the same: #282's option 1 (`scenes: []`), materialised by the client (option
+2), never option 3's structurally-complete scenes with empty `props`, a shape
+that would look valid and would not be.
 
 The round trip this implies — a catalogue row's `default_config` is
 sufficient, as-is, to become a `SessionActivity.config` the client's

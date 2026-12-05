@@ -1,5 +1,8 @@
 -- The five tables as the migrations before this one left them, empty: what
--- they held is not restored.
+-- they held is not restored. `curriculum_publication` comes back without the
+-- corpus's baseline rows, so a waker rolled back over it would announce the
+-- whole corpus as new material; with `push_subscriptions` empty and no client
+-- subscribing, it has nobody to tell.
 CREATE TABLE presence_leases (
     subject_id   TEXT NOT NULL,
     context_key  TEXT NOT NULL,
