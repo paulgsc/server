@@ -310,8 +310,8 @@ pub(crate) struct Held {
 	pub taken_at: String,
 }
 
-/// What the worker has made of a feed's episodes (the call's weeks,
-/// Playoff Delta's fills): each is let go, rendered (`<renders>/<key>/<video>`),
+/// What the worker has made of a feed's episodes (the call's weeks, the
+/// essays'): each is let go, rendered (`<renders>/<key>/<video>`),
 /// or waiting, and failed when `<status>/<key>.failed.log` is there.
 pub(crate) async fn tally(held: &[Held], let_go: &[String], renders: &Path, status: &Path, video: &str) -> Renders {
 	let mut seen = Renders {
@@ -341,7 +341,8 @@ pub(crate) async fn tally(held: &[Held], let_go: &[String], renders: &Path, stat
 	seen
 }
 
-async fn exists(path: &Path) -> bool {
+/// Whether `path` is there; one that can't be read counts as missing.
+pub(crate) async fn exists(path: &Path) -> bool {
 	tokio::fs::try_exists(path).await.unwrap_or(false)
 }
 

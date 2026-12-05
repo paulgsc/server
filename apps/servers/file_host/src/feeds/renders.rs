@@ -24,9 +24,8 @@
 //!
 //! **What's coming** is each feed's cadence, not a schedule anyone keeps:
 //! the call's next week (the Friday after the newest one home holds ended,
-//! when the weekly routine writes it) and Playoff Delta's next Tuesday, for
-//! a feed that took an episode in the last [`ACTIVE_DAYS`] days, by home's
-//! clock ([`HOME_ZONE`]). The
+//! when the weekly routine writes it), for a call that took a week in the
+//! last [`ACTIVE_DAYS`] days, by home's clock ([`HOME_ZONE`]). The
 //! Rust Rounds essay's is the Monday after a week's `due`, when the Monday
 //! routine (RR18) writes the essay of the round that closed, for the oldest
 //! of the newest [`ROUND_WEEKS_READ`] weeks home holds whose essay it has
@@ -44,10 +43,13 @@
 //! [`WaitsOn`]): for an essay, from its Monday, the essay refused or waiting
 //! on a take, a week not final, a take home couldn't hear or hasn't heard
 //! (`rust_essays::waits_on`), or once overdue, nothing written; for the
-//! call, its week not come. Playoff Delta's day is the owner's next fill,
-//! never owed, so never overdue. The same read ([`overdue`]) sets the
+//! call, its week not come. The same read ([`overdue`]) sets the
 //! gauges the `RustEssayOverdue`, `InterviewEssayOverdue` and
 //! `CallWeekOverdue` alerts read, so it is said while nobody looks.
+//!
+//! **Playoff Delta** (`feeds::playoff_delta`) shows only the episodes its
+//! retired show rendered, each done or let go: nothing of it waits or is
+//! coming.
 //!
 //! **A clip's walk** (paulgsc/some-ui#2670's clips) is on the board too, as
 //! the `clip-walk` shelf: no feed (no video, no link, nothing let go), each
@@ -181,7 +183,7 @@ pub struct Job {
 	/// Unix seconds of the worker's last sign of life, from `job.alive`,
 	/// when it is this job's. `None` when it has stamped none.
 	pub alive: Option<i64>,
-	/// `call`, `playoff-delta`, or a kind a later worker adds (a preview).
+	/// `call`, a feed's, or a kind a later worker adds (a preview).
 	pub kind: String,
 	pub key: String,
 	/// Unix seconds when the job began.
@@ -485,10 +487,7 @@ pub async fn seen_of(db: &SqlitePool, folders: &Folders, subject: &str, shelf: S
 			};
 			let (held, let_go) = match feed {
 				Feed::Call => crate::call_weeks::render::held(db, renders).await?,
-				Feed::PlayoffDelta => {
-					let (_, voiced, let_go) = crate::pd_fills::render::voiced(db).await?;
-					(voiced, let_go)
-				}
+				Feed::PlayoffDelta => super::playoff_delta::rendered(db, renders).await?,
 				Feed::RustEssay => crate::rust_essays::held(db, crate::rust_essays::Kind::RustRounds, subject, Feed::RustEssay.input()).await?,
 				Feed::InterviewEssay => crate::rust_essays::held(db, crate::rust_essays::Kind::Interview, subject, Feed::InterviewEssay.input()).await?,
 				Feed::Report => crate::report_weeks::held(db, subject).await?,
@@ -554,8 +553,8 @@ pub async fn seen_of(db: &SqlitePool, folders: &Folders, subject: &str, shelf: S
 /// As the board's `coming` row says it (`overdue`), for the alerts that say so
 /// while nobody is looking at the board (paulgsc/some-ui#3478): an essay's,
 /// for `subject`, and the call's week, which is no subject's (its read takes
-/// none, so any `subject` reads the same). Playoff Delta
-/// is never owed. One shelf's read of the board ([`seen_of`]), once per
+/// none, so any `subject` reads the same). Playoff Delta is never owed: its
+/// show is retired. One shelf's read of the board ([`seen_of`]), once per
 /// pass of the worker that asks.
 ///
 /// # Errors
@@ -1054,44 +1053,36 @@ fn coming(feed: Feed, seen: &FeedSeen, now: i64, today: NaiveDate) -> Option<Com
 		}
 		// A cards essay comes when a session writes one: none is promised.
 		// Nor is a report's: a week with no engagement record makes none
-		// (`report_weeks`), so its day is not known before.
-		Feed::CardsEssay | Feed::Report => None,
+		// (`report_weeks`), so its day is not known before. Nor is Playoff
+		// Delta's: the owner retired its legacy show on 2026-12-05
+		// (paulgsc/some-ui#3598), so no fill comes.
+		Feed::CardsEssay | Feed::Report | Feed::PlayoffDelta => None,
 		// The call's week is owed by the weekly routine: past its Friday it
 		// stays, overdue, as its week not come.
 		Feed::Call => {
-			let on = cadence(feed, seen, now, today)?;
+			let on = cadence(seen, now)?;
 			Some(expected(on, None, (on < today).then_some(WaitsOn::WeekMissing)))
 		}
-		// Playoff Delta's day is the owner's next fill, never owed: never
-		// overdue.
-		Feed::PlayoffDelta => cadence(feed, seen, now, today).map(|on| expected(on, None, None)),
 	}
 }
 
-/// The call's and Playoff Delta's next day, for a feed that took an episode
-/// in the last [`ACTIVE_DAYS`].
-fn cadence(feed: Feed, seen: &FeedSeen, now: i64, today: NaiveDate) -> Option<NaiveDate> {
+/// The call's next day, for a call that took a week in the last
+/// [`ACTIVE_DAYS`].
+///
+/// The weekly routine writes a week on the day after it ends
+/// (paulgsc/some-ui's `CALL-ROUTINE.md`): the week from Friday F to Thursday
+/// T on T + 1, a Friday. So the next, a week long, comes on T + 8, whenever
+/// the newest was taken, and after a week the routine made longer to catch up
+/// a missed run, from its own last day. Kept once it has passed: the board's
+/// `overdue` (paulgsc/some-ui#3478). With no last day read, a week is seven
+/// days.
+fn cadence(seen: &FeedSeen, now: i64) -> Option<NaiveDate> {
 	let newest_taken = seen.newest_taken?;
 	if now.saturating_sub(newest_taken) > ACTIVE_DAYS * 86_400 {
 		return None;
 	}
-	let taken = DateTime::<Utc>::from_timestamp(newest_taken, 0)?.with_timezone(&HOME_ZONE).date_naive();
-	match feed {
-		// The weekly routine writes a week on the day after it ends
-		// (paulgsc/some-ui's `CALL-ROUTINE.md`): the week from Friday F to
-		// Thursday T on T + 1, a Friday. So the next, a week long, comes on
-		// T + 8, whenever the newest was taken, and after a week the routine
-		// made longer to catch up a missed run, from its own last day. Kept
-		// once it has passed: the board's `overdue` (paulgsc/some-ui#3478).
-		// With no last day read, a week is seven days.
-		Feed::Call => {
-			let to = seen.newest_week_to.or_else(|| seen.newest_week.map(|from| from + Duration::days(6)))?;
-			Some(to + Duration::days(8))
-		}
-		// The Tuesday after the newest fill was taken, today at the soonest.
-		Feed::PlayoffDelta => Some(on_or_after((taken + Duration::days(1)).max(today), Weekday::Tue)),
-		Feed::RustEssay | Feed::InterviewEssay | Feed::CardsEssay | Feed::Report => None,
-	}
+	let to = seen.newest_week_to.or_else(|| seen.newest_week.map(|from| from + Duration::days(6)))?;
+	Some(to + Duration::days(8))
 }
 
 /// The Monday a week of Rust Rounds' essay is written: the day after its
@@ -1332,8 +1323,8 @@ impl Folders {
 				),
 				(
 					Feed::PlayoffDelta,
-					PathBuf::from(crate::pd_fills::render::RENDERS_FOLDER),
-					PathBuf::from(crate::pd_fills::render::STATUS_FOLDER),
+					PathBuf::from(super::playoff_delta::RENDERS_FOLDER),
+					PathBuf::from(super::playoff_delta::STATUS_FOLDER),
 				),
 				(
 					Feed::RustEssay,

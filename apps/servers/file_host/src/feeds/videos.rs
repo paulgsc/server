@@ -164,6 +164,12 @@ pub async fn list(db: &SqlitePool, feed: Feed, subject: &str, renders: &Path) ->
 				None
 			};
 			let mine: Vec<Receipt> = receipts.iter().filter(|receipt| receipt.from == key).cloned().collect();
+			// Playoff Delta's lane is retired: a fill it never rendered has no
+			// video coming, so it is listed only once rendered or let go, as
+			// Studio › Renders shows it (`playoff_delta::rendered`).
+			if matches!(feed, Feed::PlayoffDelta) && video_bytes.is_none() && mine.is_empty() {
+				continue;
+			}
 			listed.push(EpisodeVideo {
 				title: titles.get(&key).cloned(),
 				link: links.get(&key).cloned(),
@@ -837,6 +843,9 @@ mod tests {
 			taken_at: "2026-11-10T20:00:00.000Z",
 		};
 		pd_fill_repo::keep(&mut conn, &fill).await.unwrap();
+		// A fill the retired lane never rendered: not listed, since no video
+		// is coming.
+		pd_fill_repo::keep(&mut conn, &pd_fill_repo::Fill { week: 8, version: 1, ..fill }).await.unwrap();
 		drop(conn);
 		let folder = renders.join("2026-SF-09");
 		std::fs::create_dir_all(&folder).unwrap();

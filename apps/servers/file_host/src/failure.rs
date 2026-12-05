@@ -73,7 +73,6 @@ pub enum Process {
 	HomeTranscription,
 	JobsNotice,
 	MailboxPasses,
-	PdFills,
 	ReportWeeks,
 	RustEssays,
 	RustRoundsRuns,
@@ -85,7 +84,7 @@ pub enum Process {
 
 impl Process {
 	/// Every process, for tests and for anything that lists them.
-	pub const ALL: [Self; 17] = [
+	pub const ALL: [Self; 16] = [
 		Self::BiteMatched,
 		Self::CallWeeks,
 		Self::CardsEssays,
@@ -95,7 +94,6 @@ impl Process {
 		Self::HomeTranscription,
 		Self::JobsNotice,
 		Self::MailboxPasses,
-		Self::PdFills,
 		Self::ReportWeeks,
 		Self::RustEssays,
 		Self::RustRoundsRuns,
@@ -118,7 +116,6 @@ impl Process {
 			Self::HomeTranscription => "home-transcription",
 			Self::JobsNotice => "jobs-notice",
 			Self::MailboxPasses => "mailbox-passes",
-			Self::PdFills => "pd-fills",
 			Self::ReportWeeks => "report-weeks",
 			Self::RustEssays => "rust-essays",
 			Self::RustRoundsRuns => "rust-rounds-runs",
@@ -243,7 +240,7 @@ steps! {
 	/// the worker's `last-pass`, each job's cache warnings, and the drive's
 	/// free and total bytes (`statvfs`). Each one's gauges are unknown
 	/// (`NaN`) while it is open, except the newest cache warning, which
-	/// combines six jobs' folders: it keeps a warning time read in another
+	/// combines five jobs' folders: it keeps a warning time read in another
 	/// folder, a lower bound. With a folder unreadable and no warning read in
 	/// any other (none read, or those that read hold none), it is `NaN`
 	/// (#1179, #1207, C1512).
@@ -252,10 +249,6 @@ steps! {
 	/// read, so `call_weeks_next_overdue` is unknown (`NaN`) and
 	/// `CallWeekOverdue` is silent while it is open (#1179, #1207).
 	CallWeeksNextOverdue => CallWeeks, "next_overdue", open;
-	/// Open: what the render worker made of the Playoff Delta fills held,
-	/// which a tick could not read (a storage error), so the `pd_render_*`
-	/// gauges are not what the drive holds (#1179).
-	PdFillsObserve => PdFills, "observe", open;
 	/// A study nudge claimed and tried on its subject's devices, refused by
 	/// each, none timing out. The claim is handed back, and the subject is
 	/// tried again only at its next eligibility, a new attempt, so each

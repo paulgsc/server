@@ -234,9 +234,9 @@ fn call_seen() -> FeedSeen {
 	}
 }
 
-fn pd_seen(taken: i64) -> FeedSeen {
+fn report_seen(taken: i64) -> FeedSeen {
 	FeedSeen {
-		held: vec![(String::from("2026-SF-09"), taken), (String::from("2026-SF-10"), taken + 60)],
+		held: vec![(String::from("2026-W45"), taken), (String::from("2026-W46"), taken + 60)],
 		newest_taken: Some(taken + 60),
 		..FeedSeen::default()
 	}
@@ -244,7 +244,7 @@ fn pd_seen(taken: i64) -> FeedSeen {
 
 #[test]
 fn each_episode_is_in_one_place() {
-	let feeds = [(Feed::Call, call_seen()), (Feed::PlayoffDelta, pd_seen(NOW - 86_400))];
+	let feeds = [(Feed::Call, call_seen()), (Feed::Report, report_seen(NOW - 86_400))];
 	let read = board(&feeds, None, None, NOW);
 	assert_eq!(read.now, None);
 	assert_eq!(
@@ -270,7 +270,7 @@ fn each_episode_is_in_one_place() {
 	);
 	let waiting: Vec<(&str, &str)> = read.waiting.iter().map(|e| (e.feed.as_str(), e.key.as_str())).collect();
 	// The worker's order: the call's first, each feed's oldest first.
-	assert_eq!(waiting, [("call", "2026-11-06"), ("playoff-delta", "2026-SF-09"), ("playoff-delta", "2026-SF-10")]);
+	assert_eq!(waiting, [("call", "2026-11-06"), ("report", "2026-W45"), ("report", "2026-W46")]);
 }
 
 #[test]
@@ -360,10 +360,15 @@ fn a_call_week_the_routine_made_longer_moves_the_next_on_from_its_last_day() {
 }
 
 #[test]
-fn playoff_delta_comes_on_the_tuesday_after_its_newest_fill() {
-	// Taken Saturday Nov 7 at home: next Tuesday is Nov 10.
-	let read = board(&[(Feed::PlayoffDelta, pd_seen(NOW - 86_400))], None, None, NOW);
-	assert_eq!(read.coming, [expected("playoff-delta", "2026-11-10")]);
+fn playoff_delta_expects_nothing_since_its_legacy_show_was_retired() {
+	// The owner retired it on 2026-12-05: no fill comes, however recent the
+	// newest was taken.
+	let seen = FeedSeen {
+		held: vec![(String::from("2026-SF-10"), NOW - 86_400)],
+		newest_taken: Some(NOW - 86_400),
+		..FeedSeen::default()
+	};
+	assert_eq!(board(&[(Feed::PlayoffDelta, seen)], None, None, NOW).coming, []);
 }
 
 /// A week of Rust Rounds held, its essay's Monday (paulgsc/server#890).
@@ -490,8 +495,8 @@ fn the_oldest_owed_essay_is_the_row_while_the_next_is_still_ahead() {
 #[test]
 fn a_coming_row_says_only_what_it_knows() {
 	assert_eq!(
-		serde_json::to_value(expected("playoff-delta", "2026-11-10")).unwrap(),
-		serde_json::json!({ "feed": "playoff-delta", "on": "2026-11-10", "overdue": false })
+		serde_json::to_value(expected("call", "2026-11-20")).unwrap(),
+		serde_json::json!({ "feed": "call", "on": "2026-11-20", "overdue": false })
 	);
 	assert_eq!(
 		serde_json::to_value(essay_row("rust-essay", "2026-11-09", "2026-w45", true, Some(WaitsOn::TakeUnheard))).unwrap(),
@@ -516,13 +521,6 @@ fn a_coming_row_says_only_what_it_knows() {
 }
 
 #[test]
-fn playoff_delta_is_never_owed_so_never_overdue() {
-	// Its day is the owner's next fill: today at the soonest.
-	let coming = &board(&[(Feed::PlayoffDelta, pd_seen(NOW - 20 * 86_400))], None, None, NOW).coming[0];
-	assert!(!coming.overdue);
-}
-
-#[test]
 fn a_cards_essay_is_expected_on_no_day() {
 	let seen = FeedSeen {
 		held: vec![(String::from("zfs-2026-11-02"), NOW - 3_600)],
@@ -534,7 +532,9 @@ fn a_cards_essay_is_expected_on_no_day() {
 
 #[test]
 fn a_feed_quiet_for_weeks_expects_nothing() {
-	let read = board(&[(Feed::PlayoffDelta, pd_seen(NOW - (ACTIVE_DAYS + 1) * 86_400))], None, None, NOW);
+	let mut seen = call_seen();
+	seen.newest_taken = Some(NOW - (ACTIVE_DAYS + 1) * 86_400);
+	let read = board(&[(Feed::Call, seen)], None, None, NOW);
 	assert_eq!(read.coming, []);
 	assert_eq!(board(&[(Feed::Call, FeedSeen::default())], None, None, NOW).coming, []);
 }
@@ -687,30 +687,15 @@ fn the_cadence_counts_episodes_let_go() {
 
 #[test]
 fn waiting_is_in_the_worker_s_order_by_key() {
-	let pd = FeedSeen {
+	let report = FeedSeen {
 		// Taken in the other order from their keys'.
-		held: vec![(String::from("2026-SF-10"), NOW - 100), (String::from("2026-KC-10"), NOW - 50)],
+		held: vec![(String::from("2026-W46"), NOW - 100), (String::from("2026-W45"), NOW - 50)],
 		newest_taken: Some(NOW - 50),
 		..FeedSeen::default()
 	};
-	let read = board(&[(Feed::PlayoffDelta, pd)], None, None, NOW);
+	let read = board(&[(Feed::Report, report)], None, None, NOW);
 	let keys: Vec<&str> = read.waiting.iter().map(|e| e.key.as_str()).collect();
-	assert_eq!(keys, ["2026-KC-10", "2026-SF-10"]);
-}
-
-#[test]
-fn home_s_day_is_home_s_near_midnight() {
-	// 2026-11-11 07:30 UTC is Tuesday Nov 10, 23:30 at home. A fill taken
-	// Monday expects the next today, Tuesday Nov 10: by UTC's day it would
-	// be a week later.
-	let late = 1_794_382_200;
-	let pd = FeedSeen {
-		held: vec![(String::from("2026-SF-10"), 1_794_254_400)],
-		newest_taken: Some(1_794_254_400),
-		..FeedSeen::default()
-	};
-	let read = board(&[(Feed::PlayoffDelta, pd)], None, None, late);
-	assert_eq!(read.coming, [expected("playoff-delta", "2026-11-10")]);
+	assert_eq!(keys, ["2026-W45", "2026-W46"]);
 }
 
 async fn pool() -> SqlitePool {

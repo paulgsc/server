@@ -205,7 +205,7 @@ impl Seen<'static> {
 /// A failing read makes its gauges unknown (`NaN`, never the last values or
 /// 0, #1207) and logs, and each signal not read (the renders, the worker's
 /// `last-pass`, each job's cache warnings, the drive) is held open until a
-/// tick reads it (#1179). The newest cache warning combines six jobs'
+/// tick reads it (#1179). The newest cache warning combines five jobs'
 /// folders: a warning time read in any of them is kept, a lower bound,
 /// whatever another folder holds. With a folder unreadable and no warning
 /// read in any other (none read, or those that read hold none), it is
@@ -221,10 +221,9 @@ async fn observe_renders(db: &sqlx::SqlitePool, seen: &Seen<'_>) {
 		crate::metrics::call_weeks::record_renders_unknown();
 		unread += 1;
 	}
-	// The worker's Playoff Delta job keeps its videos, work and cache
-	// warnings on the same drive, so the drive's numbers, and
-	// CallRenderCacheFull, count both jobs.
-	let pd = crate::pd_fills::render::disk().await;
+	// Playoff Delta's retired lane left its videos and its scratch on the same
+	// drive (`feeds::playoff_delta`), so both still count.
+	let pd = crate::feeds::playoff_delta::disk().await;
 	let essays = crate::rust_essays::disk(crate::rust_essays::Kind::RustRounds).await;
 	let interview = crate::rust_essays::disk(crate::rust_essays::Kind::Interview).await;
 	let cards = crate::cards_essays::disk().await;

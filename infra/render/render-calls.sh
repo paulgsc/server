@@ -1,7 +1,6 @@
 #!/usr/bin/env bash
-# Home's render worker (GWB10, paulgsc/some-ui#2084), with eight jobs, one
-# loop: the weekly call's (paulgsc/some-ui#2635, ST36), Playoff Delta's
-# (FEED4, paulgsc/some-ui#2647), a template's preview (SFEED12,
+# Home's render worker (GWB10, paulgsc/some-ui#2084), with seven jobs, one
+# loop: the weekly call's (paulgsc/some-ui#2635, ST36), a template's preview (SFEED12,
 # paulgsc/some-ui#2757), a Rust Rounds essay's (RR16, paulgsc/some-ui#2691),
 # a clip's walk (paulgsc/some-ui#2670's clips, C125), a cards essay's
 # (CARDS7, #854, paulgsc/some-ui#2979, C327), a week of mock interview's
@@ -19,7 +18,6 @@
 # | job           | file_host writes (read-only here)      | kept in                     | video       |
 # |---------------|----------------------------------------|-----------------------------|-------------|
 # | call          | /weeks/<from>.json (call_weeks)        | /renders/call/<part key>/   | call.mp4    |
-# | playoff-delta | /episodes/<key>/{fill,season}.json     | /renders/playoff-delta/<key>/ | episode.mp4 |
 # | preview       | /previews/<id>.json (previews)         | /renders/preview/<id>/      | preview.mp4 |
 # | rust-essay    | /essays/<week>/essay.json (essays)     | /renders/rust-essay/<week>/ | essay.mp4   |
 # | clip-walk     | /clip-walks/<clip>-<side>/{sample.json,app} (clips) | /renders/clip-walk/<clip>-<side>/ | walk.json |
@@ -43,9 +41,10 @@
 # another still has its video is marked /weeks/<key>.let-go by file_host,
 # and is never rendered again; the week's file goes with its last part. A
 # week of one part records exactly as before, with no --part.
-# A Playoff Delta key is <season>-<team>-<NN> (2026-SF-08, NN 00 the legend);
-# file_host writes only fills of a voiced version (pd_fills::render), so a
-# fill written for the owner's own voice is never tried here, never failed.
+# Playoff Delta's job (FEED4, paulgsc/some-ui#2647) was retired with its
+# legacy show (owner, 2026-12-05, paulgsc/some-ui#3598): nothing renders a
+# fill any more. Its finished episodes stay in /renders/playoff-delta/<key>/
+# (episode.mp4), and an asset of one is still made on ask (the asset job).
 # A preview's id is <template>-<UTC yyyymmddThhmmssZ> (conference-call-
 # 20261108T074500Z): the owner asked home for one of the template's sample
 # (`POST /previews/:template`). It records the template's sample week and
@@ -104,9 +103,8 @@
 # file_host deletes it (`call_weeks::videos`), first taking the week's file
 # out of /weeks so it is never rendered again (paulgsc/some-ui#2661).
 #
-# What it reports, per job, for file_host to read (`call_weeks::render`,
-# `pd_fills::render`; the CALL dashboard and the Call* and PlayoffDelta*
-# alerts): <status>/last-pass, the Unix time each pass started (and, while a
+# What it reports, per job, for file_host to read (`call_weeks::render`;
+# the CALL dashboard and the Call* alerts): <status>/last-pass, the Unix time each pass started (and, while a
 # render runs or waits for room, at least every EVERY seconds), and
 # <status>/<key>.failed.log, the whole output of an episode's last failed
 # attempt, removed once it renders. The owner's Run again (file_host's
@@ -301,13 +299,15 @@ max_minutes() {
   esac
 }
 
-JOBS=(call playoff-delta preview rust-essay clip-walk cards-essay interview-essay report asset)
+JOBS=(call preview rust-essay clip-walk cards-essay interview-essay report asset)
 
 # An ask for one asset of a finished episode (file_host's `renders_again`):
 # <asset>-<feed>-<key> in renders/asks, an empty file written once. The
 # feeds are the ones whose episodes have assets; no feed's name is another's
 # followed by `-`, so the match is one way only. Today the asset is a
 # thumbnail, made alone; a description is made only with its video.
+# Playoff Delta's finished episodes still take one, though its own job is
+# retired.
 ASK_KEY='^(thumbnail)-(call|playoff-delta|rust-essay|interview-essay|cards-essay|report)-([A-Za-z0-9]+(-[A-Za-z0-9]+)*)$'
 # The file each asset is, in its episode's folder (`renders_again::THUMBNAIL`).
 declare -A ASSET_FILES=([thumbnail]=thumbnail.png)
@@ -315,7 +315,7 @@ declare -A ASSET_FILES=([thumbnail]=thumbnail.png)
 # The templates a preview may be of (paulgsc/some-ui
 # packages/video-render/src/templates.ts, TEMPLATE_IDS; file_host's
 # `previews::TEMPLATES`).
-PREVIEW_ID='^(conference-call|engagement-report|playoff-delta-legend|playoff-delta-week|rust-essay)-[0-9]{8}T[0-9]{6}Z$'
+PREVIEW_ID='^(conference-call|engagement-report|rust-essay)-[0-9]{8}T[0-9]{6}Z$'
 
 # A clip's walk: <clip>-<side>, the clip's id plain (file_host's
 # `clips::pass`), and the app it walks, plain too.
@@ -345,9 +345,6 @@ use_job() {
     call)
       INPUT=$ROOT/weeks RENDERS=$ROOT/renders/call STATUS=$ROOT/renders/call-worker
       WORK=$ROOT/renders/call-work VIDEO=call.mp4 ;;
-    playoff-delta)
-      INPUT=$ROOT/episodes RENDERS=$ROOT/renders/playoff-delta STATUS=$ROOT/renders/playoff-delta-worker
-      WORK=$ROOT/renders/playoff-delta-work VIDEO=episode.mp4 ;;
     preview)
       INPUT=$ROOT/previews RENDERS=$ROOT/renders/preview STATUS=$ROOT/renders/preview-worker
       WORK=$ROOT/renders/preview-work VIDEO=preview.mp4 ;;
@@ -398,13 +395,6 @@ episodes() {
         for (( part = 2; part <= of; part++ )); do
           echo "$key-p$part"
         done
-      done ;;
-    playoff-delta)
-      for entry in "$INPUT"/*/; do
-        [ -d "$entry" ] || continue
-        key=$(basename "$entry")
-        [[ "$key" =~ ^[0-9]{4}-[A-Z]{2,3}-[0-9]{2}$ ]] || continue
-        [ -e "$entry/fill.json" ] && [ -e "$entry/season.json" ] && echo "$key"
       done ;;
     preview)
       for entry in "$INPUT"/*.json; do
@@ -651,7 +641,6 @@ call_parts() {
 holds() {
   case $1 in
     call) [ -e "$INPUT/$(week_of "$2").json" ] && [ ! -e "$INPUT/$2.let-go" ] ;;
-    playoff-delta) [ -d "$INPUT/$2" ] ;;
     preview) [ -e "$INPUT/$2.json" ] ;;
     rust-essay | interview-essay) [ -e "$INPUT/$2/essay.json" ] ;;
     clip-walk) [ -e "$INPUT/$2/sample.json" ] ;;
@@ -683,10 +672,6 @@ record() {
         (cd "$APP_DIR" && "$TSX" tests/record/call.ts "${COMMON[@]}" \
           --week-file "$file" --part "$part" --out "$WORK")
       fi ;;
-    playoff-delta)
-      (cd "$APP_DIR" && "$TSX" tests/record/playoff-delta.ts "${COMMON[@]}" \
-        --season-file "$INPUT/$key/season.json" --narration "$INPUT/$key/fill.json" \
-        --week "$((10#${key##*-}))" --out "$WORK/$key") ;;
     preview)
       # The template is the id less its stamp.
       (cd "$APP_DIR" && "$TSX" tests/record/preview.ts "${COMMON[@]}" \
@@ -782,8 +767,7 @@ revision() {
 
 # Where `record` leaves `key`'s finished folder: the call's recorder names it
 # for the week's first day in --out, and a part of a series part-<k> in
-# that, Playoff Delta's <season>-week-NN in it, the essay's for its week in
-# --out.
+# that, the essay's for its week in --out.
 finished() {
   case $1 in
     call)
@@ -792,7 +776,6 @@ finished() {
       else
         echo "$WORK/$2"
       fi ;;
-    playoff-delta) echo "$WORK/$2/${2%%-*}-week-${2##*-}" ;;
     preview) echo "$WORK/$2" ;;
     rust-essay) echo "$WORK/$2" ;;
     clip-walk) echo "$WORK/$2" ;;
@@ -911,7 +894,7 @@ left_job() {
   [[ "$LEFT_RAN" =~ ^[0-9]{1,9}$ ]] && [[ "$LEFT_RESTARTS" =~ ^[0-9]{1,9}$ ]] || return 1
   [[ "$LEFT_KEY" =~ ^[0-9A-Za-z-]+$ ]] || return 1
   case $LEFT_KIND in
-    call | playoff-delta | preview | rust-essay | clip-walk | cards-essay | interview-essay | report | asset) return 0 ;;
+    call | preview | rust-essay | clip-walk | cards-essay | interview-essay | report | asset) return 0 ;;
     *) return 1 ;;
   esac
 }
@@ -1298,8 +1281,7 @@ render_episode() {
   # A preview's day is counted from its video's time (file_host's
   # `previews`): now, not when an earlier attempt first wrote it.
   [ "$job" != preview ] || touch "$RENDERS/$key/$VIDEO"
-  # What is left of Playoff Delta's --out folder is empty. A part of a
-  # call's week leaves its week's folder to the parts still waiting in it,
+  # A part of a call's week leaves its week's folder to the parts still waiting in it,
   # and the last takes the empty folder with it.
   if [ "$job" = call ]; then
     rmdir "${WORK:?}/$(week_of "$key")" 2> /dev/null
@@ -1402,7 +1384,7 @@ inputs_of() {
       # A newer revision is taken in only while no part is made (`promote`):
       # one given for a frozen week changes nothing it is made from.
       week_made "$from" || echo "$INPUT/$from.next" ;;
-    playoff-delta | rust-essay | interview-essay | clip-walk) echo "$INPUT/$2" ;;
+    rust-essay | interview-essay | clip-walk) echo "$INPUT/$2" ;;
     preview | report) echo "$INPUT/$2.json" ;;
     # What file_host hands beside it is made from too (#1052), whether given
     # or not.

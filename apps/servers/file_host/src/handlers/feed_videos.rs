@@ -590,12 +590,11 @@ mod tests {
 		assert_eq!(send(&app, Method::GET, list, Some(&browser), None).await.0, StatusCode::FORBIDDEN);
 		let (status, listed) = send(&app, Method::GET, list, Some(&phone), None).await;
 		assert_eq!(status, StatusCode::OK);
-		assert_eq!(
-			listed,
-			json!({ "episodes": [{ "key": "2026-SF-09", "week": "2026-SF-09", "part": 1, "of": 1, "videoBytes": null, "restBytes": null, "link": null, "receipts": [], "title": null, "date": "2026-11-10", "durationMs": null, "weekDurationMs": null }] })
-		);
+		// The fill held here was never rendered, and nothing renders one now
+		// (`videos::list`), so it is not listed.
+		assert_eq!(listed, json!({ "episodes": [] }));
 		let (status, calls) = send(&app, Method::GET, "/feeds/call/videos", Some(&phone), None).await;
-		assert_eq!((status, calls), (StatusCode::OK, json!({ "episodes": [] })), "each feed lists its own");
+		assert_eq!((status, calls), (StatusCode::OK, json!({ "episodes": [] })));
 		assert_eq!(send(&app, Method::GET, "/feeds/drama/videos", Some(&phone), None).await.0, StatusCode::NOT_FOUND);
 
 		// A cards essay is an episode too (EXPLAIN6, #878), with its title,
@@ -647,10 +646,9 @@ mod tests {
 		);
 		let (status, kept) = send(&app, Method::PUT, link, Some(&phone), Some(json!({ "link": "https://youtu.be/dQw4w9WgXcQ" }))).await;
 		assert_eq!((status, kept), (StatusCode::OK, json!({ "url": "https://youtu.be/dQw4w9WgXcQ" })));
-		assert_eq!(
-			send(&app, Method::GET, list, Some(&phone), None).await.1["episodes"][0]["link"]["url"],
-			"https://youtu.be/dQw4w9WgXcQ"
-		);
+		// Kept (the video's step below is now refused for the video, not the
+		// link), though the episode stays unlisted with no video.
+		assert_eq!(send(&app, Method::GET, list, Some(&phone), None).await.1, json!({ "episodes": [] }));
 		assert_eq!(send(&app, Method::GET, video, Some(&phone), None).await.0, StatusCode::NOT_FOUND, "not rendered here");
 		assert!(
 			refused(send(&app, Method::DELETE, video, Some(&phone), None).await, super::NOT_RENDERED),

@@ -77,8 +77,7 @@ const TOO_BIG: &str = "too_big";
 ///
 /// Its body when it answered 200 within `max`, else the failure's kind:
 /// `too_big`, `refused` (a status other than 200), or the [`NoAnswer`]'s.
-/// The keepers of `paulgsc/testing`'s files share it (`call_weeks::pass`,
-/// `pd_fills::pass`).
+/// The keepers of `paulgsc/testing`'s files share it (`call_weeks::pass`).
 ///
 /// # Errors
 /// The failure's kind, never a URL or a body.

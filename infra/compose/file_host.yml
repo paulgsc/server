@@ -202,7 +202,7 @@ services:
 
   # The renders intake, a job that runs alone (S15, paulgsc/server#1280;
   # apps/servers/file_host/src/job.rs): what paulgsc/testing holds for the
-  # render worker (the call's weeks, Playoff Delta's fills, the clips' frames),
+  # render worker (the call's weeks and the clips' frames),
   # read hourly and written to the render worker's folders under ${STORAGE}.
   # It was a loop inside file-host until the owner's rule, "one job per
   # process" (CLAUDE.md): file-host no longer starts it. file-host's own image

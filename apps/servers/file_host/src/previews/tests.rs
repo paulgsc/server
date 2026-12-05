@@ -1,4 +1,4 @@
-use super::{current, failure_class, id_at, prune, read, request, template_of, Asked, Folders, State, LIFETIME, TEMPLATES};
+use super::{current, failure_class, id_at, prune, read, request, template_of, Asked, Folders, State, LIFETIME, RETIRED, TEMPLATES};
 use std::path::Path;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -31,13 +31,11 @@ fn render(folders: &Folders, id: &str, made: SystemTime) {
 	std::fs::create_dir_all(&folder).unwrap();
 	std::fs::write(folder.join("preview.mp4"), b"0123456789").unwrap();
 	let template = template_of(id).unwrap();
-	// The sample as recorded: the call's week, Playoff Delta's fill.
-	let (file, sample) = if template == "conference-call" {
-		("week.json", serde_json::json!({ "template": { "id": template, "version": 2 } }))
-	} else {
-		("narration.json", serde_json::json!({ "format": { "id": template, "version": 2 } }))
-	};
-	std::fs::write(folder.join(file), sample.to_string()).unwrap();
+	// The sample as recorded: the call's week names its template's version.
+	if template == "conference-call" {
+		let sample = serde_json::json!({ "template": { "id": template, "version": 2 } });
+		std::fs::write(folder.join("week.json"), sample.to_string()).unwrap();
+	}
 	set_mtime(&folder.join("preview.mp4"), made);
 }
 
@@ -68,7 +66,11 @@ fn requests(folders: &Folders) -> Vec<String> {
 fn an_id_is_a_known_template_and_a_utc_second() {
 	assert_eq!(id_at("conference-call", at(0)), "conference-call-20261108T074500Z");
 	assert_eq!(template_of("conference-call-20261108T074500Z"), Some("conference-call"));
-	assert_eq!(template_of("playoff-delta-legend-20261108T074500Z"), Some("playoff-delta-legend"));
+	assert_eq!(
+		template_of("playoff-delta-legend-20261108T074500Z"),
+		Some("playoff-delta-legend"),
+		"a retired template's preview is still read, so the prune takes it"
+	);
 	for not in [
 		"podcast-20261108T074500Z",
 		"conference-call-20261108T0745Z",
@@ -85,7 +87,8 @@ fn an_id_is_a_known_template_and_a_utc_second() {
 		Some("engagement-report"),
 		"the weekly engagement report's template (ENG12, #821)"
 	);
-	assert_eq!(TEMPLATES.len(), 5, "some-ui's TEMPLATE_IDS, and the worker's PREVIEW_ID");
+	assert_eq!(TEMPLATES.len(), 3, "some-ui's TEMPLATE_IDS, and the worker's PREVIEW_ID");
+	assert!(RETIRED.iter().all(|retired| !TEMPLATES.contains(retired)), "a retired template is never asked for");
 }
 
 #[tokio::test]
@@ -112,7 +115,7 @@ async fn a_request_writes_one_and_another_while_it_is_pending_answers_that_one()
 	}
 	assert_eq!(requests(&folders).len(), 1, "never a second while one is to be made");
 
-	let Asked::New(other) = request(&folders, "playoff-delta-week", at(60)).await.unwrap() else {
+	let Asked::New(other) = request(&folders, "rust-essay", at(60)).await.unwrap() else {
 		panic!("each template's own")
 	};
 	assert_eq!(other.state, State::Waiting, "another preview's job is not this one's");
@@ -141,11 +144,7 @@ async fn a_ready_preview_says_when_it_was_made_its_size_version_and_when_it_goes
 		None,
 		"a day after it was made it is gone"
 	);
-	assert_eq!(
-		current(&folders, "playoff-delta-legend", at(600)).await.unwrap(),
-		None,
-		"a template never asked for has none"
-	);
+	assert_eq!(current(&folders, "rust-essay", at(600)).await.unwrap(), None, "a template never asked for has none");
 
 	let Asked::New(next) = request(&folders, "conference-call", at(900)).await.unwrap() else {
 		panic!("a ready one is no pending one")
@@ -158,8 +157,8 @@ async fn a_failed_preview_says_why_in_a_class_never_its_log() {
 	let dir = tempfile::tempdir().unwrap();
 	let folders = folders(dir.path());
 	for (template, log, class) in [
-		("playoff-delta-week", "playoff-delta-week has no sample fill yet, so it can't be previewed", "no-sample"),
-		("playoff-delta-legend", "the video would run 16 min, past the policy's 15 min", "too-long"),
+		("rust-essay", "rust-essay has no sample fill yet, so it can't be previewed", "no-sample"),
+		("engagement-report", "the video would run 16 min, past the policy's 15 min", "too-long"),
 		("conference-call", "Error: page.goto: Timeout 30000ms exceeded at /opt/some-ui", "render"),
 	] {
 		let Asked::New(asked) = request(&folders, template, at(0)).await.unwrap() else {
@@ -182,7 +181,7 @@ fn each_refusal_the_recorder_words_has_its_class() {
 	// and `tests/record/preview.ts`'s at the commit the render's image is
 	// published from (its pin in infra/compose/call-render.yml).
 	for (log, class) in [
-		("playoff-delta-week has no sample fill yet, so it can't be previewed", "no-sample"),
+		("rust-essay has no sample fill yet, so it can't be previewed", "no-sample"),
 		("the video would run 16 min, past the policy's 15 min", "too-long"),
 		("the video is 512 MB, past the policy's 500 MB", "too-large"),
 		("cache warning: step 3 grew the cache from 600 MB past the policy's 500 MB; kept", "render"),
@@ -236,7 +235,7 @@ async fn the_prune_takes_a_day_old_preview_and_any_older_than_the_newest_ready()
 async fn the_prune_takes_a_failed_one_a_day_after_and_never_the_job_in_progress() {
 	let dir = tempfile::tempdir().unwrap();
 	let folders = folders(dir.path());
-	let (failed, running) = ("playoff-delta-week-20261108T074500Z", "conference-call-20261108T074500Z");
+	let (failed, running) = ("rust-essay-20261108T074500Z", "conference-call-20261108T074500Z");
 	for id in [failed, running] {
 		std::fs::write(folders.requests.join(String::from(id) + ".json"), "{}").unwrap();
 	}
@@ -329,7 +328,7 @@ async fn a_request_not_ready_a_day_after_it_was_asked_fails_overdue() {
 async fn the_prune_sweeps_what_a_request_left_behind() {
 	let dir = tempfile::tempdir().unwrap();
 	let folders = folders(dir.path());
-	let (orphan, running) = ("conference-call-20261108T074500Z", "playoff-delta-week-20261108T074500Z");
+	let (orphan, running) = ("conference-call-20261108T074500Z", "rust-essay-20261108T074500Z");
 	render(&folders, orphan, at(0));
 	std::fs::create_dir_all(folders.work.join(orphan)).unwrap();
 	std::fs::write(folders.status.join(String::from(orphan) + ".failed.log"), "x").unwrap();
@@ -362,22 +361,22 @@ async fn a_job_rendered_and_being_moved_into_place_reads_as_rendering() {
 	assert_eq!(read(&folders, &asked.id).await.unwrap().state, State::Rendering);
 }
 
+/// A preview of a template retired since it was asked for (Playoff Delta's,
+/// 2026-12-05) is never made, so it ends overdue and goes as any other does:
+/// nothing of it stays on the drive.
 #[tokio::test]
-async fn a_playoff_delta_preview_says_its_version_from_the_fill_it_recorded() {
+async fn a_retired_template_s_preview_is_pruned_as_any_other() {
 	let dir = tempfile::tempdir().unwrap();
 	let folders = folders(dir.path());
-	for template in ["playoff-delta-legend", "playoff-delta-week"] {
-		request(&folders, template, at(0)).await.unwrap();
-		let id = String::from(template) + "-20261108T074500Z";
-		render(&folders, &id, at(300));
-		assert_eq!(read(&folders, &id).await.unwrap().version, Some(2), "{template}");
+	let (waiting, ready) = ("playoff-delta-week-20261108T074500Z", "playoff-delta-legend-20261108T074500Z");
+	for id in [waiting, ready] {
+		std::fs::write(folders.requests.join(String::from(id) + ".json"), "{}").unwrap();
 	}
-	// A fill of another format names no version of this one.
-	let folder = folders.renders.join("playoff-delta-week-20261108T074500Z");
-	std::fs::write(
-		folder.join("narration.json"),
-		serde_json::json!({ "format": { "id": "playoff-delta-legend", "version": 4 } }).to_string(),
-	)
-	.unwrap();
-	assert_eq!(read(&folders, "playoff-delta-week-20261108T074500Z").await.unwrap().version, None);
+	render(&folders, ready, at(300));
+	assert_eq!(prune(&folders, at(0) + LIFETIME).await.unwrap().overdue, [waiting]);
+	set_mtime(&folders.requests.join(String::from(waiting) + ".overdue"), at(0) + LIFETIME);
+	let pruned = prune(&folders, at(0) + LIFETIME + LIFETIME).await.unwrap();
+	assert_eq!(pruned.removed, [ready, waiting]);
+	assert_eq!(requests(&folders), Vec::<String>::new());
+	assert!(!folders.renders.join(ready).exists());
 }

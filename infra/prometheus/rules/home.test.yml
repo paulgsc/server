@@ -910,40 +910,6 @@ tests:
               objective: CW2
               says: "Every pass reading the weekly call's weeks has failed for 3 hours; file-host-server's log names what failed."
 
-  - name: a Playoff Delta fills worker that stops stamping alerts after 2 hours (PK2)
-    interval: 1m
-    input_series:
-      - series: 'pd_fills_last_attempt_timestamp_seconds{job="file_host"}'
-        values: '0x130'
-    alert_rule_test:
-      - eval_time: 115m
-        alertname: PlayoffDeltaFillsStale
-        exp_alerts: []
-      - eval_time: 125m
-        alertname: PlayoffDeltaFillsStale
-        exp_alerts:
-          - exp_labels:
-              objective: PK2
-              says: "Home has not read Playoff Delta's fills for 2 hours (it reads them hourly)."
-
-  - name: Playoff Delta fills passes failing for 3 hours alert, and one that recovers does not (PK2)
-    interval: 1m
-    input_series:
-      - series: 'pd_fills_pass_failing{job="file_host",instance="a"}'
-        values: '1x200'
-      - series: 'pd_fills_pass_failing{job="file_host",instance="b"}'
-        values: '1x60 0x140'
-    alert_rule_test:
-      - eval_time: 2h55m
-        alertname: PlayoffDeltaFillsFailing
-        exp_alerts: []
-      - eval_time: 3h05m
-        alertname: PlayoffDeltaFillsFailing
-        exp_alerts:
-          - exp_labels:
-              objective: PK2
-              says: "Every pass reading Playoff Delta's fills has failed for 3 hours; file-host-server's log names what failed."
-
   - name: a week whose render failed alerts at once, and not as overdue (CW5)
     interval: 1m
     input_series:
@@ -991,38 +957,6 @@ tests:
         exp_alerts: []
       - eval_time: 3h35m
         alertname: CallRenderFailed
-        exp_alerts: []
-
-  - name: a Playoff Delta episode whose render failed alerts at once, and one waiting 3 hours unattempted is overdue (PK5)
-    interval: 1m
-    input_series:
-      - series: 'pd_render_episodes_waiting{job="file_host"}'
-        values: '1x400'
-      - series: 'pd_render_episodes_failed{job="file_host"}'
-        values: '0x200 1x200'
-      - series: 'pd_render_oldest_waiting_taken_timestamp_seconds{job="file_host"}'
-        values: '0x400'
-    alert_rule_test:
-      - eval_time: 2h55m
-        alertname: PlayoffDeltaRenderOverdue
-        exp_alerts: []
-      - eval_time: 3h05m
-        alertname: PlayoffDeltaRenderOverdue
-        exp_alerts:
-          - exp_labels:
-              objective: PK5
-              says: "A week of Playoff Delta has waited 3 hours for its video with no failed attempt: the render worker is not running or is stuck, or home has had no room for it (the CALL dashboard's LANE row; docker logs render)."
-      - eval_time: 3h05m
-        alertname: PlayoffDeltaRenderFailed
-        exp_alerts: []
-      - eval_time: 3h25m
-        alertname: PlayoffDeltaRenderFailed
-        exp_alerts:
-          - exp_labels:
-              objective: PK5
-              says: "A week of Playoff Delta failed to render: renders/playoff-delta-worker/<key>.failed.log on home's database drive has the whole attempt. It is tried again hourly, or, refused as too long, too large or past the frame, once what it was refused for changes (its input, its cap, the render or speaker image, or the brand files)."
-      - eval_time: 3h25m
-        alertname: PlayoffDeltaRenderOverdue
         exp_alerts: []
 
   - name: a Rust Rounds essay whose render failed alerts at once, one waiting 3 hours unattempted is overdue, and a refused one is said (RR16)

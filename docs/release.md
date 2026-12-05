@@ -190,8 +190,10 @@ it, which a test holds equal to the Dockerfile's label:
 | `resume-api` (since 2026-11-20, some-ui#3275) | resume-render | www (its `/api/resume/` proxy) | some-ui's, beside `packages/ui/resume/scripts/serve.mjs` |
 
 `render-folders` covers the folders render reads and file_host writes:
-`call-weeks`, `playoff-delta-episodes`, `preview-requests`, `rust-essays`
-and `cards-essays` (#854, added at epoch 1: a new folder changes no layout
+`call-weeks`, `preview-requests`, `rust-essays` (`playoff-delta-episodes`
+left it without a raise when the owner retired Playoff Delta's legacy show,
+2026-12-05, paulgsc/some-ui#3598: nothing writes it and `render-calls.sh`
+no longer reads it) and `cards-essays` (#854, added at epoch 1: a new folder changes no layout
 an older render reads, and server's `render-calls.sh` names each file), and
 `interview-essays` (#899, likewise without a raise), and `report-weeks`
 (#821, likewise: a week's engagement counts, read by the image's

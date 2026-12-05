@@ -421,7 +421,6 @@ impl Paths {
 			status: PathBuf::from(super::render::STATUS_FOLDER),
 			attempts: vec![
 				PathBuf::from(super::render::STATUS_FOLDER),
-				PathBuf::from(crate::pd_fills::render::STATUS_FOLDER),
 				PathBuf::from(crate::previews::STATUS_FOLDER),
 				PathBuf::from(crate::rust_essays::STATUS_FOLDER),
 				PathBuf::from(crate::rust_essays::INTERVIEW_STATUS_FOLDER),
@@ -554,7 +553,7 @@ mod tests {
 			meminfo: dir.join("meminfo"),
 			pressure: dir.join("pressure"),
 			status: dir.join("status"),
-			attempts: vec![dir.join("status"), dir.join("pd-status")],
+			attempts: vec![dir.join("status"), dir.join("essay-status")],
 		};
 		for folder in &paths.attempts {
 			std::fs::create_dir_all(folder).unwrap();
@@ -619,7 +618,7 @@ mod tests {
 	#[test]
 	fn only_an_attempts_log_is_an_attempt() {
 		assert!(is_attempt_log(".2026-10-30.log"));
-		assert!(is_attempt_log(".2026-SF-10.log"), "a Playoff Delta episode's");
+		assert!(is_attempt_log(".2026-w46.log"), "an essay's");
 		for name in [
 			"2026-10-30.failed.log",
 			".2026-10-30.cache.log",
@@ -736,10 +735,10 @@ mod tests {
 		assert!(!ticked.signals.interactive_waiting, "seen at the last tick, and gone");
 		assert!(ticked.batch_active && !ticked.idle, "a week's attempt is batch work");
 		std::fs::remove_file(paths.status.join(".2026-10-30.log")).unwrap();
-		std::fs::write(paths.attempts[1].join(".2026-SF-10.log"), b"rendering").unwrap();
+		std::fs::write(paths.attempts[1].join(".2026-w46.log"), b"rendering").unwrap();
 		let ticked = lane.tick(&paths, &interactive, 3).await;
-		assert!(ticked.batch_active && !ticked.idle, "Playoff Delta's attempt is batch work too");
-		std::fs::remove_file(paths.attempts[1].join(".2026-SF-10.log")).unwrap();
+		assert!(ticked.batch_active && !ticked.idle, "an essay's attempt is batch work too");
+		std::fs::remove_file(paths.attempts[1].join(".2026-w46.log")).unwrap();
 		std::fs::write(paths.status.join(JOB), b"41\n").unwrap();
 		let ticked = lane.tick(&paths, &interactive, 3).await;
 		assert_eq!(ticked.signals.batch_job, Some(41));

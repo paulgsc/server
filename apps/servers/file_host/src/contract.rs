@@ -37,9 +37,12 @@ pub const OLDEST_SUPPORTED: u32 = 1;
 /// The layout of the folders render reads, as home's release states it.
 ///
 /// RELEASE R3, #790; docs/release.md, "Constraints". The folders are
-/// `call-weeks`, `playoff-delta-episodes`, `preview-requests`,
-/// `rust-essays`, `cards-essays`, `interview-essays` and `report-weeks`,
-/// which `file_host` writes and the render worker (paulgsc/some-ui) reads.
+/// `call-weeks`, `preview-requests`, `rust-essays`, `cards-essays`,
+/// `interview-essays` and `report-weeks`, which `file_host` writes and the
+/// render worker (paulgsc/some-ui) reads. `playoff-delta-episodes` went
+/// without a raise when the owner retired Playoff Delta's legacy show
+/// (2026-12-05, paulgsc/some-ui#3598): nothing writes it, and server's own
+/// `render-calls.sh` no longer reads it, so no layout a render reads changed.
 /// `cards-essays` (#854), `interview-essays` (#899) and `report-weeks`
 /// (#821) came without a raise: each is a new
 /// folder, so no layout an older render reads changed, and server's own
