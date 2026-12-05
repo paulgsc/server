@@ -44,9 +44,7 @@ pub enum Job {
 	/// What `paulgsc/testing` holds for the render worker: the call's weeks
 	/// (`call_weeks`) and the clips' frames (`clips`), each read hourly and
 	/// written to the folders the render worker reads. One job: they read one
-	/// source with one client. Playoff Delta's fills were a third until the
-	/// owner retired that show's legacy intake (2026-12-05,
-	/// paulgsc/some-ui#3598).
+	/// source with one client.
 	RendersIntake,
 }
 

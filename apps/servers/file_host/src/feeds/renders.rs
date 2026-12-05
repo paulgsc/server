@@ -47,10 +47,9 @@
 //! gauges the `RustEssayOverdue`, `InterviewEssayOverdue` and
 //! `CallWeekOverdue` alerts read, so it is said while nobody looks.
 //!
-//! **Playoff Delta** (`feeds::playoff_delta`) shows only the episodes
-//! rendered before the owner retired its legacy show (2026-12-05,
-//! paulgsc/some-ui#3598), each done or let go: nothing of it waits or is
-//! coming, since nothing renders it any more.
+//! **Playoff Delta** (`feeds::playoff_delta`) shows only the episodes its
+//! retired show rendered, each done or let go: nothing of it waits or is
+//! coming.
 //!
 //! **A clip's walk** (paulgsc/some-ui#2670's clips) is on the board too, as
 //! the `clip-walk` shelf: no feed (no video, no link, nothing let go), each
@@ -554,8 +553,8 @@ pub async fn seen_of(db: &SqlitePool, folders: &Folders, subject: &str, shelf: S
 /// As the board's `coming` row says it (`overdue`), for the alerts that say so
 /// while nobody is looking at the board (paulgsc/some-ui#3478): an essay's,
 /// for `subject`, and the call's week, which is no subject's (its read takes
-/// none, so any `subject` reads the same). Playoff Delta
-/// is never owed: its legacy show was retired (2026-12-05). One shelf's read of the board ([`seen_of`]), once per
+/// none, so any `subject` reads the same). Playoff Delta is never owed: its
+/// show is retired. One shelf's read of the board ([`seen_of`]), once per
 /// pass of the worker that asks.
 ///
 /// # Errors

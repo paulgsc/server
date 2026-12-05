@@ -1,9 +1,7 @@
 //! The feeds home renders and the owner watches on the phone.
 //!
 //! FEED4, paulgsc/some-ui#2647: the weekly call (`call_weeks`) and Playoff
-//! Delta ([`playoff_delta`], whose legacy intake and render the owner
-//! retired on 2026-12-05, paulgsc/some-ui#3598: its episodes and record
-//! stay), Rust Rounds' and mock interview's essays (`rust_essays`, RR16,
+//! Delta ([`playoff_delta`], what its retired show made), Rust Rounds' and mock interview's essays (`rust_essays`, RR16,
 //! paulgsc/some-ui#2691), and cards essays (`cards_essays`, CARDS7 #854;
 //! EXPLAIN6 #878), and the weekly engagement report (`report_weeks`, ENG12,
 //! paulgsc/some-ui#2700, #821). Each keeps its episodes, links and receipts in its own
@@ -50,8 +48,9 @@ use sqlx::SqliteConnection;
 use std::collections::BTreeMap;
 use std::path::Path;
 
-/// Held by an export pass for a whole pass (`call_weeks::pass`), by an episode's let go for a whole step
-/// ([`videos::let_go`]), and by each essay tidy (`rust_essays::tidy`,
+/// Held by an export pass for a whole pass (`call_weeks::pass`), by an
+/// episode's let go for a whole step ([`videos::let_go`]), and by each essay
+/// tidy (`rust_essays::tidy`,
 /// `cards_essays::pass::tidy`), so none writes or removes an episode's files
 /// in the middle of another. Taken only through [`hold_folders`].
 static FOLDERS: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());

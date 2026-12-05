@@ -221,10 +221,9 @@ async fn observe_renders(db: &sqlx::SqlitePool, seen: &Seen<'_>) {
 		crate::metrics::call_weeks::record_renders_unknown();
 		unread += 1;
 	}
-	// Playoff Delta's videos, made before the owner retired its render lane
-	// (2026-12-05, paulgsc/some-ui#3598), still lie on the same drive, so the
-	// videos' bytes count them; it has no work or cache warnings any more.
-	let pd_videos = render::bytes_under(std::path::Path::new(crate::feeds::playoff_delta::RENDERS_FOLDER)).await;
+	// Playoff Delta's retired lane left its videos and its scratch on the same
+	// drive (`feeds::playoff_delta`), so both still count.
+	let pd = crate::feeds::playoff_delta::disk().await;
 	let essays = crate::rust_essays::disk(crate::rust_essays::Kind::RustRounds).await;
 	let interview = crate::rust_essays::disk(crate::rust_essays::Kind::Interview).await;
 	let cards = crate::cards_essays::disk().await;
@@ -232,12 +231,11 @@ async fn observe_renders(db: &sqlx::SqlitePool, seen: &Seen<'_>) {
 	let own = render::disk(renders, work, status).await;
 	// Each job's cache warnings that can't be read, though a warning another
 	// job's folder read still tells (`Reading::newest`).
-	unread += [&own, &essays, &interview, &cards, &report]
+	unread += [&own, &pd, &essays, &interview, &cards, &report]
 		.iter()
 		.filter(|disk| disk.cache_warning_at == render::Reading::Unreadable)
 		.count();
-	let mut disk = own.and(&essays).and(&interview).and(&cards).and(&report);
-	disk.videos_bytes = disk.videos_bytes.saturating_add(pd_videos);
+	let disk = own.and(&pd).and(&essays).and(&interview).and(&cards).and(&report);
 	crate::metrics::call_weeks::record_disk(&disk);
 	unread += usize::from(disk.drive.is_none());
 	crate::failure::open(crate::failure::Step::CallWeeksObserve, unread);

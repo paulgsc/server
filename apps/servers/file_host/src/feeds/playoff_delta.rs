@@ -25,6 +25,16 @@ pub(crate) const RENDERS_FOLDER: &str = "/app/dbs/renders/playoff-delta";
 /// Renders still reads it, as any shelf's status folder (`feeds::renders`).
 pub(crate) const STATUS_FOLDER: &str = "/app/dbs/renders/playoff-delta-worker";
 
+/// The retired lane's scratch: `${STORAGE}/renders/playoff-delta-work/`.
+/// Nothing writes it now, but what was left there still takes the drive.
+pub(crate) const WORK_FOLDER: &str = "/app/dbs/renders/playoff-delta-work";
+
+/// What the retired lane left on the drive: its videos, its scratch, and its
+/// newest cache warning.
+pub(crate) async fn disk() -> crate::call_weeks::render::Disk {
+	crate::call_weeks::render::disk(Path::new(RENDERS_FOLDER), Path::new(WORK_FOLDER), Path::new(STATUS_FOLDER)).await
+}
+
 /// Where each voiced fill was written for the render worker until the lane
 /// was retired: `${STORAGE}/playoff-delta-episodes/<key>/`. Nothing writes it
 /// now; letting an episode's rest go still removes what is left of it there
