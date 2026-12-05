@@ -116,14 +116,13 @@ pub(crate) fn serial_of(body: &[u8]) -> Option<u64> {
 /// reads: older asks are superseded by a newer one whatever they say.
 pub(crate) const FETCHED: usize = 5;
 
-/// Whether an ask's fetch failed for good (the item is gone, or is not what
-/// its listing said): passed over, so it can never hold the relay. Anything
-/// else (unreachable, 5xx, a token refused) may clear, and is tried again.
+/// Whether an ask's fetch failed for good (the item is gone, which the
+/// mailbox's D1 store means once it has listed it, or is not what its
+/// listing said): passed over, so it can never hold the relay. Anything else
+/// (unreachable, 5xx, a token refused, a 422 from a Worker that does not yet
+/// take the folder, as a report's PUT reads it) may clear, and is tried again.
 pub(crate) const fn fetch_is_permanent(err: &MailboxError) -> bool {
-	matches!(
-		err,
-		MailboxError::NotFound | MailboxError::Mismatch | MailboxError::BadName | MailboxError::TooBig | MailboxError::Decode(_) | MailboxError::Refused(_)
-	)
+	matches!(err, MailboxError::NotFound | MailboxError::Mismatch | MailboxError::BadName)
 }
 
 /// The asks listed (`seq`, name), read newest first: bodies are fetched
@@ -1297,6 +1296,23 @@ mod tests {
 		};
 		assert_eq!(run(&mut side).0, EXIT_FAILED);
 		assert_eq!((side.marker, side.cursor), (None, 0));
+	}
+
+	/// Which failed fetches pass an ask over for good, and which hold it.
+	#[test]
+	fn only_an_ask_that_is_gone_or_garbled_is_passed_over() {
+		for permanent in [MailboxError::NotFound, MailboxError::Mismatch, MailboxError::BadName] {
+			assert!(fetch_is_permanent(&permanent), "{permanent}");
+		}
+		for transient in [
+			MailboxError::Transport("down".to_owned()),
+			MailboxError::Http(503),
+			MailboxError::Unauthorized,
+			MailboxError::Forbidden,
+			MailboxError::Refused("folder".to_owned()),
+		] {
+			assert!(!fetch_is_permanent(&transient), "{transient}");
+		}
 	}
 
 	#[test]
