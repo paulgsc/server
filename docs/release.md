@@ -310,6 +310,22 @@ choice of a deploy only the owner starts.
   `MAILBOX_URL` and `MAILBOX_TOKEN`, decrypted from the applied release's
   `deploy/home/file_host.sops.env` by sops as the checkout's user, through
   curl with the token on its standard input: no new variable.
+- **Its binary.** Every unit the module declares (the relay and the
+  on-demand deploy) runs the envctl built from the commit the module itself
+  came from: the flake's `packages.envctl` (`nix/envctl`), which
+  `nixosModules.home-deploy` sets and asserts, so a host cannot replace it
+  (not even with `mkForce`). Built with the dev profile, as `make envctl`
+  did: release's `panic = "abort"` would skip the on-demand deploy's crash
+  record and leave its marker. The units are not restarted by the upgrade
+  that changes them, so no pass is stopped midway. Home builds it
+  in the nightly upgrade that installs the module, never on a tick or a
+  deploy, and never in the owner's checkout, which the deploy does not move
+  (C118): a build there ran whatever the owner last pulled, so the relay,
+  newer than that, failed every tick unseen (server#1333). So envctl reaches
+  home with the module, when the coordinator bumps paulgsc/dotfiles' `server`
+  input, not with main's release; `make home-deploy`, run by the owner,
+  still builds in the checkout. Held by `nix/modules/test.nix` ("every unit
+  runs the module's own envctl") and Lint's `NixOS modules` build of it.
 - **Gaps.** The relay's cursor (`relay.json`) lost reads every ask again,
   which is harmless: only the newest counts, and an applied release is not
   newer. Nothing archives the two folders yet; they grow by one item per ask
@@ -337,5 +353,6 @@ carry, against RL2.
 | Each image's labels | `infra/docker/Dockerfile.*`; render's in some-ui (U2, #792) |
 | The deploy applies a release whole | `apps/envctl/src/deploy.rs` (`make home-deploy`, `nix/modules/home-deploy.nix`) |
 | The relay: the coordinator's asks, home's reports | `apps/envctl/src/relay.rs` (`envctl relay`, `nix/modules/home-deploy.nix`'s timer), paulgsc/some-ui `apps/mailbox` |
+| The envctl home's units run (the module's own commit) | `nix/envctl/default.nix`, `flake.nix` (`packages.envctl`, `nixosModules.home-deploy`) |
 | What compose may mount from a release's tree | `apps/envctl/src/mounts.rs` (RL10) |
 | The guard (RL12) | `scripts/check_home_guard.py` (Lint's `Home guard`), `apps/envctl/src/compose.rs` (`home_refusal`), `infra/compose/dev.build.yml` |

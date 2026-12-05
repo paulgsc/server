@@ -8,8 +8,7 @@
 #   running one (and the bounds in apps/servers/file_host/src/deploy.rs
 #   allow it), file_host writes ${STORAGE}/deploy/wanted;
 # - the path unit below starts home-deploy.service when that file exists;
-# - the service builds envctl as `user` (`make envctl`), then runs
-#   `envctl deploy --on-demand` (apps/envctl/src/deploy.rs): resolve main's
+# - the service runs `envctl deploy --on-demand` (apps/envctl/src/deploy.rs): resolve main's
 #   release, read its file_host's epoch, apply the whole release only for a
 #   newer one (its migrate step runs before file_host starts), gate every service, roll
 #   back whole, record ${STORAGE}/deploy/state.json, and remove the marker.
@@ -29,9 +28,18 @@
 # Each deploy pass starts one tick when it ends, so its report goes out at
 # once rather than on the next tick.
 #
+# Every unit here runs envctl from `package`, which the flake's
+# `nixosModules.home-deploy` sets to its own `packages.envctl` (nix/envctl):
+# the binary is built from the commit the module came from, by home's nightly
+# upgrade, and never on a deploy or a tick (server#1333). They never build in
+# the owner's checkout: the deploy never moves it (C118), so a build there
+# was whatever the owner last pulled, and the relay, newer than that, failed
+# every tick. The checkout stays `--repo`: the git the deploy fetches into
+# and makes each release's worktree from, and STATE_ROOT (RL10).
+#
 # It runs as root, since ${STORAGE} is file_host's uid's and docker is
-# root's, and runs `make` (envctl, sops) as `user`, who holds the age key
-# (call C83). Home's own configuration (paulgsc/dotfiles) imports this and
+# root's, and runs sops, git and the release's compose as `user`, who holds
+# the age key (call C83). Home's own configuration (paulgsc/dotfiles) imports this and
 # sets the three values only home knows.
 {
   config,
@@ -48,7 +56,7 @@ in {
       default = "";
       description = ''
         The user who runs `make up` in the checkout today: in the `docker`
-        group, holding the age key `.sops.yaml` names. `make` runs as them.
+        group, holding the age key `.sops.yaml` names. sops runs as them.
       '';
     };
     checkout = lib.mkOption {
@@ -66,6 +74,15 @@ in {
       default = "home";
       description = "The role under deploy/ (DEPLOY), as for `make up`.";
     };
+    package = lib.mkOption {
+      type = lib.types.package;
+      description = ''
+        envctl, as every unit here runs it. Set by the flake's
+        `nixosModules.home-deploy` to the flake's own `packages.envctl`, built
+        from the same commit as this module, and asserted there (server#1333);
+        a host sets nothing.
+      '';
+    };
     relay = lib.mkOption {
       type = lib.types.bool;
       default = true;
@@ -79,9 +96,7 @@ in {
   };
 
   config = let
-    # envctl is built as `user`, into the checkout's target/, the way
-    # `make up` builds it: root never writes there.
-    buildEnvctl = "${pkgs.util-linux}/bin/runuser -u ${cfg.user} -- ${pkgs.bash}/bin/bash -c 'HOME=~${cfg.user} exec make -s envctl'";
+    envctl = lib.getExe cfg.package;
   in lib.mkIf cfg.enable {
     assertions = [
       {
@@ -111,30 +126,29 @@ in {
       description = "Home's on-demand deploy: pull file_host, deploy a newer contract epoch, health-wait, roll back";
       after = ["docker.service" "network-online.target"];
       wants = ["network-online.target"];
-      # What `make envctl`, `make up` and envctl call: make builds envctl
-      # through `nix develop .#rust` when no cargo is on PATH, and envctl
-      # runs docker, runuser and sops.
+      # What envctl calls: docker, git, runuser and sops.
       path = [
         pkgs.bash
         pkgs.coreutils
         pkgs.docker
         pkgs.git
-        pkgs.gnumake
         pkgs.openssh
         pkgs.sops
         pkgs.util-linux
-        config.nix.package
       ];
       environment.DEPLOY = cfg.role;
+      # envctl's store path moves with every bump of the `server` input, so
+      # the unit changes with it. The upgrade that switches to it never stops
+      # a running pass midway (RL11); the next start runs the new envctl.
+      restartIfChanged = false;
       serviceConfig = {
         Type = "oneshot";
         WorkingDirectory = cfg.checkout;
         # envctl's decrypted files: tmpfs, handed to `user` by envctl deploy.
         RuntimeDirectory = "home-deploy";
         RuntimeDirectoryMode = "0700";
-        ExecStartPre = buildEnvctl;
         ExecStart = lib.concatStringsSep " " [
-          "${cfg.checkout}/target/debug/envctl"
+          envctl
           "--repo ${cfg.checkout}"
           "deploy"
           "--on-demand ${cfg.storage}/deploy"
@@ -142,7 +156,7 @@ in {
           "--role ${cfg.role}"
           "--runtime-dir /run/home-deploy"
         ];
-        # Maybe envctl's first build, the release's pulls, the migrate step
+        # The release's pulls, the migrate step
         # run alone before `up` (up to 15 min waiting on Litestream's
         # replica, the first sync beside a new replica its likeliest, while
         # the old file-host serves; server#1301), its migrations, and up to
@@ -159,29 +173,30 @@ in {
       description = "Home's deploy relay: the coordinator's deploy asks from the Jobs mailbox, and what home's deploys did back to it";
       after = ["network-online.target"];
       wants = ["network-online.target"];
-      # What `make envctl` and `envctl relay` call: curl for the mailbox,
-      # git for main's release, sops (as `user`) for the mailbox's token.
+      # What `envctl relay` calls: curl for the mailbox, git for main's
+      # release, sops (as `user`, through runuser) for the mailbox's token.
       path = [
         pkgs.bash
         pkgs.coreutils
         pkgs.curl
         pkgs.git
-        pkgs.gnumake
         pkgs.openssh
         pkgs.sops
         pkgs.util-linux
-        config.nix.package
       ];
       environment.DEPLOY = cfg.role;
+      # envctl's store path moves with every bump of the `server` input, so
+      # the unit changes with it. The upgrade that switches to it never stops
+      # a running pass midway (RL11); the next start runs the new envctl.
+      restartIfChanged = false;
       serviceConfig = {
         Type = "oneshot";
         WorkingDirectory = cfg.checkout;
         # sops' runtime directory: tmpfs, handed to `user` by envctl.
         RuntimeDirectory = "home-deploy-relay";
         RuntimeDirectoryMode = "0700";
-        ExecStartPre = buildEnvctl;
         ExecStart = lib.concatStringsSep " " [
-          "${cfg.checkout}/target/debug/envctl"
+          envctl
           "--repo ${cfg.checkout}"
           "relay"
           "--deploy-dir ${cfg.storage}/deploy"
@@ -189,8 +204,7 @@ in {
           "--role ${cfg.role}"
           "--runtime-dir /run/home-deploy-relay"
         ];
-        # Maybe envctl's first build, one git fetch, a few mailbox requests
-        # (30 s each at most).
+        # One git fetch, a few mailbox requests (30 s each at most).
         TimeoutStartSec = "15min";
       };
     };

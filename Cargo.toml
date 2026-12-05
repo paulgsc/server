@@ -129,9 +129,11 @@ readme = "README.md"
 #
 # `panic = "abort"` is a decision, not a default (#205 deferred it to #204):
 # a panic in any `tokio::spawn`ed task takes the whole process down instead
-# of surfacing as a `JoinError`. Nothing in the workspace uses
-# `catch_unwind` or inspects `JoinError::is_panic`, so no code path depends
-# on unwinding. Tests and benches ignore this setting and still unwind.
+# of surfacing as a `JoinError`. No image binary uses `catch_unwind` or
+# inspects `JoinError::is_panic`. envctl does (`run_deploy` records a crash
+# and clears the on-demand marker), so it is never built with this profile:
+# `make envctl` and nix/envctl build dev, which unwinds (server#1333).
+# Tests and benches ignore this setting and still unwind.
 [profile.release]
 # cargo's release default, stated so the section reads whole
 opt-level = 3

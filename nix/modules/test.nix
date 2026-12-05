@@ -2,8 +2,12 @@
 # them, without building anything, and fails (throws) unless each says what
 # it should. CI runs it as `.github/workflows/lint.yml`'s `NixOS modules` job:
 #
-#   nix eval --impure --expr 'import ./nix/modules/test.nix { nixpkgs = (builtins.getFlake (toString ./.)).inputs.nixpkgs; }'
-{nixpkgs}: let
+#   nix eval --impure --expr 'import ./nix/modules/test.nix { flake = builtins.getFlake (toString ./.); }'
+#
+# It takes the flake, not only its nixpkgs, so home-deploy is evaluated as
+# home imports it (`nixosModules.home-deploy`), envctl and all (server#1333).
+{flake}: let
+  inherit (flake.inputs) nixpkgs;
   lib = import "${nixpkgs}/lib";
   eval = settings:
     import "${nixpkgs}/nixos/lib/eval-config.nix" {
@@ -11,7 +15,7 @@
       modules = [
         ./file-host.nix
         ./orchestrator.nix
-        ./home-deploy.nix
+        flake.nixosModules.home-deploy
         {
           boot.isContainer = true;
           system.stateVersion = "24.05";
@@ -77,9 +81,20 @@
     };
   };
   deployUnit = deploy.config.systemd.services.home-deploy;
+  # The flake's own envctl, built from the commit the module came from.
+  envctl = "${flake.packages.x86_64-linux.envctl}/bin/envctl";
   # The relay (RELAY, #787): on with the module, a 15-minute timer; off when
   # asked.
   relayUnit = deploy.config.systemd.services.home-deploy-relay;
+  forcedEnvctl = failed (eval {
+    services.home-deploy = {
+      enable = true;
+      user = "dev";
+      checkout = "/home/dev/server";
+      storage = "/mnt/storage/hopium";
+      package = lib.mkForce deploy.pkgs.hello;
+    };
+  });
   noRelay = eval {
     services.home-deploy = {
       enable = true;
@@ -134,16 +149,30 @@ in
     (expect "the marker starts the deploy" (failed deploy == []
         && deploy.config.systemd.paths.home-deploy.pathConfig.PathExists == "/mnt/storage/hopium/deploy/wanted"
         && deploy.config.systemd.paths.home-deploy.pathConfig.Unit == "home-deploy.service"))
-    (expect "the deploy runs on demand, as root, with make as the user" (!(deployUnit.serviceConfig ? User)
+    (expect "the deploy runs on demand, as root" (!(deployUnit.serviceConfig ? User)
         && deployUnit.serviceConfig.WorkingDirectory == "/home/dev/server"
-        && lib.hasInfix "/home/dev/server/target/debug/envctl --repo /home/dev/server deploy --on-demand /mnt/storage/hopium/deploy --as-user dev" deployUnit.serviceConfig.ExecStart
-        && lib.hasInfix "runuser -u dev -- " deployUnit.serviceConfig.ExecStartPre
-        && lib.hasSuffix "'HOME=~dev exec make -s envctl'" deployUnit.serviceConfig.ExecStartPre))
+        && lib.hasPrefix "${envctl} --repo /home/dev/server deploy --on-demand /mnt/storage/hopium/deploy --as-user dev" deployUnit.serviceConfig.ExecStart))
+    # server#1333: every unit runs the envctl the module's own flake built,
+    # never one built in (or found in) the owner's checkout, which the deploy
+    # never moves (C118). A unit that built in the checkout ran whatever the
+    # owner last pulled, and the relay, newer than that, failed every tick.
+    (expect "every unit runs the module's own envctl, built from the module's source" (lib.all (unit:
+        lib.hasPrefix "${envctl} " unit.serviceConfig.ExecStart
+        && !(unit.serviceConfig ? ExecStartPre)
+        && !(lib.hasInfix "/home/dev/server/target" unit.serviceConfig.ExecStart)
+        && !(lib.any (package: lib.getName package == "gnumake") unit.path)) [deployUnit relayUnit]))
+    (expect "a host cannot point the units at another envctl, not even forced" (builtins.any (lib.hasInfix "services.home-deploy.package is the server flake's own envctl") forcedEnvctl))
+    # The dev profile: release's panic = "abort" skips run_deploy's
+    # catch_unwind, so a crash would leave the marker and loop the deploy.
+    (expect "envctl unwinds on a panic (the dev profile)" (flake.packages.x86_64-linux.envctl.cargoBuildType == "debug"
+        && flake.packages.x86_64-linux.envctl.CARGO_PROFILE_DEV_PANIC == "unwind"))
+    # An upgrade that changes envctl's store path never stops a pass (RL11).
+    (expect "an upgrade never restarts a running deploy or tick" (!deployUnit.restartIfChanged && !relayUnit.restartIfChanged))
     # Home has no python3 (server#786): nothing the unit runs or puts on its
     # PATH may be python. apps/envctl/tests/home_runs_no_python.rs holds the
     # Makefile and the modules' text to the same.
     (expect "the deploy runs no python" (!(lib.any (package: lib.hasPrefix "python" (lib.getName package)) deployUnit.path)
-        && !(lib.hasInfix "python" (deployUnit.serviceConfig.ExecStartPre + deployUnit.serviceConfig.ExecStart))))
+        && !(lib.hasInfix "python" deployUnit.serviceConfig.ExecStart)))
     # HD1: a deploy that hangs is stopped after 30 minutes (#782).
     (expect "a hung deploy is stopped at 30 minutes" (deployUnit.serviceConfig.TimeoutStartSec == "30min"))
     # The deploy itself still runs on no timer; only the relay's check does (the
@@ -152,11 +181,10 @@ in
     (expect "nothing runs on a timer" (!(deploy.config.systemd.timers ? home-deploy)))
     (expect "the relay ticks every 15 minutes, never stacking" (deploy.config.systemd.timers.home-deploy-relay.timerConfig.OnUnitInactiveSec == "15min"
         && deploy.config.systemd.timers.home-deploy-relay.wantedBy == ["timers.target"]))
-    (expect "the relay runs envctl relay, as root, with make and sops as the user" (!(relayUnit.serviceConfig ? User)
-        && lib.hasInfix "/home/dev/server/target/debug/envctl --repo /home/dev/server relay --deploy-dir /mnt/storage/hopium/deploy --as-user dev" relayUnit.serviceConfig.ExecStart
-        && relayUnit.serviceConfig.ExecStartPre == deployUnit.serviceConfig.ExecStartPre))
+    (expect "the relay runs envctl relay, as root, with sops as the user" (!(relayUnit.serviceConfig ? User)
+        && lib.hasPrefix "${envctl} --repo /home/dev/server relay --deploy-dir /mnt/storage/hopium/deploy --as-user dev" relayUnit.serviceConfig.ExecStart))
     (expect "the relay runs no python" (!(lib.any (package: lib.hasPrefix "python" (lib.getName package)) relayUnit.path)
-        && !(lib.hasInfix "python" (relayUnit.serviceConfig.ExecStartPre + relayUnit.serviceConfig.ExecStart))))
+        && !(lib.hasInfix "python" relayUnit.serviceConfig.ExecStart)))
     (expect "a deploy pass starts a relay tick when it ends" (deployUnit.serviceConfig.ExecStopPost == ["${deploy.pkgs.systemd}/bin/systemctl start --no-block home-deploy-relay.service"]))
     (expect "relay = false declares no relay" (!(noRelay.config.systemd.timers ? home-deploy-relay)
         && !(noRelay.config.systemd.services ? home-deploy-relay)

@@ -598,8 +598,9 @@ relay, step 6). The deploy itself polls nothing (the owner's ask,
    or written, as under `make dev`).
 3. **The trigger.** For `wanted`, `file_host` writes `${STORAGE}/deploy/wanted`.
    A systemd path unit (`nixosModules.home-deploy`) starts
-   `envctl deploy --on-demand ${STORAGE}/deploy` (built as the checkout's
-   user first, `make envctl`): it resolves main's release, pulls its
+   `envctl deploy --on-demand ${STORAGE}/deploy` (envctl from the flake's
+   own `packages.envctl`, the commit the module came from, built by home's
+   upgrade and never by a deploy; server#1333): it resolves main's release, pulls its
    `file-host` image, reads the image's epoch (its `contract` label, or
    `file_host --contract-epoch` for an image from before the labels), and
    applies the release, as above, only when that epoch is above the running
@@ -658,7 +659,10 @@ services.home-deploy = { enable = true; user = "<who runs make up>"; checkout = 
 ```
 
 then `nixos-rebuild switch`. The unit runs as root (`${STORAGE}` is
-file_host's uid's) and runs `make` as `user` (who holds the sops key);
+file_host's uid's) and runs sops, git and compose as `user` (who holds the
+sops key). It
+never builds or pulls in the checkout: envctl comes with the module, so the
+first `nixos-rebuild` after a bump of the `server` input builds it once;
 `systemctl status home-deploy.path home-deploy` and
 `journalctl -u home-deploy` show it.
 

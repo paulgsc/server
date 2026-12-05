@@ -79,6 +79,10 @@
         '';
       };
 
+      # envctl, built from this flake's own source (server#1333): what the
+      # home-deploy module's units run (nix/envctl).
+      packages.envctl = import ./nix/envctl {inherit pkgs;};
+
       # For consistent formatting
       formatter = pkgs.alejandra;
     })
@@ -92,7 +96,25 @@
         # Home's on-demand deploy (no container of its own): a path unit on
         # the marker file_host writes when a client needs a newer server.
         # README.md, "Deploying to home".
-        home-deploy = import ./nix/modules/home-deploy.nix;
+        # Its units run envctl from this same flake (server#1333), never a
+        # build in the owner's checkout, which home's deploy never moves.
+        home-deploy = {
+          config,
+          pkgs,
+          ...
+        }: let
+          envctl = self.packages.${pkgs.stdenv.hostPlatform.system}.envctl;
+        in {
+          imports = [./nix/modules/home-deploy.nix];
+          services.home-deploy.package = envctl;
+          # Not even with mkForce: another envctl is the gap #1333 closed.
+          assertions = [
+            {
+              assertion = !config.services.home-deploy.enable || config.services.home-deploy.package == envctl;
+              message = "services.home-deploy.package is the server flake's own envctl, built from the module's commit (server#1333); a host does not set it";
+            }
+          ];
+        };
       };
     };
 }
