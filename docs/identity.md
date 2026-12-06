@@ -555,7 +555,7 @@ nowhere is marked as such and belongs to review.
    In-flight writes are covered by one rule: **every writer of subject-scoped
    rows holds `auth::DeletionLock` across its check that the subject still
    exists and its write.** A deletion, or a sign-out everywhere, holds it
-   exclusively for its one transaction. There are seven such writers today:
+   exclusively for its one transaction. There are eight such writers today:
    - requests, through `SubjectId`, which takes the lock before looking up
      the session and holds it for the whole request
      (`a_write_already_in_flight_does_not_outlive_the_account_it_was_for`);
@@ -588,6 +588,15 @@ nowhere is marked as such and belongs to review.
      `stage_want`), in one statement per note that checks the subject still
      holds it (`stage_repo::replace`;
      `an_unknown_waiter_is_refused_and_an_unknown_item_is_not_wanted`).
+   - the conversation renders' pass (`conversation_renders::pass`, PDG2 d2),
+     which takes the lock around keeping each step it gave
+     (`conversation_render`), in a statement that checks the subject's
+     `account` row, and around writing a podcast's `heard` back to the
+     record, in a `BEGIN IMMEDIATE` transaction that checks it first. Its
+     inputs on the drive whose row is gone are taken out by its next pass
+     before it gives anything, so the render worker never renders a deleted
+     account's record
+     (`nothing_is_given_or_heard_for_a_deleted_account_and_its_inputs_go`).
 
    A new writer of subject-scoped rows outside a request must do the same,
    or its rows can outlive a deleted account. Every hold is short, so a
@@ -2871,7 +2880,9 @@ the way `CLAUDE.md`'s "Drift is loud" asks.
     and never deleted but with the account, by both the sweep and the
     migration's trigger (invariant 12). Rolling back the migration that creates
     it fails once it holds a row. It is written only by
-    `POST /conversations/:id/events` and read only by `GET /conversations` (the
+    `POST /conversations/:id/events` and by home's own `heard`, a podcast's
+    measured length, which `conversation_renders` appends through the same
+    replay (PDG2 d2); and it is read only by `GET /conversations` (the
     subject's own list, newest first, at most 50), `GET /conversations/:id`
     and `GET /conversations/:id/previews`, each a session's for its own subject
     (a paired phone's or a browser's). A conversation's previews are its
@@ -2879,7 +2890,12 @@ the way `CLAUDE.md`'s "Drift is loud" asks.
     `renders/conversation/<subject>/<id>/`, read only by
     `GET /conversations/:id/previews` and
     `GET /conversations/:id/previews/:preview/:variant/video`, each for the
-    caller's own subject, so another subject's are a `404`. An event is kept
+    caller's own subject, so another subject's are a `404`; and by
+    `conversation_renders`, which writes each version home gives the render
+    worker to `${STORAGE}/conversation-renders/` (the record, its voice, and
+    the owner's takes it plays) and keeps a `conversation_render` row per
+    step (no words: the conversation, version, stage, episode key, feed and
+    voice), which leaves with the account as the record does. An event is kept
     only after the kept log and it replay through `conversation_repo::step`,
     and an offer only once home holds its clips (docs/conversations.md).
     Nothing of a record reaches a log line: each handler records only

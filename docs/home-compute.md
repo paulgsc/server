@@ -350,6 +350,10 @@ by home's speaker as the call's are (EXPLAIN6, #878; an older v1 essay is
 silent), and renders the video with ffmpeg, measured like
 any other once it has run. Its declared peak is every job's, the speaker's
 room included, so voicing it changed neither its peak nor its class. A
+conversation essay (PDG2 d2, paulgsc/some-ui#3599) is batch class too, one
+job in two steps: its podcast, the audio alone, then, once green-lit, its
+two cuts; each step is a job of its own under the lane, measured like any
+other once it has run, and its length cap is an essay's. A
 week's engagement report (ENG12, paulgsc/some-ui#2700, #821) is batch class
 too, and needs no class or cap of its own: the recorder writes the report
 from the counts `report_weeks` gave it and records it as the call's

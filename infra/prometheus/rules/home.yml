@@ -527,6 +527,40 @@ groups:
           objective: CE1
           says: "A cards essay has waited 3 hours for its video with no failed attempt: the render worker is not running or is stuck, or home has had no room for it (the CALL dashboard's LANE row; docker logs render)."
 
+      - alert: ConversationRendersStale
+        # CR1 (PDG2 d2, some-ui#3599): the conversation renders worker looks
+        # each minute (conversation_renders::TICK) at home's own conversation
+        # records and stamps each pass it starts.
+        expr: |
+          (time() - max(conversation_renders_last_attempt_timestamp_seconds)) > 900
+        labels:
+          objective: CR1
+          says: "Home has not looked at its conversation essays for a podcast or video to give the render worker for 15 minutes (it looks each minute)."
+
+      - alert: ConversationRendersFailing
+        # CR1: for 30 minutes every pass failed on storage or left a step it
+        # could not give or write back (a take refused or unreadable, a
+        # record that does not replay, the drive, a heard the record's step
+        # refused). Each is tried again each minute and held open as
+        # failures_open{process="conversation-renders",step="step"}.
+        expr: |
+          max(conversation_renders_pass_failing) == 1
+        for: 30m
+        labels:
+          objective: CR1
+          says: "A conversation essay's podcast or video could not be given to the render worker, or its podcast's length written back, for 30 minutes; file-host-server's log says why by kind (take-missing and take-unheard name a take the version plays that home lacks or couldn't hear)."
+
+      - alert: ConversationRenderFailed
+        # CR1: a step home gave has no output and the render worker's last
+        # attempt at it failed (render-calls.sh's conversation job keeps that
+        # attempt's whole output, and removes it once the step is made). It
+        # is tried again hourly.
+        expr: |
+          max(conversation_render_failed) > 0
+        labels:
+          objective: CR1
+          says: "A conversation essay's podcast or video failed to render: renders/conversation-essay-worker/<subject>.<conversation>.v<n>.<stage>.failed.log on home's database drive has the whole attempt (a voice home runs no speaker for is named there). It is tried again hourly."
+
       - alert: CallRenderWorkerStale
         # CW5: the worker stamps each pass it starts, a minute apart, and
         # every minute while a job waits for room or is paused (L4c), never

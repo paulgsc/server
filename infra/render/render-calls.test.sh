@@ -53,6 +53,11 @@
 # renders/cards-essay without its cache, each scene said by home's Kokoro
 # speaker as the call's are (EXPLAIN6, #878); a file of another shape is
 # never read, and one the recorder refuses keeps its words as its failed.log.
+#
+# And a conversation (PDG2 d2, paulgsc/some-ui#3599): each step is recorded
+# in its stage and its voice, oldest given first, with its takes when given;
+# a video is cut from its podcast's turns and never without them; a voice
+# home runs no speaker for fails by name and is never said by another.
 set -uo pipefail
 
 HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
@@ -392,6 +397,42 @@ if [ "$1" = tests/record/cards.ts ]; then
   too_large "$out/$key/cards.mp4"
   exit 0
 fi
+# A conversation (PDG2 d2): `tsx tests/record/conversation.ts …
+# --record-file <key>.json --stage <stage> --voice <voice> [--takes <d>]
+# --out <w>/<key>` writes the stage's files into --out: podcast.wav,
+# podcast.timed.json and turns/ for a podcast; for a video, cut from the
+# turns/ already in --out, portrait.mp4, landscape.mp4 and each cut's folder
+# with its cache. Each run is counted in $FAKE/conversation-runs as
+# `<stage> <voice> <takes> <out>`, `-` for none.
+if [ "$1" = tests/record/conversation.ts ]; then
+  file= out= stage= voice= takes=-
+  while [ $# -gt 0 ]; do
+    case $1 in
+      --record-file) file=$2; shift ;;
+      --stage) stage=$2; shift ;;
+      --voice) voice=$2; shift ;;
+      --takes) takes=$2; shift ;;
+      --out) out=$2; shift ;;
+    esac
+    shift
+  done
+  echo "$stage $voice $takes $out" >> "$fake/conversation-runs"
+  mkdir -p "$out/cache"
+  echo intermediate > "$out/cache/turn"
+  if [ "$stage" = podcast ]; then
+    mkdir -p "$out/turns"
+    echo "turn of $file" > "$out/turns/t1.wav"
+    echo "podcast of $file" > "$out/podcast.wav"
+    echo '{"turns":[]}' > "$out/podcast.timed.json"
+  else
+    # It cuts from the podcast's turns in its own --out.
+    [ -e "$out/turns/t1.wav" ] || { echo "no turns/ in $out" >&2; exit 1; }
+    mkdir -p "$out/portrait/cache" "$out/landscape/cache"
+    echo "portrait of $file" > "$out/portrait.mp4"
+    echo "landscape of $file" > "$out/landscape.mp4"
+  fi
+  exit 0
+fi
 # A week's engagement report (ENG12, #821): `tsx tests/record/report.ts …
 # --report-file <week>.json --out <w>` writes report.mp4, report.json and a
 # cache into <w>/<week>, the week being the file's name, or refuses a week
@@ -545,7 +586,7 @@ fresh() {
   done
   rm -f "$FAKE"/fail-* "$FAKE"/bulk-* "$FAKE/warn" "$FAKE/runs" "$FAKE/steps" "$FAKE/slow" "$FAKE/hold-at" "$FAKE/silent" \
     "$FAKE/pid" "$FAKE/child" "$FAKE/held-child" "$FAKE/seen-job" "$FAKE/no-sample" "$FAKE/preview-runs" "$FAKE/no-take" "$FAKE/essay-runs" "$FAKE/essay-weeks" "$FAKE/correct-mid-render" \
-    "$FAKE"/args-* "$FAKE/times" "$FAKE/too-large" "$FAKE/walk-runs" "$FAKE/cards-runs" "$FAKE/cards-takes" "$FAKE/not-cards" "$FAKE/report-runs" "$FAKE/under-way" \
+    "$FAKE"/args-* "$FAKE/times" "$FAKE/too-large" "$FAKE/walk-runs" "$FAKE/cards-runs" "$FAKE/cards-takes" "$FAKE/conversation-runs" "$FAKE/not-cards" "$FAKE/report-runs" "$FAKE/under-way" \
     "$FAKE"/parts-* "$FAKE/parts-refuse" "$FAKE"/minutes-* "$FAKE/refuse-once" "$FAKE/overflow" "$FAKE/overflow-prefix" \
     "$FAKE/asset-runs" "$FAKE/asset-fail" "$FAKE/asset-crash"
   echo "$ROOT" > "$SCRATCH/root"
@@ -2014,6 +2055,59 @@ check "a folder of its name is no asset placed" \
 rmdir "$third/thumbnail.png" && ln -s "$SCRATCH/made/thumbnail.png" "$third/thumbnail.png"
 check "nor a link of its name" \
   test "$(place_asset thumbnail-cards-essay-third-2026-11-16 "$SCRATCH/made" > /dev/null 2>&1; echo $?)" = 1 -a ! -e "$third/.thumbnail.png.partial"
+
+# A conversation (PDG2 d2, paulgsc/some-ui#3599): each step file_host gave
+# (<subject>.<conversation>.v<n>.<stage>.json beside its <key>.voice) is
+# recorded with its stage and its voice, its takes when given, and kept
+# whole; a video is cut from its podcast's turns, and never made without
+# them; a voice home runs no speaker for fails by its name and is never
+# said by another; a file of another shape is never read.
+# The worker's own pace again: `serve`'s case above sped it up.
+EVERY=60
+fresh conversation
+mkdir -p "$ROOT/conversation-renders/subject-a.why-a-log.v1.podcast.takes"
+for key in subject-a.why-a-log.v1.podcast subject-a.other.v2.podcast subject-a.why-a-log.v1.video Subject.x.v1.podcast subject-a.x.v0.podcast; do
+  echo '{}' > "$ROOT/conversation-renders/$key.json"
+  echo kokoro > "$ROOT/conversation-renders/$key.voice"
+done
+echo chatterbox-turbo > "$ROOT/conversation-renders/subject-a.other.v2.podcast.voice"
+touch -d '2026-12-06 10:00' "$ROOT/conversation-renders/subject-a.why-a-log.v1.podcast.json"
+touch -d '2026-12-06 10:01' "$ROOT/conversation-renders/subject-a.other.v2.podcast.json"
+touch -d '2026-12-06 10:02' "$ROOT/conversation-renders/subject-a.why-a-log.v1.video.json"
+check "steps go oldest given first, and a file of another shape is never listed" \
+  test "$(INPUT=$ROOT/conversation-renders episodes conversation | tr '\n' ' ')" \
+  = "subject-a.why-a-log.v1.podcast subject-a.other.v2.podcast subject-a.why-a-log.v1.video "
+run_job conversation > "$SCRATCH/pass.out" 2>&1
+check "a podcast is recorded in its voice with its takes, into its key's work folder" \
+  test "$(head -n 1 "$FAKE/conversation-runs")" \
+  = "podcast kokoro $ROOT/conversation-renders/subject-a.why-a-log.v1.podcast.takes $ROOT/renders/conversation-essay-work/subject-a.why-a-log.v1.podcast"
+check "and kept whole, without its cache" \
+  test -e "$ROOT/renders/conversation-essay/subject-a.why-a-log.v1.podcast/podcast.wav" \
+  -a ! -e "$ROOT/renders/conversation-essay/subject-a.why-a-log.v1.podcast/cache"
+check "said by home's Kokoro speaker" \
+  test "$(grep -A1 -xF -- --speaker "$FAKE/args-conversation" | sed -n 2p)" = "http://kokoro:8880"
+check "a voice home runs no speaker for fails by its name, unsaid" \
+  grep -q "home runs no chatterbox-turbo speaker" "$ROOT/renders/conversation-essay-worker/subject-a.other.v2.podcast.failed.log"
+check "and is never said by another" test "$(grep -c '^podcast chatterbox-turbo\|^podcast kokoro.*other' "$FAKE/conversation-runs")" -eq 0
+check "a video is cut from its podcast's turns, copied into its own work folder" \
+  grep -qxF "video kokoro - $ROOT/renders/conversation-essay-work/subject-a.why-a-log.v1.video" "$FAKE/conversation-runs"
+check "and kept whole with both cuts, without either cut's cache" \
+  test -e "$ROOT/renders/conversation-essay/subject-a.why-a-log.v1.video/portrait.mp4" \
+  -a -e "$ROOT/renders/conversation-essay/subject-a.why-a-log.v1.video/landscape.mp4" \
+  -a ! -e "$ROOT/renders/conversation-essay/subject-a.why-a-log.v1.video/portrait/cache" \
+  -a ! -e "$ROOT/renders/conversation-essay/subject-a.why-a-log.v1.video/landscape/cache"
+check "and its podcast stays as it was" \
+  test -e "$ROOT/renders/conversation-essay/subject-a.why-a-log.v1.podcast/turns/t1.wav"
+runs=$(wc -l < "$FAKE/conversation-runs")
+run_job conversation > "$SCRATCH/pass.out" 2>&1
+check "a made step is not made again" test "$(grep -vc chatterbox "$FAKE/conversation-runs")" -eq "$runs"
+fresh conversation-no-podcast
+mkdir -p "$ROOT/conversation-renders"
+echo '{}' > "$ROOT/conversation-renders/subject-a.c.v1.video.json"
+echo kokoro > "$ROOT/conversation-renders/subject-a.c.v1.video.voice"
+run_job conversation > "$SCRATCH/pass.out" 2>&1
+check "a video with no podcast is never cut" \
+  grep -q "has no podcast" "$ROOT/renders/conversation-essay-worker/subject-a.c.v1.video.failed.log"
 
 if [ "$failures" -ne 0 ]; then
   echo "$failures of the render worker's guarantees failed"

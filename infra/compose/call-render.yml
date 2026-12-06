@@ -42,7 +42,13 @@
 #   file_host writes to ${STORAGE}/report-weeks/<week>.json
 #   (`report_weeks::REPORTS_FOLDER`), home's own engagement counts once the
 #   week has ended, is written into a report by code and made into
-#   ${STORAGE}/renders/report/<week>/. Its eighth makes one asset of a
+#   ${STORAGE}/renders/report/<week>/. Its eighth is a conversation essay
+#   (PDG2 d2, paulgsc/some-ui#3599): each step file_host writes to
+#   ${STORAGE}/conversation-renders/<subject>.<conversation>.v<n>.<stage>.json
+#   (`conversation_renders::INPUTS_FOLDER`), the record home holds, is its
+#   podcast (the audio alone, which file_host measures as the record's
+#   `heard`) or, once green-lit, its two cuts, into
+#   ${STORAGE}/renders/conversation-essay/<key>/. Its ninth makes one asset of a
 #   finished episode alone (a thumbnail), for each ask file_host writes to
 #   ${STORAGE}/renders/asks (`renders_again::ASKS_FOLDER`). Every job
 #   waits on the speaker alike: `render` starts only after `kokoro` has.
@@ -130,9 +136,10 @@ services:
       kokoro:
         condition: service_started
       # file_host makes ${STORAGE}/preview-requests, ${STORAGE}/rust-essays,
-      # ${STORAGE}/interview-essays, ${STORAGE}/cards-essays and
-      # ${STORAGE}/report-weeks before it answers its health check
-      # (previews::start, rust_essays::start, cards_essays::start,
+      # ${STORAGE}/interview-essays, ${STORAGE}/cards-essays,
+      # ${STORAGE}/conversation-renders and ${STORAGE}/report-weeks before it
+      # answers its health check (previews::start, rust_essays::start,
+      # cards_essays::start, conversation_renders::start,
       # report_weeks::start), and the renders intake, which runs alone (S15,
       # #1280), makes ${STORAGE}/call-weeks and ${STORAGE}/clip-walks before
       # it answers its own (call_weeks::start, clips::start), so each is its
@@ -196,6 +203,16 @@ services:
       - type: volume
         source: cards_essay_files
         target: /cards-essays
+        read_only: true
+        volume:
+          nocopy: true
+      # Written by file_host (`conversation_renders::INPUTS_FOLDER`), read here
+      # only, through `conversation_render_files` (below): one file per step
+      # of a conversation version home gave, its voice and the takes it plays
+      # beside it (PDG2 d2, paulgsc/some-ui#3599).
+      - type: volume
+        source: conversation_render_files
+        target: /conversation-renders
         read_only: true
         volume:
           nocopy: true
@@ -317,6 +334,15 @@ volumes:
   # ${STORAGE}/report-weeks, where file_host writes each ended week's
   # engagement counts for the report; bound as call_week_files is, for the
   # same reason (report_weeks::start makes it).
+  # ${STORAGE}/conversation-renders, where file_host writes each step of a
+  # conversation version it gives the worker; bound as call_week_files is, for
+  # the same reason (conversation_renders::start makes it).
+  conversation_render_files:
+    driver: local
+    driver_opts:
+      type: none
+      o: bind
+      device: ${STORAGE:?set STORAGE in deploy/<role>/compose.sops.env}/conversation-renders
   report_week_files:
     driver: local
     driver_opts:

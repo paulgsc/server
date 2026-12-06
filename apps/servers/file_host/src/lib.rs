@@ -16,6 +16,7 @@ pub(crate) mod clips;
 pub(crate) mod config;
 pub(crate) mod contention;
 pub mod contract;
+pub mod conversation_renders;
 pub(crate) mod conversations;
 pub mod db;
 pub(crate) mod deploy;
@@ -326,6 +327,10 @@ impl AppState {
 ///   its week is final; on with the mailbox;
 /// - the cards essays (`cards_essays`), read hourly from `paulgsc/testing`'s
 ///   `cards/` index and given to the render worker; always on;
+/// - the conversation essays (`conversation_renders`), each minute from
+///   home's own records: each version's podcast, then the green-lit one's
+///   video, given to the render worker, and the podcast's length written
+///   back as the record's `heard`; always on;
 /// - each ended week's engagement report (`report_weeks`), read hourly from
 ///   home's own records and given to the render worker; always on;
 /// - Run again's folders (`renders_again`): made, nothing polled.
@@ -344,6 +349,7 @@ pub fn start_polls(state: &AppState) {
 	previews::start(state);
 	rust_essays::start(state);
 	cards_essays::start(state);
+	conversation_renders::start(state);
 	report_weeks::start(state);
 	renders_again::start();
 }
