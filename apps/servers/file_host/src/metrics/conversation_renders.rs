@@ -32,7 +32,6 @@ pub fn record_pass(result: &Result<Pass, sqlx::Error>) {
 	metrics::gauge!("conversation_renders_pass_failing").set(if failing { 1.0 } else { 0.0 });
 	if let Ok(done) = result {
 		open(Step::ConversationRendersStep, done.failed);
-		metrics::gauge!("conversation_renders_waiting").set(count(done.waiting));
 	}
 }
 

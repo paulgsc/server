@@ -26,7 +26,7 @@
 //! and a step with a row is never given again. Before anything is given,
 //! each pass's [`tidy`] takes out files written whose row was not kept (a
 //! pass stopped between, or an account deleted), every partial a stopped
-//! write left, the copy of a podcast's takes once the podcast is made, and a
+//! write left, the copy of a podcast's takes once its `heard` is kept, and a
 //! deleted account's renders, work and worker logs: so within a pass no
 //! input outlives its row.
 //!
@@ -125,7 +125,8 @@ pub struct Pass {
 	/// Steps it could not give or write back, each tried again next pass:
 	/// what `failure::Step::ConversationRendersStep` holds open.
 	pub failed: usize,
-	/// Inputs taken out by [`tidy`].
+	/// Entries [`tidy`] took off the drive (each input, render, work folder
+	/// and log counted once).
 	pub tidied: usize,
 }
 
@@ -273,6 +274,20 @@ async fn given(conn: &mut SqliteConnection, step: &Step<'_>, stage: Stage) -> Re
 		step.conversation,
 		version,
 		stage
+	)
+	.fetch_one(&mut *conn)
+	.await?;
+	Ok(found)
+}
+
+/// Whether the record holds home's `heard` for `step`'s version.
+async fn heard(conn: &mut SqliteConnection, step: &Step<'_>) -> Result<bool, sqlx::Error> {
+	let version = step.version()?;
+	let found = sqlx::query_scalar!(
+		r#"SELECT EXISTS (SELECT 1 FROM conversation_event WHERE event = 'heard' AND subject_id = ?1 AND conversation_id = ?2 AND json_extract(body, '$.version') = ?3) AS "found!: bool""#,
+		step.subject,
+		step.conversation,
+		version
 	)
 	.fetch_one(&mut *conn)
 	.await?;
@@ -497,9 +512,10 @@ pub async fn wav_ms(path: &Path) -> std::io::Result<Option<u64>> {
 /// What [`tidy`] did.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub struct Tidied {
-	/// Steps whose inputs went: no row, or a half a stopped pass left.
+	/// Input entries that went (its job file, voice and takes each): no row,
+	/// or a half a stopped write left.
 	pub gone: usize,
-	/// Copies of takes that went once their podcast was made.
+	/// Copies of takes that went once their podcast was measured (`heard` kept).
 	pub takes: usize,
 	/// A deleted account's renders, work and worker logs that went.
 	pub left: usize,
@@ -559,9 +575,9 @@ fn step_of(name: &str) -> Option<(&str, &str, u64, Stage)> {
 /// - an input whose step has no row (a pass stopped before keeping it, or
 ///   its account deleted since), and every `.`-led partial a stopped write
 ///   left, which may hold the record's words;
-/// - the copy of the owner's takes a podcast was given, once its
-///   `podcast.wav` is made: after that they are only in the podcast and in
-///   `voice_note_audio`;
+/// - the copy of the owner's takes a podcast was given, once its `heard` is
+///   kept (a podcast that does not read is made again from them): after
+///   that they are only in the podcast and in `voice_note_audio`;
 /// - a deleted account's renders, work and worker logs.
 ///
 /// # Errors
@@ -589,13 +605,12 @@ pub async fn tidy(db: &SqlitePool, folders: &Folders) -> Result<Tidied, sqlx::Er
 				Ok(()) => done.gone += 1,
 				Err(_unremoved) => done.failed += 1,
 			}
-		} else if let Some(key) = name.strip_suffix(".takes").filter(|_| stage == Stage::Podcast) {
-			let made = folders.renders.join(key).join("podcast.wav");
-			if tokio::fs::try_exists(&made).await.is_ok_and(|made| made) {
-				match remove(&path).await {
-					Ok(()) => done.takes += 1,
-					Err(_unremoved) => done.failed += 1,
-				}
+		} else if name.strip_suffix(".takes").is_some() && stage == Stage::Podcast && heard(&mut conn, &step).await? {
+			// Kept until the podcast is measured, not only made: a podcast
+			// that does not read is made again from them.
+			match remove(&path).await {
+				Ok(()) => done.takes += 1,
+				Err(_unremoved) => done.failed += 1,
 			}
 		}
 	}

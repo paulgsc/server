@@ -271,16 +271,25 @@ async fn a_write_for_an_account_gone_since_the_read_keeps_nothing() {
 	assert_eq!((given.given, given.failed), (0, 0), "no row is kept for it");
 	assert!(home.rows().await.is_empty());
 	assert_eq!(home.pass().await.tidied, 2, "and the files it wrote go the next pass");
-	// Given before the account went, and made since: no heard is kept.
-	sqlx::query("INSERT INTO conversation_render (subject_id, conversation_id, version, stage, key, feed, voice, given_at) VALUES (?1, ?2, 1, 'podcast', NULL, 'cards-essay', 'kokoro', 'then')")
-		.bind(gone)
-		.bind(C)
-		.execute(&home.pool)
+	// Made since: the pass's own tidy takes a deleted account's render
+	// first, so `hear` is called as the pass would have, after its read,
+	// to reach its check of the account under the lock.
+	home.made("subject-gone.why-a-log.v1.podcast", 1_000);
+	let mut conn = home.pool.acquire().await.unwrap();
+	let values = conversation_repo::values(&mut conn, gone, C).await.unwrap();
+	drop(conn);
+	let (_, state) = conversation_repo::replay(values).unwrap();
+	let step = super::Step {
+		subject: gone,
+		conversation: C,
+		version: 1,
+		feed: conversation_repo::step::Feed::CardsEssay,
+		voice: Voice::Kokoro,
+	};
+	let outcome = super::hear(&home.pool, &home.folders, &DeletionLock::default(), &step, &state, "2026-12-06T20:00:00.000Z")
 		.await
 		.unwrap();
-	home.made("subject-gone.why-a-log.v1.podcast", 1_000);
-	let heard = home.pass().await;
-	assert_eq!((heard.heard, heard.failed), (0, 0));
+	assert!(matches!(outcome, super::Outcome::Nothing), "measured, and not kept for an account gone");
 	let events: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM conversation_event WHERE subject_id = ?1")
 		.bind(gone)
 		.fetch_one(&home.pool)
@@ -329,7 +338,9 @@ async fn an_input_without_its_row_or_half_written_goes_and_a_made_podcasts_takes
 	std::fs::create_dir_all(&takes).unwrap();
 	assert_eq!(tidy(&home.pool, &home.folders).await.unwrap(), super::Tidied::default(), "not made yet: kept");
 	home.made("subject-a.why-a-log.v1.podcast", 1_000);
-	assert_eq!(tidy(&home.pool, &home.folders).await.unwrap().takes, 1);
+	assert_eq!(tidy(&home.pool, &home.folders).await.unwrap().takes, 0, "made, not measured yet: kept to make it again");
+	assert_eq!(home.pass().await.heard, 1);
+	assert_eq!(tidy(&home.pool, &home.folders).await.unwrap().takes, 1, "measured: the copy goes");
 	assert!(!takes.exists());
 	assert!(home.folders.inputs.join("subject-a.why-a-log.v1.podcast.json").exists());
 	let nowhere = Folders {

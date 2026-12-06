@@ -162,7 +162,7 @@ record, from 1, with no gap.
     `conversation_render` row is kept (append-only, leaving with the
     account); a step with a row is never given again. Before the pass gives
     anything it takes out an input with no row and every half a stopped
-    write left, the copy of a podcast's takes once the podcast is made, and
+    write left, the copy of a podcast's takes once its `heard` is kept, and
     a deleted account's renders, work and worker logs.
     *Enforced by* `a_versions_podcast_is_given_once_in_the_jobs_voice_with_its_record`,
     `a_green_lit_version_is_given_for_its_video_keyed_by_the_green_lights_day_on_homes_clock`,

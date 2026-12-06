@@ -784,8 +784,8 @@ record() {
       # refused; one home runs no speaker for fails by its name, never said
       # by another voice (PDG2 d2). The job file is file_host's
       # { stage, voice, feed, version, key?, record } (some-ui's
-      # ConversationJobSchema, #3701, C1742), which the flags must agree
-      # with. The recorder writes the stage's files in --out: podcast.wav,
+      # ConversationJobSchema, #3701, C1742); the recorder refuses flags
+      # that disagree with it. It writes the stage's files in --out: podcast.wav,
       # podcast.timed.json and turns/ for the podcast; portrait.mp4,
       # landscape.mp4, their cut lists, thumbnail.png and each cut's work
       # folder for the video, which it cuts from the made podcast's turns/
