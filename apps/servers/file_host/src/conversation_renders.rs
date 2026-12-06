@@ -56,9 +56,10 @@ use tracing::{error, info, warn};
 /// owner waits on its podcast.
 pub const TICK: Duration = Duration::from_secs(60);
 
-/// Where each step home gives is written for the render worker: on the host,
-/// `${STORAGE}/conversation-renders`, mounted read-only into the worker as
-/// `/conversation-renders` (`infra/compose/call-render.yml`).
+/// Where each step home gives is written for the render worker.
+///
+/// On the host, `${STORAGE}/conversation-renders`, mounted read-only into
+/// the worker as `/conversation-renders` (`infra/compose/call-render.yml`).
 pub const INPUTS_FOLDER: &str = "/app/dbs/conversation-renders";
 
 /// Where the worker keeps each step it made, as this server sees it.
@@ -113,6 +114,8 @@ pub fn start(state: &AppState) {
 	let folders = pass::Folders {
 		inputs: PathBuf::from(INPUTS_FOLDER),
 		renders: PathBuf::from(RENDERS_FOLDER),
+		work: PathBuf::from(WORK_FOLDER),
+		status: PathBuf::from(STATUS_FOLDER),
 	};
 	tokio::spawn(async move {
 		info!(tick_secs = TICK.as_secs(), "conversation renders worker started");

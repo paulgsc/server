@@ -10,7 +10,7 @@ fn now() -> f64 {
 }
 
 #[allow(clippy::cast_precision_loss)] // counts of steps, far below 2^52
-fn count(value: usize) -> f64 {
+const fn count(value: usize) -> f64 {
 	value as f64
 }
 
@@ -24,11 +24,14 @@ pub fn record_pass_started() {
 
 /// A pass's outcome: failing while any step failed or storage did, and the
 /// steps that failed held open (a level, never a recount).
+///
+/// A pass that could not look (storage) leaves the steps' level as the last
+/// pass set it: it saw none of them.
 pub fn record_pass(result: &Result<Pass, sqlx::Error>) {
-	let failed = result.as_ref().map_or(1, |done| done.failed);
-	metrics::gauge!("conversation_renders_pass_failing").set(if result.is_err() || failed > 0 { 1.0 } else { 0.0 });
-	open(Step::ConversationRendersStep, failed);
+	let failing = result.as_ref().map_or(true, |done| done.failed > 0);
+	metrics::gauge!("conversation_renders_pass_failing").set(if failing { 1.0 } else { 0.0 });
 	if let Ok(done) = result {
+		open(Step::ConversationRendersStep, done.failed);
 		metrics::gauge!("conversation_renders_waiting").set(count(done.waiting));
 	}
 }

@@ -6,10 +6,11 @@
 //! is green-lit with no video given ([`candidates`], one indexed read), the
 //! record is replayed through `conversation_repo::step` and:
 //!
-//! - **its newest version, not yet given:** the record is written for the
-//!   worker as `<key>.json`, as `GET /conversations/:id` answers it (the
-//!   stage is the key's, [`worker_key`]), the voice as `<key>.voice`, and
-//!   the owner's takes
+//! - **its newest version, not yet given:** the job is written for the
+//!   worker as `<key>.json` (`{ stage, voice, feed, version, key?, record }`,
+//!   some-ui's `ConversationJobSchema`; the key [`worker_key`]'s), the
+//!   voice again as `<key>.voice` for the worker's own check, and the
+//!   owner's takes
 //!   the version plays as `<key>.takes/` (`essay_media`'s, as a spoken
 //!   card's: a take not heard yet waits, one home lacks or couldn't hear is
 //!   refused), then its `conversation_render` row is kept;
@@ -22,10 +23,12 @@
 //!   feed, by the green light's day on home's clock ([`episode_key`]).
 //!
 //! **Given once.** A row is kept only after its files are written whole,
-//! and a step with a row is never given again. Files written whose row was
-//! not kept (a pass stopped between, or an account deleted) are taken out by
-//! the next pass's [`tidy`] before anything is given, so no input outlives
-//! its row, and the worker never renders a deleted account's record.
+//! and a step with a row is never given again. Before anything is given,
+//! each pass's [`tidy`] takes out files written whose row was not kept (a
+//! pass stopped between, or an account deleted), every partial a stopped
+//! write left, the copy of a podcast's takes once the podcast is made, and a
+//! deleted account's renders, work and worker logs: so within a pass no
+//! input outlives its row.
 //!
 //! **Deletion** (docs/identity.md invariant 9): each row and each `heard` is
 //! written holding `auth::DeletionLock`, in a statement or transaction that
@@ -103,6 +106,10 @@ pub struct Folders {
 	pub inputs: PathBuf,
 	/// What the worker made (`super::RENDERS_FOLDER`).
 	pub renders: PathBuf,
+	/// The worker's work between attempts (`super::WORK_FOLDER`).
+	pub work: PathBuf,
+	/// The worker's logs (`super::STATUS_FOLDER`).
+	pub status: PathBuf,
 }
 
 /// What one pass did, by counts.
@@ -137,9 +144,9 @@ enum Outcome {
 /// A storage failure listing the candidates; one conversation's failure is
 /// counted in [`Pass::failed`] and the others still go on.
 pub async fn run_once(db: &SqlitePool, folders: &Folders, deletion: &DeletionLock, voice: Voice, now: chrono::DateTime<chrono::Utc>) -> Result<Pass, sqlx::Error> {
-	let tidied = tidy(db, &folders.inputs).await?;
+	let tidied = tidy(db, folders).await?;
 	let mut done = Pass {
-		tidied: tidied.gone,
+		tidied: tidied.gone + tidied.takes + tidied.left,
 		failed: tidied.failed,
 		..Pass::default()
 	};
@@ -346,12 +353,21 @@ async fn give(
 			}
 		}
 	}
-	// The record exactly as `GET /conversations/:id` answers it: the stage
-	// is the key's, the voice its own file (some-ui#3701, C1742).
-	let record = json!({ "schema": step::SCHEMA, "id": step.conversation, "events": values });
+	// The job's file (some-ui's `ConversationJobSchema`, #3701, C1742): the
+	// step, and the record as `GET /conversations/:id` answers it.
+	let mut job = json!({
+		"stage": stage.name(),
+		"voice": step.voice.name(),
+		"feed": step.feed.name(),
+		"version": step.version,
+		"record": { "schema": step::SCHEMA, "id": step.conversation, "events": values },
+	});
+	if let Some(episode) = episode {
+		job["key"] = json!(episode);
+	}
 	let written = async {
 		whole(&folders.inputs, &[key.as_str(), ".voice"].concat(), (String::from(step.voice.name()) + "\n").as_bytes()).await?;
-		whole(&folders.inputs, &[key.as_str(), ".json"].concat(), record.to_string().as_bytes()).await
+		whole(&folders.inputs, &[key.as_str(), ".json"].concat(), job.to_string().as_bytes()).await
 	};
 	if written.await.is_err() {
 		return Ok(Outcome::Failed("drive"));
@@ -450,14 +466,26 @@ pub async fn wav_ms(path: &Path) -> std::io::Result<Option<u64>> {
 		let at = file.stream_position().await?;
 		match &chunk[0..4] {
 			b"fmt " => {
+				if size < 16 {
+					return Err(invalid("a fmt chunk shorter than its 16 bytes"));
+				}
 				let mut format = [0_u8; 16];
 				file.read_exact(&mut format).await?;
 				byte_rate = Some(u64::from(u32::from_le_bytes([format[8], format[9], format[10], format[11]])));
 			}
 			b"data" => {
 				let rate = byte_rate.filter(|rate| *rate > 0).ok_or_else(|| invalid("no byte rate before its data"))?;
-				// A streamed WAV's size may be unset: what the file holds.
-				let bytes = size.min(length.saturating_sub(at));
+				// A streamed WAV's size may be unset (all ones): what the file
+				// holds. Any other size past the file's end is a cut-off file,
+				// and `heard` is kept once, so it is never measured.
+				let remaining = length.saturating_sub(at);
+				let bytes = if size == u64::from(u32::MAX) {
+					remaining
+				} else if size > remaining {
+					return Err(invalid("a data chunk past the file's end"));
+				} else {
+					size
+				};
 				return Ok(Some(bytes.saturating_mul(1000) / rate));
 			}
 			_ => {}
@@ -469,46 +497,83 @@ pub async fn wav_ms(path: &Path) -> std::io::Result<Option<u64>> {
 /// What [`tidy`] did.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub struct Tidied {
-	/// Steps whose inputs went.
+	/// Steps whose inputs went: no row, or a half a stopped pass left.
 	pub gone: usize,
+	/// Copies of takes that went once their podcast was made.
+	pub takes: usize,
+	/// A deleted account's renders, work and worker logs that went.
+	pub left: usize,
 	/// Entries it could not read or remove, each tried again next pass.
 	pub failed: usize,
 }
 
-/// Takes out every input whose step has no row: one written by a pass that
-/// stopped before keeping it, or an account's since deleted.
+/// Every name in `folder`; a folder not there is empty, and one that does
+/// not read is counted.
+async fn names(folder: &Path, done: &mut Tidied) -> Vec<String> {
+	let mut names = Vec::new();
+	let mut entries = match tokio::fs::read_dir(folder).await {
+		Ok(entries) => entries,
+		Err(err) if err.kind() == std::io::ErrorKind::NotFound => return names,
+		Err(_unreadable) => {
+			done.failed += 1;
+			return names;
+		}
+	};
+	loop {
+		match entries.next_entry().await {
+			Ok(Some(entry)) => names.push(entry.file_name().to_string_lossy().into_owned()),
+			Ok(None) => return names,
+			Err(_unreadable) => {
+				done.failed += 1;
+				return names;
+			}
+		}
+	}
+}
+
+/// Removes `path`, a file or a folder; one already gone is no failure.
+async fn remove(path: &Path) -> std::io::Result<()> {
+	let removed = match tokio::fs::symlink_metadata(path).await {
+		Ok(meta) if meta.is_dir() => tokio::fs::remove_dir_all(path).await,
+		Ok(_) => tokio::fs::remove_file(path).await,
+		Err(err) => Err(err),
+	};
+	match removed {
+		Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(()),
+		other => other,
+	}
+}
+
+/// The step a worker's entry is of, by its name: `<key>`, `<key>.<what>` or
+/// `.<key>.<what>` (a folder, an input, a log, a partial).
+fn step_of(name: &str) -> Option<(&str, &str, u64, Stage)> {
+	let name = name.strip_prefix('.').map_or(name, |stripped| stripped);
+	let mut ends = name.match_indices('.').map(|(at, _)| at).chain([name.len()]);
+	// A key is four dot-separated parts: the fourth part's end.
+	let end = ends.nth(3)?;
+	parse_worker_key(&name[..end])
+}
+
+/// What no longer needs to be on the drive, before anything is given:
+///
+/// - an input whose step has no row (a pass stopped before keeping it, or
+///   its account deleted since), and every `.`-led partial a stopped write
+///   left, which may hold the record's words;
+/// - the copy of the owner's takes a podcast was given, once its
+///   `podcast.wav` is made: after that they are only in the podcast and in
+///   `voice_note_audio`;
+/// - a deleted account's renders, work and worker logs.
 ///
 /// # Errors
 /// A storage failure.
-pub async fn tidy(db: &SqlitePool, inputs: &Path) -> Result<Tidied, sqlx::Error> {
+pub async fn tidy(db: &SqlitePool, folders: &Folders) -> Result<Tidied, sqlx::Error> {
 	let mut done = Tidied::default();
-	let mut entries = match tokio::fs::read_dir(inputs).await {
-		Ok(entries) => entries,
-		Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(done),
-		Err(_unreadable) => {
-			done.failed += 1;
-			return Ok(done);
-		}
-	};
-	let mut keys: Vec<String> = Vec::new();
-	loop {
-		let entry = match entries.next_entry().await {
-			Ok(Some(entry)) => entry,
-			Ok(None) => break,
-			Err(_unreadable) => {
-				done.failed += 1;
-				break;
-			}
-		};
-		let name = entry.file_name().to_string_lossy().into_owned();
-		let key = [".json", ".voice", ".takes"].iter().find_map(|end| name.strip_suffix(end)).map(String::from);
-		if let Some(key) = key.filter(|key| parse_worker_key(key).is_some() && !keys.contains(key)) {
-			keys.push(key);
-		}
-	}
 	let mut conn = db.acquire().await?;
-	for key in keys {
-		let Some((subject, conversation, version, stage)) = parse_worker_key(&key) else {
+	let mut held: Vec<(String, bool)> = Vec::new();
+	for name in names(&folders.inputs, &mut done).await {
+		let path = folders.inputs.join(&name);
+		let partial = name.starts_with('.') && name.ends_with(".partial");
+		let Some((subject, conversation, version, stage)) = step_of(&name) else {
 			continue;
 		};
 		let step = Step {
@@ -518,29 +583,45 @@ pub async fn tidy(db: &SqlitePool, inputs: &Path) -> Result<Tidied, sqlx::Error>
 			feed: Feed::CardsEssay,
 			voice: Voice::Kokoro,
 		};
-		if given(&mut conn, &step, stage).await? {
-			continue;
+		let kept = !partial && given(&mut conn, &step, stage).await?;
+		if !kept {
+			match remove(&path).await {
+				Ok(()) => done.gone += 1,
+				Err(_unremoved) => done.failed += 1,
+			}
+		} else if let Some(key) = name.strip_suffix(".takes").filter(|_| stage == Stage::Podcast) {
+			let made = folders.renders.join(key).join("podcast.wav");
+			if tokio::fs::try_exists(&made).await.is_ok_and(|made| made) {
+				match remove(&path).await {
+					Ok(()) => done.takes += 1,
+					Err(_unremoved) => done.failed += 1,
+				}
+			}
 		}
-		let removed = [
-			tokio::fs::remove_file(inputs.join([key.as_str(), ".json"].concat())).await,
-			tokio::fs::remove_file(inputs.join([key.as_str(), ".voice"].concat())).await,
-			essay_media::remove_dir(&essay_media::folder_of(inputs, &key, Kind::Takes)).await,
-		];
-		if removed.iter().all(gone_or_done) {
-			done.gone += 1;
-		} else {
-			done.failed += 1;
+	}
+	for folder in [&folders.renders, &folders.work, &folders.status] {
+		for name in names(folder, &mut done).await {
+			let Some((subject, ..)) = step_of(&name) else {
+				continue;
+			};
+			let account = if let Some((_, account)) = held.iter().find(|(seen, _)| seen == subject) {
+				*account
+			} else {
+				let account = sqlx::query_scalar!(r#"SELECT EXISTS (SELECT 1 FROM account WHERE subject_id = ?1) AS "held!: bool""#, subject)
+					.fetch_one(&mut *conn)
+					.await?;
+				held.push((subject.to_owned(), account));
+				account
+			};
+			if !account {
+				match remove(&folder.join(&name)).await {
+					Ok(()) => done.left += 1,
+					Err(_unremoved) => done.failed += 1,
+				}
+			}
 		}
 	}
 	Ok(done)
-}
-
-/// A removal that worked, or found nothing to remove.
-fn gone_or_done(removed: &std::io::Result<()>) -> bool {
-	match removed {
-		Ok(()) => true,
-		Err(err) => err.kind() == std::io::ErrorKind::NotFound,
-	}
 }
 
 #[cfg(test)]

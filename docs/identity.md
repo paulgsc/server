@@ -215,6 +215,7 @@ above the button that deletes (invariant 22):
 | Drama prompts | `drama_prompt` |
 | Notes on the feeds' episodes | `episode_note` |
 | Conversation essays' records: topics, points, podcast versions, flags, the green light, emotion notes and preview approvals | `conversation_event` |
+| What home handed its render worker of each conversation version (the podcast, the video), with its feed and voice | `conversation_render` |
 | Hunches no Korean phrase did, as the owner typed or said them on KPLAY's shop | `phrase_hunch` |
 | Voice notes, game bites included | `voice_note`, `voice_note_audio`, `voice_transcript`, `voice_transcript_word`, `voice_transcript_verdict`, `voice_note_attention`, `voice_note_hear_again_supersedes`, `voice_note_meaning`, `game_bite`, `bite_match`, `bite_mapping`, `studio_take_on_drive`, `voice_note_set_aside`, `studio_take_move`, `voice_note_deletion`, `stage_want`, `voice_note_fast_track` |
 | What the phone noted beside a soundbite or a LeetType spoken answer | `study_note` |
@@ -592,11 +593,13 @@ nowhere is marked as such and belongs to review.
      which takes the lock around keeping each step it gave
      (`conversation_render`), in a statement that checks the subject's
      `account` row, and around writing a podcast's `heard` back to the
-     record, in a `BEGIN IMMEDIATE` transaction that checks it first. Its
-     inputs on the drive whose row is gone are taken out by its next pass
-     before it gives anything, so the render worker never renders a deleted
-     account's record
-     (`nothing_is_given_or_heard_for_a_deleted_account_and_its_inputs_go`).
+     record, in a `BEGIN IMMEDIATE` transaction that checks it first. It
+     writes a step's files before that hold, so an account deleted between
+     the two leaves them on the drive until its next pass (a minute), which
+     takes out every input whose row is gone, and a deleted account's
+     renders, work and worker logs, before it gives anything
+     (`nothing_is_given_or_heard_for_a_deleted_account_and_its_inputs_go`,
+     `a_write_for_an_account_gone_since_the_read_keeps_nothing`).
 
    A new writer of subject-scoped rows outside a request must do the same,
    or its rows can outlive a deleted account. Every hold is short, so a

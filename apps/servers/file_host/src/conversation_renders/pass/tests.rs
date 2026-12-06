@@ -93,6 +93,8 @@ async fn home() -> Home {
 	let folders = Folders {
 		inputs: dir.path().join("conversation-renders"),
 		renders: dir.path().join("renders"),
+		work: dir.path().join("work"),
+		status: dir.path().join("status"),
 	};
 	Home {
 		pool: pool().await,
@@ -140,11 +142,16 @@ async fn a_versions_podcast_is_given_once_in_the_jobs_voice_with_its_record() {
 	let key = "subject-a.why-a-log.v1.podcast";
 	let input = home.input(key);
 	assert_eq!(
-		(input["schema"].as_str(), input["id"].as_str()),
+		(input["stage"].as_str(), input["voice"].as_str(), input["feed"].as_str(), input["version"].as_u64()),
+		(Some("podcast"), Some("kokoro"), Some("playoff-delta"), Some(1))
+	);
+	assert_eq!(input.get("key"), None, "a podcast has no episode key");
+	assert_eq!(
+		(input["record"]["schema"].as_str(), input["record"]["id"].as_str()),
 		(Some("some-ui.conversation/2"), Some(C)),
 		"the record as GET /conversations/:id answers it"
 	);
-	assert_eq!(input["events"].as_array().unwrap().len(), 2);
+	assert_eq!(input["record"]["events"].as_array().unwrap().len(), 2);
 	assert_eq!(std::fs::read_to_string(home.folders.inputs.join(String::from(key) + ".voice")).unwrap(), "kokoro\n");
 	assert_eq!(home.rows().await, vec![(1, "podcast".to_owned(), None, "playoff-delta".to_owned(), "kokoro".to_owned())]);
 	let second = home.pass().await;
@@ -181,7 +188,9 @@ async fn a_green_lit_version_is_given_for_its_video_keyed_by_the_green_lights_da
 	put(&home.pool, green_light(1), "2026-12-07T03:00:00.000Z").await;
 	let given = home.pass().await;
 	assert_eq!((given.given, given.failed), (1, 0));
-	assert_eq!(home.input("subject-a.why-a-log.v1.video")["events"].as_array().unwrap().len(), 4);
+	let input = home.input("subject-a.why-a-log.v1.video");
+	assert_eq!((input["stage"].as_str(), input["key"].as_str()), (Some("video"), Some("why-a-log-2026-12-06")));
+	assert_eq!(input["record"]["events"].as_array().unwrap().len(), 4);
 	let rows = home.rows().await;
 	assert_eq!(
 		rows[1],
@@ -214,27 +223,122 @@ async fn nothing_is_given_or_heard_for_a_deleted_account_and_its_inputs_go() {
 	put(&home.pool, version(1, None), "2026-12-06T18:01:00.000Z").await;
 	home.pass().await;
 	home.made("subject-a.why-a-log.v1.podcast", 1_000);
-	// The account's rows go; the worker's input is still on the drive.
+	for (folder, name) in [
+		(&home.folders.work, "subject-a.why-a-log.v1.video"),
+		(&home.folders.status, "subject-a.why-a-log.v1.video.failed.log"),
+	] {
+		std::fs::create_dir_all(folder).unwrap();
+		std::fs::write(folder.join(name), "x").unwrap();
+	}
+	std::fs::write(home.folders.status.join("last-pass"), "1").unwrap();
+	// The account's rows go; the worker's files are still on the drive.
 	sqlx::query("DELETE FROM account WHERE subject_id = ?1").bind(A).execute(&home.pool).await.unwrap();
 	assert!(home.rows().await.is_empty());
 	let after = home.pass().await;
-	assert_eq!((after.tidied, after.heard, after.given), (1, 0, 0));
-	assert!(!home.folders.inputs.join("subject-a.why-a-log.v1.podcast.json").exists());
-	assert!(!home.folders.inputs.join("subject-a.why-a-log.v1.podcast.voice").exists());
+	assert_eq!((after.heard, after.given), (0, 0));
+	assert_eq!(after.tidied, 5, "its input, voice, podcast, work and log");
+	for gone in [
+		home.folders.inputs.join("subject-a.why-a-log.v1.podcast.json"),
+		home.folders.inputs.join("subject-a.why-a-log.v1.podcast.voice"),
+		home.folders.renders.join("subject-a.why-a-log.v1.podcast"),
+		home.folders.work.join("subject-a.why-a-log.v1.video"),
+		home.folders.status.join("subject-a.why-a-log.v1.video.failed.log"),
+	] {
+		assert!(!gone.exists(), "{gone:?}");
+	}
+	assert!(home.folders.status.join("last-pass").exists(), "the worker's own files are not a step's");
+}
+
+/// A subject whose account went between the pass's read and its write: its
+/// events are still there (here, a subject that never had one), so the pass
+/// reaches the write, which checks the account under the lock.
+#[tokio::test]
+async fn a_write_for_an_account_gone_since_the_read_keeps_nothing() {
+	let home = home().await;
+	let gone = "subject-gone";
+	let put_gone = |event: Value| {
+		let pool = home.pool.clone();
+		async move {
+			let event = conversation_repo::step::parse(event).unwrap();
+			let mut tx = pool.begin_with("BEGIN IMMEDIATE").await.unwrap();
+			conversation_repo::append(&mut tx, gone, C, &event, "2026-12-06T18:00:00.000Z").await.unwrap();
+			tx.commit().await.unwrap();
+		}
+	};
+	put_gone(topic("cards-essay")).await;
+	put_gone(version(1, None)).await;
+	let given = home.pass().await;
+	assert_eq!((given.given, given.failed), (0, 0), "no row is kept for it");
+	assert!(home.rows().await.is_empty());
+	assert_eq!(home.pass().await.tidied, 2, "and the files it wrote go the next pass");
+	// Given before the account went, and made since: no heard is kept.
+	sqlx::query("INSERT INTO conversation_render (subject_id, conversation_id, version, stage, key, feed, voice, given_at) VALUES (?1, ?2, 1, 'podcast', NULL, 'cards-essay', 'kokoro', 'then')")
+		.bind(gone)
+		.bind(C)
+		.execute(&home.pool)
+		.await
+		.unwrap();
+	home.made("subject-gone.why-a-log.v1.podcast", 1_000);
+	let heard = home.pass().await;
+	assert_eq!((heard.heard, heard.failed), (0, 0));
+	let events: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM conversation_event WHERE subject_id = ?1")
+		.bind(gone)
+		.fetch_one(&home.pool)
+		.await
+		.unwrap();
+	assert_eq!(events, 2);
 }
 
 #[tokio::test]
-async fn an_input_without_its_row_is_tidied_and_one_with_it_is_kept() {
+async fn a_podcast_that_does_not_read_is_never_measured() {
+	let home = home().await;
+	put(&home.pool, topic("cards-essay"), "2026-12-06T18:00:00.000Z").await;
+	put(&home.pool, version(1, None), "2026-12-06T18:01:00.000Z").await;
+	home.pass().await;
+	let folder = home.folders.renders.join("subject-a.why-a-log.v1.podcast");
+	std::fs::create_dir_all(&folder).unwrap();
+	std::fs::write(folder.join("podcast.wav"), b"not a wav").unwrap();
+	let failed = home.pass().await;
+	assert_eq!((failed.heard, failed.failed), (0, 1));
+	assert_eq!(home.events().await.len(), 2, "no heard is kept");
+}
+
+#[tokio::test]
+async fn an_input_without_its_row_or_half_written_goes_and_a_made_podcasts_takes_go() {
 	let home = home().await;
 	std::fs::create_dir_all(home.folders.inputs.join("subject-a.c.v1.podcast.takes")).unwrap();
-	for name in ["subject-a.c.v1.podcast.json", "subject-a.c.v1.podcast.voice", "not-a-key.json"] {
+	std::fs::create_dir_all(home.folders.inputs.join(".subject-a.c.v2.podcast.takes.partial")).unwrap();
+	for name in [
+		"subject-a.c.v1.podcast.json",
+		"subject-a.c.v1.podcast.voice",
+		"not-a-key.json",
+		".subject-a.c.v2.podcast.json.partial",
+	] {
 		std::fs::write(home.folders.inputs.join(name), "{}").unwrap();
 	}
-	let tidied = tidy(&home.pool, &home.folders.inputs).await.unwrap();
-	assert_eq!((tidied.gone, tidied.failed), (1, 0));
+	let tidied = tidy(&home.pool, &home.folders).await.unwrap();
+	assert_eq!((tidied.gone, tidied.failed), (5, 0));
 	assert!(!home.folders.inputs.join("subject-a.c.v1.podcast.takes").exists());
+	assert!(!home.folders.inputs.join(".subject-a.c.v2.podcast.json.partial").exists());
 	assert!(home.folders.inputs.join("not-a-key.json").exists(), "a file of another shape is never touched");
-	assert_eq!(tidy(&home.pool, Path::new("/nowhere/at/all")).await.unwrap().failed, 0);
+	// A step with its row keeps its input; its takes go once its podcast is made.
+	put(&home.pool, topic("cards-essay"), "2026-12-06T18:00:00.000Z").await;
+	put(&home.pool, version(1, None), "2026-12-06T18:01:00.000Z").await;
+	home.pass().await;
+	let takes = home.folders.inputs.join("subject-a.why-a-log.v1.podcast.takes");
+	std::fs::create_dir_all(&takes).unwrap();
+	assert_eq!(tidy(&home.pool, &home.folders).await.unwrap(), super::Tidied::default(), "not made yet: kept");
+	home.made("subject-a.why-a-log.v1.podcast", 1_000);
+	assert_eq!(tidy(&home.pool, &home.folders).await.unwrap().takes, 1);
+	assert!(!takes.exists());
+	assert!(home.folders.inputs.join("subject-a.why-a-log.v1.podcast.json").exists());
+	let nowhere = Folders {
+		inputs: Path::new("/nowhere/at/all").to_path_buf(),
+		renders: Path::new("/nowhere/at/all").to_path_buf(),
+		work: Path::new("/nowhere/at/all").to_path_buf(),
+		status: Path::new("/nowhere/at/all").to_path_buf(),
+	};
+	assert_eq!(tidy(&home.pool, &nowhere).await.unwrap().failed, 0);
 }
 
 #[tokio::test]
@@ -252,6 +356,23 @@ async fn a_wavs_length_is_its_data_over_its_byte_rate() {
 	streamed[at..at + 4].copy_from_slice(&u32::MAX.to_le_bytes());
 	std::fs::write(&path, streamed).unwrap();
 	assert_eq!(wav_ms(&path).await.unwrap(), Some(500));
+	// Cut off: a data size past the file's end is never measured.
+	let mut cut = wav(500);
+	cut.truncate(cut.len() - 100);
+	std::fs::write(&path, cut).unwrap();
+	assert!(wav_ms(&path).await.is_err());
+	// A fmt chunk shorter than its 16 bytes is not read past.
+	let mut short = wav(500);
+	let at = short.windows(4).position(|w| w == b"fmt ").unwrap() + 4;
+	short[at..at + 4].copy_from_slice(&8_u32.to_le_bytes());
+	std::fs::write(&path, short).unwrap();
+	assert!(wav_ms(&path).await.is_err());
+	// An odd-sized chunk before the data is padded to an even length.
+	let mut odd = wav(250);
+	let list = odd.windows(4).position(|w| w == b"LIST").unwrap();
+	odd[list + 4..list + 8].copy_from_slice(&15_u32.to_le_bytes());
+	std::fs::write(&path, odd).unwrap();
+	assert_eq!(wav_ms(&path).await.unwrap(), Some(250));
 }
 
 #[test]

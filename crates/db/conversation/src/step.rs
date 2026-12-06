@@ -79,10 +79,11 @@ pub const PREVIEW_VARIANTS_MOST: usize = 3;
 /// (`FlagIdSchema`, trimmed).
 const NAME_MOST: usize = 64;
 
-/// The feed a conversation's episode is listed in (`ConversationTopicSchema`'s
-/// `feed`, PDG2 d2, paulgsc/some-ui#3599): a closed union, both repos holding
-/// the same members. A topic without one is a cards essay, so every record
-/// kept before it replays as it did.
+/// The feed a conversation's episode is listed in.
+///
+/// `ConversationTopicSchema`'s `feed` (PDG2 d2, paulgsc/some-ui#3599): a
+/// closed union, both repos holding the same members. A topic without one is
+/// a cards essay, so every record kept before it replays as it did.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "kebab-case")]
 pub enum Feed {

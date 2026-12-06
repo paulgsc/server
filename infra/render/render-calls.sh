@@ -782,14 +782,15 @@ record() {
     conversation)
       # The voice is file_host's word, read here as one of the closed set or
       # refused; one home runs no speaker for fails by its name, never said
-      # by another voice (PDG2 d2). The record file is the record as home
-      # holds it, { schema, id, events }; the stage is the key's. The
-      # recorder writes the stage's files in --out: podcast.wav,
+      # by another voice (PDG2 d2). The job file is file_host's
+      # { stage, voice, feed, version, key?, record } (some-ui's
+      # ConversationJobSchema, #3701, C1742), which the flags must agree
+      # with. The recorder writes the stage's files in --out: podcast.wav,
       # podcast.timed.json and turns/ for the podcast; portrait.mp4,
-      # landscape.mp4, thumbnail.png and each cut's folder for the video,
-      # which it cuts from the podcast's turns/ in that same folder, so the
-      # made podcast's files are copied in first (some-ui#3701, C1742).
-      local voice= stage=${key##*.} known= v takes=() podcast
+      # landscape.mp4, their cut lists, thumbnail.png and each cut's work
+      # folder for the video, which it cuts from the made podcast's turns/
+      # in --podcast.
+      local voice= stage=${key##*.} known= v takes=() podcast=()
       read -r voice < "$INPUT/$key.voice"
       for v in "${CONVERSATION_VOICES[@]}"; do [ "$v" = "$voice" ] && known=1; done
       if [ -z "$known" ]; then
@@ -804,14 +805,10 @@ record() {
         takes=(--takes "$INPUT/$key.takes")
       fi
       if [ "$stage" = video ]; then
-        podcast=$RENDERS/${key%.video}.podcast
-        if [ ! -e "$podcast/podcast.wav" ] || [ ! -d "$podcast/turns" ]; then
+        podcast=(--podcast "$RENDERS/${key%.video}.podcast")
+        if [ ! -e "$RENDERS/${key%.video}.podcast/podcast.wav" ]; then
           echo "the conversation $key has no podcast to cut its video from"
           return 2
-        fi
-        if ! { mkdir -p "$WORK/$key" && cp -R "$podcast/turns" "$podcast/podcast.wav" "$podcast/podcast.timed.json" "$WORK/$key/"; }; then
-          echo "the podcast of $key could not be copied into its work folder"
-          return 1
         fi
       fi
       # COMMON's --speaker is Kokoro's: the voice's own speaker takes its place.
@@ -826,7 +823,7 @@ record() {
       done
       (cd "$APP_DIR" && "$TSX" tests/record/conversation.ts "${common[@]}" \
         --record-file "$INPUT/$key.json" --stage "$stage" --voice "$voice" \
-        "${takes[@]}" --out "$WORK/$key") ;;
+        "${takes[@]}" "${podcast[@]}" --out "$WORK/$key") ;;
     report)
       # The report is written from home's counts by the recorder itself
       # (`reportWeek`); it names the finished folder for the week in --out,
@@ -1494,7 +1491,7 @@ inputs_of() {
     # from its podcast's turns too.
     conversation)
       printf '%s\n' "$INPUT/$2.json" "$INPUT/$2.voice" "$INPUT/$2.takes"
-      [[ "$2" != *.video ]] || echo "$RENDERS/${2%.video}.podcast/turns" ;;
+      [[ "$2" != *.video ]] || echo "$RENDERS/${2%.video}.podcast" ;;
     # What file_host hands beside it is made from too (#1052), whether given
     # or not.
     cards-essay)
