@@ -72,15 +72,18 @@ pub struct Last {
 /// failure. So while the record can't be read:
 ///
 /// - the run totals stay as `last` last read them, since a running total that
-///   was read is still true as a lower bound, and the repair that replaces
-///   the record reads as a reset `DeployFailed` sees, however long it was
-///   unreadable (the coordinator's call C1511, after `NaN` on the totals
-///   hid that reset from `increase()`). envctl refuses every on-demand or
-///   relayed pass over an unreadable record and never writes it anew from
-///   nothing (#1224, #1326), so only a repair replaces it, and a sweep
-///   reads the repaired totals before the next run: that run's own rise is
-///   seen. The bound is a failing run that the same 10 s sweep reads
-///   together with the repair, when its total equals the one held;
+///   was read is still true as a lower bound (the coordinator's call
+///   C1511, after `NaN` on the totals hid a reset from `increase()`).
+///   envctl refuses every on-demand or relayed pass over an unreadable
+///   record and never writes it anew from nothing (#1224, #1326), so it
+///   stays unreadable until someone repairs it. Delete it to repair it: the
+///   totals then read 0, a drop `increase()` adds nothing for, and the next
+///   run's own rise is seen. A restored copy whose totals are lower than
+///   those held, but not 0, reads as a reset `increase()` adds whole, a
+///   `DeployFailed` for an hour with no deploy behind it. A run that fails
+///   within the same sweep as the repair is missed when its total equals
+///   the one held, or when file_host restarted while the record was
+///   unreadable (no total held: a new series' first sample is no increase);
 /// - the last run's time and exit code and the newest epoch seen, which
 ///   state a current value, are `NaN`, a gap, as is the marker's age when it
 ///   can't be read.
@@ -233,8 +236,8 @@ mod tests {
 		assert!(value(&held, "home_deploy_latest_seen_epoch").is_some_and(f64::is_nan));
 		assert_eq!(value(&held, "home_deploy_wanted_age_seconds"), Some(600.0));
 
-		let healed = gauges(&mut last, &Ok(recorded(1)), &Ok(None));
-		assert_eq!(value(&healed, "home_deploy_runs/rolled_back"), Some(1.0), "repaired: a reset, then its own outcome");
+		let repaired = gauges(&mut last, &Ok(recorded(1)), &Ok(None));
+		assert_eq!(value(&repaired, "home_deploy_runs/rolled_back"), Some(1.0), "read again: as it now says");
 	}
 
 	/// The deploy relay's failures are read as the runs are (RELAY, #787).

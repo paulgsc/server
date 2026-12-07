@@ -761,7 +761,7 @@ tests:
         alertname: DeployFailed
         exp_alerts: []
 
-  - name: a rollback after a record held for 2.5 hours is repaired is DeployFailed (#1208)
+  - name: a rollback read with the repair of a record held 2.5 hours is DeployFailed (#1208)
     # The record read 3 rollbacks, then could not be read for 2.5 hours, which
     # file_host exports held at 3 (C1511); it was repaired and the next
     # deploy rolled back: 1, a reset increase() sees (#1326).

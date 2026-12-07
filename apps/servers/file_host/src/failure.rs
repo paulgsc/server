@@ -272,8 +272,8 @@ steps! {
 	ClipsWalkRejected => Clips, "walk_rejected";
 	/// Open: home's deploy record (`state.json`) is there and can't be read
 	/// or parsed. Every sweep meets it again until someone repairs it: envctl
-	/// refuses every deploy over it and never writes it anew from nothing
-	/// (HD3, #1208; #1326), so it never heals by itself.
+	/// refuses every on-demand or relayed pass over it and never writes it
+	/// anew from nothing (HD3, #1208; #1326), so it never heals by itself.
 	HomeDeployReadState => HomeDeploy, "read_state", open;
 	/// Open: home's deploy marker is there and its time can't be read, so
 	/// how long a deploy has waited is unknown (HD3, #1208).

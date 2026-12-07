@@ -618,8 +618,8 @@ relay, step 6). The deploy itself polls nothing (the owner's ask,
    `state.json` can't be read there is no last pull to read, so the pull
    gap and the 6 hours hold no ask back; but envctl reads it strictly and
    refuses every on-demand or relayed pass over it, never writing it anew
-   from nothing, so nothing pulls until someone repairs it (#1208, #1224,
-   #1326).
+   from nothing, so no on-demand deploy pulls until someone repairs it,
+   by deleting it (#1208, #1224, #1326).
 5. **Loud.** Five alerts reach the owner (the fifth, `DeployRelayFailing`,
    is the relay's, step 6): `DeployFailed` (a deploy rolled
    back or failed in the last hour), `DeployStuck` (a marker 30 minutes

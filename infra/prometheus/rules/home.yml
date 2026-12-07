@@ -659,12 +659,13 @@ groups:
         # unserved until someone looks. home_deploy_runs only rises (the
         # deploy's own totals), so increase() over the hour sees each one;
         # resolved an hour after the last. While file_host can't read the
-        # record it holds the totals as last read (HD3, #1208, C1511), so the
-        # repair that replaces it reads as a reset increase() sees, however
-        # long it was unreadable. envctl refuses every on-demand or relayed
-        # pass over it and never writes it anew (#1224, #1326), so a sweep
-        # reads the repair before the next run. HomeFailuresOpen tells the
-        # unreadable record after about 2 hours.
+        # record it holds the totals as last read (HD3, #1208, C1511), and
+        # envctl refuses every on-demand or relayed pass over it and never
+        # writes it anew (#1224, #1326); HomeFailuresOpen tells it after
+        # about 2 hours. Repair it by deleting it: the totals read 0, which
+        # adds nothing, and the next run's rise is seen. A restored copy with
+        # lower, non-zero totals reads as a reset and fires this for an hour
+        # with no deploy behind it (metrics::deploy::record_state).
         expr: sum(increase(home_deploy_runs{outcome=~"rolled_back|failed"}[1h])) > 0
         labels:
           objective: HD2
@@ -700,10 +701,10 @@ groups:
         # or its cursor (`check`), or a deploy's report did not reach the
         # mailbox (`report`: not put, not queued by an on-demand pass, or
         # dropped from a full outbox; #1326), or it could not start at all.
-        # Each failure is counted in state.json, never absorbed: a tick
-        # counts each step at most once, a pass each report it lost. Three
-        # failures in an hour, so one blip
-        # of the mailbox is not a page; a tick that fails both steps (the
+        # Each failure is counted in state.json, never absorbed, so one
+        # tick can count several (a cursor that cannot be read or written,
+        # each report dropped). Three failures in an hour, so one blip of
+        # the mailbox is not a page; a tick that fails both steps (the
         # mailbox down with a report waiting) counts two, so two such ticks
         # page. The coordinator then hears nothing of home's deploys.
         expr: sum(increase(home_deploy_relay_failures[1h])) >= 3
