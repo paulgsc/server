@@ -396,6 +396,13 @@ which reads bites and writes `bite_match`, is a separate worker (call C160,
   whose reconcile fails part way is tried again each pass and held as
   `game_failed` while it keeps failing, with a warning each pass. Both are
   `failures_open{process="bite-matched"}` levels `HomeFailuresOpen` tells.
+- **A game read again when it changes** (#1351). The worker reconciles a
+  final game again when its bites, their mappings or its play log changed
+  since it last did (`reconcile::State`): bites by how many and the newest,
+  so one deleted and another said between passes is a change. A bite whose
+  newest match is `unmatched` brings its game back, whatever the week, once
+  the game's play log grew after that match: plays home kept later (a fuller
+  final, #1350) may hold its play.
 - **A said-first proposal** (`reconcile::propose`, for the shot writer,
   GWB9) is a `bite_mapping` row only if the scenario is in home's set and
   `scenario_engine::could_be` at the bite's time holds it; a refused one adds
