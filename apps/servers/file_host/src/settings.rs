@@ -128,6 +128,11 @@ impl Teams {
 	pub const fn is_empty(&self) -> bool {
 		self.0.is_empty()
 	}
+
+	/// The teams named, sorted, each once.
+	pub fn iter(&self) -> impl Iterator<Item = &str> {
+		self.0.iter().map(String::as_str)
+	}
 }
 
 impl TryFrom<Vec<String>> for Teams {
@@ -159,8 +164,10 @@ impl From<Teams> for Vec<String> {
 ///
 /// The game feed fetches a game's summary only when one of its sides is
 /// named, and sleeps the scoreboard until a named team's next kickoff
-/// (`game_feed::pass::Watch`). **Every game by default** (no team named), as
-/// before the setting existed.
+/// (`game_feed::pass::Watch`). Each named team's season is fetched about
+/// daily and served at `GET /games/schedule` (paulgsc/server#1346, CLK8).
+/// **Every game by default** (no team named), as before the setting
+/// existed; then no season is fetched.
 ///
 /// A namespace of its own beside [`GameFeed`], not a field of it: the web
 /// app sets the switch with `{ following }` alone, and a field there would

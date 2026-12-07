@@ -72,21 +72,19 @@ pub struct Last {
 /// failure. So while the record can't be read:
 ///
 /// - the run totals stay as `last` last read them, since a running total that
-///   was read is still true as a lower bound, and the deploy that rewrites
-///   the record anew (envctl starts it from nothing) then reads as a reset
-///   `DeployFailed` sees, however long it was unreadable (the
-///   coordinator's call C1511, after `NaN` on the totals hid that reset
-///   from `increase()`). Two bounds, where `DeployFailed` does not tell the
-///   healing run's failure: its outcome's held total is exactly 1, so it
-///   reads 1 then 1; or `file_host` restarted while the record was
-///   unreadable, which leaves the totals absent until a tick reads them,
-///   more than an hour before the healing run. `HomeFailuresOpen` tells
-///   the unreadable record only once it has stayed so about 2 hours, so
-///   either is told by neither alert when the record was unreadable for
-///   less than that: a held total of 1 healed by a run that fails, or a
-///   record unreadable for 1 to 2 hours across a restart, healed by a run
-///   that fails more than an hour after the restart. Both come from envctl
-///   rewriting an unreadable record from nothing (#1224);
+///   was read is still true as a lower bound (the coordinator's call
+///   C1511, after `NaN` on the totals hid a reset from `increase()`).
+///   envctl refuses every on-demand or relayed pass over an unreadable
+///   record and never writes it anew from nothing (#1224, #1326), so it
+///   stays unreadable until someone repairs it. Delete it to repair it: the
+///   totals then read 0, a drop `increase()` adds nothing for, and the next
+///   run's own rise is seen. A restored copy whose totals are lower than
+///   those held, but not 0, reads as a reset `increase()` adds whole, a
+///   `DeployFailed` for an hour with no deploy behind it. A run that fails
+///   within the same sweep as the repair is missed when its total equals
+///   the one held, or when `file_host` restarted while the record was
+///   unreadable and no sample from before the restart is left in the hour
+///   (a new series' first sample is no increase);
 /// - the last run's time and exit code and the newest epoch seen, which
 ///   state a current value, are `NaN`, a gap, as is the marker's age when it
 ///   can't be read.
@@ -119,6 +117,7 @@ pub fn record_state(last: &mut Last, recorded: &std::io::Result<Recorded>, marke
 			("no_newer_image", counts.no_newer_image),
 			("deferred", counts.deferred),
 			("superseded", counts.superseded),
+			("already_applied", counts.already_applied),
 		] {
 			metrics::gauge!("home_deploy_runs", "outcome" => outcome).set(as_f64(value));
 		}
@@ -198,11 +197,11 @@ mod tests {
 	}
 
 	/// HD3 (#1208), C1511: while the record can't be read its run totals
-	/// stay as last read (a lower bound still true), so the deploy that
-	/// writes it anew reads as a reset `DeployFailed` sees; read from no
-	/// earlier tick (a restart) they are absent, never 0. What states a
-	/// current value (the last run, the newest epoch, the marker's age) is a
-	/// gap. Family: unreadable from the start, read then unreadable, then
+	/// stay as last read (a lower bound still true), and once read again
+	/// they are what it now says (`record_state` says what a repair costs);
+	/// read from no earlier tick (a restart) they are absent, never 0. What
+	/// states a current value (the last run, the newest epoch, the marker's
+	/// age) is a gap. Family: unreadable from the start, read then unreadable, then
 	/// read anew; the marker absent, waiting, unreadable.
 	#[test]
 	fn an_unreadable_record_holds_its_totals_and_gaps_the_rest_never_zero() {
@@ -238,8 +237,8 @@ mod tests {
 		assert!(value(&held, "home_deploy_latest_seen_epoch").is_some_and(f64::is_nan));
 		assert_eq!(value(&held, "home_deploy_wanted_age_seconds"), Some(600.0));
 
-		let healed = gauges(&mut last, &Ok(recorded(1)), &Ok(None));
-		assert_eq!(value(&healed, "home_deploy_runs/rolled_back"), Some(1.0), "written anew: a reset, then its own outcome");
+		let repaired = gauges(&mut last, &Ok(recorded(1)), &Ok(None));
+		assert_eq!(value(&repaired, "home_deploy_runs/rolled_back"), Some(1.0), "read again: as it now says");
 	}
 
 	/// The deploy relay's failures are read as the runs are (RELAY, #787).
@@ -256,6 +255,23 @@ mod tests {
 		let read = gauges(&mut Last::default(), &Ok(recorded), &Ok(None));
 		assert_eq!(value(&read, "home_deploy_relay_failures/check"), Some(2.0), "{read:?}");
 		assert_eq!(value(&read, "home_deploy_relay_failures/report"), Some(1.0));
+	}
+
+	/// The relay's pass for a release already applied and one main moved
+	/// past are exported apart (#1326).
+	#[test]
+	fn already_applied_and_superseded_are_exported_apart() {
+		let recorded = Recorded {
+			counts: Counts {
+				superseded: 2,
+				already_applied: 5,
+				..Counts::default()
+			},
+			..Recorded::default()
+		};
+		let read = gauges(&mut Last::default(), &Ok(recorded), &Ok(None));
+		assert_eq!(value(&read, "home_deploy_runs/superseded"), Some(2.0), "{read:?}");
+		assert_eq!(value(&read, "home_deploy_runs/already_applied"), Some(5.0), "{read:?}");
 	}
 
 	/// HD3 (#1208), invariant 9: each unreadable file is held open, as a

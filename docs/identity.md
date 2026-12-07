@@ -397,7 +397,10 @@ public game data as a list: every play home kept of a game, as the scenarios
 it was. It holds nothing of the person and keeps no take, but it is a
 `Paired` phone's all the same, as the socket is (no session is `401`, a
 browser's cookie session `403`), so home answers nothing to a client that is
-not the owner's phone. Nothing of the request is stored or logged.
+not the owner's phone. Nothing of the request is stored or logged. The
+chosen teams' seasons (`GET /games/schedule`, the same module) are held to
+the same: public game data, but which teams it lists is the owner's
+game-teams setting, so only the owner's paired phone reads it.
 
 That is not a defence against script running on the app's own origin (an
 XSS). Such script can start a pairing with the cookie and hand the code to a

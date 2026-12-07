@@ -1,4 +1,5 @@
-//! Handlers for `routes::games`: a game's moment log.
+//! Handlers for `routes::games`: a game's moment log, and the chosen teams'
+//! seasons.
 //!
 //! Game Week Bites, paulgsc/some-ui#2074. The log is every play home kept of
 //! the game, each as the scenarios it was, in the game's order
@@ -14,6 +15,15 @@
 //! list it, then one replay through the engine. Nothing is cached: the
 //! answer is a function of the log and the time, and the engine's version is
 //! in it.
+//!
+//! **The seasons** (paulgsc/server#1346, CLK8) are each team's schedule as
+//! the game feed last kept it ([`seasons`]), so a client can place a game
+//! ahead of its week (Clock, paulgsc/some-ui#3703). **Cost:** one read of the
+//! teams setting, then per chosen team (at most `settings::MAX_TEAMS`) one
+//! indexed read of its newest schedule
+//! (`game_feed_response_schedule_by_url`) and one parse of it, and one more
+//! of each per stray 200 kept since its newest season that reads
+//! (`game_feed_repo::schedule`).
 //!
 //! **What it holds of the person: nothing.** Only ESPN's public game data
 //! read through the engine; no take. It takes a [`Paired`] phone all the
@@ -64,6 +74,119 @@ pub(crate) struct Moment {
 	pub period: Option<i64>,
 	/// The game clock at the snap (`4:05`).
 	pub clock: Option<String>,
+}
+
+/// `GET /games/schedule`: the season of each team the game feed follows.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct Seasons {
+	/// One per team `settings::GameTeams` names that home kept a season of,
+	/// in the setting's order. Empty when it names none (every game): no
+	/// team's season is fetched then.
+	pub teams: Vec<TeamSeason>,
+}
+
+/// One team's season, as the newest schedule home kept of it that reads says.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct TeamSeason {
+	/// As the setting names it, and the scoreboard spells it (`SF`).
+	pub team: String,
+	/// When home fetched this schedule (ISO-8601 UTC): about once a day while
+	/// the feed follows, so how old it is says whether it still does.
+	pub fetched_at: String,
+	pub season: Option<i64>,
+	/// 1 preseason, 2 regular season, 3 postseason.
+	pub season_type: Option<i64>,
+	pub bye_week: Option<i64>,
+	/// Every game of it, played or not, in the season's order.
+	pub games: Vec<ScheduledGame>,
+}
+
+/// One game on a team's season.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct ScheduledGame {
+	/// ESPN's event id: the scoreboard's, `/ws/game-week`'s and
+	/// `/games/:id/moments`'.
+	pub id: String,
+	/// ISO-8601 UTC.
+	pub kickoff: Option<String>,
+	/// `false` while the league has not set the time, so `kickoff` is ESPN's
+	/// placeholder (a late-season game awaiting its slot).
+	pub kickoff_known: bool,
+	pub week: Option<i64>,
+	pub season_type: Option<i64>,
+	/// ESPN's abbreviations; a neutral-site game still names a home side.
+	pub home: Option<String>,
+	pub away: Option<String>,
+	/// `pre`, `in` or `post` when the schedule was fetched; `null` when ESPN
+	/// says none it uses.
+	pub state: Option<&'static str>,
+	/// Over and final when the schedule was fetched.
+	#[serde(rename = "final")]
+	pub is_final: bool,
+}
+
+impl ScheduledGame {
+	fn from_feed(game: nfl_feed::schedule::Game) -> Self {
+		Self {
+			kickoff: game.kickoff.map(|at| at.to_rfc3339_opts(SecondsFormat::Secs, true)),
+			kickoff_known: game.kickoff_known,
+			week: game.week,
+			season_type: game.season_type,
+			state: game.status.state.map(nfl_feed::GameState::as_str),
+			is_final: game.status.is_final(),
+			home: game.home,
+			away: game.away,
+			id: game.id,
+		}
+	}
+}
+
+/// The season of each team `teams` names, as home kept it by `now`. A team
+/// with no schedule kept that reads is left out.
+///
+/// Like the moment log it does not read the operator's switch: a paused feed
+/// serves the seasons it last kept, and `fetchedAt` says how old each is.
+///
+/// # Errors
+/// Any storage failure.
+pub(crate) async fn seasons(db: &SqlitePool, teams: &crate::settings::Teams, now: DateTime<Utc>) -> Result<Seasons, sqlx::Error> {
+	let as_of = now.to_rfc3339_opts(SecondsFormat::Millis, true);
+	let mut conn = db.acquire().await?;
+	let mut seasons = Vec::with_capacity(teams.len());
+	for team in teams.iter() {
+		let Some(kept) = game_feed_repo::schedule(&mut conn, team, &as_of).await? else {
+			continue;
+		};
+		seasons.push(TeamSeason {
+			team: team.to_owned(),
+			fetched_at: kept.fetched_at,
+			season: kept.schedule.season,
+			season_type: kept.schedule.season_type,
+			bye_week: kept.schedule.bye_week,
+			games: kept.schedule.games.into_iter().map(ScheduledGame::from_feed).collect(),
+		});
+	}
+	Ok(Seasons { teams: seasons })
+}
+
+/// `GET /games/schedule`: the chosen teams' seasons, to a paired phone.
+///
+/// # Errors
+/// The teams setting or the store failing.
+#[axum::debug_handler(state = crate::AppState)]
+#[instrument(name = "game_schedule", skip_all, fields(otel.kind = "server"))]
+pub(crate) async fn get_schedule(_paired: Paired, State(db): State<SqlitePool>) -> Result<Json<Seasons>, FileHostError> {
+	let teams = match crate::settings::read::<crate::settings::GameTeams>(&db).await {
+		Ok(standing) => standing.value.teams,
+		Err(crate::settings::ReadError::Storage(err)) => return Err(err.into()),
+		// A stored choice that no longer parses is home's own fault, said as
+		// it is, never read as every game.
+		Err(err @ crate::settings::ReadError::Unreadable(..)) => return Err(FileHostError::OperationError(err.to_string())),
+	};
+	Ok(Json(seasons(&db, &teams, Utc::now()).await?))
 }
 
 /// The moment log of game `id` as of `now`.
@@ -316,6 +439,63 @@ mod tests {
 		assert!(moment_log(&db, "../etc", next_week).await.unwrap().is_none());
 	}
 
+	/// The 49ers' 2026 regular season as ESPN sent it on 2026-12-07.
+	const SF_SEASON: &[u8] = include_bytes!("../../../../../crates/nfl_feed/testdata/schedule-sf-2026.json");
+
+	async fn keep_season(db: &SqlitePool, team: &str, body: &[u8], fetched_at: &str) {
+		let url = nfl_feed::schedule_url(team);
+		let mut tx = db.begin_with("BEGIN IMMEDIATE").await.unwrap();
+		game_feed_repo::keep(
+			&mut tx,
+			&Kept {
+				fetched: Fetched::Schedule(team),
+				url: &url,
+				fetched_at,
+				status: 200,
+				body,
+			},
+		)
+		.await
+		.unwrap();
+		tx.commit().await.unwrap();
+	}
+
+	fn teams(named: &[&str]) -> crate::settings::Teams {
+		crate::settings::Teams::try_from(named.iter().map(|team| (*team).to_owned()).collect::<Vec<_>>()).unwrap()
+	}
+
+	/// Each chosen team's newest season, every game of it with its id,
+	/// kickoff and teams; a team with none kept is left out, and every game
+	/// (no team named) has none.
+	#[tokio::test]
+	async fn the_seasons_are_each_chosen_teams_newest() {
+		let db = pool().await;
+		keep_season(&db, "SF", b"{\"events\":[]}", "2026-12-06T10:00:00.000Z").await;
+		keep_season(&db, "SF", SF_SEASON, "2026-12-07T10:00:00.000Z").await;
+		let now = at("2026-12-07T12:00:00Z");
+		let read = seasons(&db, &teams(&["LAR", "SF"]), now).await.unwrap();
+		assert_eq!(read.teams.len(), 1, "LAR has none kept");
+		let json = serde_json::to_value(&read).unwrap();
+		let sf = &json["teams"][0];
+		assert_eq!((&sf["team"], &sf["fetchedAt"]), (&json!("SF"), &json!("2026-12-07T10:00:00.000Z")));
+		assert_eq!((&sf["season"], &sf["seasonType"], &sf["byeWeek"]), (&json!(2026), &json!(2), &json!(8)));
+		let games = sf["games"].as_array().unwrap();
+		assert_eq!(games.len(), 17);
+		assert_eq!(
+			games[12],
+			json!({
+				"id": "401873120", "kickoff": "2026-12-13T21:25:00Z", "kickoffKnown": true, "week": 14,
+				"seasonType": 2, "home": "SF", "away": "LAR", "state": "pre", "final": false,
+			})
+		);
+		assert_eq!((&games[0]["state"], &games[0]["final"]), (&json!("post"), &json!(true)));
+		assert_eq!((&games[16]["kickoff"], &games[16]["kickoffKnown"]), (&json!("2027-01-10T05:00:00Z"), &json!(false)));
+
+		let before = seasons(&db, &teams(&["SF"]), at("2026-12-06T12:00:00Z")).await.unwrap();
+		assert!(before.teams.is_empty(), "the one kept by then holds no game, so is no season");
+		assert!(seasons(&db, &crate::settings::Teams::default(), now).await.unwrap().teams.is_empty());
+	}
+
 	#[derive(Clone)]
 	struct TestState {
 		pool: SqlitePool,
@@ -334,8 +514,8 @@ mod tests {
 		}
 	}
 
-	/// Only a paired phone reads it: none is `401`, a browser's session
-	/// `403`; a game home has no log of is `404`.
+	/// Only a paired phone reads a game's log or the seasons: none is `401`,
+	/// a browser's session `403`; a game home has no log of is `404`.
 	#[tokio::test]
 	async fn only_a_paired_phone_reads_it() {
 		let db = pool().await;
@@ -358,6 +538,7 @@ mod tests {
 			.create_session(&cookie.hash(Carrier::Cookie), "subject-a", now + 3_600, now)
 			.await
 			.unwrap());
+		let db_for_body = db.clone();
 		let app: Router = crate::routes::games::games().into_table_router().with_state(TestState { pool: db, auth });
 		let status = |path: &str, header: Option<(axum::http::HeaderName, String)>| {
 			let app = app.clone();
@@ -372,8 +553,19 @@ mod tests {
 		let phone = (AUTHORIZATION, String::from("Bearer ") + &bearer.encoded());
 		let browser = (COOKIE, cookie.set_cookie(3_600).to_str().unwrap().split(';').next().unwrap().to_owned());
 		assert_eq!(status(&path, None).await, StatusCode::UNAUTHORIZED);
-		assert_eq!(status(&path, Some(browser)).await, StatusCode::FORBIDDEN);
+		assert_eq!(status(&path, Some(browser.clone())).await, StatusCode::FORBIDDEN);
 		assert_eq!(status(&path, Some(phone.clone())).await, StatusCode::OK);
-		assert_eq!(status("/games/401873099/moments", Some(phone)).await, StatusCode::NOT_FOUND);
+		assert_eq!(status("/games/401873099/moments", Some(phone.clone())).await, StatusCode::NOT_FOUND);
+		let schedule = "/games/schedule";
+		assert_eq!(status(schedule, None).await, StatusCode::UNAUTHORIZED);
+		assert_eq!(status(schedule, Some(browser)).await, StatusCode::FORBIDDEN);
+		assert_eq!(status(schedule, Some(phone.clone())).await, StatusCode::OK);
+		// The game-teams setting at its default names no team (every game):
+		// the route answers no season, though one is kept.
+		keep_season(&db_for_body, "SF", SF_SEASON, "2026-12-07T10:00:00.000Z").await;
+		let request = Request::builder().uri(schedule).header(phone.0, phone.1).body(Body::empty()).unwrap();
+		let body = app.clone().oneshot(request).await.unwrap().into_body();
+		let body: Value = serde_json::from_slice(&axum::body::to_bytes(body, usize::MAX).await.unwrap()).unwrap();
+		assert_eq!(body, json!({ "teams": [] }));
 	}
 }

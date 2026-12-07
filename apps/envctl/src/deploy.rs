@@ -884,7 +884,12 @@ pub(crate) trait Demand {
 	/// None: no marker. An unreadable or malformed one is an empty object.
 	fn read_marker(&mut self) -> Option<Map<String, Value>>;
 	fn clear_marker(&mut self);
-	fn read_state(&mut self) -> Map<String, Value>;
+	/// `state.json`, strictly: empty when there is none, an error when it is
+	/// there and cannot be read, so nothing writes it anew from nothing
+	/// (#1224, #1326) and no pull gap is read as passed. `file_host`'s sweep
+	/// reads the same file, and `HomeFailuresOpen` (at `read_state`) tells
+	/// the owner while it stays unreadable.
+	fn read_state(&mut self) -> Result<Map<String, Value>, String>;
 	fn write_state(&mut self, state: &Map<String, Value>) -> Result<()>;
 	fn image_epoch(&mut self, image_id: &str) -> Option<i64>;
 	fn image_bytes(&mut self, image_id: &str) -> i64;
@@ -926,6 +931,25 @@ pub(crate) const fn whole(seconds: f64) -> i64 {
 	seconds as i64
 }
 
+/// `state.json` for a pass, or None when it cannot be read: the pass is
+/// refused and its marker cleared (else the path unit starts it again at
+/// once), and the record is left as it is, never written anew from nothing.
+/// The refusal is not counted (the count lives in the record that cannot
+/// be read); `file_host`'s `HomeFailuresOpen` at `read_state` says the
+/// record can't be read (#1326).
+fn state_or_refuse(demand: &mut dyn Demand, say: &mut dyn FnMut(&str)) -> Option<Map<String, Value>> {
+	match demand.read_state() {
+		Ok(state) => Some(state),
+		Err(err) => {
+			say(&format!(
+				"deploy: {err}; not deploying, and the record is left as it is (file_host's HomeFailuresOpen says so)"
+			));
+			demand.clear_marker();
+			None
+		}
+	}
+}
+
 /// The contract epoch an image provides: its `contract` label (R3), or,
 /// for an image from before the labels, what the binary itself says.
 fn epoch_of(host: &mut dyn Host, demand: &mut dyn Demand, image_id: &str) -> Option<i64> {
@@ -955,7 +979,8 @@ impl Pass {
 
 /// The on-demand pass. An error is state.json that could not be written;
 /// the caller records the failure and clears the marker
-/// ([`record_crash`]).
+/// ([`record_crash`]). One that cannot be read refuses the pass
+/// ([`state_or_refuse`]).
 #[allow(clippy::too_many_lines)] // one pass, read top to bottom
 pub(crate) fn on_demand(
 	host: &mut dyn Host,
@@ -991,7 +1016,9 @@ pub(crate) fn on_demand(
 	}
 	say(&format!("deploy: a client needs contract epoch {needs}; home runs {running}"));
 
-	let mut state = demand.read_state();
+	let Some(mut state) = state_or_refuse(demand, say) else {
+		return Ok(Pass::only(EXIT_NOT_DEPLOYED));
+	};
 	let mut counts = counts_of(&state);
 
 	let finish = |demand: &mut dyn Demand, state: &mut Map<String, Value>, counts: &mut Map<String, Value>, code: u8, outcome: &str| -> Result<Pass> {
@@ -1100,7 +1127,9 @@ pub(crate) const RELAY_RELEASE: &str = "release";
 /// release, not for a contract. The pull gap holds as for a client's ask.
 fn relayed(host: &mut dyn Host, demand: &mut dyn Demand, asked: u64, options: &Options, wall: &dyn Fn() -> f64, clock: &dyn Clock, say: &mut dyn FnMut(&str)) -> Result<Pass> {
 	say(&format!("deploy: the coordinator asked for release {asked} (the mailbox's relay)"));
-	let mut state = demand.read_state();
+	let Some(mut state) = state_or_refuse(demand, say) else {
+		return Ok(Pass::only(EXIT_NOT_DEPLOYED));
+	};
 	let mut counts = counts_of(&state);
 	let finish = |demand: &mut dyn Demand, state: &mut Map<String, Value>, counts: &mut Map<String, Value>, code: u8, outcome: &str| -> Result<u8> {
 		bump(counts, outcome, 1);
@@ -1152,7 +1181,7 @@ fn relayed(host: &mut dyn Host, demand: &mut dyn Demand, asked: u64, options: &O
 	});
 	if applied.is_some_and(|applied| applied >= asked) {
 		say(&format!("deploy: release {asked} is already applied here; nothing to do"));
-		return finish(demand, &mut state, &mut counts, EXIT_DEPLOYED, "superseded").map(Pass::only);
+		return finish(demand, &mut state, &mut counts, EXIT_DEPLOYED, "already_applied").map(Pass::only);
 	}
 	bump(&mut counts, "pulls", 1);
 	state.insert("last_pull_at".to_owned(), json!(whole(wall())));
@@ -1176,9 +1205,18 @@ fn relayed(host: &mut dyn Host, demand: &mut dyn Demand, asked: u64, options: &O
 }
 
 /// Never leave the marker behind a crash: the path unit would start the pass
-/// again at once. The failure is recorded for the alert.
+/// again at once. The failure is recorded for the alert; a record that
+/// cannot be read is left as it is, never written anew from nothing
+/// (`file_host`'s `HomeFailuresOpen` says so).
 pub(crate) fn record_crash(demand: &mut dyn Demand, wall: f64) {
-	let mut state = demand.read_state();
+	let mut state = match demand.read_state() {
+		Ok(state) => state,
+		Err(err) => {
+			println!("deploy: could not record the failure: {err} (file_host's HomeFailuresOpen says so)");
+			demand.clear_marker();
+			return;
+		}
+	};
 	let mut counts = counts_of(&state);
 	bump(&mut counts, "failed", 1);
 	state.insert("counts".to_owned(), Value::Object(counts));
@@ -1427,17 +1465,24 @@ impl RealHost {
 		stdout.lines().next().map(str::to_owned).filter(|id| ok && !id.is_empty())
 	}
 
-	/// Writes a file of the state directory, whole, as the owner's.
-	fn write_state_file(&self, name: &str, value: &Value) {
+	/// Writes a file of the state directory, whole, as the owner's; an
+	/// error when it could not be written (the file is then as it was).
+	fn try_write_state_file(&self, name: &str, value: &Value) -> Result<(), String> {
 		let path = self.state.join(name);
 		let temp = self.state.join(format!(".{name}.tmp"));
 		self.make_dir(&self.state);
 		let written = std::fs::write(&temp, value.to_string()).and_then(|()| std::fs::rename(&temp, &path));
-		if let Err(err) = written {
-			println!("deploy: could not write {}: {err}", path.display());
-		}
 		self.hand_to_owner(&self.state);
 		self.hand_to_owner(&path);
+		written.map_err(|err| format!("could not write {}: {err}", path.display()))
+	}
+
+	/// As [`Self::try_write_state_file`], for the deploy's own records,
+	/// whose failure is said.
+	fn write_state_file(&self, name: &str, value: &Value) {
+		if let Err(err) = self.try_write_state_file(name, value) {
+			println!("deploy: {err}");
+		}
 	}
 
 	/// One pass at a time: `make home-deploy` and the on-demand unit share
@@ -1565,8 +1610,10 @@ impl RealHost {
 		}
 	}
 
-	pub(crate) fn set_outbox(&self, reports: &[Value]) {
-		self.write_state_file(OUTBOX_FILE, &Value::Array(reports.to_vec()));
+	/// The outbox, rewritten; an error when it could not be (it is then as
+	/// it was).
+	pub(crate) fn set_outbox(&self, reports: &[Value]) -> Result<(), String> {
+		self.try_write_state_file(OUTBOX_FILE, &Value::Array(reports.to_vec()))
 	}
 
 	fn relay_record(&self) -> Result<Map<String, Value>, String> {
@@ -1577,11 +1624,23 @@ impl RealHost {
 		}
 	}
 
+	/// One key of the relay's record. A record that cannot be read is
+	/// replaced, since its loss is harmless: a lost cursor reads the asks
+	/// from the start (only the newest counts), a lost `last` only costs the
+	/// check for a repeat, and a record left unreadable would fail every
+	/// write after it (#1326). An error when it could not be written.
 	fn set_relay_record(&self, key: &str, value: Value) -> Result<(), String> {
-		let mut record = self.relay_record()?;
-		record.insert(key.to_owned(), value);
-		self.write_state_file(RELAY_FILE, &Value::Object(record));
-		Ok(())
+		let record = match self.relay_record() {
+			Ok(mut record) => {
+				record.insert(key.to_owned(), value);
+				record
+			}
+			Err(err) => {
+				println!("relay: {err}; writing it anew");
+				Map::from_iter([(key.to_owned(), value)])
+			}
+		};
+		self.try_write_state_file(RELAY_FILE, &Value::Object(record))
 	}
 
 	/// The highest ask `seq` the relay consumed; 0 before any.
@@ -1589,13 +1648,9 @@ impl RealHost {
 		Ok(self.relay_record()?.get("cursor").and_then(Value::as_i64).unwrap_or(0))
 	}
 
-	/// The cursor; a record that cannot be read is replaced, since the
-	/// cursor is all it is for and its loss is harmless (`relay.rs`).
-	pub(crate) fn set_relay_cursor(&self, seq: i64) {
-		if let Err(err) = self.set_relay_record("cursor", json!(seq)) {
-			println!("relay: {err}; writing it anew");
-			self.write_state_file(RELAY_FILE, &json!({ "cursor": seq }));
-		}
+	/// The cursor ([`Self::set_relay_record`]).
+	pub(crate) fn set_relay_cursor(&self, seq: i64) -> Result<(), String> {
+		self.set_relay_record("cursor", json!(seq))
 	}
 
 	/// The last report queued: its serial and outcome.
@@ -1798,21 +1853,6 @@ impl RealDemand {
 			Err(err) => Err(err).with_context(|| format!("linking {}", self.marker().display())),
 		}
 	}
-
-	/// `state.json`, strictly: empty when there is none, an error when it is
-	/// there and cannot be read, so nothing writes it anew from nothing
-	/// (#1224) and no pull gap is read as passed.
-	pub(crate) fn read_state_strict(&self) -> Result<Map<String, Value>, String> {
-		match std::fs::read_to_string(self.state()) {
-			Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(Map::new()),
-			Err(err) => Err(format!("state.json cannot be read: {err}")),
-			Ok(text) => match serde_json::from_str::<Value>(&text) {
-				Ok(Value::Object(state)) => Ok(state),
-				Ok(_) => Err("state.json is not an object".to_owned()),
-				Err(err) => Err(format!("state.json is not JSON: {err}")),
-			},
-		}
-	}
 }
 
 impl Demand for RealDemand {
@@ -1831,10 +1871,15 @@ impl Demand for RealDemand {
 		let _ = std::fs::remove_file(self.marker());
 	}
 
-	fn read_state(&mut self) -> Map<String, Value> {
-		match std::fs::read_to_string(self.state()).map(|text| serde_json::from_str::<Value>(&text)) {
-			Ok(Ok(Value::Object(state))) => state,
-			_ => Map::new(),
+	fn read_state(&mut self) -> Result<Map<String, Value>, String> {
+		match std::fs::read_to_string(self.state()) {
+			Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(Map::new()),
+			Err(err) => Err(format!("state.json cannot be read: {err}")),
+			Ok(text) => match serde_json::from_str::<Value>(&text) {
+				Ok(Value::Object(state)) => Ok(state),
+				Ok(_) => Err("state.json is not an object".to_owned()),
+				Err(err) => Err(format!("state.json is not JSON: {err}")),
+			},
 		}
 	}
 
@@ -3107,6 +3152,9 @@ mod tests {
 		marker: Option<Map<String, Value>>,
 		state: Map<String, Value>,
 		cleared: bool,
+		/// state.json is there and cannot be read.
+		unreadable: bool,
+		writes: usize,
 	}
 
 	impl FakeDemand {
@@ -3133,11 +3181,15 @@ mod tests {
 			self.cleared = true;
 		}
 
-		fn read_state(&mut self) -> Map<String, Value> {
-			self.state.clone()
+		fn read_state(&mut self) -> Result<Map<String, Value>, String> {
+			if self.unreadable {
+				return Err("state.json is not JSON".to_owned());
+			}
+			Ok(self.state.clone())
 		}
 
 		fn write_state(&mut self, state: &Map<String, Value>) -> Result<()> {
+			self.writes += 1;
 			self.state = state.clone();
 			Ok(())
 		}
@@ -3241,7 +3293,28 @@ mod tests {
 		let pass = run_pass(&mut host, &mut demand);
 		assert_eq!((pass.code, pass.applied), (EXIT_DEPLOYED, None));
 		assert!(!host.calls.iter().any(|call| call.starts_with("pull")));
-		assert_eq!(demand.state["counts"], json!({"superseded": 1}));
+		assert_eq!(demand.state["counts"], json!({"already_applied": 1}), "not `superseded`: main did not move (#1326)");
+	}
+
+	/// #1326: a record that cannot be read refuses the pass, on both of its
+	/// paths, and is never written anew from nothing (which would drop its
+	/// totals and its last pull). The marker is cleared, or the path unit
+	/// would start the pass again at once.
+	#[test]
+	fn an_unreadable_record_refuses_the_pass_and_is_never_written_anew() {
+		for marker in [json!({"release": 2, "ask": 7}), json!({"needs": 2, "running": 1})] {
+			let mut host = serving_contract(1);
+			publish_contract(&mut host, "c2", 2, 2);
+			let mut demand = FakeDemand::new(Some(marker.clone())).with_state(&json!({"counts": {"pulls": 4}, "last_pull_at": 1}));
+			demand.unreadable = true;
+			let (code, said) = run_on_demand(&mut host, &mut demand);
+			assert_eq!(code, EXIT_NOT_DEPLOYED, "{marker}");
+			assert_eq!(demand.writes, 0, "{marker}: never written anew");
+			assert_eq!(demand.state["counts"], json!({"pulls": 4}), "{marker}");
+			assert!(demand.cleared, "{marker}");
+			assert!(!host.calls.iter().any(|call| call.starts_with("pull")), "{marker}: {:?}", host.calls);
+			assert!(said_any(&said, "HomeFailuresOpen"), "{marker}: {said:?}");
+		}
 	}
 
 	#[test]
@@ -3416,6 +3489,17 @@ mod tests {
 		assert_eq!(demand.state["last_run"], json!({"at": wall(), "exit": 1, "outcome": "failed"}));
 	}
 
+	/// #1326: a crash with a record that cannot be read clears the marker
+	/// and leaves the record as it is.
+	#[test]
+	fn a_crash_over_an_unreadable_record_clears_the_marker_and_writes_nothing() {
+		let mut demand = FakeDemand::new(Some(json!({"release": 2}))).with_state(&json!({"counts": {"pulls": 4}}));
+		demand.unreadable = true;
+		record_crash(&mut demand, WALL);
+		assert!(demand.cleared);
+		assert_eq!(demand.writes, 0);
+	}
+
 	#[test]
 	fn the_real_state_file_is_written_whole_and_read_back() {
 		let dir = std::env::temp_dir().join(format!("envctl-deploy-{}", std::process::id()));
@@ -3430,7 +3514,13 @@ mod tests {
 		assert!(!dir.join("wanted").exists());
 		let state = json!({"latest_seen_epoch": null, "counts": {"pulls": 1}}).as_object().unwrap().clone();
 		demand.write_state(&state).unwrap();
-		assert_eq!(demand.read_state(), state);
+		assert_eq!(demand.read_state(), Ok(state));
+		std::fs::write(dir.join("state.json"), "not json").unwrap();
+		assert!(demand.read_state().is_err(), "strict: never read as empty (#1326)");
+		std::fs::write(dir.join("state.json"), "[]").unwrap();
+		assert!(demand.read_state().is_err());
+		std::fs::remove_file(dir.join("state.json")).unwrap();
+		assert_eq!(demand.read_state(), Ok(Map::new()), "none is empty");
 		assert!(!dir.join(".state.json.tmp").exists());
 		std::fs::remove_dir_all(&dir).unwrap();
 	}
