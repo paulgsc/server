@@ -29,13 +29,25 @@ impl GameBite {
 	}
 }
 
+/// A game's bites as [`bites_of_game`] read them.
+#[derive(Debug, Clone, Default)]
+pub struct Bites {
+	/// Every bite that read, oldest note first.
+	pub read: Vec<GameBite>,
+	/// The bites whose row does not read back as this crate wrote it (a
+	/// `how`, `mode` or `unit` no build of it names): left out, so they never
+	/// hold up their game's other bites, and counted, so they are never left
+	/// out unseen (paulgsc/server#1348).
+	pub unreadable: usize,
+}
+
 /// Every bite said about `game` (ESPN's event id, the note's `ref`), oldest
-/// note first.
+/// note first, but the ones that do not read, which are counted
+/// ([`Bites::unreadable`]).
 ///
 /// # Errors
-/// [`VoiceError::Unreadable`] for a bite that does not read back as this
-/// crate wrote it, [`VoiceError::Storage`] for any `sqlx` failure.
-pub async fn bites_of_game(conn: &mut SqliteConnection, game: &str) -> Result<Vec<GameBite>, VoiceError> {
+/// [`VoiceError::Storage`] for any `sqlx` failure.
+pub async fn bites_of_game(conn: &mut SqliteConnection, game: &str) -> Result<Bites, VoiceError> {
 	let rows = sqlx::query!(
 		r#"SELECT b.subject_id AS "subject_id!", b.note_id AS "note_id!", b.scenario_id, b.how, b.offer_seq, b.live_strip,
 		          b.context_line, b.watching, b.started_at, b.clock_offset_ms, b.mode, b.catalog_version, b.unit, b.unit_side,
@@ -48,30 +60,41 @@ pub async fn bites_of_game(conn: &mut SqliteConnection, game: &str) -> Result<Ve
 	)
 	.fetch_all(&mut *conn)
 	.await?;
-	rows
-		.into_iter()
-		.map(|row| {
-			Ok(GameBite {
-				subject: row.subject_id,
-				note_id: row.note_id,
-				bite: Bite {
-					scenario: row.scenario_id,
-					how: How::named(&row.how).ok_or(VoiceError::Unreadable)?,
-					seq: row.offer_seq,
-					strip: row.live_strip,
-					context: row.context_line,
-					watching: row.watching != 0,
-					started: row.started_at,
-					offset: row.clock_offset_ms,
-					mode: Mode::named(&row.mode).ok_or(VoiceError::Unreadable)?,
-					catalog: row.catalog_version,
-					unit: row.unit.map(|unit| game_scenarios::Unit::named(&unit).ok_or(VoiceError::Unreadable)).transpose()?,
-					unit_side: row.unit_side,
-				},
-				mapped: row.mapped,
-			})
-		})
-		.collect()
+	let mut bites = Bites::default();
+	for row in rows {
+		let (Some(how), Some(mode)) = (How::named(&row.how), Mode::named(&row.mode)) else {
+			bites.unreadable += 1;
+			continue;
+		};
+		let unit = match row.unit.as_deref().map(game_scenarios::Unit::named) {
+			None => None,
+			Some(Some(unit)) => Some(unit),
+			Some(None) => {
+				bites.unreadable += 1;
+				continue;
+			}
+		};
+		bites.read.push(GameBite {
+			subject: row.subject_id,
+			note_id: row.note_id,
+			bite: Bite {
+				scenario: row.scenario_id,
+				how,
+				seq: row.offer_seq,
+				strip: row.live_strip,
+				context: row.context_line,
+				watching: row.watching != 0,
+				started: row.started_at,
+				offset: row.clock_offset_ms,
+				mode,
+				catalog: row.catalog_version,
+				unit,
+				unit_side: row.unit_side,
+			},
+			mapped: row.mapped,
+		});
+	}
+	Ok(bites)
 }
 
 /// How many bites of `game` no pass has matched yet started before `before`.
@@ -296,6 +319,7 @@ pub async fn add_mapping(conn: &mut SqliteConnection, subject: &str, note_id: &s
 #[cfg(test)]
 mod tests {
 	use super::{add_mapping, add_match, bites_of_game, newest_match, Mapping, Match, Method};
+	use crate::{How, Mode};
 	use sqlx::{sqlite::SqlitePoolOptions, SqlitePool};
 
 	static MIGRATOR: sqlx::migrate::Migrator = sqlx::migrate!("../../../migrations");
@@ -370,12 +394,62 @@ mod tests {
 		let mut conn = pool.acquire().await.unwrap();
 		add_mapping(&mut conn, "a", "n2", &mapping("in.sack"), NOW).await.unwrap();
 		add_mapping(&mut conn, "a", "n2", &mapping("in.turnover"), NOW).await.unwrap();
-		let bites = bites_of_game(&mut conn, "401").await.unwrap();
+		let bites = bites_of_game(&mut conn, "401").await.unwrap().read;
 		assert_eq!(bites.iter().map(|b| b.note_id.as_str()).collect::<Vec<_>>(), ["n1", "n2"]);
 		assert_eq!(bites[0].scenario(), Some("in.third-long"));
 		assert_eq!(bites[1].bite.scenario, None, "the bite is never rewritten");
 		assert_eq!(bites[1].scenario(), Some("in.turnover"), "the newest mapping");
 		assert_eq!(bites[0].bite.offset, Some(250));
+	}
+
+	/// #1348: a bite whose row does not read is left out and counted, and
+	/// the game's other bites still read.
+	#[tokio::test]
+	async fn a_bite_that_does_not_read_is_counted_and_holds_up_no_other() {
+		let pool = pool().await;
+		bite(&pool, "a", "n1", "401", Some("in.third-long"), "offered").await;
+		bite(&pool, "a", "n2", "401", Some("in.sack"), "just-happened").await;
+		bite(&pool, "a", "n3", "401", Some("in.sack"), "just-happened").await;
+		// The table's CHECKs refuse a name no build reads; a build whose names
+		// drifted from them is the one way such a row could be, so it is
+		// planted past them.
+		let mut conn = pool.acquire().await.unwrap();
+		sqlx::query("PRAGMA ignore_check_constraints = ON").execute(&mut *conn).await.unwrap();
+		sqlx::query("DROP TRIGGER game_bite_is_append_only").execute(&mut *conn).await.unwrap();
+		sqlx::query("UPDATE game_bite SET how = 'shouted' WHERE note_id = 'n2'").execute(&mut *conn).await.unwrap();
+		sqlx::query("UPDATE game_bite SET unit = 'cheerleaders' WHERE note_id = 'n3'")
+			.execute(&mut *conn)
+			.await
+			.unwrap();
+		let bites = bites_of_game(&mut conn, "401").await.unwrap();
+		assert_eq!(bites.read.iter().map(|b| b.note_id.as_str()).collect::<Vec<_>>(), ["n1"]);
+		assert_eq!(bites.unreadable, 2);
+	}
+
+	/// The names `column`'s CHECK allows, read from the table as the
+	/// migrations left it: `CHECK (<column> IN ('a', 'b', ...))`.
+	fn allowed(table_sql: &str, column: &str) -> Vec<String> {
+		let start = ["CHECK (", column, " IN ("].concat();
+		let from = table_sql.find(&start).unwrap() + start.len();
+		let to = from + table_sql[from..].find(')').unwrap();
+		table_sql[from..to].split(',').map(|name| name.trim().trim_matches('\'').to_owned()).collect()
+	}
+
+	/// #1348: the names the table's CHECKs allow are exactly the names this
+	/// build reads, so a bite home takes cannot become unreadable by a
+	/// migration and the code drifting apart. Read from the live schema, so a
+	/// migration that widens a CHECK fails here until the build reads it.
+	#[tokio::test]
+	async fn the_table_allows_exactly_the_names_the_build_reads() {
+		let pool = pool().await;
+		let sql: String = sqlx::query_scalar("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'game_bite'")
+			.fetch_one(&pool)
+			.await
+			.unwrap();
+		let names = |all: &[&str]| all.iter().map(|name| (*name).to_owned()).collect::<Vec<_>>();
+		assert_eq!(allowed(&sql, "how"), names(&How::ALL.map(How::as_str)));
+		assert_eq!(allowed(&sql, "mode"), names(&Mode::ALL.map(Mode::as_str)));
+		assert_eq!(allowed(&sql, "unit"), names(&game_scenarios::Unit::ALL.map(game_scenarios::Unit::as_str)));
 	}
 
 	#[tokio::test]

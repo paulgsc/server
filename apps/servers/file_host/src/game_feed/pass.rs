@@ -249,8 +249,12 @@ struct Track {
 	state: Option<GameState>,
 	/// The scoreboard says the game is final (`post` and completed).
 	completed: bool,
-	/// A summary saying the game is final is kept: nothing more to fetch.
+	/// A summary saying the game is final, with its plays whole, is kept:
+	/// nothing more to fetch (`game_feed_repo::whole_final`).
 	done: bool,
+	/// The newest summary said final but held too few plays (#1350): fetched
+	/// again, backing off, and held open as `game-feed/short_final`.
+	short_final: bool,
 	target: Target,
 }
 
@@ -370,6 +374,13 @@ impl Schedule {
 			.any(|track| track.near(now, margin) && track.kickoff.is_some_and(|kickoff| now - kickoff < POST_GRACE))
 	}
 
+	/// How many games the newest summary called final short of their plays
+	/// (#1350): each is read again, backing off, until a whole final is kept.
+	#[must_use]
+	pub fn short_finals(&self) -> usize {
+		self.games.values().filter(|track| track.short_final && !track.done).count()
+	}
+
 	fn chosen<'a>(&'a self, teams: &'a Teams) -> impl Iterator<Item = &'a Track> + 'a {
 		self.games.values().filter(move |track| track.chosen(teams))
 	}
@@ -416,6 +427,7 @@ impl Schedule {
 				state: None,
 				completed: false,
 				done: done.contains(&game.id),
+				short_final: false,
 				target: Target::now(now),
 			});
 			track.kickoff = game.kickoff.or(track.kickoff);
@@ -510,8 +522,15 @@ pub async fn run_once<F: Fetch>(
 				// The summary's own word, not the scoreboard's: the
 				// scoreboard can say `post` before the summary has the
 				// last plays.
-				track.done = summary.status.is_final();
-				track.target.succeeded(now, cadence.live);
+				track.done = game_feed_repo::whole_final(&summary);
+				// A final short of its plays (#1350) is read again, backing
+				// off from the live cadence, never taken as the game's end.
+				track.short_final = summary.status.is_final() && !track.done;
+				if track.short_final {
+					track.target.failed(now, cadence.live, cadence.backoff_cap);
+				} else {
+					track.target.succeeded(now, cadence.live);
+				}
 			}
 			_ => track.target.failed(now, cadence.live, cadence.backoff_cap),
 		}
@@ -929,6 +948,46 @@ mod tests {
 		fetch.answer(&game_url, 200, &final_of_game());
 		assert_eq!(pass_at(&db, &fetch, &mut schedule, kickoff_plus(10_015)).await.added, 10);
 		assert_eq!(schedule.followed(kickoff_plus(10_030), &Teams::default()), 0);
+	}
+
+	/// #1350: a final summary short of its plays (ESPN's body missing its
+	/// drives) is not the game's end: the game is read again, backing off,
+	/// held open meanwhile, and left once a whole final is kept.
+	#[tokio::test]
+	async fn a_final_short_of_its_plays_is_read_again_until_whole() {
+		let db = pool().await;
+		let fetch = Canned::default();
+		let board_url = nfl_feed::scoreboard_url();
+		let game_url = nfl_feed::summary_url(GAME);
+		let mut page: serde_json::Value = serde_json::from_slice(BOARD).unwrap();
+		page["events"][0]["status"]["type"]["state"] = serde_json::json!("post");
+		page["events"][0]["status"]["type"]["completed"] = serde_json::json!(true);
+		let final_board = page.to_string();
+		let mut short: serde_json::Value = serde_json::from_slice(&final_of_game()).unwrap();
+		short["drives"] = serde_json::json!({});
+
+		let mut schedule = Schedule::new(kickoff_plus(10_000));
+		fetch.answer(&board_url, 200, final_board.as_bytes());
+		fetch.answer(&game_url, 200, short.to_string().as_bytes());
+		pass_at(&db, &fetch, &mut schedule, kickoff_plus(10_000)).await;
+		assert_eq!(schedule.short_finals(), 1);
+		assert_eq!(schedule.followed(kickoff_plus(10_015), &Teams::default()), 1, "still followed");
+		assert!(
+			!schedule.due(kickoff_plus(10_015), &Teams::default()).contains(&GAME.to_owned()),
+			"backing off, not at the live cadence"
+		);
+		let mut conn = db.acquire().await.unwrap();
+		assert!(!game_feed_repo::holds_final(&mut conn, GAME).await.unwrap(), "a short final is no final");
+		drop(conn);
+
+		// Read again once its backoff has passed, and left once whole.
+		fetch.answer(&board_url, 200, final_board.as_bytes());
+		fetch.answer(&game_url, 200, &final_of_game());
+		assert!(pass_at(&db, &fetch, &mut schedule, kickoff_plus(10_000 + 900)).await.added > 0);
+		assert_eq!(schedule.short_finals(), 0);
+		assert_eq!(schedule.followed(kickoff_plus(10_000 + 915), &Teams::default()), 0);
+		let mut conn = db.acquire().await.unwrap();
+		assert!(game_feed_repo::holds_final(&mut conn, GAME).await.unwrap());
 	}
 
 	#[tokio::test]
@@ -1380,6 +1439,7 @@ mod tests {
 			state: Some(GameState::Post),
 			completed: false,
 			done: false,
+			short_final: false,
 			target: Target::now(at(KICKOFF)),
 		};
 		let days_ahead = at(KICKOFF) - Span::days(3);
@@ -1459,6 +1519,7 @@ mod tests {
 			state: Some(GameState::In),
 			completed: false,
 			done: false,
+			short_final: false,
 			target: Target::now(at(KICKOFF)),
 		};
 		assert!(!track.overrunning(at(KICKOFF) + PRE_GRACE - Span::seconds(1)));
@@ -1495,6 +1556,7 @@ mod tests {
 			state: Some(GameState::Post),
 			completed: false,
 			done: false,
+			short_final: false,
 			teams: [None, None],
 			target: Target::now(at(KICKOFF)),
 		};
@@ -1509,6 +1571,7 @@ mod tests {
 			state: Some(GameState::Pre),
 			completed: false,
 			done: false,
+			short_final: false,
 			teams: [None, None],
 			target: Target::now(at(KICKOFF)),
 		};

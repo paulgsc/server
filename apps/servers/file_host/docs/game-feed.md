@@ -73,6 +73,18 @@ when its season was last kept):
   final summary, the phone's game day shows it from the scoreboard alone.
   One no read ever saw completed (postponed, say) is dropped once it leaves
   the scoreboard, never fetched.
+- **A final is whole, or it is read again** (#1350). A summary that says
+  final but holds fewer than `game_feed_repo::MIN_FINAL_PLAYS` (60) plays is
+  ESPN's body missing its drives, not the game's end: it is kept, as every
+  response is, but no final is held for the game (`whole_final`, which
+  `holds_final` reads, so a restart and the reconciler agree). The game is
+  read again on its target's backoff, to at most `Cadence::backoff_cap`, and
+  held open as `failures_open{process="game-feed",step="short_final"}`
+  until a whole final is kept. Bounded in rate, not in time: a chosen game
+  so read keeps the scoreboard awake (every `Cadence::scoreboard`), as a
+  completed game whose summary never reads final does (#534). A restart
+  after the scoreboard dropped the game lets it go unread; its bites are
+  then held as `bite-matched/no_final` past a day.
 - **A game's summary** (`/summary?event=<id>`) every `game_feed::CADENCE.live`
   (15) while the game is live, and from its kickoff while the scoreboard still
   calls it `pre`, since the scoreboard can be ten minutes stale at kickoff. A
@@ -372,6 +384,13 @@ which reads bites and writes `bite_match`, is a separate worker (call C160,
   fetch one: the feed reads no person's data (GF4), so it cannot know which
   games have bites. Once a final is kept, the bites are matched at the next
   tick and the count clears.
+- **A bite that does not read, a game that fails** (#1348). A bite whose row
+  does not read back (a `how`, `mode` or `unit` the build does not name; the
+  table's CHECKs allow only names it reads, tested) is left out, so the
+  game's other bites still match, and held as `unreadable`. A final game
+  whose reconcile fails part way is tried again each pass and held as
+  `game_failed` while it keeps failing, with a warning each pass. Both are
+  `failures_open{process="bite-matched"}` levels `HomeFailuresOpen` tells.
 - **A said-first proposal** (`reconcile::propose`, for the shot writer,
   GWB9) is a `bite_mapping` row only if the scenario is in home's set and
   `scenario_engine::could_be` at the bite's time holds it; a refused one adds

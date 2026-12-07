@@ -55,7 +55,9 @@ pub(crate) struct MomentLog {
 	/// The scenario catalog's, whose ids, units, sizes and kinds it names.
 	pub catalog_version: u32,
 	/// Whether the newest summary home kept of the game by now says it is
-	/// final (`post` and completed), so the log is whole.
+	/// final (`post` and completed) with its plays whole
+	/// (`game_feed_repo::whole_final`, #1350), so the log is whole: a final
+	/// ESPN served short of its drives is read again, and says not final.
 	#[serde(rename = "final")]
 	pub is_final: bool,
 	/// Every play in the game's order, each as the scenarios it was, most
@@ -232,7 +234,7 @@ pub(crate) async fn moment_log(db: &SqlitePool, id: &str, now: DateTime<Utc>) ->
 	if let Some(summary) = &summary {
 		game.status = summary.status.clone();
 	}
-	let is_final = summary.is_some_and(|summary| summary.status.is_final());
+	let is_final = summary.as_ref().is_some_and(game_feed_repo::whole_final);
 	let moments = scenario_engine::moment_log(&game, &log, now)
 		.into_iter()
 		.map(|logged| Moment {
