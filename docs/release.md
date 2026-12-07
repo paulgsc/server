@@ -307,12 +307,14 @@ choice of a deploy only the owner starts.
   or none, and an on-demand pass that cannot read it is refused, its marker
   cleared and the record left as it is, which file_host's
   `HomeFailuresOpen` (at `read_state`) tells the owner. So a garbled
-  record never heals by itself: no deploy runs until someone repairs it. An outbox or
+  record never heals by itself: no on-demand or relayed deploy runs until
+  someone repairs it (`make home-deploy` never reads it). An outbox or
   cursor that cannot be written, a report that never reached the outbox,
   and each report dropped past the outbox's 20 are counted
-  (`report_failed`, `relay_failed`), except by `make home-deploy`, which
-  knows no `state.json` and says it to the owner running it; a report that never reached the
-  outbox is never the last reported, so the same one is queued again, not
+  (`report_failed`, `relay_failed`); `make home-deploy` knows no
+  `state.json`, so a report it loses is said to the owner running it, not
+  counted. A report that never reached the outbox is never the last
+  reported, so the same one is queued again, not
   skipped as a repeat (#1326). The relay's pass counts a release main moved
   past as `superseded` and one already applied as `already_applied`, each
   its own `home_deploy_runs{outcome}`.

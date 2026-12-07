@@ -866,10 +866,9 @@ pub(crate) fn record(host: &RealHost, code: u8, skipped: bool, tried: Option<(u6
 		}
 	}
 	if let Err(err) = host.set_last_reported(report.serial, report.outcome) {
-		// The next same report is queued again, under another of the
-		// release's 99 names: counted, never a quiet repeat (#1326).
+		// This report is queued and will be posted: only a later same
+		// report is queued again, under another of the release's names.
 		println!("deploy: the last report could not be recorded: {err}");
-		count("report_failed");
 	}
 	println!(
 		"deploy: release {}'s outcome ({}) is queued for the mailbox (`envctl relay` posts it)",

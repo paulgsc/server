@@ -95,7 +95,8 @@ fn answer(folder: &Path, needs: u32, now: i64, rate_limit: Option<RateLimit>) ->
 	// invariant 9). One that fails only at this ask is in the debug line. With no record there is no last pull, so neither
 	// `PULL_GAP` nor `UNMET_RETRY` holds a newer client back: the deploy it
 	// asks for is started, and envctl refuses it without writing the record
-	// anew from nothing (#1326): nothing deploys until someone repairs it.
+	// anew from nothing (#1326): no on-demand deploy runs until someone
+	// repairs it.
 	// A marker that is there after all can't be linked over (`request`),
 	// which is `in_flight`; one that can't be written is `cannot_request`,
 	// which alerts.
@@ -199,9 +200,8 @@ mod tests {
 	}
 
 	/// HD3 (#1208): a garbled `state.json` never holds a newer client's ask
-	/// back: it still asks for the deploy (which envctl then refuses, #1326),
-	/// and an
-	/// ordinary ask is answered as before. Neither logs at warn or error: the
+	/// back: it still asks for the deploy (which envctl then refuses,
+	/// #1326), and an ordinary ask is answered as before. Neither logs at warn or error: the
 	/// sweep holds it open once, not once per ask (invariant 9).
 	#[test]
 	fn an_unreadable_deploy_record_still_asks_for_the_deploy_and_is_not_said_per_ask() {

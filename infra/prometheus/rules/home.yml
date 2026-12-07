@@ -660,12 +660,11 @@ groups:
         # deploy's own totals), so increase() over the hour sees each one;
         # resolved an hour after the last. While file_host can't read the
         # record it holds the totals as last read (HD3, #1208, C1511), so the
-        # repair that replaces it (envctl refuses every deploy over it and
-        # never writes it anew from nothing, #1326) reads as a reset
-        # increase() sees, however long it was unreadable. Not when the held
-        # total is exactly 1 (1 then 1), or when file_host restarted while
-        # it was unreadable more than an hour before. HomeFailuresOpen tells
-        # the record only after about 2 hours unreadable (#1224).
+        # repair that replaces it reads as a reset increase() sees, however
+        # long it was unreadable. envctl refuses every on-demand or relayed
+        # pass over it and never writes it anew (#1224, #1326), so a sweep
+        # reads the repair before the next run. HomeFailuresOpen tells the
+        # unreadable record after about 2 hours.
         expr: sum(increase(home_deploy_runs{outcome=~"rolled_back|failed"}[1h])) > 0
         labels:
           objective: HD2
@@ -699,9 +698,11 @@ groups:
         # #787) could not read the coordinator's asks from the mailbox, its
         # cursor, main's release or the release applied, or write the marker
         # or its cursor (`check`), or a deploy's report did not reach the
-        # mailbox (`report`: not put, not queued, or dropped from a full
-        # outbox; #1326), or it could not start at all. Each failure is counted in state.json, once per
-        # step per tick, never absorbed. Three failures in an hour, so one blip
+        # mailbox (`report`: not put, not queued by an on-demand pass, or
+        # dropped from a full outbox; #1326), or it could not start at all.
+        # Each failure is counted in state.json, never absorbed: a tick
+        # counts each step at most once, a pass each report it lost. Three
+        # failures in an hour, so one blip
         # of the mailbox is not a page; a tick that fails both steps (the
         # mailbox down with a report waiting) counts two, so two such ticks
         # page. The coordinator then hears nothing of home's deploys.

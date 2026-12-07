@@ -205,8 +205,9 @@ pub(crate) fn decide(needs: u32, now: i64, recorded: &Recorded, marker_waiting: 
 /// ask still writes the marker; but envctl reads the record strictly and
 /// refuses the deploy, clearing the marker, rather than write it anew from
 /// nothing (#1326). So an unreadable record never heals by itself: every
-/// newer ask starts a pass that is refused, and nothing deploys until
-/// someone repairs it, which `HomeFailuresOpen` brings them to.
+/// newer ask starts a pass that is refused, and no on-demand or relayed
+/// deploy runs until someone repairs it, which `HomeFailuresOpen` brings
+/// them to.
 ///
 /// # Errors
 /// The record is there and can't be read, or is not a record.
