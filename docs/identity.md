@@ -2972,7 +2972,8 @@ the way `CLAUDE.md`'s "Drift is loud" asks.
     *Enforced by* `clock_repo`'s `a_record_is_stored_once_and_never_replaced`
     (an `UPDATE` is refused),
     `every_kind_the_phone_keeps_is_taken_and_kept_as_sent`,
-    `what_the_phone_would_refuse_to_read_back_is_refused_by_field`,
+    `a_record_the_phone_would_refuse_to_read_back_is_refused_by_field`,
+    `a_body_the_phone_would_refuse_to_read_back_is_refused`,
     `the_migration_round_trips_and_refuses_to_drop_a_record` and
     `the_record_leaves_with_the_account`; and `handlers::clock`'s
     `a_record_is_kept_once_echoed_as_sent_and_read_back_by_day` and

@@ -92,7 +92,7 @@ fn the_record_is_kept_as_canonical_json_whatever_order_it_came_in() {
 }
 
 #[test]
-fn what_the_phone_would_refuse_to_read_back_is_refused_by_field() {
+fn a_record_the_phone_would_refuse_to_read_back_is_refused_by_field() {
 	let skip = |body: Value| record("s1", "skip", 0, body);
 	let fine = json!({ "hour": 1140, "practice": "topik", "why": "w" });
 	assert_eq!(fields(&record("s1", "nap", 0, fine.clone())), ["record"], "an unknown kind of record");
@@ -124,7 +124,12 @@ fn what_the_phone_would_refuse_to_read_back_is_refused_by_field() {
 		["body"],
 		"a word is at most 64"
 	);
+}
 
+#[test]
+fn a_body_the_phone_would_refuse_to_read_back_is_refused() {
+	let skip = |body: Value| record("s1", "skip", 0, body);
+	let fine = json!({ "hour": 1140, "practice": "topik", "why": "w" });
 	let check_in = |body: Value| record("c1", "check-in", 0, body);
 	let said = json!({ "from": 10, "kind": "rest", "via": "tap", "recordedAt": 10, "seq": 0 });
 	assert!(parse("c1", check_in(said.clone()).to_string().as_bytes()).is_ok());
