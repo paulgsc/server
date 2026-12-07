@@ -39,6 +39,7 @@ members = [
   "crates/db/idea",
   "crates/db/studio_video",
   "crates/db/reflection",
+  "crates/db/clock",
   "crates/db/drama_prompt",
   "crates/db/episode_note",
   "crates/db/conversation",
@@ -197,6 +198,7 @@ app_event_repo = { path = "crates/db/app_event" }
 idea_repo = { path = "crates/db/idea" }
 studio_video_repo = { path = "crates/db/studio_video" }
 reflection_repo = { path = "crates/db/reflection" }
+clock_repo = { path = "crates/db/clock" }
 drama_prompt_repo = { path = "crates/db/drama_prompt" }
 episode_note_repo = { path = "crates/db/episode_note" }
 conversation_repo = { path = "crates/db/conversation" }
