@@ -177,7 +177,13 @@ pub(crate) async fn seasons(db: &SqlitePool, teams: &crate::settings::Teams, now
 #[axum::debug_handler(state = crate::AppState)]
 #[instrument(name = "game_schedule", skip_all, fields(otel.kind = "server"))]
 pub(crate) async fn get_schedule(_paired: Paired, State(db): State<SqlitePool>) -> Result<Json<Seasons>, FileHostError> {
-	let teams = crate::settings::read::<crate::settings::GameTeams>(&db).await.map_err(anyhow::Error::from)?.value.teams;
+	let teams = match crate::settings::read::<crate::settings::GameTeams>(&db).await {
+		Ok(standing) => standing.value.teams,
+		Err(crate::settings::ReadError::Storage(err)) => return Err(err.into()),
+		// A stored choice that no longer parses is home's own fault, said as
+		// it is, never read as every game.
+		Err(err @ crate::settings::ReadError::Unreadable(..)) => return Err(FileHostError::OperationError(err.to_string())),
+	};
 	Ok(Json(seasons(&db, &teams, Utc::now()).await?))
 }
 
@@ -484,7 +490,7 @@ mod tests {
 		assert_eq!((&games[16]["kickoff"], &games[16]["kickoffKnown"]), (&json!("2027-01-10T05:00:00Z"), &json!(false)));
 
 		let before = seasons(&db, &teams(&["SF"]), at("2026-12-06T12:00:00Z")).await.unwrap();
-		assert!(before.teams[0].games.is_empty(), "the season kept by then");
+		assert!(before.teams.is_empty(), "the one kept by then holds no game, so is no season");
 		assert!(seasons(&db, &crate::settings::Teams::default(), now).await.unwrap().teams.is_empty());
 	}
 

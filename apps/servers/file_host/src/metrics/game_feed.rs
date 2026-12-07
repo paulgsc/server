@@ -9,7 +9,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 /// What a fetch can read as, `game_feed_repo::Read::kind` and the kinds of
 /// no answer, each started at 0.
-const KINDS: [&str; 10] = [
+const KINDS: [&str; 11] = [
 	"scoreboard",
 	"summary",
 	"schedule",
@@ -17,6 +17,7 @@ const KINDS: [&str; 10] = [
 	"status",
 	"not_json",
 	"not_an_object",
+	"not_asked",
 	"timeout",
 	"connect",
 	"transport",

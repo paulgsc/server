@@ -74,6 +74,25 @@ pub fn parse(body: &[u8]) -> Result<Schedule, FeedError> {
 	Ok(schedule)
 }
 
+/// [`parse`], held to what was asked: `team`'s season, with a game in it.
+///
+/// A body that reads but names another team, or no team, or holds no game,
+/// is [`FeedError::NotAsked`]: kept as it arrived, but never a season home
+/// serves or counts as fetched, so a stray `{}` cannot stand in for a good
+/// season.
+///
+/// # Errors
+/// [`parse`]'s, and [`FeedError::NotAsked`].
+pub fn parse_for(body: &[u8], team: &str) -> Result<Schedule, FeedError> {
+	let schedule = parse(body)?;
+	let named = schedule.team.as_deref().is_some_and(|named| named.eq_ignore_ascii_case(team));
+	if named && !schedule.games.is_empty() {
+		Ok(schedule)
+	} else {
+		Err(FeedError::NotAsked)
+	}
+}
+
 fn game(event: &Value) -> Option<Game> {
 	let id = text(&event["id"])?;
 	let competition = &event["competitions"][0];
@@ -135,6 +154,16 @@ mod tests {
 		assert_eq!(last.kickoff, kickoff("2027-01-10T05:00Z"));
 		assert!(!last.kickoff_known);
 		assert_eq!(schedule.games.iter().filter(|game| !game.kickoff_known).count(), 1);
+	}
+
+	#[test]
+	fn a_season_is_only_the_team_asked_for_with_a_game_in_it() {
+		assert_eq!(parse_for(SF, "SF").unwrap(), parse(SF).unwrap());
+		assert_eq!(parse_for(SF, "sf").unwrap().games.len(), 17, "ESPN's path is lower case");
+		assert_eq!(parse_for(SF, "LAR").unwrap_err().kind(), "not_asked");
+		assert_eq!(parse_for(b"{}", "SF").unwrap_err().kind(), "not_asked");
+		assert_eq!(parse_for(br#"{"team":{"abbreviation":"SF"},"events":[]}"#, "SF").unwrap_err().kind(), "not_asked");
+		assert_eq!(parse_for(b"<html>", "SF").unwrap_err().kind(), "not_json");
 	}
 
 	#[test]

@@ -1,8 +1,9 @@
 //! Home's record of ESPN's NFL feed (paulgsc/some-ui#2076, GWB2):
 //! `game_feed_response`, `game_feed_body` and `game_feed_play`.
 //!
-//! `20261028000200_create_game_feed.up.sql` and
-//! `20261029000200_store_each_game_feed_body_once.up.sql` record the design;
+//! `20261028000200_create_game_feed.up.sql`,
+//! `20261029000200_store_each_game_feed_body_once.up.sql` and
+//! `20261207000100_add_schedule_to_game_feed_response.up.sql` record the design;
 //! in short:
 //!
 //! - **Every response is kept, first.** [`keep`] stores the bytes as they
@@ -13,7 +14,8 @@
 //!   fetch is its own `game_feed_response` row, naming its bytes by SHA-256;
 //!   the bytes are a `game_feed_body` row, written `INSERT OR IGNORE`, so a
 //!   body ESPN sends again unchanged adds a response row and no body. The
-//!   store grows with the unique bodies per followed game, not the fetches.
+//!   store grows with the unique bodies per followed game (and each chosen
+//!   team's season about daily), not the fetches.
 //! - **Append-only.** No row is updated or deleted (the triggers abort both).
 //!   A play ESPN revises is a new row superseding the one before
 //!   ([`nfl_feed::log::changes`]); a play seen again unchanged adds nothing.
@@ -100,7 +102,7 @@ pub fn read(fetched: Fetched<'_>, status: u16, body: &[u8]) -> Read {
 	let parsed = match fetched {
 		Fetched::Scoreboard => scoreboard::parse(body).map(Read::Scoreboard),
 		Fetched::Summary(_) => summary::parse(body).map(|summary| Read::Summary(Box::new(summary))),
-		Fetched::Schedule(_) => season::parse(body).map(Read::Schedule),
+		Fetched::Schedule(team) => season::parse_for(body, team).map(Read::Schedule),
 	};
 	parsed.unwrap_or_else(Read::Unreadable)
 }

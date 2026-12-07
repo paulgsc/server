@@ -64,6 +64,9 @@ pub enum FeedError {
 	NotJson(serde_json::Error),
 	/// JSON, but not an object.
 	NotAnObject,
+	/// An object, but not what was asked for: a team's schedule naming
+	/// another team, or no game at all.
+	NotAsked,
 }
 
 impl FeedError {
@@ -73,6 +76,7 @@ impl FeedError {
 		match self {
 			Self::NotJson(_) => "not_json",
 			Self::NotAnObject => "not_an_object",
+			Self::NotAsked => "not_asked",
 		}
 	}
 }
@@ -82,6 +86,7 @@ impl fmt::Display for FeedError {
 		match self {
 			Self::NotJson(e) => write!(f, "an ESPN response is not JSON: {e}"),
 			Self::NotAnObject => f.write_str("an ESPN response is not a JSON object"),
+			Self::NotAsked => f.write_str("an ESPN response is not what was asked for"),
 		}
 	}
 }
