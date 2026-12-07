@@ -37,7 +37,11 @@
 //! Logs carry counts and kinds only: never a bite's strip, a play's text or
 //! whose bite it was (docs/identity.md).
 
-use crate::{websocket::game_live::offer::game_at, AppState};
+use crate::{
+	failure::{self, Step},
+	websocket::game_live::offer::game_at,
+	AppState,
+};
 use chrono::{DateTime, SecondsFormat, TimeDelta, Utc};
 use game_scenarios::{Scenario, CATALOG_VERSION};
 use scenario_engine::{about_a_play, could_be, its_play, offered_said, on_offer, Said, Watching, ENGINE_VERSION};
@@ -63,6 +67,15 @@ pub(crate) const WINDOW: TimeDelta = TimeDelta::seconds(90);
 /// A bite whose scenario home was no longer offering at its start, but was
 /// this long before, is read as taken on that earlier offer.
 pub(crate) const LAG: TimeDelta = TimeDelta::seconds(5);
+
+/// How long a bite may wait for its game's final before it counts as
+/// overdue (paulgsc/server#1347).
+///
+/// A day from when the owner started saying it: a game runs about 3.5 hours
+/// and the feed keeps its final within minutes, and a bite said before
+/// kickoff (a pregame take on a night game) may precede the final by half a
+/// day. Policy, not a deployment constant.
+pub(crate) const OVERDUE: TimeDelta = TimeDelta::hours(24);
 
 /// What one pass over a game did, in counts.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -103,8 +116,22 @@ pub(crate) fn start(state: &AppState) {
 					return;
 				}
 				_ = ticker.tick() => match pass(&db, &mut done, chrono::Utc::now()).await {
-					Ok(Pass { games: 0, failed: 0, .. }) => {}
-					Ok(passed) => info!(games = passed.games, bites = passed.bites, matched = passed.matched, added = passed.added, failed = passed.failed, "bite reconciler pass"),
+					Ok(passed) => {
+						failure::open(Step::BiteNoFinal, passed.no_final);
+						failure::open(Step::BiteNeverFetched, passed.never_fetched);
+						if passed.games > 0 || passed.failed > 0 || passed.no_final > 0 || passed.never_fetched > 0 {
+							info!(
+								games = passed.games,
+								bites = passed.bites,
+								matched = passed.matched,
+								added = passed.added,
+								failed = passed.failed,
+								no_final = passed.no_final,
+								never_fetched = passed.never_fetched,
+								"bite reconciler pass"
+							);
+						}
+					}
 					Err(_) => error!(error = "storage", "bite reconciler pass failed"),
 				},
 			}
@@ -127,6 +154,12 @@ pub(crate) struct Pass {
 	pub added: usize,
 	/// Games whose reconcile failed: tried again next pass.
 	pub failed: usize,
+	/// Bites past [`OVERDUE`] with no match, of a game fetched but not final
+	/// (`failure::Step::BiteNoFinal`).
+	pub no_final: usize,
+	/// Bites past [`OVERDUE`] with no match, of a game never fetched
+	/// (`failure::Step::BiteNeverFetched`).
+	pub never_fetched: usize,
 }
 
 /// One worker pass.
@@ -143,22 +176,37 @@ pub(crate) struct Pass {
 /// A game whose reconcile fails is counted in [`Pass::failed`] and tried
 /// again next pass; it does not hold up the games after it.
 ///
+/// A game with a bite to match that holds no final is skipped, and its bites
+/// past [`OVERDUE`] are counted by why (#1347): [`Pass::no_final`] when home
+/// fetched the game, [`Pass::never_fetched`] when it never did. A bite whose
+/// start does not read counts as overdue: nothing says it is not.
+///
 /// # Errors
 /// A storage failure while choosing the games.
 pub(crate) async fn pass(db: &SqlitePool, done: &mut Done, now: DateTime<Utc>) -> Result<Pass, VoiceError> {
 	let as_of = now.to_rfc3339_opts(SecondsFormat::Millis, true);
 	let mut due = Vec::new();
+	let mut passed = Pass::default();
 	{
 		let mut conn = db.acquire().await?;
 		let week = game_feed_repo::week(&mut conn, &as_of).await?.unwrap_or_default();
 		let mut games: Vec<String> = week.games.into_iter().map(|game| game.id).collect();
-		for game in bite_match::games_with_bites_to_match(&mut conn, i64::from(ENGINE_VERSION)).await? {
-			if !games.contains(&game) {
-				games.push(game);
+		let to_match = bite_match::games_with_bites_to_match(&mut conn, i64::from(ENGINE_VERSION)).await?;
+		for game in &to_match {
+			if !games.contains(game) {
+				games.push(game.clone());
 			}
 		}
 		for game in games {
 			if !game_feed_repo::holds_final(&mut conn, &game).await? {
+				if to_match.contains(&game) {
+					let waiting = bite_match::unmatched_starts(&mut conn, &game).await?.iter().filter(|started| overdue(started, now)).count();
+					if game_feed_repo::fetched_summary(&mut conn, &game).await? {
+						passed.no_final += waiting;
+					} else {
+						passed.never_fetched += waiting;
+					}
+				}
 				continue;
 			}
 			let state = bite_match::bite_state(&mut conn, &game).await?;
@@ -167,7 +215,6 @@ pub(crate) async fn pass(db: &SqlitePool, done: &mut Done, now: DateTime<Utc>) -
 			}
 		}
 	}
-	let mut passed = Pass::default();
 	for (game, state) in due {
 		let Ok(reconciled) = reconcile(db, &game, now).await else {
 			passed.failed += 1;
@@ -180,6 +227,17 @@ pub(crate) async fn pass(db: &SqlitePool, done: &mut Done, now: DateTime<Utc>) -
 		done.0.insert(game, state);
 	}
 	Ok(passed)
+}
+
+/// Whether a bite that started at `started` (the phone's RFC 3339) has
+/// waited past [`OVERDUE`] by `now`. One whose start does not read is
+/// overdue: nothing says it is not, and intake refuses such a start, so it
+/// is a row to look at.
+fn overdue(started: &str, now: DateTime<Utc>) -> bool {
+	match DateTime::parse_from_rfc3339(started) {
+		Ok(started) => now - started.with_timezone(&Utc) > OVERDUE,
+		Err(_unreadable) => true,
+	}
 }
 
 /// When `bite` started, on home's clock: the phone's time plus home's clock
@@ -362,7 +420,7 @@ pub(crate) async fn propose(db: &SqlitePool, game: &str, subject: &str, note_id:
 
 #[cfg(test)]
 mod tests {
-	use super::{pass, propose, reconcile, Done, Pass, Proposal, Reconciled};
+	use super::{overdue, pass, propose, reconcile, Done, Pass, Proposal, Reconciled, OVERDUE};
 	use chrono::{DateTime, SecondsFormat, TimeDelta, Utc};
 	use game_feed_repo::{Fetched, Response};
 	use nfl_feed::summary::Play;
@@ -460,13 +518,18 @@ mod tests {
 	/// A bite said `how` about `scenario`, started at `started` on the phone's
 	/// clock, with home's clock `offset_ms` ahead of it.
 	async fn bite(db: &SqlitePool, note: &str, scenario: Option<&str>, how: &str, started: DateTime<Utc>, offset_ms: Option<i64>) {
+		bite_on(db, GAME, note, scenario, how, started, offset_ms).await;
+	}
+
+	/// [`bite`], on `game`.
+	async fn bite_on(db: &SqlitePool, game: &str, note: &str, scenario: Option<&str>, how: &str, started: DateTime<Utc>, offset_ms: Option<i64>) {
 		sqlx::query(
 			"INSERT INTO voice_note (subject_id, note_id, of_kind, of_ref, recorded_at, content_type, size, sha256, stored_at)
 			 VALUES (?1, ?2, 'game', ?3, ?2, 'audio/webm', 1, 's', 'now')",
 		)
 		.bind(SUBJECT)
 		.bind(note)
-		.bind(GAME)
+		.bind(game)
 		.execute(db)
 		.await
 		.unwrap();
@@ -659,7 +722,8 @@ mod tests {
 				bites: 1,
 				matched: 1,
 				added: 1,
-				failed: 0
+				failed: 0,
+				..Pass::default()
 			}
 		);
 		assert_eq!(pass(&db, &mut done, end + TimeDelta::minutes(10)).await.unwrap(), Pass::default(), "nothing new");
@@ -673,11 +737,53 @@ mod tests {
 				bites: 2,
 				matched: 1,
 				added: 1,
-				failed: 0
+				failed: 0,
+				..Pass::default()
 			},
 			"only the new bite adds a row"
 		);
 		assert_eq!(matched(&db, "after").await, (Method::NotAPlay, None, None));
+	}
+
+	/// #1347: a bite whose game home holds no final is skipped every pass, so
+	/// once it has waited past `OVERDUE` it is counted, by why.
+	#[tokio::test]
+	async fn a_bite_waiting_on_a_final_that_never_came_is_counted_by_why() {
+		let db = pool().await;
+		let plays = plays();
+		let play = third_long(&plays);
+		let t = wall(&play);
+		keep(&db, Fetched::Scoreboard, &board(), at("2026-10-22T23:00:00Z")).await;
+		// Home saw the game live, then never kept its final.
+		keep(&db, Fetched::Summary(GAME), &live_through(&play), t + TimeDelta::seconds(5)).await;
+		bite(&db, "live", Some("in.third-long"), "just-happened", t + TimeDelta::seconds(30), Some(0)).await;
+		// A game the feed never fetched: one it does not follow, or a wrong ref.
+		bite_on(&db, "401873999", "elsewhere", Some("in.third-long"), "just-happened", t, Some(0)).await;
+
+		let mut done = Done::default();
+		let soon = pass(&db, &mut done, t + OVERDUE).await.unwrap();
+		assert_eq!((soon.no_final, soon.never_fetched, soon.games), (0, 0, 0), "not yet overdue: {soon:?}");
+
+		let late = pass(&db, &mut done, t + OVERDUE + TimeDelta::minutes(1)).await.unwrap();
+		assert_eq!((late.no_final, late.never_fetched, late.games), (1, 1, 0), "{late:?}");
+		assert_eq!(
+			pass(&db, &mut done, t + OVERDUE + TimeDelta::minutes(11)).await.unwrap(),
+			late,
+			"a level, met again each pass"
+		);
+
+		// The final arrives: its bite is matched and no longer counted.
+		keep(&db, Fetched::Summary(GAME), FINAL, t + OVERDUE + TimeDelta::minutes(15)).await;
+		let after = pass(&db, &mut done, t + OVERDUE + TimeDelta::minutes(20)).await.unwrap();
+		assert_eq!((after.no_final, after.never_fetched, after.games, after.added), (0, 1, 1, 1), "{after:?}");
+	}
+
+	#[test]
+	fn a_start_that_does_not_read_is_overdue() {
+		let now = at("2026-10-23T12:00:00Z");
+		assert!(overdue("not a time", now));
+		assert!(!overdue("2026-10-23T03:00:00+09:00", now), "eighteen hours, read on the phone's own offset");
+		assert!(overdue("2026-10-22T11:59:00Z", now));
 	}
 
 	#[tokio::test]

@@ -275,6 +275,26 @@ pub async fn holds_final(conn: &mut SqliteConnection, game: &str) -> Result<bool
 	Ok(newest_summary(conn, game, ANY_TIME).await?.is_some_and(|summary| summary.status.is_final()))
 }
 
+/// Whether home ever fetched a summary of `game`, whatever ESPN answered.
+///
+/// The reconciler names a game home never fetched apart from one fetched but
+/// with no final kept (paulgsc/server#1347): the first is a `ref` no game has,
+/// or a game home missed from start to end; the second, a game whose end it
+/// missed.
+///
+/// # Errors
+/// Any `sqlx` failure.
+pub async fn fetched_summary(conn: &mut SqliteConnection, game: &str) -> Result<bool, sqlx::Error> {
+	Ok(
+		sqlx::query_scalar!(
+			r#"SELECT EXISTS (SELECT 1 FROM game_feed_response WHERE game_id = ?1 AND kind = 'summary') AS "fetched!: bool""#,
+			game
+		)
+		.fetch_one(&mut *conn)
+		.await?,
+	)
+}
+
 /// The snap to come in `game` as of `as_of` (paulgsc/server#570).
 ///
 /// `as_of` is ISO-8601 UTC, in `fetched_at`'s spelling
