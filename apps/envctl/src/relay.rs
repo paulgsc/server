@@ -229,9 +229,13 @@ pub(crate) trait Side {
 	fn want(&mut self, serial: u64, seq: i64) -> Result<bool, String>;
 	/// Count one failure (`relay_failed` or `report_failed`).
 	fn count(&mut self, what: &str);
-	/// Record that this tick ran (`relay_last_tick_at` in `state.json`,
-	/// which `DeployRelayStale` reads); an error when the record cannot be
-	/// read (#1326) or written. Read strictly, never written anew.
+	/// An error when `state.json` is there and cannot be read: the record
+	/// every count goes to, read at the start of each tick (#1326).
+	fn record(&mut self) -> Result<(), String>;
+	/// Record that this tick ran to its end (`relay_last_tick_at` in
+	/// `state.json`, which `DeployRelayStale` reads), so a tick that hangs
+	/// or dies is never stamped; an error when the record cannot be read or
+	/// written. Read strictly, never written anew (#1326).
 	fn stamp(&mut self) -> Result<(), String>;
 }
 
@@ -241,16 +245,30 @@ pub(crate) const EXIT_FAILED: u8 = 1;
 
 /// One tick: post the outbox, then act on the newest ask. Each failure is
 /// said and counted once, under its step.
-#[allow(clippy::too_many_lines)] // one tick, read top to bottom
 pub(crate) fn tick(side: &mut dyn Side, say: &mut dyn FnMut(&str)) -> u8 {
+	let code = steps(side, say);
+	// 4. That it ran to its end, however it ended. Not counted (the count
+	//    lives in the record that cannot be read or written), but
+	//    `DeployRelayStale` fires once the stamp ages (#1326).
+	match side.stamp() {
+		Ok(()) => code,
+		Err(err) => {
+			say(&format!("relay: this tick could not be stamped ({err})"));
+			EXIT_FAILED
+		}
+	}
+}
+
+/// The tick's steps, before its stamp.
+#[allow(clippy::too_many_lines)] // one tick, read top to bottom
+fn steps(side: &mut dyn Side, say: &mut dyn FnMut(&str)) -> u8 {
 	let mut failed = false;
 	let done = |failed: bool| if failed { EXIT_FAILED } else { deploy::EXIT_DEPLOYED };
 
-	// 0. The record, and that this tick ran. Not counted (the count lives
-	//    in the record that cannot be read or written; file_host's
-	//    HomeFailuresOpen, and DeployRelayStale once the stamp ages, say
-	//    so), but never a tick that exits 0, ask or none (#1326).
-	if let Err(err) = side.stamp() {
+	// 0. The record. Not counted (the count lives in the record that cannot
+	//    be read; file_host's HomeFailuresOpen says so), but never a tick
+	//    that exits 0, ask or none (#1326).
+	if let Err(err) = side.record() {
 		say(&format!("relay: {err}; nothing this tick does can be counted"));
 		failed = true;
 	}
@@ -790,6 +808,10 @@ impl Side for RealSide<'_> {
 		count_in(self.demand, what);
 	}
 
+	fn record(&mut self) -> Result<(), String> {
+		self.demand.read_state().map(drop)
+	}
+
 	fn stamp(&mut self) -> Result<(), String> {
 		let mut state = self.demand.read_state()?;
 		state.insert(LAST_TICK.to_owned(), json!(deploy::whole(self.wall)));
@@ -1054,6 +1076,13 @@ mod tests {
 			self.counts.push(what.to_owned());
 		}
 
+		fn record(&mut self) -> Result<(), String> {
+			if self.down == Some(Down::State) {
+				return Err("state.json is not JSON".to_owned());
+			}
+			Ok(())
+		}
+
 		fn stamp(&mut self) -> Result<(), String> {
 			if self.down == Some(Down::State) {
 				return Err("state.json is not JSON".to_owned());
@@ -1284,8 +1313,9 @@ mod tests {
 		assert!(side.counts.is_empty(), "nothing to count it in");
 	}
 
-	/// #1326: every tick that starts is stamped, ask or none, so a relay that
-	/// stops ticking ages its stamp (`DeployRelayStale`).
+	/// #1326: every tick that ends is stamped, ask or none, failed or not,
+	/// so a relay that stops ticking (or never finishes one) ages its stamp
+	/// (`DeployRelayStale`).
 	#[test]
 	fn every_tick_is_stamped() {
 		let mut side = FakeSide::default();

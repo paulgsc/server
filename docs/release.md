@@ -297,11 +297,13 @@ choice of a deploy only the owner starts.
   (`relay_failed`, `report_failed`), exported as
   `home_deploy_relay_failures{step}`; `DeployRelayFailing` fires at 3 in an
   hour. A relay that does not run at all counts nothing, so each tick also
-  stamps `relay_last_tick_at` in `state.json` as it starts, exported as
+  stamps `relay_last_tick_at` in `state.json` as it ends, exported as
   `home_deploy_relay_last_tick_timestamp_seconds`; `DeployRelayStale` fires
-  once it is an hour old (a stopped timer, a failing `ExecStartPre`, a
-  removed unit). A relay that has never ticked exports none, so one not yet
-  installed is not stale (#1326). Only the newest five asks are fetched, newest first. One that is
+  once it is an hour old for 10 minutes (a stopped timer, a removed unit,
+  ticks that hang or die). A relay that has never ticked exports none, so
+  one not yet installed is not stale; one turned off on purpose (`relay =
+  false`) leaves its stamp, which is removed from `state.json` by hand to
+  retire the alert (#1326). Only the newest five asks are fetched, newest first. One that is
   gone or not what its listing said is counted and passed over, so no one
   item holds the relay; one the mailbox could not give back this tick
   (unreachable, 5xx) holds the cursor, counted, and is read again. A report

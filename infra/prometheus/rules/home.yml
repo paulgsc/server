@@ -714,18 +714,23 @@ groups:
           objective: HD2
           says: "Home's deploy relay failed 3 times in the last hour, so the coordinator's deploy asks or home's reports are not getting through: `journalctl -u home-deploy-relay` says why."
       - alert: DeployRelayStale
-        # HD2 (#1326): the deploy relay has not ticked for an hour, so it is
-        # not running at all: its timer stopped, its ExecStartPre fails, its
-        # unit is gone, or every tick fails to write state.json. Each tick
-        # stamps state.json when it starts (`relay_last_tick_at`), and
-        # DeployRelayFailing counts only ticks that run. A tick comes every 15
-        # minutes after the last ends, and one held by a deploy's lock (a
-        # deploy stops within 30 minutes and starts a tick as it ends) waits
-        # for the next, so an hour is four ticks missed, never a busy one.
-        # A relay that has never ticked exports nothing, so one not yet
-        # installed on home is not stale; while state.json can't be read
-        # the stamp is a gap and HomeFailuresOpen says so instead.
+        # HD2 (#1326): the deploy relay has not finished a tick for an hour
+        # and ten minutes: its timer stopped, its unit is gone, its ticks
+        # hang or die, or every tick fails to write state.json.
+        # DeployRelayFailing counts only ticks that finish, so each stamps
+        # state.json as it ends (`relay_last_tick_at`). A tick comes 15
+        # minutes after the last ends; one held by the on-demand deploy's
+        # lock (that deploy stops within 30 minutes and starts a tick as it
+        # ends) waits for it, so a healthy stamp ages about 47 minutes at
+        # most. A `make home-deploy` holds the same lock with no timeout and
+        # starts no tick, so a run past about 55 minutes can raise this once;
+        # the next tick clears it. The 10 minutes cover a boot after long
+        # downtime: the old stamp is read before the first tick (5 minutes
+        # after boot). A relay that has never ticked exports nothing, so
+        # one not yet installed on home is not stale; while state.json can't
+        # be read the stamp is a gap and HomeFailuresOpen says so instead.
         expr: (time() - max(home_deploy_relay_last_tick_timestamp_seconds)) > 3600
+        for: 10m
         labels:
           objective: HD2
           says: "Home's deploy relay has not run for an hour, so the coordinator's deploy asks go unread and home's reports unposted: check `systemctl status home-deploy-relay.timer home-deploy-relay`."
