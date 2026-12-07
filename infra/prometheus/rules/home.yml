@@ -701,8 +701,9 @@ groups:
         # or its cursor (`check`), or a deploy's report did not reach the
         # mailbox (`report`: not put, not queued by an on-demand pass, or
         # dropped from a full outbox; #1326), or it could not start at all.
-        # Each failure is counted in state.json, never absorbed, so one
-        # tick can count several (a cursor that cannot be read or written,
+        # Each failure is counted in state.json, never absorbed (while
+        # state.json itself can't be read, HomeFailuresOpen says so instead),
+        # so one tick can count several (a cursor that cannot be read or written,
         # each report dropped). Three failures in an hour, so one blip of
         # the mailbox is not a page; a tick that fails both steps (the
         # mailbox down with a report waiting) counts two, so two such ticks

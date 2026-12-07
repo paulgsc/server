@@ -83,7 +83,8 @@ pub struct Last {
 ///   `DeployFailed` for an hour with no deploy behind it. A run that fails
 ///   within the same sweep as the repair is missed when its total equals
 ///   the one held, or when file_host restarted while the record was
-///   unreadable (no total held: a new series' first sample is no increase);
+///   unreadable and no sample from before the restart is left in the hour
+///   (a new series' first sample is no increase);
 /// - the last run's time and exit code and the newest epoch seen, which
 ///   state a current value, are `NaN`, a gap, as is the marker's age when it
 ///   can't be read.
@@ -196,8 +197,9 @@ mod tests {
 	}
 
 	/// HD3 (#1208), C1511: while the record can't be read its run totals
-	/// stay as last read (a lower bound still true), so the repair that
-	/// replaces it reads as a reset `DeployFailed` sees; read from no
+	/// stay as last read (a lower bound still true), and once read again
+	/// they are what it now says (`record_state` says what a repair costs);
+	/// read from no
 	/// earlier tick (a restart) they are absent, never 0. What states a
 	/// current value (the last run, the newest epoch, the marker's age) is a
 	/// gap. Family: unreadable from the start, read then unreadable, then
