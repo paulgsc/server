@@ -165,6 +165,7 @@ app_event_repo = { workspace = true }
 idea_repo = { workspace = true }
 studio_video_repo = { workspace = true }
 reflection_repo = { workspace = true }
+clock_repo = { workspace = true }
 drama_prompt_repo = { workspace = true }
 episode_note_repo = { workspace = true }
 conversation_repo = { workspace = true }
