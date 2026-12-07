@@ -133,6 +133,7 @@ pub fn record_state(last: &mut Last, recorded: &std::io::Result<Recorded>, marke
 			metrics::gauge!("home_deploy_last_run_timestamp_seconds").set(f64::NAN);
 			metrics::gauge!("home_deploy_last_exit_code").set(f64::NAN);
 			metrics::gauge!("home_deploy_latest_seen_epoch").set(f64::NAN);
+			metrics::gauge!("home_deploy_relay_last_tick_timestamp_seconds").set(f64::NAN);
 		},
 		|recorded| {
 			if let Some(last) = &recorded.last_run {
@@ -141,6 +142,11 @@ pub fn record_state(last: &mut Last, recorded: &std::io::Result<Recorded>, marke
 			}
 			if let Some(latest) = recorded.latest_seen_epoch {
 				metrics::gauge!("home_deploy_latest_seen_epoch").set(f64::from(latest));
+			}
+			// DeployRelayStale. None before the relay's first tick: no series,
+			// so a relay never installed is not stale (#1326).
+			if let Some(tick) = recorded.relay_last_tick_at {
+				metrics::gauge!("home_deploy_relay_last_tick_timestamp_seconds").set(seconds(tick));
 			}
 		},
 	);
@@ -239,6 +245,22 @@ mod tests {
 
 		let repaired = gauges(&mut last, &Ok(recorded(1)), &Ok(None));
 		assert_eq!(value(&repaired, "home_deploy_runs/rolled_back"), Some(1.0), "read again: as it now says");
+	}
+
+	/// The relay's last tick is exported when there is one, a gap while the
+	/// record can't be read, and absent before its first tick (#1326).
+	#[test]
+	fn the_relays_last_tick_is_exported_when_it_has_ticked() {
+		let ticked = Recorded {
+			relay_last_tick_at: Some(1_800_000_000),
+			..Recorded::default()
+		};
+		let read = gauges(&mut Last::default(), &Ok(ticked), &Ok(None));
+		assert_eq!(value(&read, "home_deploy_relay_last_tick_timestamp_seconds"), Some(1_800_000_000.0), "{read:?}");
+		let never = gauges(&mut Last::default(), &Ok(Recorded::default()), &Ok(None));
+		assert_eq!(value(&never, "home_deploy_relay_last_tick_timestamp_seconds"), None, "{never:?}");
+		let garbled = gauges(&mut Last::default(), &garbled(), &Ok(None));
+		assert!(value(&garbled, "home_deploy_relay_last_tick_timestamp_seconds").is_some_and(f64::is_nan));
 	}
 
 	/// The deploy relay's failures are read as the runs are (RELAY, #787).

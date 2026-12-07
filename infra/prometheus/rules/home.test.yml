@@ -887,6 +887,32 @@ tests:
         alertname: DeployRelayFailing
         exp_alerts: []
 
+  - name: a relay that stopped ticking is DeployRelayStale past an hour (#1326)
+    interval: 1m
+    input_series:
+      - series: 'home_deploy_relay_last_tick_timestamp_seconds{job="file_host"}'
+        values: '0x90'
+    alert_rule_test:
+      - eval_time: 55m
+        alertname: DeployRelayStale
+        exp_alerts: []
+      - eval_time: 65m
+        alertname: DeployRelayStale
+        exp_alerts:
+          - exp_labels:
+              objective: HD2
+              says: "Home's deploy relay has not run for an hour, so the coordinator's deploy asks go unread and home's reports unposted: check `systemctl status home-deploy-relay.timer home-deploy-relay`."
+
+  - name: a relay that keeps ticking every 15 minutes is not DeployRelayStale (#1326)
+    interval: 15m
+    input_series:
+      - series: 'home_deploy_relay_last_tick_timestamp_seconds{job="file_host"}'
+        values: '0+900x12'
+    alert_rule_test:
+      - eval_time: 180m
+        alertname: DeployRelayStale
+        exp_alerts: []
+
   - name: one failed relay tick an hour is not DeployRelayFailing
     interval: 1m
     input_series:

@@ -229,9 +229,10 @@ pub(crate) trait Side {
 	fn want(&mut self, serial: u64, seq: i64) -> Result<bool, String>;
 	/// Count one failure (`relay_failed` or `report_failed`).
 	fn count(&mut self, what: &str);
-	/// An error when `state.json` is there and cannot be read: the record
-	/// every count goes to, read at the start of each tick (#1326).
-	fn record(&mut self) -> Result<(), String>;
+	/// Record that this tick ran (`relay_last_tick_at` in `state.json`,
+	/// which `DeployRelayStale` reads); an error when the record cannot be
+	/// read (#1326) or written. Read strictly, never written anew.
+	fn stamp(&mut self) -> Result<(), String>;
 }
 
 /// The exit status of a tick: 0 when nothing failed, 1 when anything did
@@ -245,10 +246,11 @@ pub(crate) fn tick(side: &mut dyn Side, say: &mut dyn FnMut(&str)) -> u8 {
 	let mut failed = false;
 	let done = |failed: bool| if failed { EXIT_FAILED } else { deploy::EXIT_DEPLOYED };
 
-	// 0. The record. Not counted (the count lives in the record that cannot
-	//    be read; file_host's HomeFailuresOpen says so), but never a tick
-	//    that exits 0, ask or none (#1326).
-	if let Err(err) = side.record() {
+	// 0. The record, and that this tick ran. Not counted (the count lives
+	//    in the record that cannot be read or written; file_host's
+	//    HomeFailuresOpen, and DeployRelayStale once the stamp ages, say
+	//    so), but never a tick that exits 0, ask or none (#1326).
+	if let Err(err) = side.stamp() {
 		say(&format!("relay: {err}; nothing this tick does can be counted"));
 		failed = true;
 	}
@@ -788,10 +790,17 @@ impl Side for RealSide<'_> {
 		count_in(self.demand, what);
 	}
 
-	fn record(&mut self) -> Result<(), String> {
-		self.demand.read_state().map(drop)
+	fn stamp(&mut self) -> Result<(), String> {
+		let mut state = self.demand.read_state()?;
+		state.insert(LAST_TICK.to_owned(), json!(deploy::whole(self.wall)));
+		self.demand.write_state(&state).map_err(|err| format!("state.json could not be written: {err:#}"))
 	}
 }
+
+/// `state.json`'s key for when the relay last ticked, in seconds since the
+/// epoch: `file_host` exports it and `DeployRelayStale` fires when it ages
+/// past an hour (#1326).
+pub(crate) const LAST_TICK: &str = "relay_last_tick_at";
 
 /// Count one `what` in `state.json`. Strictly: a record that cannot be read
 /// is never written anew from nothing, which would drop its last pull and
@@ -961,6 +970,7 @@ mod tests {
 		marker_taken: bool,
 		counts: Vec<String>,
 		fetched: bool,
+		stamped: usize,
 	}
 
 	impl Side for FakeSide {
@@ -1044,10 +1054,11 @@ mod tests {
 			self.counts.push(what.to_owned());
 		}
 
-		fn record(&mut self) -> Result<(), String> {
+		fn stamp(&mut self) -> Result<(), String> {
 			if self.down == Some(Down::State) {
 				return Err("state.json is not JSON".to_owned());
 			}
+			self.stamped += 1;
 			Ok(())
 		}
 	}
@@ -1271,6 +1282,46 @@ mod tests {
 		let (code, said) = run(&mut side);
 		assert_eq!(code, EXIT_FAILED, "{said:?}");
 		assert!(side.counts.is_empty(), "nothing to count it in");
+	}
+
+	/// #1326: every tick that starts is stamped, ask or none, so a relay that
+	/// stops ticking ages its stamp (`DeployRelayStale`).
+	#[test]
+	fn every_tick_is_stamped() {
+		let mut side = FakeSide::default();
+		assert_eq!(run(&mut side).0, 0);
+		let mut busy = FakeSide {
+			asks: vec![ask(1, 205)],
+			main: 205,
+			applied: Some(204),
+			down: Some(Down::Asks),
+			..FakeSide::default()
+		};
+		assert_eq!(run(&mut busy).0, EXIT_FAILED);
+		assert_eq!((side.stamped, busy.stamped), (1, 1));
+	}
+
+	/// #1326: the real stamp keeps the record and adds the tick's time; over
+	/// a record that cannot be read it writes nothing.
+	#[test]
+	fn the_real_stamp_keeps_the_record() {
+		let dir = std::env::temp_dir().join(format!("envctl-relay-stamp-{}", std::process::id()));
+		let state = dir.join("state");
+		let deploy_dir = dir.join("deploy");
+		std::fs::create_dir_all(&state).unwrap();
+		std::fs::create_dir_all(&deploy_dir).unwrap();
+		std::fs::write(deploy_dir.join("state.json"), r#"{"counts":{"pulls":4},"last_pull_at":7}"#).unwrap();
+		let mut host = RealHost::new(dir.clone(), &state, "home", None, Vec::new()).unwrap();
+		let mut demand = RealDemand::new(deploy_dir.clone());
+		let mut side = RealSide::new(&mut host, &mut demand, Vec::new(), "home".to_owned(), 1_800_000_000.5);
+		side.stamp().unwrap();
+		let written = RealDemand::new(deploy_dir.clone()).read_state().unwrap();
+		assert_eq!(written["relay_last_tick_at"], json!(1_800_000_000_i64));
+		assert_eq!((written["counts"].clone(), written["last_pull_at"].clone()), (json!({"pulls": 4}), json!(7)));
+		std::fs::write(deploy_dir.join("state.json"), "not json").unwrap();
+		assert!(side.stamp().is_err());
+		assert_eq!(std::fs::read_to_string(deploy_dir.join("state.json")).unwrap(), "not json");
+		std::fs::remove_dir_all(&dir).unwrap();
 	}
 
 	/// #1326: a count over a record that cannot be read writes nothing.

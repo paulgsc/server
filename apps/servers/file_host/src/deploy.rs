@@ -67,6 +67,9 @@ pub struct Recorded {
 	/// Running totals, by what each run did.
 	#[serde(default)]
 	pub counts: Counts,
+	/// When the deploy relay (`envctl relay`) last ticked, in seconds since
+	/// the epoch; none before its first tick (#1326).
+	pub relay_last_tick_at: Option<i64>,
 }
 
 /// The last run, as `state.json` has it.
