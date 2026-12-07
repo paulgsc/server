@@ -9,8 +9,10 @@
 //! outbound requests. The worker wakes every [`TICK`], fetches only what its
 //! [`pass::Schedule`] says is due: the scoreboard every 10 minutes
 //! ([`CADENCE`]) while a chosen game is near, a chosen game's summary every
-//! 15 seconds while it is live, once more after it goes final. An idle
-//! wake's only I/O is reading its two settings. GW6 asks for a play within a
+//! 15 seconds while it is live, once more after it goes final, and each
+//! chosen team's season about once a day (CLK8). An idle wake's only I/O is
+//! reading its two settings (and, once a run for each team newly chosen,
+//! when its season was last kept). GW6 asks for a play within a
 //! minute, 8 times in 10; the live cadence plus one tick is 20 s, which
 //! leaves the rest to ESPN's own delay.
 //!
@@ -41,15 +43,17 @@
 //!   and the play log (`game_feed_play`) is appended from it in the same
 //!   transaction. All three tables are append-only; nothing here updates or
 //!   deletes, and a revised play is a new row.
-//! - **It reads ESPN's public API and writes only those three tables.** No
-//!   route serves them; the paired phone's live game day
-//!   (`websocket::game_live`, GWB4) reads them to make its offers, and is
-//!   told after each pass that kept something. No person's data is read or
-//!   written.
+//! - **It reads ESPN's public API and writes only those three tables.** The
+//!   paired phone's live game day (`websocket::game_live`, GWB4) reads them
+//!   to make its offers, and is told after each pass that kept something;
+//!   `routes::games` serves a game's moment log and each chosen team's
+//!   season (`GET /games/schedule`, CLK8) read off them. No person's data is
+//!   read or written.
 //! - **Logs and metrics carry counts and kinds,** never a URL, a body or a
 //!   play's text.
 //! - **It backs off** on a 429, any other refusal, an unreadable body or no
-//!   answer, exponentially and to at most 15 minutes.
+//!   answer, exponentially and to at most 15 minutes; a team's season, which
+//!   is wanted about daily, to at most a day.
 //!
 //! **Always started; the operator pauses it.** Whether home follows the
 //! games is a lever, `settings::GameFeed` (on by default), set from the web
@@ -256,6 +260,11 @@ fn spawn(state: &AppState, context: GameFeedContext) {
 					let now = chrono::Utc::now();
 					crate::metrics::game_feed::record_pass(result.as_ref().ok(), schedule.followed(now, &teams));
 					crate::metrics::game_feed::record_watch(schedule.watch(now, &teams, context.cadence), teams.len());
+					// A final ESPN served short of its plays (#1350), held open
+					// while the feed reads it again; a pass that failed leaves it.
+					if result.is_ok() {
+						crate::failure::open(crate::failure::Step::GameFeedShortFinal, schedule.short_finals());
+					}
 					// What the pass kept is the phone's offer to make
 					// again, now rather than at its next tick (GWB4).
 					if result.as_ref().is_ok_and(|done| !done.fetched.is_empty()) {

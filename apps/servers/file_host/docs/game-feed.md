@@ -9,14 +9,17 @@ same API `apps/playoff_delta_job` reads.
 
 | Piece | What it is |
 | --- | --- |
-| `crates/nfl_feed` | The adapter. Parses a scoreboard and a summary into games, statuses and plays. No I/O: the same bytes always give the same output. |
+| `crates/nfl_feed` | The adapter. Parses a scoreboard, a summary and a team's schedule into games, statuses and plays. No I/O: the same bytes always give the same output. |
 | `crates/db/game_feed` (`game_feed_repo`) | The store. Keeps every response, then appends the plays it adds; replays the log from the kept responses. |
 | `migrations/20261028000200_create_game_feed.up.sql` | `game_feed_response` (every raw response) and `game_feed_play` (the play log). |
 | `migrations/20261029000200_store_each_game_feed_body_once.up.sql` | `game_feed_body` (each body once, by SHA-256); `game_feed_response` names its body by hash. |
+| `migrations/20261207000100_add_schedule_to_game_feed_response.up.sql` | `game_feed_response` takes a `schedule` kind: a chosen team's season (CLK8). |
 | `src/game_feed.rs`, `src/game_feed/pass.rs` | The worker: configuration, the schedule, one pass, the `Fetch` port. |
 | `src/metrics/game_feed.rs` | Its metrics. |
 
-No HTTP route serves these tables. The paired phone's live game day
+One HTTP route serves what they keep of a team's season, `GET
+/api/v1/games/schedule` (see "A chosen team's season" below), and one a
+game's moment log, `GET /api/v1/games/:id/moments`. The paired phone's live game day
 (`GET /ws/game-week`, `src/websocket/game_live.rs`, GWB4) reads them to make its
 offers: see "The phone's live game day" below.
 
@@ -25,7 +28,8 @@ offers: see "The phone's live game day" below.
 Always started, and following or paused by the operator's switch (see
 "Turning it on"). It wakes every 5 s, reads the switch and the chosen teams,
 and fetches only what its schedule says is due, so an idle wake's only I/O is
-those two indexed reads:
+those two indexed reads (and, once a run for each team newly chosen, one more:
+when its season was last kept):
 
 - **The scoreboard** (`/scoreboard`, the current week), to learn the week's
   games, their kickoffs and their states, as its state says
@@ -69,6 +73,18 @@ those two indexed reads:
   final summary, the phone's game day shows it from the scoreboard alone.
   One no read ever saw completed (postponed, say) is dropped once it leaves
   the scoreboard, never fetched.
+- **A final is whole, or it is read again** (#1350). A summary that says
+  final but holds fewer than `game_feed_repo::MIN_FINAL_PLAYS` (60) plays is
+  ESPN's body missing its drives, not the game's end: it is kept, as every
+  response is, but no final is held for the game (`whole_final`, which
+  `holds_final` reads, so a restart and the reconciler agree). The game is
+  read again on its target's backoff, to at most `Cadence::backoff_cap`, and
+  held open as `failures_open{process="game-feed",step="short_final"}`
+  until a whole final is kept. Bounded in rate, not in time: a chosen game
+  so read keeps the scoreboard awake (every `Cadence::scoreboard`), as a
+  completed game whose summary never reads final does (#534). A restart
+  after the scoreboard dropped the game lets it go unread; its bites are
+  then held as `bite-matched/no_final` past a day.
 - **A game's summary** (`/summary?event=<id>`) every `game_feed::CADENCE.live`
   (15) while the game is live, and from its kickoff while the scoreboard still
   calls it `pre`, since the scoreboard can be ten minutes stale at kickoff. A
@@ -78,10 +94,42 @@ those two indexed reads:
   first seen over (home was off during it) is fetched once, unless home
   already keeps a summary that says it is over, so a restart does not fetch
   the week's finished games again.
+- **A chosen team's season** (`/teams/<team>/schedule`, paulgsc/server#1346,
+  CLK8) for each team `settings::GameTeams` names, about once a
+  `game_feed::CADENCE.refresh` (a day), counted from the newest one kept that
+  reads, so a restart does not fetch it again. The scoreboard lists only the current week;
+  this is every game of the team's season, the weeks ahead included, with its
+  id, kickoff and teams, and whether ESPN's kickoff is set or a placeholder
+  (`timeValid`). None while the setting names no team (every game): there is
+  no team's season to keep.
+  - **It never holds up a game.** No season is fetched from an hour
+    (`CADENCE.margin`) before a chosen kickoff, nor while the game is followed,
+    to at most `pass::POST_GRACE` (8 h) after its kickoff, so a game stuck
+    unfinal (#534) never holds the seasons for good (a game with no kickoff
+    never holds them); and at most one is
+    fetched a pass, so a start or a new choice of many teams spreads them over
+    as many wakes.
+  - **A failure backs off to a day,** from the scoreboard's cadence doubling to
+    at most the refresh, not the backoff cap: a team ESPN does not know (a
+    typo; ESPN answers 400) costs one refusal a day. A 200 that names another
+    team, or no game, is `not_asked`: kept, never served, and backed off like a
+    refusal.
+  - **Kept like any answer** (GF1), as a `game_feed_response` of kind
+    `schedule` with no `game_id`, found again by its URL
+    (`game_feed_repo::schedule`); it adds no play.
+  - **Served** to a paired phone: each chosen team's newest season that reads
+    (stray 200s are passed over, newest first and one body at a time, so no
+    run of bad answers hides a good season, however old; `fetchedAt` says
+    how old), from
+    `GET /api/v1/games/schedule`, which, like the moment log, does not read the
+    switch: paused, it serves what was last kept, and `fetchedAt` says how old.
+    Clock (paulgsc/some-ui#3703) places each game ahead of its week from it.
+  - **Only the regular season** is asked for (ESPN's default); whether
+    January's playoff games appear there is not yet seen (paulgsc/server#1357).
 - **Backoff.** A 429, any other non-200, a body that does not read, or no
   answer pushes that one target out by its own cadence doubled per failure in
-  a row, to at most `game_feed::CADENCE.backoff_cap` (900). Its next good
-  answer resets it.
+  a row, to at most `game_feed::CADENCE.backoff_cap` (900), or for a season
+  `CADENCE.refresh` (above). Its next good answer resets it.
 
 GW6 asks that a play show up within a minute, 8 times in 10, while a game of
 the week is live. The worker's own share is at most one cadence plus one wake,
@@ -129,7 +177,8 @@ window ages old weeks out.
 What grows, then, is one small row per fetch (kind, game, URL, time, status,
 hash, size) and one `game_feed_body` row per **distinct** body. The bytes the
 feed keeps are the unique bodies per followed game, plus the scoreboards that
-changed. ESPN caches a summary for 5 s and a play comes about every 40 s, so
+changed, plus each chosen team's season about once a day (about 330 KB each;
+ESPN's `timestamp` makes each one a new body). ESPN caches a summary for 5 s and a play comes about every 40 s, so
 at the 15 s live cadence most consecutive fetches of a game return the same
 bytes and add no body. Without the dedupe the estimate was about 840
 summaries of 0.1-0.56 MB per game: about 1 GB per Sunday slate and 15-20 GB
@@ -179,6 +228,10 @@ moves without a sops edit or a restart, as Rust Rounds' recording did
   (`operation_errors_total{operation="game_feed", error_type="setting"}`),
   rather than fetch on a guess. A stored value the namespace no longer parses
   is such a failure, never read as the default.
+- **A kept season whose `fetched_at` does not read** (it is `stamp`'s, so
+  only a store that no longer holds what it wrote) is said at `ERROR` and
+  counted (`operation_errors_total{operation="game_feed",
+  error_type="fetched_at"}`), and that team's season is fetched again.
 
 `game_feed_enabled` is the switch as the last pass read it: 1 following, 0
 paused, on the GAME FEED dashboard. A paused pass follows no game
@@ -195,7 +248,8 @@ fetched without bound (GA3), and no response size limit. The worker's class is
 `game_feed_enabled`, `game_feed_last_attempt_timestamp_seconds` (moves on every
 wake), `game_feed_pass_failing` (a storage failure), `game_feed_games_followed`,
 `game_feed_fetches_total{kind}` (what each fetch read as: `scoreboard`,
-`summary`, `rate_limited`, `status`, `not_json`, `not_an_object`, or why there
+`summary`, `schedule`, `rate_limited`, `status`, `not_json`, `not_an_object`,
+`not_asked`, or why there
 was no answer: `timeout`, `connect`, `transport`) and
 `game_feed_plays_added_total`, and the scoreboard's state after each pass that
 ran: `game_feed_asleep` (1 asleep, 0 awake or backing off),
@@ -295,7 +349,12 @@ which reads bites and writes `bite_match`, is a separate worker (call C160,
   brings its game back once. A bite said after the final is matched at the
   next tick. The worker is `reconcile::reconcile`'s only caller outside tests.
 - **How.** A bite's time on home's clock is its `started_at` plus its
-  `clock_offset_ms`. `scenario_engine::plays_that_were` gives every play the
+  `clock_offset_ms`; with none measured (said without the live connection)
+  the phone's clock is taken as exact and the window is not widened for it
+  (C1844, #1355). One that so misses its play's window is counted once, as
+  `failures_total{process="bite-matched",step="unmeasured_clock"}` (which
+  `HomeFailures` tells), when its `unmatched` row is added: its offset is
+  never measured later, so nothing would clear a level. `scenario_engine::plays_that_were` gives every play the
   bite's scenario's rule says was one (the rule "just happened" uses, SE3,
   replayed over the whole log), and the match depends on when the bite was
   said (#3040, BM5; `scenario_engine`'s README, "Which play a bite is

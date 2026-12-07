@@ -299,6 +299,10 @@ pub const SUBJECT_SCOPED_TABLES: &[(&str, &str)] = &[
 		"written_reflection",
 		"each written reflection the owner's phone sent home (paulgsc/some-ui#2178): the typed line as typed, the session it is about, when it was written and how far into the session, and when it reached home; see docs/identity.md invariant 29",
 	),
+	(
+		"clock_record",
+		"each record the owner's phone kept for Clock and sent home (paulgsc/some-ui#3705): what the owner said they were doing and when, skipped practice and why, corrected shifts, appointments and errands with their notes, guesses a correction dropped, and each day's plan, as sent, with the day it is about and when it reached home; see docs/identity.md invariant 42",
+	),
 ];
 
 /// Who a request is acting for.

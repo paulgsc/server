@@ -37,8 +37,8 @@ conditions `dashboard.jsonnet`'s HEALTH row renders a verdict on.
 on OUTBOUND as `outbound_requests_total{caller="game_feed"}`, by status class.
 GAME FEED's `game_feed_fetches_total{kind}` is kept beside it as a narrower view,
 not a duplicate. Its kinds say what the answer *meant* to the feed (a
-`scoreboard` or `summary` kept and read; an answer kept but `rate_limited`,
-`status`, `not_json` or `not_an_object`), which a status class cannot; and its
+`scoreboard`, `summary` or `schedule` kept and read; an answer kept but
+`rate_limited`, `status`, `not_json`, `not_an_object` or `not_asked`), which a status class cannot; and its
 no-answer kinds (`timeout`, `connect`, `transport`) cover the whole read, body
 included, where OUTBOUND's outcome ends at the answer's headers, so a body
 that stalls is a `timeout` there and `ok` on OUTBOUND. It is also what the feed

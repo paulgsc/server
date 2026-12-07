@@ -642,10 +642,10 @@ fn run_deploy(repo: PathBuf, shell: &IndexMap<String, String>, command: Command)
 	};
 	let clock = deploy::Monotonic::new();
 	let mut say = |line: &str| println!("{line}");
-	let pass = if let Some(folder) = on_demand {
-		let mut demand = deploy::RealDemand::new(folder);
+	let mut demand = on_demand.map(deploy::RealDemand::new);
+	let pass = if let Some(demand) = &mut demand {
 		let ran = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-			deploy::on_demand(&mut host, &mut demand, &options, &deploy::wall_now, &clock, &mut say)
+			deploy::on_demand(&mut host, demand, &options, &deploy::wall_now, &clock, &mut say)
 		}));
 		match ran {
 			Ok(Ok(pass)) => pass,
@@ -653,7 +653,7 @@ fn run_deploy(repo: PathBuf, shell: &IndexMap<String, String>, command: Command)
 				// Never leave the marker behind a crash: the path unit would
 				// start this again at once. The failure is recorded for the
 				// alert, and the reason goes to the journal.
-				deploy::record_crash(&mut demand, deploy::wall_now());
+				deploy::record_crash(demand, deploy::wall_now());
 				if let Ok(Err(err)) = failed {
 					eprintln!("envctl deploy: {err:#}");
 				}
@@ -669,7 +669,14 @@ fn run_deploy(repo: PathBuf, shell: &IndexMap<String, String>, command: Command)
 	// What a pass that applied (or tried to) did goes to the mailbox, by the
 	// relay's next tick: never from here, so the deploy never waits on it.
 	if let Some(applied) = &pass.applied {
-		relay::record(&host, applied.code, applied.skipped, pass.tried.clone(), deploy::whole(deploy::wall_now()));
+		// Counted where there is a record to count it in (#1326): the
+		// on-demand pass's; `make home-deploy` knows none, and says it to the
+		// owner running it.
+		let mut count = |what: &str| match &mut demand {
+			Some(demand) => relay::count_in(demand, what),
+			None => println!("deploy: one {what}, not counted: this pass has no deploy record"),
+		};
+		relay::record(&host, applied.code, applied.skipped, pass.tried.clone(), deploy::whole(deploy::wall_now()), &mut count);
 	}
 	Ok(ExitCode::from(pass.code))
 }

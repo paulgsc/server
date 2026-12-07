@@ -271,9 +271,9 @@ steps! {
 	/// rejected is counted once (#809, Codex on #1221).
 	ClipsWalkRejected => Clips, "walk_rejected";
 	/// Open: home's deploy record (`state.json`) is there and can't be read
-	/// or parsed. Every sweep meets it again until a deploy writes it anew or
-	/// someone repairs it; one envctl can't replace either (a directory in
-	/// its place, no permission) never heals by itself (HD3, #1208).
+	/// or parsed. Every sweep meets it again until someone repairs it: envctl
+	/// refuses every on-demand or relayed pass over it and never writes it
+	/// anew from nothing (HD3, #1208; #1326), so it never heals by itself.
 	HomeDeployReadState => HomeDeploy, "read_state", open;
 	/// Open: home's deploy marker is there and its time can't be read, so
 	/// how long a deploy has waited is unknown (HD3, #1208).
@@ -324,6 +324,15 @@ steps! {
 	/// on; it stays open until a release with a shelf that reads. The meaning
 	/// index is the transcriber's, so it is the transcriber's step.
 	PhraseIndex => HomeTranscription, "phrase_index", open;
+	/// Open: games whose newest summary ESPN called final with too few plays
+	/// to be the game (`game_feed_repo::MIN_FINAL_PLAYS`, paulgsc/server#1350):
+	/// its drives missing. The feed reads it again, backing off, and keeps no
+	/// final for it meanwhile, so its bites wait (and the reconciler holds them
+	/// as `bite-matched/no_final` past a day); it clears once a whole final is
+	/// kept. One ESPN never fills stays open while the feed holds the game: a
+	/// restart after the scoreboard dropped it lets it go unread, and its
+	/// bites are then `bite-matched/no_final`'s past a day.
+	GameFeedShortFinal => GameFeed, "short_final", open;
 	/// Open: bites no pass has matched, said more than
 	/// `reconcile::OVERDUE` ago, of a game home fetched but holds no final
 	/// for, so the reconciler skips it every pass (paulgsc/server#1347). In
@@ -352,6 +361,12 @@ steps! {
 	/// so one whose every bite is matched may leave the level while its
 	/// reconcile would still fail; it has nothing left to match.
 	BiteGameFailed => BiteMatched, "game_failed", open;
+	/// A bite said without the live connection (no `clock_offset_ms`, so its
+	/// time is the phone's own) that missed its play's window: counted once,
+	/// when its `unmatched` row is added, since its offset is never measured
+	/// later (paulgsc/server#1355). The window is not widened for it (C1844).
+	/// An engine bump adds its row again, and counts it again.
+	BiteUnmeasuredClock => BiteMatched, "unmeasured_clock";
 }
 
 /// Starts every `failures_total{process, step}` series at 0, once at boot.

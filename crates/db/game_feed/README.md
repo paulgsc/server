@@ -6,9 +6,12 @@ worker fetched (`game_feed_response`), its bytes kept once by SHA-256
 three are append-only: a body ESPN sends again unchanged adds a response row
 and no body, a play ESPN revises is a new row superseding the one before, and
 the log can be rebuilt from the kept responses (`replay`) to the same rows
-(`log`). Public game data, not subject-scoped.
+(`log`). A chosen team's season (`schedule`) is kept the same way and read
+back by its URL; it adds no play (paulgsc/server#1346, CLK8). Public game
+data, not subject-scoped.
 
 The rules are in `src/lib.rs`, in
 `migrations/20261028000200_create_game_feed.up.sql` and
-`migrations/20261029000200_store_each_game_feed_body_once.up.sql`, and in
+`migrations/20261029000200_store_each_game_feed_body_once.up.sql`,
+`migrations/20261207000100_add_schedule_to_game_feed_response.up.sql`, and in
 `apps/servers/file_host/docs/game-feed.md`.

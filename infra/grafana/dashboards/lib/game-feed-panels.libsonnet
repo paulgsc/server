@@ -128,7 +128,7 @@ local series(title, description, targets, unit) = {
 
   fetchesByKind: series(
     'Fetches, by what came back',
-    'Per 15 minutes. scoreboard and summary are answers kept and read; rate_limited, status, not_json and not_an_object are answers kept but refused; timeout, connect and transport are no answer at all, which back off per target.',
+    'Per 15 minutes. scoreboard, summary and schedule are answers kept and read; rate_limited, status, not_json, not_an_object and not_asked are answers kept but refused; timeout, connect and transport are no answer at all, which back off per target.',
     [{ expr: 'sum by (kind) (increase(game_feed_fetches_total[15m]))', legendFormat: '{{kind}}', refId: 'A' }],
     'none',
   ),
