@@ -934,8 +934,9 @@ pub(crate) const fn whole(seconds: f64) -> i64 {
 /// `state.json` for a pass, or None when it cannot be read: the pass is
 /// refused and its marker cleared (else the path unit starts it again at
 /// once), and the record is left as it is, never written anew from nothing.
-/// The refusal is counted where the record can still be read from:
-/// `file_host`'s `HomeFailuresOpen` at `read_state` (#1326).
+/// The refusal is not counted (the count lives in the record that cannot
+/// be read); `file_host`'s `HomeFailuresOpen` at `read_state` says the
+/// record can't be read (#1326).
 fn state_or_refuse(demand: &mut dyn Demand, say: &mut dyn FnMut(&str)) -> Option<Map<String, Value>> {
 	match demand.read_state() {
 		Ok(state) => Some(state),
