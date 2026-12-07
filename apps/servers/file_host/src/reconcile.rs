@@ -192,7 +192,8 @@ fn started_at_home(bite: &GameBite) -> Option<DateTime<Utc>> {
 /// Match every bite of `game` to its play, as of `now`, adding a
 /// `bite_match` row for each bite whose match is new or changed.
 ///
-/// The worker's pass calls it, its only caller, once the game is final.
+/// The worker's pass is its only caller outside tests: after the game is
+/// final, and again when its bites or their mappings change.
 ///
 /// # Errors
 /// Any storage failure. A pass that fails part way has added the rows it
@@ -209,8 +210,8 @@ pub(crate) async fn reconcile(db: &SqlitePool, game: &str, now: DateTime<Utc>) -
 	for bite in &bites {
 		let matched = match_one(&mut conn, game, bite, &log, now).await?;
 		done.matched += usize::from(matches!(matched.method, Method::Nearest | Method::Next));
-		// Read the newest and add in one write transaction, so two passes at
-		// once cannot both add the same match.
+		// Read the newest and add in one write transaction, so reading the
+		// newest match and adding the new one are never interleaved.
 		let mut tx = sqlx::Connection::begin_with(&mut *conn, "BEGIN IMMEDIATE").await?;
 		let added = bite_match::add_match(&mut tx, &bite.subject, &bite.note_id, &matched, &stamp).await?;
 		tx.commit().await?;
