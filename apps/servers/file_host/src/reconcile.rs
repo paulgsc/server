@@ -162,6 +162,7 @@ fn log_pass(passed: &Result<Pass, VoiceError>) {
 			no_final = passed.no_final,
 			never_fetched = passed.never_fetched,
 			unreadable = passed.unreadable,
+			carried = passed.carried,
 			"bite reconciler pass: a game's reconcile failed, tried again next pass"
 		),
 		Ok(passed) => info!(
@@ -173,6 +174,7 @@ fn log_pass(passed: &Result<Pass, VoiceError>) {
 			no_final = passed.no_final,
 			never_fetched = passed.never_fetched,
 			unreadable = passed.unreadable,
+			carried = passed.carried,
 			"bite reconciler pass"
 		),
 		Err(_) => error!(error = "storage", "bite reconciler pass failed"),
@@ -231,8 +233,12 @@ pub(crate) struct Pass {
 /// [`State`] (its bites, their mappings and its play log). A restart
 /// reconciles again, which adds nothing unchanged.
 ///
+/// At most [`BATCH`] due games are reconciled, oldest first; the rest are
+/// counted in [`Pass::carried`] and due next pass.
+///
 /// A game whose reconcile fails is counted in [`Pass::failed`] and tried
-/// again next pass; it does not hold up the games after it.
+/// again next pass; within the batch it does not hold up the games after it,
+/// though a game failing every pass keeps its place in the batch.
 ///
 /// A game with a bite to match that holds no final is skipped, and its bites
 /// past [`OVERDUE`] are counted by why (#1347): [`Pass::no_final`] when home
@@ -323,8 +329,11 @@ fn started_at_home(bite: &GameBite) -> Option<DateTime<Utc>> {
 pub(crate) async fn reconcile(db: &SqlitePool, game: &str, now: DateTime<Utc>) -> Result<Reconciled, VoiceError> {
 	let mut conn = db.acquire().await?;
 	let bite_match::Bites { read: bites, unreadable } = bite_match::bites_of_game(&mut conn, game).await?;
-	let log = game_feed_repo::game_log(&mut conn, game).await?;
+	// The row first: a play the feed commits between the two reads is then
+	// in the log but past the row, so it lists the game again rather than
+	// being recorded as matched against a log that never held it.
 	let log_row = game_feed_repo::newest_play_row(&mut conn, game).await?;
+	let log = game_feed_repo::game_log(&mut conn, game).await?;
 	let stamp = now.to_rfc3339_opts(SecondsFormat::Millis, true);
 	let mut done = Reconciled {
 		bites: bites.len(),
@@ -1072,6 +1081,8 @@ mod tests {
 		let mut done = Done::default();
 		let first = pass(&db, &mut done, end).await.unwrap();
 		assert_eq!((first.games, first.carried), (BATCH, 3), "{first:?}");
+		let carried: Vec<&String> = games.iter().filter(|game| !done.0.contains_key(*game)).collect();
+		assert_eq!(carried, games[BATCH..].iter().collect::<Vec<_>>(), "the newest ids wait, oldest first");
 		let second = pass(&db, &mut done, end + TimeDelta::minutes(10)).await.unwrap();
 		assert_eq!((second.games, second.carried), (3, 0), "the rest, a tick later: {second:?}");
 		assert_eq!(pass(&db, &mut done, end + TimeDelta::minutes(20)).await.unwrap().games, 0);
