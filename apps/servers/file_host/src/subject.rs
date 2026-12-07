@@ -301,7 +301,7 @@ pub const SUBJECT_SCOPED_TABLES: &[(&str, &str)] = &[
 	),
 	(
 		"clock_record",
-		"each record the owner's phone kept for Clock and sent home (paulgsc/some-ui#3705): what the owner said they were doing and when, skipped practice and why, corrected shifts, appointments and errands with their notes, guesses a correction dropped, and each day's plan, as sent, with the day it is about and when it reached home; see docs/identity.md invariant 42",
+		"each record the owner's phone kept for Clock and sent home (paulgsc/some-ui#3705): what the owner said they were doing and when, skipped practice and why, corrected shifts, appointments and errands with their notes, guesses a correction dropped, each day's plan, and each tune the owner accepted or declined (paulgsc/some-ui#3714), as sent, with the day it is about and when it reached home; see docs/identity.md invariant 42",
 	),
 ];
 

@@ -382,7 +382,10 @@ async fn a_tune_is_stored_once_and_never_replaced() {
 		.execute(&mut *conn)
 		.await
 		.unwrap_err();
-	assert!(refused.to_string().contains("CHECK constraint failed"), "the table refuses an unknown kind: {refused}");
+	assert!(
+		refused.to_string().contains("CHECK constraint failed: kind IN"),
+		"the table refuses an unknown kind: {refused}"
+	);
 }
 
 type Row = (String, String, String, i64, String, String, String);
@@ -395,11 +398,34 @@ async fn rows(pool: &SqlitePool) -> Vec<Row> {
 }
 
 /// The schema objects on `clock_record` and the account trigger, as written.
+/// `ALTER TABLE ... RENAME TO` quotes the table's new name in its `CREATE
+/// TABLE`, the one spelling a rebuild changes, so it is read unquoted.
 async fn schema(pool: &SqlitePool) -> Vec<(String, String)> {
-	sqlx::query_as("SELECT name, sql FROM sqlite_master WHERE tbl_name = 'clock_record' OR name = 'clock_record_leaves_with_account' ORDER BY name")
-		.fetch_all(pool)
+	let objects: Vec<(String, String)> =
+		sqlx::query_as("SELECT name, sql FROM sqlite_master WHERE tbl_name = 'clock_record' OR name = 'clock_record_leaves_with_account' ORDER BY name")
+			.fetch_all(pool)
+			.await
+			.unwrap();
+	objects
+		.into_iter()
+		.map(|(name, sql)| (name, sql.replacen("CREATE TABLE \"clock_record\" (", "CREATE TABLE clock_record (", 1)))
+		.collect()
+}
+
+/// The schema objects `20261207000200_create_clock_record.up.sql` itself
+/// creates, read from a database that ran only it (on an `account` table for
+/// its trigger to name).
+async fn original() -> Vec<(String, String)> {
+	let pool = SqlitePoolOptions::new().max_connections(1).connect("sqlite::memory:").await.unwrap();
+	sqlx::raw_sql("CREATE TABLE account (subject_id TEXT PRIMARY KEY, user_handle BLOB NOT NULL)")
+		.execute(&pool)
 		.await
-		.unwrap()
+		.unwrap();
+	sqlx::raw_sql(include_str!("../../../../migrations/20261207000200_create_clock_record.up.sql"))
+		.execute(&pool)
+		.await
+		.unwrap();
+	schema(&pool).await
 }
 
 /// The rebuild keeps every row as it was, the index and both triggers; down
@@ -437,9 +463,19 @@ async fn the_rebuild_keeps_every_row_and_both_triggers() {
 			"sqlite_autoindex_clock_record_1"
 		]
 	);
-	let narrow: Vec<(String, String)> = before.into_iter().filter(|(name, _)| name != "clock_record").collect();
-	let wide: Vec<(String, String)> = widened.iter().filter(|(name, _)| name != "clock_record").cloned().collect();
-	assert_eq!(narrow, wide, "the index and both triggers are recreated word for word");
+	let original = original().await;
+	assert_eq!(before, original, "down restores what the original migration created");
+	let widen = |objects: &[(String, String)]| -> Vec<(String, String)> {
+		objects
+			.iter()
+			.map(|(name, sql)| (name.clone(), sql.replace("'dropped', 'plan')", "'dropped', 'plan', 'tune')")))
+			.collect()
+	};
+	assert_eq!(
+		widened,
+		widen(&original),
+		"up recreates the original's table, body-size CHECK, index and both triggers, with only tune added"
+	);
 
 	let err = sqlx::query("UPDATE clock_record SET body = '{}'").execute(&pool).await.unwrap_err();
 	assert!(err.to_string().contains("append-only"), "the update trigger still fires: {err}");
@@ -472,7 +508,7 @@ async fn down_without_a_tune_keeps_every_row() {
 		.execute(&pool)
 		.await
 		.unwrap_err();
-	assert!(refused.to_string().contains("CHECK constraint failed"), "a tune is refused once undone: {refused}");
+	assert!(refused.to_string().contains("CHECK constraint failed: kind IN"), "a tune is refused once undone: {refused}");
 	MIGRATOR.run(&pool).await.unwrap();
 	assert_eq!(rows(&pool).await, kept);
 	assert_eq!(schema(&pool).await, widened);
