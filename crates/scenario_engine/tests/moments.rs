@@ -694,11 +694,12 @@ fn a_big_play_is_read_as_it_stood() {
 		..plays[punt].clone()
 	};
 	// The muff is no punt return, but the kickers got the ball: a turnover,
-	// so big whatever its yards (C967).
+	// so big whatever its yards (C967), and their return is theirs (#1102
+	// item 4).
 	let o = just_after(&plays[..punt], muffed);
 	let (play, line) = big(&o).unwrap();
-	assert_eq!((play.kind, play.size, play.by.as_str()), (Kind::FumbleReturn, Size::Big, "NE"));
-	assert_eq!(line, "NE fumble return");
+	assert_eq!((play.kind, play.size, play.by.as_str(), play.yards), (Kind::FumbleReturn, Size::Big, "NE", 25));
+	assert_eq!(line, "NE 25-yard fumble return");
 	let taken_away = Play {
 		text: Some(
 			"(Shotgun) D.Maye pass deep right to S.Diggs for 62 yards, TOUCHDOWN NULLIFIED by Penalty. PENALTY on NE-M.Onwenu, Offensive Holding, 10 yards, enforced at NE 38."
@@ -1352,4 +1353,286 @@ fn the_try_never_changes_its_touchdowns_reading() {
 		}
 	}
 	assert_eq!(cases, 143);
+}
+
+/// Every scenario `shown` was, from the game's moment log as home kept it
+/// just after `before`: "just happened" keeps only its first few.
+#[cfg(test)]
+fn was(before: &[Play], shown: Play) -> Vec<scenario_engine::Happened> {
+	was_for(Some("NE"), before, shown)
+}
+
+/// [`was`], read through the side `want` wants.
+#[cfg(test)]
+fn was_for(want: Option<&str>, before: &[Play], shown: Play) -> Vec<scenario_engine::Happened> {
+	let seen = wall(&shown) + TimeDelta::seconds(10);
+	let id = shown.id.clone();
+	let mut held = before.to_vec();
+	held.push(shown);
+	let mut log = PlayLog::default();
+	log.apply(GAME, 1, &seen.to_rfc3339_opts(SecondsFormat::Secs, true), &held);
+	let g = game(want, status(GameState::In, held.last()), None);
+	scenario_engine::moment_log(&g, log.entries(), seen + TimeDelta::seconds(5))
+		.into_iter()
+		.map(|logged| logged.happened)
+		.filter(|h| h.play_id == id)
+		.collect()
+}
+
+/// The big play among `was`, with its line.
+#[cfg(test)]
+fn big_of(was: &[scenario_engine::Happened]) -> Option<(BigPlay, String)> {
+	was.iter().find(|j| j.scenario == Scenario::BigPlay).map(|j| (j.big_play.clone().unwrap(), j.line.clone()))
+}
+
+/// The Turnover moment's line, if the play was one.
+#[cfg(test)]
+fn turnover(o: &Offer) -> Option<&str> {
+	o.just_happened.iter().find(|j| j.scenario == Scenario::Turnover).map(|j| j.line.as_str())
+}
+
+/// #1093 and #1102 item 6: a turnover is read as the play stood. An
+/// interception a review reversed into a completion is none; a completion a
+/// review reversed into an interception is one.
+#[test]
+fn a_turnover_is_read_as_the_review_left_it() {
+	let plays = plays();
+	let pick = plays.iter().position(|p| p.text.as_deref().is_some_and(|t| t.contains("INTERCEPTED"))).unwrap();
+	let shaped = |text: &str| Play {
+		play_type: Some("Pass Reception".to_owned()),
+		text: Some(text.to_owned()),
+		..plays[pick].clone()
+	};
+	let reversed = shaped(
+		"D.Maye pass short left intended for H.Henry INTERCEPTED by K.Byard at NE 45. K.Byard to NE 20 for 25 yards. The Replay Official reviewed the pass completion ruling, and the play was REVERSED. D.Maye pass short left to H.Henry to NE 50 for 5 yards.",
+	);
+	assert_eq!(turnover(&just_after(&plays[..pick], reversed)), None);
+	let into_a_pick = shaped(
+		"D.Maye pass short left to H.Henry to NE 50 for 5 yards. The Replay Official reviewed the pass completion ruling, and the play was REVERSED. D.Maye pass short left intended for H.Henry INTERCEPTED by K.Byard at NE 45. K.Byard to NE 40 for 5 yards.",
+	);
+	assert_eq!(turnover(&just_after(&plays[..pick], into_a_pick)), Some("NE threw an interception"));
+}
+
+/// #1092, #1102 items 2 and 5, C1841: a kick is read against the kickers.
+/// The returners' own recovery is no turnover; their muff the kickers have
+/// at the end is the returners' fumble lost, and the kickers' ball is their
+/// special teams'. A blocked kick the other side ran back and fumbled to
+/// itself is no turnover.
+#[test]
+fn a_kick_is_turned_over_by_the_returners_only() {
+	let plays = plays();
+	let punt = plays
+		.iter()
+		.position(|p| p.play_type.as_deref() == Some("Punt") && p.possession.as_deref() == Some("NE"))
+		.unwrap();
+	let shaped = |kind: &str, text: &str| Play {
+		play_type: Some(kind.to_owned()),
+		text: Some(text.to_owned()),
+		..plays[punt].clone()
+	};
+	let at_the_punt = |play: Play| just_after(&plays[..punt], play);
+
+	let kept = at_the_punt(shaped(
+		"Punt",
+		"R.Dixon punts 45 yards to CHI 10, Center-E.Deckers. K.Raymond FUMBLES, RECOVERED by CHI-J.Brisker at CHI 12. J.Brisker to CHI 15 for 3 yards.",
+	));
+	assert_eq!(turnover(&kept), None, "the returners kept it");
+
+	let muffed = at_the_punt(shaped(
+		"Punt",
+		"R.Dixon punts 45 yards to CHI 10, Center-E.Deckers. K.Raymond MUFFS catch, RECOVERED by NE-D.Muasau at CHI 12.",
+	));
+	assert_eq!(turnover(&muffed), Some("CHI lost a fumble"));
+	let big_play = muffed.just_happened.iter().find(|j| j.scenario == Scenario::BigPlay).unwrap();
+	assert_eq!(
+		(big_play.unit, big_play.unit_side.as_deref()),
+		(Some(game_scenarios::Unit::SpecialTeams), Some("NE")),
+		"C1841"
+	);
+	let lost = muffed.just_happened.iter().find(|j| j.scenario == Scenario::Turnover).unwrap();
+	assert_eq!(
+		(lost.unit, lost.unit_side.as_deref()),
+		(Some(game_scenarios::Unit::SpecialTeams), Some("NE")),
+		"C1841: NE's coverage team"
+	);
+
+	// CHI wanted: its own special teams muffed it (C1841, both sides).
+	let theirs = was_for(
+		Some("CHI"),
+		&plays[..punt],
+		shaped(
+			"Punt",
+			"R.Dixon punts 45 yards to CHI 10, Center-E.Deckers. K.Raymond MUFFS catch, RECOVERED by NE-D.Muasau at CHI 12.",
+		),
+	);
+	let lost = theirs.iter().find(|j| j.scenario == Scenario::Turnover).unwrap();
+	assert_eq!((lost.unit, lost.unit_side.as_deref()), (Some(game_scenarios::Unit::SpecialTeams), Some("CHI")));
+
+	// The kickers' score off the muff, no yards in its text, that put NE
+	// ahead: the lead change is their special teams' too.
+	let (away, home) = (plays[..punt].iter().rev().find_map(|p| p.away_score), plays[..punt].iter().rev().find_map(|p| p.home_score));
+	assert!(away < home, "NE (away) trails before the punt");
+	let scored = Play {
+		away_score: home.map(|home| home + 4),
+		home_score: home,
+		..shaped(
+			"Punt",
+			"R.Dixon punts 45 yards to CHI 10, Center-E.Deckers. K.Raymond MUFFS catch, RECOVERED by NE-D.Muasau at CHI 0. TOUCHDOWN. A.Borregales extra point is GOOD, Center-J.Weeks, Holder-B.Baringer.",
+		)
+	};
+	let ahead = was(&plays[..punt], scored);
+	let changed = ahead.iter().find(|j| j.scenario.id() == "in.fell-behind").unwrap();
+	assert_eq!((changed.unit, changed.unit_side.as_deref()), (Some(game_scenarios::Unit::SpecialTeams), Some("NE")));
+
+	// #1102 item 10: a punt with no kick in its text, the punter's fumble
+	// the other side recovered, is a fumble lost from scrimmage.
+	let no_kick = at_the_punt(shaped("Punt", "(Punt formation) R.Dixon FUMBLES at NE 30, RECOVERED by CHI-S.Brown at NE 28."));
+	assert_eq!(turnover(&no_kick), Some("NE lost a fumble"));
+	// "aborted" outside ESPN's "(Aborted)" does not make a returner's muff
+	// the punter's fumble before the kick.
+	let not_aborted = at_the_punt(shaped(
+		"Punt",
+		"R.Dixon punts 45 yards to CHI 10, Center-E.Deckers. K.Raymond MUFFS catch after an aborted fair catch signal, RECOVERED by NE-D.Muasau at CHI 12.",
+	));
+	assert_eq!(turnover(&not_aborted), Some("CHI lost a fumble"));
+
+	let then_fumbled = at_the_punt(shaped(
+		"Punt",
+		"R.Dixon punts 45 yards to CHI 10, Center-E.Deckers. K.Raymond MUFFS catch, RECOVERED by CHI-K.Raymond at CHI 10. K.Raymond FUMBLES, RECOVERED by NE-D.Muasau at CHI 12.",
+	));
+	assert_eq!(turnover(&then_fumbled), Some("CHI lost a fumble"), "item 5: the last recovery");
+
+	let blocked = at_the_punt(shaped(
+		"Blocked Field Goal",
+		"C.Santos 45 yard field goal is BLOCKED (T.Hufanga), Center-J.Weeks, Holder-B.Baringer, RECOVERED by CHI-T.Hufanga at CHI 37. T.Hufanga to CHI 42 for 5 yards. T.Hufanga FUMBLES, recovered by CHI-D.Key at CHI 40.",
+	));
+	assert_eq!(turnover(&blocked), None, "DEN at SF, 2025");
+}
+
+/// C1840 and C1842: a missed field goal run back for a touchdown is a big
+/// play, the returners' kick return; a blocked field goal run back is big
+/// from 20 yards, as a blocked punt is.
+#[test]
+fn a_missed_or_blocked_field_goal_run_back_is_the_returners() {
+	let plays = plays();
+	let punt = plays
+		.iter()
+		.position(|p| p.play_type.as_deref() == Some("Punt") && p.possession.as_deref() == Some("NE"))
+		.unwrap();
+	let shaped = |kind: &str, text: &str| Play {
+		play_type: Some(kind.to_owned()),
+		text: Some(text.to_owned()),
+		..plays[punt].clone()
+	};
+	let at_the_punt = |play: Play| was(&plays[..punt], play);
+
+	let missed = at_the_punt(shaped(
+		"Missed Field Goal Return Touchdown",
+		"C.Santos 61 yard field goal is No Good, Short, Center-J.Weeks, Holder-B.Baringer. CHI-X.Yerk to NE 0 for 109 yards, TOUCHDOWN. J.Elliott extra point is GOOD, Center-C.Hughlett, Holder-B.Mann.",
+	));
+	let (play, line) = big_of(&missed).unwrap();
+	let line = line.as_str();
+	assert_eq!(
+		(play.kind, play.size, play.by.as_str(), play.yards, play.scored),
+		(Kind::KickReturn, Size::Memorable, "CHI", 109, true)
+	);
+	assert_eq!(line, "CHI 109-yard kick return, touchdown");
+	assert!(
+		big_of(&at_the_punt(shaped(
+			"Field Goal Missed",
+			"C.Santos 61 yard field goal is No Good, Short, Center-J.Weeks, Holder-B.Baringer."
+		)))
+		.is_none(),
+		"the kick itself stays out"
+	);
+
+	let blocked = at_the_punt(shaped(
+		"Blocked Field Goal",
+		"C.Santos 45 yard field goal is BLOCKED (T.Hufanga), Center-J.Weeks, Holder-B.Baringer, RECOVERED by CHI-T.Hufanga at CHI 30. T.Hufanga to NE 35 for 35 yards (C.Santos).",
+	));
+	let (play, _) = big_of(&blocked).unwrap();
+	assert_eq!((play.kind, play.size, play.by.as_str(), play.yards), (Kind::KickReturn, Size::Big, "CHI", 35));
+}
+
+/// #1089: ESPN's scoring-summary texts give their yards, kind and distance.
+#[test]
+fn a_scoring_summary_text_gives_its_yards() {
+	let plays = plays();
+	let punt = plays
+		.iter()
+		.position(|p| p.play_type.as_deref() == Some("Punt") && p.possession.as_deref() == Some("NE"))
+		.unwrap();
+	let shaped = |kind: &str, text: &str| Play {
+		play_type: Some(kind.to_owned()),
+		text: Some(text.to_owned()),
+		..plays[punt].clone()
+	};
+	let at_the_punt = |play: Play| was(&plays[..punt], play);
+
+	let pass = at_the_punt(shaped("Passing Touchdown", "Darren Waller 50 Yd pass from Bryce Young (Ryan Fitzgerald PAT blocked)"));
+	let (play, _) = big_of(&pass).unwrap();
+	assert_eq!((play.kind, play.size, play.by.as_str(), play.yards, play.scored), (Kind::Pass, Size::Huge, "NE", 50, true));
+	// A two-point try's "for" in the parentheses is the try's.
+	let for_two = at_the_punt(shaped(
+		"Passing Touchdown",
+		"Darren Waller 50 Yd pass from Bryce Young (Bryce Young Pass to Tommy Tremble for Two-Point Conversion)",
+	));
+	assert_eq!(big_of(&for_two).map(|(play, _)| play.yards), Some(50));
+	// With no parentheses, the try is still to come.
+	let untried = at_the_punt(shaped("Passing Touchdown", "Darren Waller 50 Yd pass from Bryce Young"));
+	let try_line = &untried.iter().find(|j| j.scenario.id() == "in.two-point").unwrap().line;
+	assert!(try_line.contains("to come"), "{try_line}");
+	// A missed field goal run back in the summary's form is a miss, not a make.
+	let missed = at_the_punt(shaped(
+		"Missed Field Goal Return Touchdown",
+		"Xavier Yerk 109 Yd Missed Field Goal Return (Jake Elliott Kick)",
+	));
+	let kick_line = &missed.iter().find(|j| j.scenario.id() == "in.kick").unwrap().line;
+	assert!(kick_line.contains("no good"), "{kick_line}");
+
+	let blocked = at_the_punt(shaped(
+		"Blocked Field Goal Touchdown",
+		"Jared Verse 14 Yd Return of Blocked Field Goal (Harrison Mevis Kick)",
+	));
+	let try_line = &blocked.iter().find(|j| j.scenario.id() == "in.two-point").unwrap().line;
+	assert!(!try_line.contains("to come"), "its try is in its parentheses: {try_line}");
+	let (play, _) = big_of(&blocked).unwrap();
+	assert_eq!(
+		(play.kind, play.size, play.by.as_str(), play.yards, play.scored),
+		(Kind::KickReturn, Size::Big, "CHI", 14, true)
+	);
+
+	let recovered = at_the_punt(shaped(
+		"Blocked Punt Touchdown",
+		"Marshawn Kneeland Blocked Punt Recovery in End Zone (Brandon Aubrey Kick)",
+	));
+	let (play, _) = big_of(&recovered).unwrap();
+	assert_eq!((play.kind, play.by.as_str(), play.scored), (Kind::PuntReturn, "CHI", true));
+
+	let kick = at_the_punt(shaped("Field Goal Good", "Blake Grupe 20 Yd Field Goal"));
+	let line = &kick.iter().find(|j| j.scenario.id() == "in.kick").unwrap().line;
+	assert!(line.contains("from 20"), "{line}");
+}
+
+/// #1121: only a touchdown has a try, so a try word on another play hides
+/// no flag after it: an onside kick under a No-Play flag was not one.
+#[test]
+fn a_try_word_on_a_play_that_is_no_touchdown_hides_no_flag() {
+	let plays = plays();
+	let kickoff = plays.iter().position(|p| p.play_type.as_deref() == Some("Kickoff")).unwrap();
+	for word in ["onside kick is recovered", "onside kick, extra point", "onside kick, two-point"] {
+		let flagged = Play {
+			text: Some(
+				[
+					"C.Santos ",
+					word,
+					" by NE-B.Bolden at CHI 45. PENALTY on NE-C.Elliss, Offside on Free Kick, 5 yards, enforced at NE 35 - No Play.",
+				]
+				.concat(),
+			),
+			..plays[kickoff].clone()
+		};
+		let o = just_after(&plays[..kickoff], flagged);
+		assert!(o.just_happened.iter().all(|j| j.scenario.id() != "in.onside-kick"), "{word}");
+	}
 }
