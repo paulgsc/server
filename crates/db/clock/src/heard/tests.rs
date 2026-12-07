@@ -168,3 +168,54 @@ fn placed_times_follow_what_was_said() {
 		assert_eq!(read(said, Some(420)).rows, [], "{said}");
 	}
 }
+
+/// The second review's inputs (commit d59bfab's): a clause reads only when
+/// every word is one its shape allows, so what it cannot place is unread.
+#[test]
+fn a_clause_reads_only_when_every_word_is_accounted_for() {
+	for said in [
+		"Finished work at 5",
+		"Left work at 5:30",
+		"Stopped driving at 6",
+		"Got home from work at 6",
+		"Got out of bed at 7",
+		"worked till 8 tonight",
+		"watched tv till 1 last night",
+		"Worked 9 to 5 yesterday",
+		"worked 9 to 5 last Tuesday",
+		"I haven't slept since 6",
+		"I'm off work now",
+		"back from work now",
+		"just got home from work now",
+		"going to work out",
+		"Going to bed at eleven",
+		"did an hour on the phone",
+		"studied Korean for an hour on the bus",
+		"Drove to 7-Eleven",
+		"worked 9 to 5 at the office",
+		"drove home at 6 with Sam",
+	] {
+		let read = read(said, Some(600));
+		assert_eq!(read.rows, [], "{said}");
+		assert_eq!(read.unread, [said], "{said}");
+	}
+}
+
+#[test]
+fn common_speech_still_reads() {
+	let read = read("Drove home at 9 p.m. Slept from 11 till 6.", None);
+	assert_eq!(
+		read.rows.into_iter().map(|heard| heard.row).collect::<Vec<_>>(),
+		[span(SpanKind::Drive, Some(1260), None), span(SpanKind::Sleep, Some(-60), Some(360))],
+		"a sentence ending in p.m. still ends"
+	);
+	assert_eq!(rows("Slept from eleven to seven, worked nine to five, drove home at six").len(), 3);
+	assert_eq!(rows("slept till about seven"), [span(SpanKind::Sleep, None, Some(420))]);
+	assert_eq!(rows("woke at around 6"), [span(SpanKind::Sleep, None, Some(360))]);
+	assert_eq!(rows("drove home at a quarter past six"), [span(SpanKind::Drive, Some(1095), None)]);
+	assert_eq!(rows("drove at 6 this morning"), [span(SpanKind::Drive, Some(360), None)]);
+	assert_eq!(rows("slept from 2 till 4 this afternoon"), [span(SpanKind::Sleep, Some(840), Some(960))]);
+	assert_eq!(rows("worked from 4 till midnight"), [DayRow::Shift { from: 960, until: 1440 }]);
+	assert_eq!(rows("slept till six forty-five"), [span(SpanKind::Sleep, None, Some(405))]);
+	assert_eq!(rows("I woke up at seven"), [span(SpanKind::Sleep, None, Some(420))]);
+}

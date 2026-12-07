@@ -123,6 +123,12 @@ fn meridiems(text: &str) -> String {
 			if chars.get(after).is_none_or(|next| !next.is_alphanumeric()) {
 				out.push(c.to_ascii_lowercase());
 				out.push('m');
+				// "p.m." ending a sentence ends it still: the next sentence
+				// starts with a capital, or nothing follows.
+				let next = chars[after..].iter().find(|next| !next.is_whitespace());
+				if ends && next.is_none_or(|next| next.is_uppercase()) {
+					out.push('.');
+				}
 				at = after;
 				continue;
 			}
@@ -177,7 +183,9 @@ fn word_spans(text: &str) -> Vec<(usize, usize)> {
 	for (n, &(i, c)) in chars.iter().enumerate() {
 		let between_digits =
 			|c: char| matches!(c, '.' | ':') && n.checked_sub(1).is_some_and(|m| chars[m].1.is_ascii_digit()) && chars.get(n + 1).is_some_and(|next| next.1.is_ascii_digit());
-		let inside = c.is_alphanumeric() || c == '\'' || c == '\u{2019}' || between_digits(c);
+		// "forty-five" and "7-Eleven" are one word each.
+		let hyphenated = c == '-' && n.checked_sub(1).is_some_and(|m| chars[m].1.is_alphanumeric()) && chars.get(n + 1).is_some_and(|next| next.1.is_alphanumeric());
+		let inside = c.is_alphanumeric() || c == '\'' || c == '\u{2019}' || between_digits(c) || hyphenated;
 		match (inside, start) {
 			(true, None) => start = Some(i),
 			(false, Some(at)) => {
@@ -253,6 +261,13 @@ fn number(word: &str) -> Option<i64> {
 		"thirty" => 30,
 		"forty" => 40,
 		"fifty" => 50,
+		_ if word.contains('-') => {
+			let (tens, unit) = word.split_once('-')?;
+			match (number(tens)?, number(unit)?) {
+				(tens @ (20 | 30 | 40 | 50), unit @ 1..=9) if !word.ends_with("-a") && !word.ends_with("-an") && !word.ends_with("-oh") => tens + unit,
+				_ => return None,
+			}
+		}
 		_ => match word.parse::<i64>() {
 			Ok(n) if (0..1000).contains(&n) => n,
 			_ => return None,
@@ -361,15 +376,20 @@ fn time_at(words: &[&str], at: usize) -> Option<(Clock, Said, usize)> {
 		_ => {}
 	}
 	let rest = &words[(at + took).min(words.len())..];
-	if rest.starts_with(&["in", "the", "morning"]) {
+	if rest.starts_with(&["in", "the", "morning"]) || rest.starts_with(&["this", "morning"]) {
+		took += usize::from(rest[0] == "in");
 		said = Said::Placed;
-		took += 3;
+		took += 2;
 		if minutes >= HALF_DAY {
 			minutes -= HALF_DAY;
 		}
-	} else if rest.starts_with(&["in", "the", "afternoon"]) || rest.starts_with(&["in", "the", "evening"]) {
+	} else if rest.starts_with(&["in", "the", "afternoon"])
+		|| rest.starts_with(&["in", "the", "evening"])
+		|| rest.starts_with(&["this", "afternoon"])
+		|| rest.starts_with(&["this", "evening"])
+	{
 		said = Said::Placed;
-		took += 3;
+		took += if rest[0] == "in" { 3 } else { 2 };
 		if minutes < HALF_DAY {
 			minutes += HALF_DAY;
 		}
@@ -428,108 +448,127 @@ fn counts(word: &str) -> bool {
 		|| matches!(word, "minute" | "minutes" | "min" | "mins" | "hour" | "hours" | "hr" | "hrs" | "half" | "quarter")
 }
 
-/// Words that make a clause not a row of the day: a negation, or another
-/// day.
-const NOT_TODAY: [&str; 11] = ["not", "dont", "didnt", "never", "no", "wasnt", "isnt", "cant", "couldnt", "wont", "tomorrow"];
+/// Words a clause may hold beside its kind word and its times and still be
+/// read: who, when-words, range words and a few verbs that add nothing.
+/// Every other word leaves the clause unread (the shape the second review
+/// of the parser asked for: a whitelist, not a guess at what a word means).
+const FILLER: [&str; 34] = [
+	"i", "im", "ive", "id", "my", "the", "was", "were", "then", "and", "so", "just", "ran", "had", "went", "to", "from", "till", "until", "til", "through", "thru", "since",
+	"at", "started", "start", "began", "begun", "today", "home", "about", "around", "roughly", "a",
+];
 
-/// Words that say a thing ended, which no check-in starts.
-const ENDED: [&str; 8] = ["woke", "wake", "up", "till", "until", "finished", "done", "stopped"];
+/// Words that may stand between a marker and its time ("till about
+/// seven", "at a quarter past six").
+const APPROXIMATE: [&str; 5] = ["about", "around", "roughly", "approximately", "a"];
 
-/// What may follow a time that is one: the end of the clause, a range word,
-/// or a word about the day. Anything else ("2 parties") is no time.
-fn may_follow_time(word: Option<&str>) -> bool {
-	matches!(
-		word,
-		None | Some("to" | "till" | "until" | "til" | "through" | "thru" | "and" | "then" | "today" | "this" | "tonight" | "last" | "yesterday" | "or" | "so" | "but" | "for")
-	)
+/// Words a check-in may hold beside its kind word.
+const CHECK_IN: [&str; 13] = ["i", "im", "am", "just", "now", "heading", "going", "off", "to", "then", "and", "so", "right"];
+
+/// Words a practice may hold before its duration.
+const PRACTICE_LEAD: [&str; 8] = ["i", "did", "just", "then", "and", "so", "today", "also"];
+
+/// Whether `word`, at `at` in `lower`, is one a span may hold: a
+/// [`FILLER`], or "up" after "woke"/"got", or "got" before "up".
+fn filler(lower: &[&str], at: usize) -> bool {
+	let word = lower[at];
+	let before = at.checked_sub(1).map(|n| lower[n]);
+	FILLER.contains(&word) || (word == "up" && matches!(before, Some("woke" | "wake" | "got"))) || (word == "got" && lower.get(at + 1) == Some(&"up"))
 }
 
-/// The one row `words` make, if the rules read one, and only if every word
-/// that counts something was read.
+/// Whether a kind word says a thing going on now: a present participle
+/// ("driving") or a place someone heads to ("to bed", "to work").
+fn ongoing(lower: &[&str], at: usize) -> bool {
+	lower[at].ends_with("ing") || (at > 0 && lower[at - 1] == "to")
+}
+
+/// What may follow a time that is one: the end of the clause, a range word
+/// or "and". Anything else ("2 parties", "this morning") is no time.
+fn may_follow_time(word: Option<&str>) -> bool {
+	matches!(word, None | Some("to" | "till" | "until" | "til" | "through" | "thru" | "and" | "then" | "today"))
+}
+
+/// The one row `words` make, if the rules read one: only when every word is
+/// read into it or is one its shape allows.
 fn row(words: &[(String, &str)], now: Option<Clock>) -> Option<DayRow> {
 	let lower: Vec<&str> = words.iter().map(|(word, _)| word.as_str()).collect();
-	if lower.iter().any(|word| NOT_TODAY.contains(word)) {
-		return None;
-	}
-	let mut used = vec![false; lower.len()];
 	let mut kinds = lower.iter().enumerate().filter_map(|(at, word)| kind_of(word).map(|kind| (at, kind)));
 	let found = kinds.next();
 	if kinds.any(|(_, other)| found.is_some_and(|(_, kind)| kind != other)) {
 		return None;
 	}
-	let row = if let Some((at, (minutes, took))) = (0..lower.len()).find_map(|at| duration_at(&lower, at).map(|found| (at, found))) {
-		// Practice: "did twenty minutes of TOPIK", "an hour on rust". A
-		// duration under any other kind is not read.
-		// Without a practice word it needs "did": "spent an hour on the bus"
-		// is no practice.
-		match found {
-			Some((_, SpanKind::Practice)) => {}
-			Some(_) => return None,
-			None if !lower[..at].contains(&"did") => return None,
-			None => {}
+	let kind_word = |at: usize| found.is_some_and(|(_, kind)| kind_of(lower[at]) == Some(kind));
+	if let Some((at, (minutes, took))) = (0..lower.len()).find_map(|at| duration_at(&lower, at).map(|found| (at, found))) {
+		// Practice: "did twenty minutes of TOPIK". Before the duration only a
+		// practice word or a lead word; after it "of" or "on" and the
+		// activity, as said. A duration under any other kind is not read.
+		if found.is_some_and(|(_, kind)| kind != SpanKind::Practice) {
+			return None;
+		}
+		if !(0..at).all(|n| kind_word(n) || PRACTICE_LEAD.contains(&lower[n])) || !lower[..at].iter().any(|word| *word == "did" || kind_of(word).is_some()) {
+			return None;
 		}
 		let after = at + took;
 		if !matches!(lower.get(after), Some(&("of" | "on"))) || after + 1 >= words.len() {
 			return None;
 		}
-		used[at..].fill(true);
 		let activity = &lower[after + 1..];
-		if activity.iter().any(|word| counts(word)) {
+		if activity.iter().any(|word| counts(word)) || matches!(activity.first(), Some(&("the" | "my" | "a" | "an" | "some"))) {
 			return None;
 		}
-		DayRow::Practice {
+		return Some(DayRow::Practice {
 			activity: words[after + 1..].iter().map(|(_, heard)| *heard).collect::<Vec<_>>().join(" "),
 			minutes,
-		}
-	} else {
-		let (kind_at, kind) = found?;
-		used[kind_at] = true;
-		let woke = lower.iter().any(|word| matches!(*word, "woke" | "wake")) || lower.windows(2).any(|pair| pair == ["got", "up"]);
-		let mut from = None;
-		let mut until = None;
-		let mut at = 0;
-		while at < lower.len() {
-			let Some((minutes, said, took)) = time_at(&lower, at).filter(|(_, _, took)| may_follow_time(lower.get(at + took).copied())) else {
+		});
+	}
+	let (kind_at, kind) = found?;
+	let woke = lower.iter().any(|word| matches!(*word, "woke" | "wake")) || lower.windows(2).any(|pair| pair == ["got", "up"]);
+	let mut used = vec![false; lower.len()];
+	let mut from = None;
+	let mut until = None;
+	let mut at = 0;
+	while at < lower.len() {
+		let Some((minutes, said, took)) = time_at(&lower, at).filter(|(_, _, took)| may_follow_time(lower.get(at + took).copied())) else {
+			at += 1;
+			continue;
+		};
+		// The marker, past any "about" or "a" between it and the time.
+		let before = (0..at).rev().map(|n| lower[n]).find(|word| !APPROXIMATE.contains(word));
+		let next = lower.get(at + took).copied();
+		let end = match before {
+			Some("till" | "until" | "til" | "to" | "through" | "thru") => true,
+			Some("at") if kind == SpanKind::Sleep && woke => true,
+			Some("from" | "since" | "started" | "start" | "began" | "begun" | "at") => false,
+			_ if from.is_none() && until.is_none() && matches!(next, Some("to" | "till" | "until" | "til" | "through" | "thru")) => false,
+			_ => {
 				at += 1;
 				continue;
-			};
-			let before = at.checked_sub(1).map(|n| lower[n]);
-			let next = lower.get(at + took).copied();
-			let end = match before {
-				Some("till" | "until" | "til" | "to" | "through" | "thru") => true,
-				Some("at") if kind == SpanKind::Sleep && woke => true,
-				Some("from" | "since" | "started" | "start" | "began" | "begun" | "at") => false,
-				_ if from.is_none() && until.is_none() && matches!(next, Some("to" | "till" | "until" | "til" | "through" | "thru")) => false,
-				_ => {
-					at += 1;
-					continue;
-				}
-			};
-			let slot = if end { &mut until } else { &mut from };
-			if slot.is_some() {
-				return None;
 			}
-			*slot = Some((minutes, said));
-			used[at..at + took].fill(true);
-			at += took;
+		};
+		let slot = if end { &mut until } else { &mut from };
+		if slot.is_some() {
+			return None;
 		}
-		if from.is_none() && until.is_none() {
-			// A check-in: "I'm driving now", "heading to bed".
-			let now_said = lower.contains(&"now") || lower.windows(2).any(|pair| matches!(pair, ["heading" | "going" | "off", "to"]));
-			if !now_said || kind == SpanKind::Practice || lower.iter().any(|word| ENDED.contains(word)) {
-				return None;
-			}
-			DayRow::CheckIn { kind, from: now? }
-		} else {
-			let (from, until) = placed(kind, from, until)?;
-			match (kind, from, until) {
-				(SpanKind::Work, Some(from), Some(until)) => DayRow::Shift { from, until },
-				_ => DayRow::Span { kind, from, until },
-			}
+		*slot = Some((minutes, said));
+		used[at..at + took].fill(true);
+		at += took;
+	}
+	if from.is_none() && until.is_none() {
+		// A check-in: "I'm driving now", "heading to bed".
+		let now_said = lower.contains(&"now") || lower.windows(2).any(|pair| matches!(pair, ["heading" | "going" | "off", "to"]));
+		let allowed = (0..lower.len()).all(|n| n == kind_at || CHECK_IN.contains(&lower[n]));
+		if !now_said || !allowed || kind == SpanKind::Practice || !ongoing(&lower, kind_at) {
+			return None;
 		}
-	};
-	let stray = lower.iter().zip(&used).any(|(word, used)| !used && counts(word));
-	(!stray).then_some(row)
+		return Some(DayRow::CheckIn { kind, from: now? });
+	}
+	if !(0..lower.len()).all(|n| used[n] || kind_word(n) || filler(&lower, n)) {
+		return None;
+	}
+	let (from, until) = placed(kind, from, until)?;
+	Some(match (kind, from, until) {
+		(SpanKind::Work, Some(from), Some(until)) => DayRow::Shift { from, until },
+		_ => DayRow::Span { kind, from, until },
+	})
 }
 
 /// Times placed in the day.
@@ -539,8 +578,9 @@ fn row(words: &[(String, &str)], now: Option<Clock>) -> Option<DayRow> {
 /// - Sleep: a placed start from 18:00, or a bare one said seven to twelve,
 ///   is the evening before (twelve is midnight); a bare end is the morning,
 ///   unless the start was in the day ("from noon till two").
-/// - Anything else: a bare hour one to six is the afternoon, and a bare end
-///   at or before its start is twelve hours later.
+/// - Anything else: a bare start one to six, or a bare end one to six with
+///   no start, is the afternoon; a bare end at or before its start is twelve
+///   hours later. Midnight as an end is the day's end.
 ///
 /// A span that still ends at or before it starts, lasts a day or more, or
 /// ends after the day, is unread.
@@ -563,6 +603,11 @@ fn placed(kind: SpanKind, from: Option<(Clock, Said)>, until: Option<(Clock, Sai
 		(Said::Bare(hour), None) if !sleep && (1..=6).contains(&hour) => minutes + HALF_DAY,
 		_ => minutes,
 	});
+	// Midnight as an end is the day's end.
+	let until = match (until, from) {
+		(Some(0), Some(from)) if from > 0 => Some(DAY),
+		_ => until,
+	};
 	match (from, until) {
 		(Some(from), Some(until)) if until <= from || until - from >= DAY => None,
 		(_, Some(until)) if until > DAY => None,
