@@ -709,7 +709,8 @@ pub struct Heard {
 /// other `of`: a game bite leaves home only inside the weekly bundle
 /// (paulgsc/some-ui#2074, GWB8), and a soundbite, a grammar-lens take or a
 /// `LeetType` spoken answer never does, since no routine reads them
-/// (paulgsc/some-ui#2180, HF5; docs/identity.md invariant 19). Nor is a
+/// (paulgsc/some-ui#2180, HF5; docs/identity.md invariant 19), and neither
+/// does a spoken hunch or a day said for Clock, which home reads itself. Nor is a
 /// note the owner set aside ([`set_aside_from_routines`]): it is out of what
 /// the routines read (D3, paulgsc/some-ui epic #2368), and a transcript filed
 /// before the mark stays filed. A Jobs note is the exception, filed though

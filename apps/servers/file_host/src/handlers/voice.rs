@@ -339,6 +339,9 @@ pub(crate) struct DayAsk {
 /// stored from the rows, and home writes no Clock record from them: the
 /// owner's tick on the phone, sent as an ordinary record, is the only write.
 ///
+/// A day note set aside before any model ended it stays `waiting`, as
+/// [`get_heard`] says: the transcriber skips it.
+///
 /// Reads only. The words never reach a log line: the span skips every
 /// argument.
 ///
@@ -1397,6 +1400,29 @@ mod tests {
 		let status = response.status();
 		let bytes = axum::body::to_bytes(response.into_body(), usize::MAX).await.unwrap();
 		(status, serde_json::from_slice(&bytes).unwrap_or(Value::Null))
+	}
+
+	/// `GET /voice-notes/:id/day` answers only a paired phone, only for its
+	/// own note of kind `day`, and refuses a `now` that is no minute of the
+	/// day. (A day note's own states wait on the `of_kind` rebuild, #512.)
+	#[tokio::test]
+	async fn the_day_read_is_a_paired_phones_and_a_day_notes_only() {
+		let state = state().await;
+		let phone = session(&state, A, Carrier::Bearer).await;
+		let other = session(&state, B, Carrier::Bearer).await;
+		let browser = session(&state, A, Carrier::Cookie).await;
+		let app = app(state);
+		assert_eq!(put(&app, NOTE, Some(&phone), "audio/webm", TAKE).await.0, StatusCode::OK);
+		assert_eq!(get(&app, "/voice-notes/n1/day", None).await.0, StatusCode::UNAUTHORIZED);
+		assert_eq!(get(&app, "/voice-notes/n1/day", Some(&browser)).await.0, StatusCode::FORBIDDEN, "Clock is the APK's");
+		assert_eq!(get(&app, "/voice-notes/n1/day", Some(&phone)).await.0, StatusCode::NOT_FOUND, "a reflection is no day note");
+		assert_eq!(get(&app, "/voice-notes/n9/day", Some(&phone)).await.0, StatusCode::NOT_FOUND);
+		assert_eq!(get(&app, "/voice-notes/n1/day", Some(&other)).await.0, StatusCode::NOT_FOUND);
+		for now in ["-1", "1440", "x", ""] {
+			let (status, answer) = get(&app, &(String::from("/voice-notes/n1/day?now=") + now), Some(&phone)).await;
+			assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "now={now}");
+			assert!(answer.to_string().contains("now"), "{answer}");
+		}
 	}
 
 	async fn post(app: &Router, path: &str, auth: Option<&(HeaderName, String)>, body: &Value) -> (StatusCode, Value) {

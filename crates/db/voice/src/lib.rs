@@ -1276,8 +1276,8 @@ async fn held_bite(conn: &mut SqliteConnection, subject: &str, note_id: &str) ->
 #[cfg(test)]
 mod tests {
 	use super::{
-		audio_body, audio_head, describe, is_interview_ref, is_note_id, is_rust_round_ref, put_note, whole, AudioHead, Change, Note, Of, Said, SaidBite, VoiceError,
-		MAX_LINE_CHARS, NOTE_CEILING, PLAYED_BACK,
+		audio_body, audio_head, date_of, day_of, describe, is_game_ref, is_interview_ref, is_note_id, is_rust_round_ref, put_note, whole, AudioHead, Change, Note, Of, Said,
+		SaidBite, VoiceError, MAX_LINE_CHARS, NOTE_CEILING, PLAYED_BACK,
 	};
 	use sqlx::{sqlite::SqlitePoolOptions, SqlitePool};
 
@@ -2718,6 +2718,21 @@ mod tests {
 		let refused = describe("h1", said_take("hunch", &"a".repeat(65)), b"said").unwrap_err();
 		assert_eq!(refused.iter().map(|(field, _)| *field).collect::<Vec<_>>(), ["ref"]);
 		assert!(describe("l1", said_take("lens", &"a".repeat(65)), b"said").is_ok(), "the rule is the hunch's alone");
+	}
+
+	/// A day note names its day as a bare date, by the date rule a game
+	/// bite's `day:` ref meets (CLK9), which is unchanged.
+	#[test]
+	fn a_day_note_names_its_day() {
+		let note = describe("d1", said_take("day", "2026-12-07"), b"said").unwrap();
+		assert_eq!((note.of, note.of_ref.as_str()), (Of::Day, "2026-12-07"));
+		for refused in ["2026-13-01", "2026-02-30", "day:2026-12-07", "2026-12-7", "1999-12-31", "2101-01-01"] {
+			let problems = describe("d1", said_take("day", refused), b"said").unwrap_err();
+			assert_eq!(problems, [("ref", "not the day it is about: YYYY-MM-DD")], "{refused}");
+		}
+		assert_eq!(day_of("day:2026-12-07"), date_of("2026-12-07"));
+		assert!(day_of("2026-12-07").is_none(), "a game bite's day keeps its prefix");
+		assert!(is_game_ref("day:2026-12-07") && !is_game_ref("2026-12-07"));
 	}
 
 	/// An interview take is kept as a note like any other, and its audio is
