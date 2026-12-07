@@ -344,6 +344,25 @@ which reads bites and writes `bite_match`, is a separate worker (call C160,
   newest match is `unmatched` brings its game back, whatever the week, once
   the game's play log grew after that match: plays home kept later (a fuller
   final, #1350) may hold its play.
+- **Reconciler invariants** (#1353, agreed by the coordinator under the
+  owner's standing word, 2026-12-07). Check a change to the reconciler
+  against these, and raise a break rather than build it (CLAUDE.md, "Drift
+  is loud"):
+  - **R1: a pass is bounded.** It reconciles at most `reconcile::BATCH`
+    games, oldest first (ESPN's event ids rise with the schedule); the rest
+    stay due and are taken a tick later. An engine bump over every game with
+    a bite finishes across passes. `BATCH` is policy, not env.
+  - **R2: which games need a match is read through indexes, never by
+    redoing work per bite.** A match records the play-log row it was made
+    against (`bite_match.log_row`, for an `unmatched` one), and a game is
+    listed again only once its log passes that row: an integer compare on
+    `bite_match_by_bite` and `game_feed_play_by_game`. The listing still
+    walks every game bite once a pass to find them; making that walk itself
+    incremental is #1370.
+  - **R3: no per-game work for a game whose state has not changed.** The
+    worker's `Done` holds each reconciled game's `reconcile::State` (its
+    bites, mappings and play log); a game is reconciled again only when that
+    changes, or after a restart.
 - **A said-first proposal** (`reconcile::propose`, for the shot writer,
   GWB9) is a `bite_mapping` row only if the scenario is in home's set and
   `scenario_engine::could_be` at the bite's time holds it; a refused one adds

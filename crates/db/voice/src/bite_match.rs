@@ -169,9 +169,10 @@ pub async fn bite_state(conn: &mut SqliteConnection, game: &str) -> Result<BiteS
 /// after, a bite whose newest match was made under an engine older than
 /// `engine_version` (so a rule change re-matches every bite once, #3040), or
 /// a bite whose newest match is `unmatched` and whose game's play log grew
-/// since it was made (paulgsc/server#1351): plays that came later may hold
-/// its play. One still unmatched after that is listed again each pass, as a
-/// mapping that changed nothing is, and the worker's `Done` holds it off.
+/// past the row that match was made against (paulgsc/server#1351, #1353):
+/// plays that came later may hold its play. The match made then records the
+/// new row, so a bite still unmatched is not listed again until the log
+/// grows again.
 ///
 /// # Errors
 /// Any `sqlx` failure.
@@ -187,7 +188,7 @@ pub async fn games_with_bites_to_match(conn: &mut SqliteConnection, engine_versi
 		          OR EXISTS (SELECT 1 FROM bite_match m
 		                     WHERE m.match_id = (SELECT MAX(l.match_id) FROM bite_match l WHERE l.subject_id = b.subject_id AND l.note_id = b.note_id)
 		                       AND m.method = 'unmatched'
-		                       AND (SELECT p.seen_at FROM game_feed_play p WHERE p.game_id = n.of_ref ORDER BY p.row_id DESC LIMIT 1) > m.matched_at))
+		                       AND (SELECT MAX(p.row_id) FROM game_feed_play p WHERE p.game_id = n.of_ref) > COALESCE(m.log_row, -1)))
 		   ORDER BY n.of_ref"#,
 		engine_version
 	)
@@ -253,6 +254,11 @@ pub struct Match {
 	pub gap_seconds: Option<i64>,
 	/// The scenario engine's rules it was made under.
 	pub engine_version: i64,
+	/// For an [`Method::Unmatched`] match, the newest row of its game's play
+	/// log it was made against; `None` otherwise (paulgsc/server#1353). Part
+	/// of the match, so a log that grew past it makes the next match a new
+	/// row, and a game is listed again only once its log passes it.
+	pub log_row: Option<i64>,
 }
 
 /// The bite's newest match, if any pass has made one.
@@ -262,7 +268,7 @@ pub struct Match {
 /// [`VoiceError::Storage`] for any `sqlx` failure.
 pub async fn newest_match(conn: &mut SqliteConnection, subject: &str, note_id: &str) -> Result<Option<Match>, VoiceError> {
 	let row = sqlx::query!(
-		"SELECT scenario_id, play_id, method, gap_seconds, engine_version FROM bite_match
+		"SELECT scenario_id, play_id, method, gap_seconds, engine_version, log_row FROM bite_match
 		 WHERE subject_id = ?1 AND note_id = ?2 ORDER BY match_id DESC LIMIT 1",
 		subject,
 		note_id
@@ -277,6 +283,7 @@ pub async fn newest_match(conn: &mut SqliteConnection, subject: &str, note_id: &
 				method: Method::named(&row.method).ok_or(VoiceError::Unreadable)?,
 				gap_seconds: row.gap_seconds,
 				engine_version: row.engine_version,
+				log_row: row.log_row,
 			})
 		})
 		.transpose()
@@ -295,8 +302,8 @@ pub async fn add_match(conn: &mut SqliteConnection, subject: &str, note_id: &str
 	}
 	let method = matched.method.as_str();
 	sqlx::query!(
-		"INSERT INTO bite_match (subject_id, note_id, scenario_id, play_id, method, gap_seconds, engine_version, matched_at)
-		 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+		"INSERT INTO bite_match (subject_id, note_id, scenario_id, play_id, method, gap_seconds, engine_version, matched_at, log_row)
+		 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
 		subject,
 		note_id,
 		matched.scenario,
@@ -304,7 +311,8 @@ pub async fn add_match(conn: &mut SqliteConnection, subject: &str, note_id: &str
 		method,
 		matched.gap_seconds,
 		matched.engine_version,
-		now
+		now,
+		matched.log_row
 	)
 	.execute(&mut *conn)
 	.await?;
@@ -399,6 +407,7 @@ mod tests {
 			method: Method::Nearest,
 			gap_seconds: Some(gap),
 			engine_version: 2,
+			log_row: None,
 		}
 	}
 
@@ -534,6 +543,7 @@ mod tests {
 			method: Method::NoScenario,
 			gap_seconds: None,
 			engine_version: 2,
+			log_row: None,
 		};
 		assert!(add_match(&mut conn, "a", "n1", &no_scenario, NOW).await.is_err());
 		let unknown = Mapping {

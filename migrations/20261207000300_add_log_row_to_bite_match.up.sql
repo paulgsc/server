@@ -1,0 +1,13 @@
+-- The play-log row each match was made against (paulgsc/server#1353,
+-- the reconciler's invariant R2): for an `unmatched` bite, the newest
+-- `game_feed_play.row_id` of its game when the match was made. The
+-- reconciler lists the game again only once its log passes that row, an
+-- integer compare on two indexes, where a time compare listed a bite still
+-- unmatched after its log grew again on every pass, and missed rows a slow
+-- write stored after the match. NULL on every match made before this, and
+-- on every match that is not `unmatched`.
+--
+-- Additive: SQLite adds the column in place, so no rebuild, and
+-- `bite_match_is_append_only` and `bite_match_leaves_with_account` stand
+-- as they were (docs/schema.md, invariant 2).
+ALTER TABLE bite_match ADD COLUMN log_row INTEGER CHECK (log_row IS NULL OR log_row >= 0);
