@@ -18,6 +18,8 @@
 //!   ([`parse_event`]), so nothing typed or said is stored (the owner's C3).
 //! - **Per subject, and only per subject.** Every query takes the subject and
 //!   filters on it; nothing reads across subjects.
+//! - **The `left` events themselves, for the affordances asked** ([`lefts`]):
+//!   one indexed range read, at most [`WINDOW_READ`].
 //! - **A period read for the weekly report.** [`weekly`] counts one ISO
 //!   week's engagement beside the week before, a quarter ago and a year ago
 //!   (paulgsc/some-ui ENG12, #2700); see `weeks`.
@@ -43,6 +45,7 @@ use std::collections::BTreeMap;
 
 pub use model::{instant, parse_event, Event, Outcome, Problem, Went, BODY_CEILING, MAX_MS};
 use serde::Serialize;
+use serde_json::Value;
 use sqlx::SqliteConnection;
 pub use weeks::{weekly, IsoWeek, Role, Seen, Week, WeekUse, Weekly, ZONE};
 
@@ -389,46 +392,123 @@ async fn engagement(conn: &mut SqliteConnection, subject: &str, since: &str) -> 
 	)
 }
 
-/// How many times one affordance was left at one of its places.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct PlaceLeft {
-	pub place: String,
-	pub left: i64,
+/// One affordance a read of `left` events asks for, by the registry's ids:
+/// its pipeline and affordance, and its surface, or every surface when
+/// `None`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Asked {
+	pub pipeline: String,
+	pub affordance: String,
+	pub surface: Option<String>,
 }
 
-/// `subject`'s `left` engagement events of `pipeline`'s `affordance`
+/// One `left` engagement event, as [`lefts`] reads it: the affordance's ids,
+/// when it was taken and left, where it stopped, and, when the phone knew
+/// it, where it went next. Nothing else of the event.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Left {
+	pub pipeline: String,
+	pub affordance: String,
+	pub surface: String,
+	/// When it was left, ISO-8601 UTC to the millisecond, as stored.
+	pub at: String,
+	pub started_at: String,
+	pub place: String,
+	#[serde(skip_serializing_if = "Option::is_none")]
+	pub next: Option<String>,
+}
+
+/// A read of `left` events: in `at` then id order, at most [`WINDOW_READ`],
+/// and whether there were more.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Lefts {
+	pub lefts: Vec<Left>,
+	/// More matched than [`WINDOW_READ`]: `lefts` holds the first of them.
+	pub partial: bool,
+}
+
+/// `subject`'s `left` engagement events of any affordance `asked` names,
 /// between `from` and `to` (both included, ISO-8601 UTC to the
-/// millisecond, as `at` is stored), counted per place, in place order.
+/// millisecond, as `at` is stored), oldest first, then by id.
 ///
-/// It is how Rust Rounds' week record says how often each ticket was opened
-/// (paulgsc/some-ui#2689, RR14) without a counter of its own: the phone's
-/// `week-ticket` affordance is left at the ticket's place (`ticket-1` …)
-/// each time its card is swiped away or the screen goes. One range read of
-/// the subject's engagement events in the window, by
-/// `app_event_by_family`; no body leaves but the place's name.
+/// One range read of the subject's engagement events in the window, by
+/// `app_event_by_family`, the asked set passed whole as JSON
+/// (`json_each`), so any number of affordances is one statement. At most
+/// [`WINDOW_READ`] come back, with `partial` set past it. A `left` the
+/// stored rules always give a `startedAt` and a `place`; one without either
+/// is a body home no longer reads, [`EventError::Unreadable`].
+///
+/// Its callers: Rust Rounds' week record, which counts how often each ticket
+/// was opened from the week-ticket affordance's lefts at each place
+/// (paulgsc/some-ui#2689, RR14), and `GET /app-events/lefts`, from which
+/// Clock finds its sittings (paulgsc/some-ui#3761, CLK15).
 ///
 /// # Errors
-/// Any `sqlx` failure.
-pub async fn left_by_place(conn: &mut SqliteConnection, subject: &str, pipeline: &str, affordance: &str, from: &str, to: &str) -> Result<Vec<PlaceLeft>, EventError> {
-	Ok(
-		sqlx::query_as!(
-			PlaceLeft,
-			r#"SELECT place AS "place!: String", COUNT(*) AS "left!: i64"
-		FROM (SELECT json_extract(body, '$.place') AS place FROM app_event
-			WHERE subject_id = ?1 AND family = 'engagement' AND at >= ?2 AND at <= ?3
-			  AND json_extract(body, '$.kind') = 'left'
-			  AND json_extract(body, '$.pipeline') = ?4 AND json_extract(body, '$.affordance') = ?5)
-		WHERE place IS NOT NULL
-		GROUP BY place ORDER BY place"#,
-			subject,
-			from,
-			to,
-			pipeline,
-			affordance
-		)
-		.fetch_all(&mut *conn)
-		.await?,
+/// Any `sqlx` failure; [`EventError::Unreadable`] as above.
+pub async fn lefts(conn: &mut SqliteConnection, subject: &str, asked: &[Asked], from: &str, to: &str) -> Result<Lefts, EventError> {
+	lefts_to(conn, subject, asked, from, to, WINDOW_READ).await
+}
+
+/// [`lefts`], at most `cap` of them: a test asks a small one.
+async fn lefts_to(conn: &mut SqliteConnection, subject: &str, asked: &[Asked], from: &str, to: &str, cap: i64) -> Result<Lefts, EventError> {
+	let set = Value::Array(
+		asked
+			.iter()
+			.map(|one| {
+				Value::Array(vec![
+					Value::from(one.pipeline.as_str()),
+					Value::from(one.affordance.as_str()),
+					one.surface.as_deref().map_or(Value::Null, Value::from),
+				])
+			})
+			.collect(),
 	)
+	.to_string();
+	let limit = cap.saturating_add(1);
+	let rows = sqlx::query!(
+		r#"SELECT pipeline AS "pipeline!: String", affordance AS "affordance!: String", surface AS "surface!: String",
+			at AS "at!: String", started_at AS "started_at: String", place AS "place: String", next AS "next: String"
+		FROM (SELECT event_id, at, json_extract(body, '$.pipeline') AS pipeline, json_extract(body, '$.affordance') AS affordance,
+				json_extract(body, '$.surface') AS surface, json_extract(body, '$.startedAt') AS started_at,
+				json_extract(body, '$.place') AS place, json_extract(body, '$.next') AS next
+			FROM app_event
+			WHERE subject_id = ?1 AND family = 'engagement' AND at >= ?2 AND at <= ?3
+			  AND json_extract(body, '$.kind') = 'left')
+		WHERE EXISTS (SELECT 1 FROM json_each(?4) AS one
+			WHERE json_extract(one.value, '$[0]') = pipeline AND json_extract(one.value, '$[1]') = affordance
+			  AND (json_extract(one.value, '$[2]') IS NULL OR json_extract(one.value, '$[2]') = surface))
+		ORDER BY at, event_id
+		LIMIT ?5"#,
+		subject,
+		from,
+		to,
+		set,
+		limit
+	)
+	.fetch_all(&mut *conn)
+	.await?;
+	let mut lefts = Vec::with_capacity(rows.len());
+	let mut partial = false;
+	for (read, row) in (1_i64..).zip(rows) {
+		if read > cap {
+			partial = true;
+			break;
+		}
+		let (Some(started_at), Some(place)) = (row.started_at, row.place) else {
+			return Err(EventError::Unreadable);
+		};
+		lefts.push(Left {
+			pipeline: row.pipeline,
+			affordance: row.affordance,
+			surface: row.surface,
+			at: row.at,
+			started_at,
+			place,
+			next: row.next,
+		});
+	}
+	Ok(Lefts { lefts, partial })
 }
 
 #[cfg(test)]
@@ -626,10 +706,12 @@ mod tests {
 		);
 	}
 
-	/// A ticket's opens are its place's `left` events in the window, the
-	/// subject's own, of that pipeline and affordance only.
+	/// `left` events of the affordances asked come back in the window, the
+	/// subject's own, oldest first then by id, each with only its own seven
+	/// fields; an asked surface narrows, an absent one matches any.
 	#[tokio::test]
-	async fn left_events_are_counted_per_place_in_the_window() {
+	async fn the_lefts_asked_come_back_in_order_with_their_own_fields() {
+		use super::{lefts, Asked, Left};
 		let pool = pool().await;
 		let left = |id: &str, at: &str, affordance: &str, place: &str| {
 			let mut event = engaged(id, at, affordance, "left");
@@ -637,31 +719,80 @@ mod tests {
 			event["place"] = json!(place);
 			event
 		};
+		let mut onward = left("o3", "2026-11-11T09:05:00.000Z", "week-ticket", "ticket-3");
+		onward["next"] = json!("ticket-1");
+		let mut web = left("o8", "2026-11-12T09:00:00.000Z", "week-ticket", "ticket-1");
+		web["surface"] = json!("web");
 		for event in [
-			left("o1", "2026-11-10T09:00:00.000Z", "week-ticket", "ticket-1"),
 			left("o2", "2026-11-11T09:00:00.000Z", "week-ticket", "ticket-1"),
-			left("o3", "2026-11-11T09:05:00.000Z", "week-ticket", "ticket-3"),
+			left("o1", "2026-11-10T09:00:00.000Z", "week-ticket", "ticket-1"),
+			onward,
+			web,
 			left("o4", "2026-11-16T09:00:00.000Z", "week-ticket", "ticket-2"),
 			left("o5", "2026-11-11T09:00:00.000Z", "card", "ticket-2"),
+			left("o0", "2026-11-11T09:00:00.000Z", "week-ticket", "ticket-2"),
 			engaged("o6", "2026-11-11T09:00:00.000Z", "week-ticket", "taken"),
 		] {
 			put(&pool, A, &event).await.unwrap();
 		}
 		put(&pool, B, &left("o7", "2026-11-11T09:00:00.000Z", "week-ticket", "ticket-2")).await.unwrap();
-		let counted: Vec<(String, i64)> = super::left_by_place(
-			&mut pool.acquire().await.unwrap(),
-			A,
-			"rust-rounds",
-			"week-ticket",
-			"2026-11-09T08:00:00.000Z",
-			"2026-11-16T07:59:00.000Z",
-		)
-		.await
-		.unwrap()
-		.into_iter()
-		.map(|place| (place.place, place.left))
-		.collect();
-		assert_eq!(counted, [(String::from("ticket-1"), 2), (String::from("ticket-3"), 1)]);
+		let ask = |surface: Option<&str>| {
+			vec![Asked {
+				pipeline: String::from("rust-rounds"),
+				affordance: String::from("week-ticket"),
+				surface: surface.map(String::from),
+			}]
+		};
+		let (from, to) = ("2026-11-09T08:00:00.000Z", "2026-11-16T07:59:00.000Z");
+		let mut conn = pool.acquire().await.unwrap();
+		let read = lefts(&mut conn, A, &ask(None), from, to).await.unwrap();
+		assert!(!read.partial);
+		let places: Vec<(&str, &str)> = read.lefts.iter().map(|each| (each.at.as_str(), each.place.as_str())).collect();
+		assert_eq!(
+			places,
+			[
+				("2026-11-10T09:00:00.000Z", "ticket-1"),
+				("2026-11-11T09:00:00.000Z", "ticket-2"),
+				("2026-11-11T09:00:00.000Z", "ticket-1"),
+				("2026-11-11T09:05:00.000Z", "ticket-3"),
+				("2026-11-12T09:00:00.000Z", "ticket-1"),
+			],
+			"by at, then id (o0 before o2); another affordance, another kind, another subject and a later one left out"
+		);
+		assert_eq!(
+			read.lefts[3],
+			Left {
+				pipeline: String::from("rust-rounds"),
+				affordance: String::from("week-ticket"),
+				surface: String::from("apk"),
+				at: String::from("2026-11-11T09:05:00.000Z"),
+				started_at: String::from("2026-11-11T09:05:00.000Z"),
+				place: String::from("ticket-3"),
+				next: Some(String::from("ticket-1")),
+			}
+		);
+		let json = serde_json::to_value(&read.lefts[0]).unwrap();
+		let mut keys: Vec<&String> = json.as_object().unwrap().keys().collect();
+		keys.sort();
+		assert_eq!(keys, ["affordance", "at", "pipeline", "place", "startedAt", "surface"], "no next when the phone had none");
+		let apk = lefts(&mut conn, A, &ask(Some("apk")), from, to).await.unwrap();
+		assert_eq!(apk.lefts.len(), 4, "the web one is left out when apk is asked");
+		let both = [
+			ask(None),
+			vec![Asked {
+				pipeline: String::from("rust-rounds"),
+				affordance: String::from("card"),
+				surface: None,
+			}],
+		]
+		.concat();
+		assert_eq!(lefts(&mut conn, A, &both, from, to).await.unwrap().lefts.len(), 6);
+		assert!(lefts(&mut conn, A, &[], from, to).await.unwrap().lefts.is_empty(), "nothing asked, nothing read");
+		// Past the cap: the oldest up to it, and said.
+		let capped = super::lefts_to(&mut conn, A, &ask(None), from, to, 2).await.unwrap();
+		assert!(capped.partial);
+		assert_eq!(capped.lefts, read.lefts[..2]);
+		assert!(!super::lefts_to(&mut conn, A, &ask(None), from, to, 5).await.unwrap().partial, "exactly the cap is whole");
 	}
 
 	/// The four weeks count only their own events, a week before anything

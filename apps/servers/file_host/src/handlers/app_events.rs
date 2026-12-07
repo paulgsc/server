@@ -109,6 +109,98 @@ pub(crate) async fn get_summary(subject: SubjectId, State(db): State<SqlitePool>
 	app_event_repo::summary(&mut conn, subject.as_str(), &since).await.map(Json).map_err(refusal)
 }
 
+/// The longest window `GET /app-events/lefts` reads, in days.
+pub(crate) const LEFTS_DAYS_MAX: i64 = 35;
+
+/// The most affordances one `GET /app-events/lefts` asks for.
+pub(crate) const LEFTS_ASKED_MAX: usize = 16;
+
+/// `affordance`, as `<pipeline>.<affordance>.<surface>`: the pipeline up to
+/// the first `.`, the surface after the last (`apk` or `web`, never with a
+/// `.`), and the affordance between, which may hold one.
+fn asked(text: &str) -> Option<app_event_repo::Asked> {
+	let (pipeline, rest) = text.split_once('.')?;
+	let (affordance, surface) = rest.rsplit_once('.')?;
+	let name = |part: &str| !part.is_empty() && part.len() <= 64 && part.bytes().all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || matches!(byte, b'-' | b'.'));
+	(name(pipeline) && !pipeline.contains('.') && name(affordance) && matches!(surface, "apk" | "web")).then(|| app_event_repo::Asked {
+		pipeline: pipeline.to_owned(),
+		affordance: affordance.to_owned(),
+		surface: Some(surface.to_owned()),
+	})
+}
+
+/// The window and affordances a `GET /app-events/lefts` asks for, checked:
+/// `from` and `to` once each, RFC 3339 instants in UTC, `to` not before
+/// `from` and at most [`LEFTS_DAYS_MAX`] days after it; 1 to
+/// [`LEFTS_ASKED_MAX`] `affordance`s, each `<pipeline>.<affordance>.<surface>`.
+fn lefts_query(query: &[(String, String)]) -> Result<(String, String, Vec<app_event_repo::Asked>), FileHostError> {
+	let mut problems: Vec<(&'static str, &'static str)> = Vec::new();
+	let once = |key: &str| {
+		let mut found = query.iter().filter(|(name, _)| name == key);
+		match (found.next(), found.next()) {
+			(Some((_, value)), None) => app_event_repo::instant(value),
+			_ => None,
+		}
+	};
+	let (from, to) = (once("from"), once("to"));
+	if from.is_none() {
+		problems.push(("from", "once, an RFC 3339 instant in UTC"));
+	}
+	if to.is_none() {
+		problems.push(("to", "once, an RFC 3339 instant in UTC"));
+	}
+	let mut affordances = Vec::new();
+	for (_, value) in query.iter().filter(|(name, _)| name == "affordance") {
+		match asked(value) {
+			Some(one) if !affordances.contains(&one) => affordances.push(one),
+			Some(_) => {}
+			None => {
+				problems.push(("affordance", "each <pipeline>.<affordance>.<surface>, the surface apk or web"));
+				break;
+			}
+		}
+	}
+	if affordances.is_empty() || affordances.len() > LEFTS_ASKED_MAX {
+		problems.push(("affordance", "1 to 16 of them"));
+	}
+	if let (Some(from), Some(to)) = (&from, &to) {
+		match (chrono::DateTime::parse_from_rfc3339(from), chrono::DateTime::parse_from_rfc3339(to)) {
+			(Ok(start), Ok(end)) if end < start => problems.push(("to", "not before from")),
+			(Ok(start), Ok(end)) if end - start > Duration::days(LEFTS_DAYS_MAX) => problems.push(("to", "at most 35 days after from")),
+			(Ok(_), Ok(_)) => {}
+			(Err(_), _) | (_, Err(_)) => problems.push(("from", "once, an RFC 3339 instant in UTC")),
+		}
+	}
+	match (from, to) {
+		(Some(from), Some(to)) if problems.is_empty() => Ok((from, to, affordances)),
+		_ => Err(FileHostError::unprocessable_entity(problems)),
+	}
+}
+
+/// `GET /app-events/lefts?from=&to=&affordance=…`: the caller's own `left`
+/// engagement events of the affordances asked, with `at` in `[from, to]`
+/// (paulgsc/some-ui#3761, CLK15). Each is only its pipeline, affordance,
+/// surface, `at`, `startedAt`, place and, when the phone knew it, `next`:
+/// ids and instants, nothing of what was done (invariant 34). Oldest first,
+/// then by id, at most `app_event_repo::WINDOW_READ`, `partial` past it.
+/// Clock reads its sittings from them: which lefts make a sitting is the
+/// phone's, whose registry home doesn't keep.
+///
+/// # Errors
+/// 401 without a session, 422 naming each refused bound or affordance, and
+/// 500 for a storage failure or a held `left` that does not read back.
+#[axum::debug_handler(state = crate::AppState)]
+#[instrument(name = "app_event_lefts", skip_all, fields(otel.kind = "server"))]
+pub(crate) async fn get_lefts(
+	subject: SubjectId,
+	State(db): State<SqlitePool>,
+	Query(query): Query<Vec<(String, String)>>,
+) -> Result<Json<app_event_repo::Lefts>, FileHostError> {
+	let (from, to, asked) = lefts_query(&query)?;
+	let mut conn = db.acquire().await?;
+	app_event_repo::lefts(&mut conn, subject.as_str(), &asked, &from, &to).await.map(Json).map_err(refusal)
+}
+
 /// `GET /app-events/weeks/:week`: the period read behind the weekly
 /// engagement report (paulgsc/some-ui ENG12, #2700).
 ///
@@ -218,6 +310,107 @@ mod tests {
 		module().into_table_router().with_state(state)
 	}
 
+	/// A `left` of `pipeline`'s `affordance` on `surface`, at `at`, taken a
+	/// minute before, at `place`.
+	fn left(id: &str, at: &str, pipeline: &str, affordance: &str, surface: &str, place: &str) -> Value {
+		let started = (chrono::DateTime::parse_from_rfc3339(at).unwrap() - Duration::minutes(1))
+			.with_timezone(&Utc)
+			.to_rfc3339_opts(SecondsFormat::Millis, true);
+		json!({
+			"family": "engagement", "id": id, "at": at, "build": null, "kind": "left",
+			"pipeline": pipeline, "affordance": affordance, "surface": surface,
+			"startedAt": started, "place": place
+		})
+	}
+
+	/// The caller's own `left`s of the affordances asked, by `at` then id,
+	/// each only its seven fields; another subject's, another affordance's,
+	/// another surface's and one outside the window are not among them.
+	#[tokio::test]
+	async fn lefts_are_the_callers_own_of_the_affordances_asked() {
+		let state = state().await;
+		let (phone, other) = (session(&state, A, Carrier::Bearer).await, session(&state, B, Carrier::Bearer).await);
+		let app = app(state);
+		let mut onward = left("l3", "2026-12-02T10:00:00.000Z", "topik", "routine-lens", "apk", "quiz");
+		onward["next"] = json!("routine-lens.read");
+		for event in [
+			left("l2", "2026-12-01T10:00:00.000Z", "topik", "routine-lens", "apk", "read"),
+			left("l1", "2026-12-01T10:00:00.000Z", "rust-rounds", "week-ticket", "apk", "ticket-1"),
+			onward,
+			left("l4", "2026-12-01T11:00:00.000Z", "topik", "routine-lens", "web", "read"),
+			left("l5", "2026-12-01T12:00:00.000Z", "topik", "routine-drama", "apk", "scene"),
+			left("l6", "2026-11-01T10:00:00.000Z", "topik", "routine-lens", "apk", "read"),
+		] {
+			let path = String::from("/app-events/") + event["id"].as_str().unwrap();
+			assert_eq!(call(&app, Method::PUT, &path, Some(&phone), &event).await.0, StatusCode::OK);
+		}
+		let theirs = left("l9", "2026-12-01T10:00:00.000Z", "topik", "routine-lens", "apk", "read");
+		assert_eq!(call(&app, Method::PUT, "/app-events/l9", Some(&other), &theirs).await.0, StatusCode::OK);
+
+		let path = "/app-events/lefts?from=2026-11-30T00:00:00.000Z&to=2026-12-03T00%3A00%3A00.000Z&affordance=topik.routine-lens.apk&affordance=rust-rounds.week-ticket.apk";
+		let (status, answer) = call(&app, Method::GET, path, Some(&phone), &Value::Null).await;
+		assert_eq!(status, StatusCode::OK, "{answer}");
+		assert_eq!(
+			answer,
+			json!({ "partial": false, "lefts": [
+				{ "pipeline": "rust-rounds", "affordance": "week-ticket", "surface": "apk", "at": "2026-12-01T10:00:00.000Z",
+					"startedAt": "2026-12-01T09:59:00.000Z", "place": "ticket-1" },
+				{ "pipeline": "topik", "affordance": "routine-lens", "surface": "apk", "at": "2026-12-01T10:00:00.000Z",
+					"startedAt": "2026-12-01T09:59:00.000Z", "place": "read" },
+				{ "pipeline": "topik", "affordance": "routine-lens", "surface": "apk", "at": "2026-12-02T10:00:00.000Z",
+					"startedAt": "2026-12-02T09:59:00.000Z", "place": "quiz", "next": "routine-lens.read" },
+			]})
+		);
+		assert_eq!(call(&app, Method::GET, path, None, &Value::Null).await.0, StatusCode::UNAUTHORIZED);
+	}
+
+	/// Each refused bound or affordance is a `422` naming it; nothing is read.
+	#[tokio::test]
+	async fn a_window_or_affordance_out_of_shape_is_refused_by_name() {
+		let state = state().await;
+		let phone = session(&state, A, Carrier::Bearer).await;
+		let app = app(state);
+		let one = "&affordance=topik.routine-lens.apk";
+		let many: String = (0..17).map(|n| String::from("&affordance=topik.a") + &n.to_string() + ".apk").collect();
+		let sixteen: String = (0..16).map(|n| String::from("&affordance=topik.a") + &n.to_string() + ".apk").collect();
+		let window = |from: &str, to: &str| String::from("/app-events/lefts?from=") + from + "&to=" + to;
+		let ok = window("2026-11-01T00:00:00.000Z", "2026-12-06T00:00:00.000Z");
+		for (path, field) in [
+			(String::from("/app-events/lefts?to=2026-12-01T00:00:00.000Z") + one, "from"),
+			(window("2026-12-01", "2026-12-02T00:00:00.000Z") + one, "from"),
+			(window("2026-12-01T00:00:00+01:00", "2026-12-02T00:00:00.000Z") + one, "from"),
+			(window("2026-12-02T00:00:00.000Z", "2026-12-01T00:00:00.000Z") + one, "to"),
+			(window("2026-11-01T00:00:00.000Z", "2026-12-06T00:00:00.001Z") + one, "to"),
+			(ok.clone() + "&from=2026-11-02T00:00:00.000Z" + one, "from"),
+			(ok.clone(), "affordance"),
+			(ok.clone() + &many, "affordance"),
+			(ok.clone() + "&affordance=topik.routine-lens", "affordance"),
+			(ok.clone() + "&affordance=topik.routine-lens.ios", "affordance"),
+			(ok.clone() + "&affordance=Topik.routine-lens.apk", "affordance"),
+		] {
+			let (status, answer) = call(&app, Method::GET, &path, Some(&phone), &Value::Null).await;
+			assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{path}: {answer}");
+			assert!(answer.to_string().contains(field), "{path} names {field}: {answer}");
+		}
+		assert_eq!(
+			call(&app, Method::GET, &(ok.clone() + one), Some(&phone), &Value::Null).await.0,
+			StatusCode::OK,
+			"35 days exactly"
+		);
+		assert_eq!(
+			call(&app, Method::GET, &(ok.clone() + &sixteen), Some(&phone), &Value::Null).await.0,
+			StatusCode::OK,
+			"16 affordances"
+		);
+		assert_eq!(
+			call(&app, Method::GET, &(ok + "&affordance=rust-rounds.week.ticket.web"), Some(&phone), &Value::Null)
+				.await
+				.0,
+			StatusCode::OK,
+			"an affordance id may hold a dot"
+		);
+	}
+
 	async fn call(app: &Router, method: Method, path: &str, auth: Option<&(axum::http::HeaderName, String)>, body: &Value) -> (StatusCode, Value) {
 		let mut request = Request::builder().method(method).uri(path);
 		if let Some((name, value)) = auth {
@@ -259,7 +452,7 @@ mod tests {
 				(Method::from_bytes(route.method.as_bytes()).unwrap(), path)
 			})
 			.collect();
-		assert_eq!(routes.len(), 3, "{routes:?}");
+		assert_eq!(routes.len(), 4, "{routes:?}");
 		for (method, path) in routes {
 			assert_eq!(call(&app, method.clone(), &path, None, &json!({})).await.0, StatusCode::UNAUTHORIZED, "{method} {path}");
 		}
