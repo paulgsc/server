@@ -357,8 +357,11 @@ pub struct KeptSchedule {
 /// however old: its `fetched_at` says so. The rows are walked newest first
 /// by key, one body at a time, so the usual case (the newest reads) is one
 /// row and one body, and a run of stray answers costs one more of each per
-/// stray, of which a team's backoff keeps at most about one a day. `None`
-/// when none reads.
+/// stray (a refusal costs one index lookup and no body). A team's backoff
+/// keeps about six or seven strays on the first day of a run, and one a day
+/// after, and each restart starts that again, so a long run of strays makes
+/// this read grow with it (`not_asked` on the game feed's dashboard says
+/// when). `None` when none reads.
 ///
 /// # Errors
 /// Any `sqlx` failure.
