@@ -91,14 +91,14 @@ fn practice_and_check_ins_read() {
 		}]
 	);
 	assert_eq!(
-		rows("an hour on rust rounds"),
+		rows("did an hour on rust rounds"),
 		[DayRow::Practice {
 			activity: "rust rounds".to_owned(),
 			minutes: 60
 		}]
 	);
 	assert_eq!(
-		rows("half an hour of interview prep"),
+		rows("did half an hour of interview prep"),
 		[DayRow::Practice {
 			activity: "interview prep".to_owned(),
 			minutes: 30
@@ -138,7 +138,33 @@ fn what_the_rules_do_not_read_is_left_unread_never_guessed() {
 		"worked till",
 		"",
 	] {
-		let read = super::read(said, None);
+		let read = super::read(said, Some(600));
 		assert!(read.rows.is_empty(), "{said}: {:?}", read.rows);
+	}
+}
+
+/// The fresh review's inputs that once read a confident wrong row
+/// (commit 96286b6's review).
+#[test]
+fn placed_times_follow_what_was_said() {
+	assert_eq!(rows("Drove home at 9 p.m."), [span(SpanKind::Drive, Some(1260), None)]);
+	assert_eq!(rows("slept from 11 p.m. to 6 a.m."), [span(SpanKind::Sleep, Some(-60), Some(360))]);
+	assert_eq!(rows("slept from 11 P.M. to 6 AM"), [span(SpanKind::Sleep, Some(-60), Some(360))]);
+	assert_eq!(rows("slept from noon till two"), [span(SpanKind::Sleep, Some(720), Some(840))], "a nap in the day");
+	assert_eq!(rows("slept from 2pm till 4"), [span(SpanKind::Sleep, Some(840), Some(960))]);
+	assert_eq!(rows("slept from two to four in the afternoon"), [span(SpanKind::Sleep, Some(840), Some(960))]);
+	assert_eq!(rows("slept from twelve at night till seven"), [span(SpanKind::Sleep, Some(0), Some(420))]);
+	assert_eq!(rows("slept from one at night till eight"), [span(SpanKind::Sleep, Some(60), Some(480))]);
+	assert_eq!(rows("slept from ten at night till six"), [span(SpanKind::Sleep, Some(-120), Some(360))]);
+	assert_eq!(rows("drove from quarter to one till two"), [span(SpanKind::Drive, Some(765), Some(840))]);
+	assert_eq!(rows("drove from quarter to seven till eight"), [span(SpanKind::Drive, Some(405), Some(480))]);
+	assert_eq!(rows("slept at ten"), [span(SpanKind::Sleep, Some(-120), None)], "up is no waking: only woke, wake, got up");
+	assert_eq!(
+		read("slept at ten after being up all day", None).rows,
+		[],
+		"a time followed by a word it cannot be followed by is no time"
+	);
+	for said in ["I just woke up now", "slept till now", "I'm not driving now"] {
+		assert_eq!(read(said, Some(420)).rows, [], "{said}");
 	}
 }
