@@ -97,6 +97,29 @@ pub async fn unmatched_before(conn: &mut SqliteConnection, game: &str, before: &
 	Ok(rows.len())
 }
 
+/// How many bites, over every game, are matched `unmatched` on a phone
+/// clock home never measured (paulgsc/server#1355).
+///
+/// A bite's time on home's clock is its start plus the offset the live
+/// connection measured; with none, the phone's clock is taken as exact, and
+/// one a minute out puts the bite outside its play's window. Its newest match
+/// is the one counted. One row per bite, so the count is a `usize` without a
+/// conversion that could fail.
+///
+/// # Errors
+/// Any `sqlx` failure.
+pub async fn unmatched_on_an_unmeasured_clock(conn: &mut SqliteConnection) -> Result<usize, sqlx::Error> {
+	let rows = sqlx::query_scalar!(
+		r#"SELECT 1 AS "one!: i64" FROM voice_note n JOIN game_bite b ON b.subject_id = n.subject_id AND b.note_id = n.note_id
+		   WHERE n.of_kind = 'game' AND b.clock_offset_ms IS NULL
+		     AND (SELECT m.method FROM bite_match m WHERE m.subject_id = b.subject_id AND m.note_id = b.note_id
+		          ORDER BY m.match_id DESC LIMIT 1) = 'unmatched'"#
+	)
+	.fetch_all(&mut *conn)
+	.await?;
+	Ok(rows.len())
+}
+
 /// What a finished game's reconcile depends on that can change.
 ///
 /// It is how many bites were said about `game` plus how many mappings they

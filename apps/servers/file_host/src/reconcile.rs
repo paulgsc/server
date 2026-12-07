@@ -133,6 +133,7 @@ fn hold_open(passed: &Result<Pass, VoiceError>) {
 	if let Ok(passed) = passed {
 		failure::open(Step::BiteNoFinal, passed.no_final);
 		failure::open(Step::BiteNeverFetched, passed.never_fetched);
+		failure::open(Step::BiteUnmeasuredClock, passed.unmeasured);
 	}
 }
 
@@ -176,6 +177,9 @@ pub(crate) struct Pass {
 	/// Bites past [`OVERDUE`] with no match, of a game never fetched
 	/// (`failure::Step::BiteNeverFetched`).
 	pub never_fetched: usize,
+	/// Bites matched `unmatched` on a phone clock home never measured, over
+	/// every game (`failure::Step::BiteUnmeasuredClock`, #1355).
+	pub unmeasured: usize,
 }
 
 /// One worker pass.
@@ -242,11 +246,17 @@ pub(crate) async fn pass(db: &SqlitePool, done: &mut Done, now: DateTime<Utc>) -
 		passed.added += reconciled.added;
 		done.0.insert(game, state);
 	}
+	// After this pass's matches, so a bite it matched is not counted.
+	passed.unmeasured = bite_match::unmatched_on_an_unmeasured_clock(&mut *db.acquire().await?).await?;
 	Ok(passed)
 }
 
 /// When `bite` started, on home's clock: the phone's time plus home's clock
-/// minus the phone's, when the live connection measured it.
+/// minus the phone's, when the live connection measured it. With none
+/// measured the phone's clock is taken as exact, and the window is not
+/// widened for it (C1844, #1355): a wider one would match more bites to the
+/// wrong play. One left unmatched so is held open as
+/// `bite-matched/unmeasured_clock`.
 fn started_at_home(bite: &GameBite) -> Option<DateTime<Utc>> {
 	let phone = DateTime::parse_from_rfc3339(&bite.bite.started).ok()?.with_timezone(&Utc);
 	Some(phone + TimeDelta::milliseconds(bite.bite.offset.unwrap_or(0)))
@@ -823,6 +833,44 @@ mod tests {
 		});
 		let seen = held::seen(&snapshotter);
 		assert_eq!((seen.open(Step::BiteNoFinal), seen.open(Step::BiteNeverFetched)), (Some(0.0), Some(0.0)));
+	}
+
+	/// #1355, C1844: a bite with no measured clock offset is read on the
+	/// phone's own clock, the window not widened for it; one that so misses
+	/// its play is counted, and one that matches is not.
+	#[tokio::test]
+	async fn a_bite_unmatched_on_an_unmeasured_clock_is_counted() {
+		let db = pool().await;
+		let plays = plays();
+		let play = third_long(&plays);
+		kept_game(&db, &play).await;
+		let t = wall(&play);
+		// The phone's clock three minutes slow, and never measured.
+		bite(
+			&db,
+			"slow",
+			Some("in.third-long"),
+			"just-happened",
+			t + TimeDelta::seconds(30) - TimeDelta::minutes(3),
+			None,
+		)
+		.await;
+		bite(&db, "right", Some("in.third-long"), "just-happened", t + TimeDelta::seconds(30), None).await;
+		// Measured: not counted, whatever its match.
+		bite(
+			&db,
+			"measured",
+			Some("in.third-long"),
+			"just-happened",
+			t + TimeDelta::seconds(30) - TimeDelta::minutes(3),
+			Some(0),
+		)
+		.await;
+		let end = wall(plays.last().unwrap()) + TimeDelta::minutes(5);
+		let passed = pass(&db, &mut Done::default(), end).await.unwrap();
+		assert_eq!(matched(&db, "slow").await.0, Method::Unmatched);
+		assert_eq!(matched(&db, "right").await.0, Method::Nearest);
+		assert_eq!(passed.unmeasured, 1, "{passed:?}");
 	}
 
 	#[tokio::test]
