@@ -2589,7 +2589,11 @@ nowhere is marked as such and belongs to review.
     under a held id is a `409`), and is deleted only with the account. It is
     written only by `PUT /app-events/:id`, readable only by its own subject,
     as counts per family, process and screen, and per pipeline, affordance
-    and surface (`GET /app-events/summary`),
+    and surface (`GET /app-events/summary`), and, for the affordances asked,
+    as its own `left` events (their ids, surface, place, next and instants,
+    nothing else) over at most 35 days (`GET /app-events/lefts`, at most 16
+    affordances and `app_event_repo::WINDOW_READ` events a read), so the phone
+    can find its sittings (paulgsc/some-ui#3761, CLK15; call C1854),
     and deleted with the account by both the sweep and the migration's
     trigger (invariant 12). Rolling back the migration that creates it fails
     once it holds a row, rather than dropping the record.
@@ -2600,8 +2604,11 @@ nowhere is marked as such and belongs to review.
     `a_left_may_name_the_screen_it_went_to`,
     `the_migration_round_trips_and_refuses_to_drop_a_record` and
     `the_record_leaves_with_the_account`, and `handlers::app_events`'s
-    `a_paired_phone_sends_its_outcomes_and_the_summary_counts_them` and
-    `nothing_an_event_says_reaches_a_log_line`.
+    `a_paired_phone_sends_its_outcomes_and_the_summary_counts_them`,
+    `lefts_are_the_callers_own_of_the_affordances_asked`,
+    `a_window_or_affordance_out_of_shape_is_refused_by_name` and
+    `nothing_an_event_says_reaches_a_log_line`, and `app_event_repo`'s
+    `the_lefts_asked_come_back_in_order_with_their_own_fields`.
     *Not enforced:* that nothing else writes the table, which
     `git grep -n app_event -- '*.rs'` shows today.
 

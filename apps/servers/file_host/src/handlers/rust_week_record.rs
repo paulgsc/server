@@ -405,20 +405,31 @@ pub(crate) async fn week_record(conn: &mut SqliteConnection, subject: &str, week
 	let closed = is_closed(&week, now);
 	let sent = rust_round_repo::sent::standing(&mut *conn, subject, &week.id).await?;
 	let pastes = rust_round_repo::sent::pastes(&mut *conn, subject, &week.id).await?;
-	let opens = app_event_repo::left_by_place(&mut *conn, subject, PIPELINE, TICKET_AFFORDANCE, &from, &to)
-		.await
-		.map_err(|err| match err {
-			app_event_repo::EventError::Storage(err) => err,
-			other @ (app_event_repo::EventError::Invalid(_) | app_event_repo::EventError::Rewritten | app_event_repo::EventError::Unreadable) => {
-				sqlx::Error::Protocol(other.to_string())
-			}
-		})?;
+	// The week-ticket affordance's lefts on any surface, each at the ticket's
+	// place: counted per place below. A week with more than the read's cap
+	// of them is said, never undercounted.
+	let asked = [app_event_repo::Asked {
+		pipeline: String::from(PIPELINE),
+		affordance: String::from(TICKET_AFFORDANCE),
+		surface: None,
+	}];
+	let opens = app_event_repo::lefts(&mut *conn, subject, &asked, &from, &to).await.map_err(|err| match err {
+		app_event_repo::EventError::Storage(err) => err,
+		other @ (app_event_repo::EventError::Invalid(_) | app_event_repo::EventError::Rewritten | app_event_repo::EventError::Unreadable) => {
+			sqlx::Error::Protocol(other.to_string())
+		}
+	})?;
+	if opens.partial {
+		return Err(sqlx::Error::Protocol(String::from(
+			"more ticket opens in one week than app_event_repo::WINDOW_READ: the week's counts would be short",
+		)));
+	}
 	let answers: &[Answer] = sent.as_ref().map_or(&[], |held| held.sent.answers.as_slice());
 	let mut tickets = Vec::with_capacity(week.programs.len());
 	let mut unanswered = Vec::new();
 	for (index, program) in week.programs.iter().enumerate() {
 		let place = ticket_place(index + 1);
-		let opened = opens.iter().find(|each| each.place == place).map_or(0, |each| each.left);
+		let opened: i64 = opens.lefts.iter().filter(|each| each.place == place).map(|_| 1).sum();
 		let whole = answers.iter().find(|answer| answer.ticket == program.ticket && answer.point.is_none());
 		let mut points: Vec<PointRecord> = answers
 			.iter()
