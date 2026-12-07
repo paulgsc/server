@@ -65,9 +65,12 @@ fn refusal(err: clock_repo::ClockError) -> FileHostError {
 #[axum::debug_handler(state = crate::AppState)]
 #[instrument(name = "clock_record_put", skip_all, fields(otel.kind = "server"))]
 pub(crate) async fn put_record(paired: Paired, State(db): State<SqlitePool>, Path(id): Path<String>, body: Bytes) -> Result<Json<Written>, FileHostError> {
+	// Checked before the write lock is taken, which then covers only the
+	// read that decides and the write.
+	let record = clock_repo::parse(&id, &body).map_err(|problems| refusal(clock_repo::ClockError::Invalid(problems)))?;
 	let now = Utc::now().to_rfc3339_opts(SecondsFormat::Millis, true);
 	let mut tx = db.begin_with("BEGIN IMMEDIATE").await?;
-	let (change, record) = clock_repo::put_record(&mut tx, paired.subject.as_str(), &id, &body, &now).await.map_err(refusal)?;
+	let (change, record) = clock_repo::put_record(&mut tx, paired.subject.as_str(), record, &now).await.map_err(refusal)?;
 	tx.commit().await?;
 	let record = serde_json::from_str(&record.canonical)?;
 	Ok(Json(Written { record, change: change.as_str() }))
@@ -213,6 +216,18 @@ mod tests {
 			call(&state, Method::PUT, &put_path("s3"), Some(&phone), Some(nap.to_string())).await.0,
 			StatusCode::UNPROCESSABLE_ENTITY
 		);
+		let mut big = skip("s4", 3, "w");
+		big["body"]["why"] = json!("w".repeat(clock_repo::BODY_CEILING));
+		assert_eq!(
+			call(&state, Method::PUT, &put_path("s4"), Some(&phone), Some(big.to_string())).await.0,
+			StatusCode::UNPROCESSABLE_ENTITY,
+			"over the ceiling"
+		);
+		// The phone sends `JSON.stringify` order; home keeps one spelling, and
+		// the same record in another order is the same record.
+		let reordered = r#"{"recordedAt":"2026-12-07T09:00:00.000Z","day":3,"body":{"why":"Too tired","hour":1140,"practice":"topik"},"kind":"skip","id":"s1"}"#;
+		let (status, answer) = call(&state, Method::PUT, &put_path("s1"), Some(&phone), Some(reordered.to_owned())).await;
+		assert_eq!((status, &answer["change"]), (StatusCode::OK, &json!("unchanged")));
 		// An id the path carries encoded is the record's own.
 		let spaced = skip("a b", 4, "w");
 		assert_eq!(
@@ -246,8 +261,20 @@ mod tests {
 		assert!(state.auth.repository().create_session(&cookie.hash(Carrier::Cookie), A, now + 3_600, now).await.unwrap());
 		let browser = cookie.set_cookie(3_600).to_str().unwrap().split(';').next().unwrap().to_owned();
 		let app: Router = crate::routes::clock::clock().into_table_router().with_state(state.clone());
-		let request = Request::builder().uri("/clock/records?from=0&until=1").header(COOKIE, browser).body(Body::empty()).unwrap();
-		assert_eq!(app.oneshot(request).await.unwrap().status(), StatusCode::FORBIDDEN, "a paired phone's only");
+		let request = Request::builder()
+			.uri("/clock/records?from=0&until=1")
+			.header(COOKIE, browser.clone())
+			.body(Body::empty())
+			.unwrap();
+		assert_eq!(app.clone().oneshot(request).await.unwrap().status(), StatusCode::FORBIDDEN, "a paired phone's only");
+		let request = Request::builder()
+			.method(Method::PUT)
+			.uri(put_path("s1"))
+			.header(COOKIE, browser)
+			.header(CONTENT_TYPE, "application/json")
+			.body(Body::from(skip("s1", 0, "w").to_string()))
+			.unwrap();
+		assert_eq!(app.oneshot(request).await.unwrap().status(), StatusCode::FORBIDDEN, "nor writes from a browser");
 		assert_eq!(
 			call(&state, Method::PUT, &put_path("s1"), None, Some(skip("s1", 0, "w").to_string())).await.0,
 			StatusCode::UNAUTHORIZED

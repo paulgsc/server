@@ -18,10 +18,11 @@
 //!   each is a word ([`Word`]), not which one (C1753). A body may carry
 //!   fields the phone does not check, as the phone's rule allows; they are
 //!   kept.
-//! - **Kept exactly as sent.** The record is stored as canonical JSON (keys
-//!   sorted, no space), what the phone sends, and nothing in it is
-//!   normalised: a read answers it unchanged, and "the same record" is the
-//!   same text.
+//! - **Kept as sent, in one spelling.** The record is stored as canonical
+//!   JSON (keys sorted, no space) and nothing in it is normalised: a read
+//!   answers the same record the phone sent, which it compares canonically,
+//!   and "the same record" is the same canonical text, whatever order the
+//!   keys came in.
 //! - **Read by days.** [`records`] answers a range of at most
 //!   [`MAX_RANGE_DAYS`] days, in day, `recordedAt` and id order, through
 //!   `clock_record_by_day`.
@@ -293,8 +294,9 @@ fn is_id(text: &str) -> bool {
 /// An instant exactly as the phone's `toISOString()` writes it:
 /// `YYYY-MM-DDTHH:MM:SS.sssZ`, which is also what makes text order time
 /// order.
+/// A leap second (`:60`) is no such instant: `Date.parse` refuses it.
 fn is_instant(text: &str) -> bool {
-	DateTime::parse_from_rfc3339(text).is_ok_and(|at| at.with_timezone(&Utc).to_rfc3339_opts(SecondsFormat::Millis, true) == text)
+	DateTime::parse_from_rfc3339(text).is_ok_and(|at| at.timestamp_subsec_nanos() < 1_000_000_000 && at.with_timezone(&Utc).to_rfc3339_opts(SecondsFormat::Millis, true) == text)
 }
 
 /// What a `serde_json` failure was, as a `422`'s reason: never its text,
@@ -354,6 +356,12 @@ fn body_is(kind: Kind, body: &Map<String, Value>) -> Result<(), Problem> {
 			span(it.from, it.until)
 		}
 		Kind::Plan => {
+			// A cell is `null` or an object: serde would also read a cell
+			// written as an array, which the phone never reads back.
+			let cells = body.get("cells").and_then(Value::as_array).map_or(&[][..], Vec::as_slice);
+			if cells.iter().any(|run| run.get(1).is_some_and(|cell| !(cell.is_null() || cell.is_object()))) {
+				return Err(("body", NOT));
+			}
 			let it: Plan = serde_json::from_value(value).map_err(|err| ("body", shape(&err, NOT)))?;
 			if !(safe(it.v) && safe(it.made_at) && safe(it.policy)) {
 				false
@@ -381,8 +389,14 @@ pub fn parse(id: &str, body: &[u8]) -> Result<Record, Vec<Problem>> {
 	if body.len() > BODY_CEILING {
 		return Err(vec![("body", "is over the size ceiling")]);
 	}
-	// Straight from the bytes, so a key written twice is refused rather than
-	// read as its last copy.
+	// An object: serde would also read the record written as an array.
+	let whole: Value = serde_json::from_slice(body).map_err(|err| vec![("record", shape(&err, "is not JSON"))])?;
+	if !whole.is_object() {
+		return Err(vec![("record", "is not { id, kind, day, recordedAt, body }")]);
+	}
+	// Straight from the bytes, so a key of the record written twice is
+	// refused rather than read as its last copy. Inside the body the last
+	// copy is what `Value` keeps; the phone writes each key once.
 	let wire: Wire = serde_json::from_slice(body).map_err(|err| vec![("record", shape(&err, "is not { id, kind, day, recordedAt, body }"))])?;
 	let mut problems = Vec::new();
 	if !is_id(id) {
@@ -404,9 +418,7 @@ pub fn parse(id: &str, body: &[u8]) -> Result<Record, Vec<Problem>> {
 	}
 	// Canonical: `Value`'s objects keep their keys sorted (no
 	// `preserve_order`), and its `Display` writes no space.
-	let canonical = serde_json::from_slice::<Value>(body)
-		.map_err(|err| vec![("record", shape(&err, "is not JSON"))])?
-		.to_string();
+	let canonical = whole.to_string();
 	if canonical.len() > BODY_CEILING {
 		return Err(vec![("body", "is over the size ceiling")]);
 	}
@@ -419,19 +431,19 @@ pub fn parse(id: &str, body: &[u8]) -> Result<Record, Vec<Problem>> {
 	})
 }
 
-/// Stores `body` as record `id` for `subject`, as of `now`, and answers what
-/// it did with the record as it now stands.
+/// Stores `record` ([`parse`]'s) for `subject`, as of `now`, and answers
+/// what it did.
 ///
 /// Run it in a `BEGIN IMMEDIATE` transaction, so the read that decides and
-/// the write see one snapshot.
+/// the write see one snapshot; parse first, outside it, so the write lock is
+/// held only for the read and the write.
 ///
 /// # Errors
-/// [`ClockError::Invalid`] naming every problem [`parse`] finds,
-/// [`ClockError::Rewritten`] when `id` already holds a different record, and
-/// [`ClockError::Storage`] for any `sqlx` failure. A refusal is decided
+/// [`ClockError::Rewritten`] when the id already holds a different record,
+/// and [`ClockError::Storage`] for any `sqlx` failure. A refusal is decided
 /// before anything is written.
-pub async fn put_record(conn: &mut SqliteConnection, subject: &str, id: &str, body: &[u8], now: &str) -> Result<(Change, Record), ClockError> {
-	let record = parse(id, body).map_err(ClockError::Invalid)?;
+pub async fn put_record(conn: &mut SqliteConnection, subject: &str, record: Record, now: &str) -> Result<(Change, Record), ClockError> {
+	let id = record.id.as_str();
 	let held = sqlx::query_scalar!("SELECT body FROM clock_record WHERE subject_id = ?1 AND record_id = ?2", subject, id)
 		.fetch_optional(&mut *conn)
 		.await?;

@@ -21,7 +21,9 @@ const fn at(day: i64, hour: i64, minute: i64) -> i64 {
 }
 
 fn record(id: &str, kind: &str, day: i64, body: Value) -> Value {
-	json!({ "id": id, "kind": kind, "day": day, "recordedAt": AT, "body": body })
+	let mut record = json!({ "id": id, "kind": kind, "day": day, "recordedAt": AT });
+	record["body"] = body;
+	record
 }
 
 /// A plan of one day: sleep to six, a TOPIK hour at seven, then nothing.
@@ -56,9 +58,8 @@ fn one_of_each() -> Vec<Value> {
 
 async fn put(pool: &SqlitePool, subject: &str, value: &Value) -> Result<Change, ClockError> {
 	let id = value["id"].as_str().unwrap();
-	put_record(&mut pool.acquire().await.unwrap(), subject, id, value.to_string().as_bytes(), NOW)
-		.await
-		.map(|(change, _)| change)
+	let record = parse(id, value.to_string().as_bytes()).map_err(ClockError::Invalid)?;
+	put_record(&mut pool.acquire().await.unwrap(), subject, record, NOW).await.map(|(change, _)| change)
 }
 
 fn fields(value: &Value) -> Vec<&'static str> {
@@ -194,6 +195,17 @@ fn what_the_phone_would_refuse_to_read_back_is_refused_by_field() {
 		"a key twice"
 	);
 	assert_eq!(parse("s1", b"<html>").unwrap_err(), [("record", "is not JSON")]);
+	// Arrays in place of objects, which serde alone would read.
+	let array = json!(["s1", "skip", 0, AT, { "hour": 1140, "practice": "topik", "why": "w" }]);
+	assert_eq!(fields(&array), ["record"], "a record is an object");
+	for cell in [json!(["planned", "topik"]), json!(["fact", "work", "x", "shift"])] {
+		let mut plan = plan_body();
+		plan["cells"][2][1] = cell;
+		assert_eq!(fields(&record("p1", "plan", 0, plan)), ["body"], "a cell is null or an object");
+	}
+	let mut leap = skip(fine);
+	leap["recordedAt"] = json!("2026-12-31T23:59:60.000Z");
+	assert_eq!(fields(&leap), ["recordedAt"], "Date.parse refuses a leap second");
 }
 
 #[tokio::test]
@@ -253,8 +265,19 @@ async fn the_migration_round_trips_and_refuses_to_drop_a_record() {
 	assert_eq!(tables().fetch_one(&pool).await.unwrap(), 0, "down drops an empty table");
 	MIGRATOR.run(&pool).await.unwrap();
 	assert_eq!(tables().fetch_one(&pool).await.unwrap(), 1, "up recreates it");
+	// Undone while empty, the account trigger went with the table: an
+	// account still deletes.
+	MIGRATOR.undo(&pool, PREVIOUS_MIGRATION).await.unwrap();
+	sqlx::query("INSERT INTO account (subject_id, user_handle) VALUES (?1, x'01')")
+		.bind(A)
+		.execute(&pool)
+		.await
+		.unwrap();
+	sqlx::query("DELETE FROM account WHERE subject_id = ?1").bind(A).execute(&pool).await.unwrap();
+	MIGRATOR.run(&pool).await.unwrap();
 	put(&pool, A, &one_of_each()[0]).await.unwrap();
-	assert!(MIGRATOR.undo(&pool, PREVIOUS_MIGRATION).await.is_err(), "a held record is not dropped");
+	let refused = MIGRATOR.undo(&pool, PREVIOUS_MIGRATION).await.unwrap_err();
+	assert!(refused.to_string().contains("CHECK constraint failed"), "the emptiness check refuses it: {refused}");
 	assert_eq!(tables().fetch_one(&pool).await.unwrap(), 1);
 }
 
