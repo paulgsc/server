@@ -114,8 +114,8 @@ pub enum StudioForm {
 pub struct GameAbout {
 	/// The game's id (ESPN's event id): the note's `ref`, or for a bite said
 	/// with no game known (GWB22), the game home placed it in; while
-	/// unplaced, its `ref` as stored (`day:2026-12-07`). Placing is a
-	/// follow-up (call C1847), so for now a day bite is always unplaced.
+	/// not placed, its `ref` as stored (`day:2026-12-07`); home places it
+	/// once its week's games are final (paulgsc/server#1388).
 	pub game: String,
 	/// The game as ESPN's scoreboard names it (`NE @ CHI`), from the newest
 	/// summary home fetched of it; null while home has fetched none that
@@ -175,8 +175,7 @@ pub struct MatchAbout {
 	/// why not: `unmatched` (no play the scenario's rule accepts), `not-a-play`
 	/// (the scenario is about a stretch of the game), `no-scenario` (said
 	/// first and never mapped) or `unplaced` (said with no game known, and
-	/// home placed it in none: `reason` says why, GWB22; no row says so until
-	/// placing ships, call C1847).
+	/// home placed it in none: `reason` says why, GWB22, paulgsc/server#1388).
 	pub method: MatchMethod,
 	/// Why a bite said with no game known was placed in no game:
 	/// `no_game_in_play` or `several_in_play`; null otherwise.
@@ -289,8 +288,8 @@ pub fn about(of: Of, of_ref: &str, idea: Option<(String, String)>) -> About {
 /// Keyed and named by `game`, so the library's `about` filter
 /// for that game lists it beside the game's own bites. `placed` is the
 /// `placed_in` of the bite's newest match; with none, or for any other
-/// take, `about` is left as it is. No row carries one until placing ships
-/// (call C1847); this is the wire's half of it, kept so the contract holds.
+/// take, `about` is left as it is. The reconciler writes it when it places
+/// the bite (paulgsc/server#1388).
 pub fn placed(about: &mut About, placed: Option<String>) {
 	if let (Detail::Game(game), Some(placed)) = (&mut about.detail, placed) {
 		about.key = key(Of::Game.as_str(), &placed);

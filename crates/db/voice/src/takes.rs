@@ -557,8 +557,8 @@ async fn chosen(conn: &mut SqliteConnection, subject: &str, ask: &Ask) -> Result
 			(None, None) => Status::Kept,
 		};
 		// A day bite (GWB22) is about the game home placed it in, by its
-		// newest match: `bite_match_by_bite`, one read by key. None is placed
-		// yet (call C1847), so this reads none.
+		// newest match: `bite_match_by_bite`, one read by key; none until the
+		// reconciler places it (paulgsc/server#1388).
 		let mut about = about::about(of, &row.of_ref, idea);
 		about::placed(&mut about, row.placed_in);
 		all.push((

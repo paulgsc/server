@@ -367,7 +367,10 @@ pub async fn summary(conn: &mut SqliteConnection, game: &str, as_of: &str) -> Re
 ///
 /// `as_of` is in `fetched_at`'s spelling; the body is read by [`read`]'s
 /// rule: the games home follows, which GWB4 offers the phone. `None` when none
-/// was kept, or its body does not read.
+/// was kept, or its body does not read. One seek of
+/// `game_feed_response_scoreboard_by_time`, whatever was kept since `as_of`
+/// (paulgsc/server#1390, call C1870); of two fetched in the same
+/// millisecond, the one kept last.
 ///
 /// # Errors
 /// Any `sqlx` failure.
@@ -375,15 +378,78 @@ pub async fn week(conn: &mut SqliteConnection, as_of: &str) -> Result<Option<Sco
 	let body = sqlx::query_scalar!(
 		"SELECT b.body FROM game_feed_response r JOIN game_feed_body b ON b.sha256 = r.sha256
 		 WHERE r.kind = 'scoreboard' AND r.status = 200 AND r.fetched_at <= ?1
-		 ORDER BY r.response_id DESC LIMIT 1",
+		 ORDER BY r.fetched_at DESC, r.response_id DESC LIMIT 1",
 		as_of
 	)
 	.fetch_optional(&mut *conn)
 	.await?;
-	Ok(body.and_then(|body| match read(Fetched::Scoreboard, 200, &body) {
+	Ok(body.and_then(|body| board(&body)))
+}
+
+/// A body read as a scoreboard by [`read`]'s rule.
+fn board(body: &[u8]) -> Option<Scoreboard> {
+	match read(Fetched::Scoreboard, 200, body) {
 		Read::Scoreboard(board) => Some(board),
 		_ => None,
+	}
+}
+
+/// A scoreboard kept with a 200: where it sits in fetch order, and the
+/// board, `None` when its body does not read by [`read`]'s rule.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct KeptBoard {
+	/// ISO-8601 UTC, the response's `fetched_at`.
+	pub fetched_at: String,
+	pub id: i64,
+	pub board: Option<Scoreboard>,
+}
+
+/// The scoreboard kept with a 200 just before `(at, id)` in fetch order.
+///
+/// It is also just after `(after, after_id)`: fetched before `at`, or at
+/// `at` with a smaller response id; and after `after`, or at it with a
+/// larger one.
+///
+/// One seek of `game_feed_response_scoreboard_by_time`, bounded both ways;
+/// a caller walking back passes the one it got as `(at, id)`, and the
+/// newest it read before as the lower bound, so a walk that finds nothing
+/// new reads no body (GWB22, paulgsc/server#1388). `None` once none is
+/// left between them.
+///
+/// # Errors
+/// Any `sqlx` failure.
+pub async fn board_before(conn: &mut SqliteConnection, at: &str, id: i64, after: &str, after_id: i64) -> Result<Option<KeptBoard>, sqlx::Error> {
+	let row = sqlx::query!(
+		r#"SELECT r.response_id AS "id!: i64", r.fetched_at, b.body
+		   FROM game_feed_response r JOIN game_feed_body b ON b.sha256 = r.sha256
+		   WHERE r.kind = 'scoreboard' AND r.status = 200 AND r.fetched_at >= ?3 AND r.fetched_at <= ?1
+		     AND (r.fetched_at < ?1 OR r.response_id < ?2)
+		     AND (r.fetched_at > ?3 OR r.response_id > ?4)
+		   ORDER BY r.fetched_at DESC, r.response_id DESC LIMIT 1"#,
+		at,
+		id,
+		after,
+		after_id
+	)
+	.fetch_optional(&mut *conn)
+	.await?;
+	Ok(row.map(|row| KeptBoard {
+		board: board(&row.body),
+		fetched_at: row.fetched_at,
+		id: row.id,
 	}))
+}
+
+/// ESPN's wallclock of every row of `game`'s play log, revisions included,
+/// read by `game_feed_play_by_game`: when its plays were, which says when
+/// the game was in play (GWB22).
+///
+/// # Errors
+/// Any `sqlx` failure.
+pub async fn wallclocks(conn: &mut SqliteConnection, game: &str) -> Result<Vec<String>, sqlx::Error> {
+	sqlx::query_scalar!(r#"SELECT wallclock AS "wallclock!" FROM game_feed_play WHERE game_id = ?1 AND wallclock IS NOT NULL"#, game)
+		.fetch_all(&mut *conn)
+		.await
 }
 
 /// A team's season as home last kept it: the schedule and when it was

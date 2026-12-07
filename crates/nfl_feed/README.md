@@ -1,7 +1,9 @@
 # nfl_feed
 
 ESPN's NFL site API (`site.api.espn.com/apis/site/v2/sports/football/nfl`),
-parsed: the week's games from `/scoreboard`, one game's status, weather and
+parsed: the week's games from `/scoreboard`, with the league's calendar
+(`leagues[0].calendar`: each week's start and end, paulgsc/server#1388), one
+game's status, weather and
 plays from `/summary?event=<id>`, and one team's season, every game with its
 id, kickoff and teams, from `/teams/<team>/schedule` (`schedule`,
 paulgsc/server#1346). No I/O: the caller fetches, and the same
