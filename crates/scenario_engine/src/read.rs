@@ -3,7 +3,7 @@
 //! nowhere else.
 
 use crate::Game;
-use chrono::{DateTime, Utc};
+use chrono::{DateTime, TimeDelta, Utc};
 use game_scenarios::Kind;
 use nfl_feed::{log::Entry, summary::Play, GameState};
 use std::collections::HashMap;
@@ -15,6 +15,34 @@ pub(crate) struct Seen<'a> {
 	pub(crate) first: DateTime<Utc>,
 	/// When it happened: ESPN's wallclock, or else when home first saw it.
 	pub(crate) at: DateTime<Utc>,
+}
+
+/// How long after ESPN's own time for a play home first sees it when it is
+/// up: ESPN's delay in serving it and one live poll (every 15 s). A play home
+/// first saw more than [`BACKFILL`] after ESPN's time came in a backfill:
+/// home was down when it happened.
+const SEEN_LIVE: TimeDelta = TimeDelta::seconds(20);
+
+/// How late after ESPN's own time home may first see a play and still have
+/// seen it live (C1843, paulgsc/server#1349). Policy: well past
+/// [`SEEN_LIVE`], so a slow poll is not a backfill.
+const BACKFILL: TimeDelta = TimeDelta::minutes(2);
+
+impl Seen<'_> {
+	/// When home would have first seen the play had it been up: when it did,
+	/// or, for a play it saw only in a backfill, ESPN's time for it plus
+	/// [`SEEN_LIVE`] (C1843, paulgsc/server#1349).
+	///
+	/// Only the matcher reads it, to find the snap an offer was about across
+	/// an outage. Everything that says what the phone could have shown reads
+	/// [`Seen::first`], as SE2 says: the phone was shown nothing new then.
+	pub(crate) fn sighted(&self) -> DateTime<Utc> {
+		if self.first - self.at > BACKFILL {
+			self.at + SEEN_LIVE
+		} else {
+			self.first
+		}
+	}
 }
 
 /// The game's plays as of `now`, in ESPN's order, with what the engine
@@ -248,23 +276,26 @@ pub(crate) fn is_snap(play: &Play) -> bool {
 /// Words in a touchdown's text that begin its try.
 const TRY_WORDS: [&str; 3] = ["extra point", "two-point", "kick is"];
 
-/// A play a flag wiped out: "No Play" before any try, so a flag on the
-/// try alone leaves its touchdown standing. Every outcome below reads a
+/// A play a flag wiped out: "No Play" before its try, so a flag on the try
+/// alone leaves its touchdown standing. Only a touchdown has a try
+/// (`before_the_try`), so a try word on any other play ("onside kick is
+/// recovered") hides no flag after it (#1121). Every outcome below reads a
 /// wiped-out play as having none.
 pub(crate) fn wiped_out(play: &Play) -> bool {
-	let text = text(play);
-	let end = TRY_WORDS.iter().filter_map(|word| text.find(word)).min().unwrap_or(text.len());
-	text[..end].contains("no play")
+	text(&before_the_try(play)).contains("no play")
 }
 
 pub(crate) fn is_touchdown(play: &Play) -> bool {
 	!wiped_out(play) && (kind(play).contains("touchdown") || text(play).contains("touchdown"))
 }
 
-/// A touchdown whose try is not in the log yet.
+/// A touchdown whose try is not in the log yet. ESPN's scoring-summary text
+/// (#1089) writes the try in its parentheses ("(Harrison Mevis Kick)",
+/// "(Ryan Fitzgerald PAT blocked)"), so it is never one to come.
 pub(crate) fn try_pending(play: &Play) -> bool {
 	let text = text(play);
-	is_touchdown(play) && !TRY_WORDS.iter().any(|word| text.contains(word))
+	let tried_in_parentheses = short_form(&text).is_some() && text.contains('(');
+	is_touchdown(play) && !TRY_WORDS.iter().any(|word| text.contains(word)) && !tried_in_parentheses
 }
 
 /// How a touchdown's try went, as far as its text says.
@@ -315,8 +346,49 @@ pub(crate) fn gain(play: &Play) -> Option<i64> {
 			let (ruling, after) = (&text[..at], &text[at + word.len()..]);
 			gain_in(after).or_else(|| (word == "upheld.").then(|| gain_in(ruling)).flatten())
 		}
-		None => gain_in(&text),
+		None => gain_in(&text).or_else(|| short_form(&text).map(|(_, yards, _)| yards)),
 	}
+}
+
+/// ESPN's scoring-summary text for a play, in place of its play-by-play one
+/// (#1089): "Darren Waller 50 Yd pass from Bryce Young (Ryan Fitzgerald PAT
+/// blocked)", "Jared Verse 76 Yd Return of Blocked Field Goal (Harrison Mevis
+/// Kick)", "Marshawn Kneeland Blocked Punt Recovery in End Zone (Brandon
+/// Aubrey Kick)". Its kind, yards, and whether the side that gained is the
+/// team ESPN gave the ball; none for a field goal (a kick, no gain) or a text
+/// with ESPN's "for N yards" (the play-by-play form). `text` is lower case.
+fn short_form(text: &str) -> Option<(Kind, i64, bool)> {
+	// The play-by-play form says "for N yards"; the summary's try, in its
+	// parentheses, may say "for Two-Point Conversion".
+	let play = text.split('(').next().unwrap_or_default();
+	if play.contains(" for ") {
+		return None;
+	}
+	if text.contains("blocked punt recovery") {
+		return Some((Kind::PuntReturn, 0, false));
+	}
+	if text.contains("blocked field goal recovery") {
+		return Some((Kind::KickReturn, 0, false));
+	}
+	let at = text.find(" yd ")?;
+	let yards = match text[..at].rsplit(' ').next()?.parse::<i64>() {
+		Ok(yards) => yards,
+		// Words before " yd " that are no number: not ESPN's summary form.
+		Err(_not_a_number) => return None,
+	};
+	let rest = &text[at + " yd ".len()..];
+	let kinds = [
+		("pass from", Kind::Pass, true),
+		("run", Kind::Run, true),
+		("interception return", Kind::InterceptionReturn, false),
+		("fumble return", Kind::FumbleReturn, false),
+		("kickoff return", Kind::KickReturn, false),
+		("punt return", Kind::PuntReturn, false),
+		("return of blocked field goal", Kind::KickReturn, false),
+		("return of blocked punt", Kind::PuntReturn, false),
+		("missed field goal return", Kind::KickReturn, false),
+	];
+	kinds.into_iter().find(|(words, ..)| rest.starts_with(words)).map(|(_, kind, theirs)| (kind, yards, theirs))
 }
 
 fn gain_in(text: &str) -> Option<i64> {
@@ -353,6 +425,16 @@ pub(crate) fn gain_by(play: &Play) -> Option<(Kind, i64, bool)> {
 	// restate as yards, and a muff or fumble on it is the kicking team's ball.
 	let clean_return = !flagged_against_the_returners(play) && !text.contains("reversed.");
 	let kept = !text.contains("muff") && !text.contains("fumble");
+	if let Some(form) = short_form(&text) {
+		return Some(form);
+	}
+	// The kickers' own ball off the returners' muff or fumble (C1841): its
+	// return is theirs, from their last recovery (#1102 item 4).
+	if kick_turned_over(play, play) == Some(true) {
+		return (!text.contains("reversed."))
+			.then(|| after_last(&text, "recovered by").and_then(return_yards).map(|y| (Kind::FumbleReturn, y, true)))
+			.flatten();
+	}
 	// A blocked punt or field goal the other side recovers is its return, from
 	// "is BLOCKED by ..., RECOVERED by DEN-T.Hufanga at DEN 37. T.Hufanga to
 	// DEN 42 for 5 yards": a punt's is a punt return, a field goal's a kick
@@ -361,6 +443,13 @@ pub(crate) fn gain_by(play: &Play) -> Option<(Kind, i64, bool)> {
 		let kind = if is_punt(play) { Kind::PuntReturn } else { Kind::KickReturn };
 		return (recovered_by_the_other_side(play) && clean_return && kept)
 			.then(|| after("recovered by").and_then(return_yards).map(|y| (kind, y, false)))
+			.flatten();
+	}
+	// A missed field goal the other side ran back is its kick return (C1840):
+	// "is No Good, Short ... CHI-X.Y to NE 0 for 109 yards".
+	if missed_returned(play) {
+		return (clean_return && kept)
+			.then(|| after("no good").and_then(return_yards).map(|y| (Kind::KickReturn, y, false)))
 			.flatten();
 	}
 	if field_goal(play).is_some() {
@@ -404,6 +493,82 @@ fn is_blocked_kick(play: &Play) -> bool {
 	text(play).contains(" is blocked") && (is_punt(play) || field_goal(play).is_some())
 }
 
+/// A blocked kick's return by the other side, in either of ESPN's texts:
+/// "is BLOCKED ..., RECOVERED by" or "Return of Blocked Field Goal". It is
+/// big from 20 yards, as a blocked punt's is: a blocked kick has no ordinary
+/// return the kickoff's 40-yard bar stands above (C1842).
+pub(crate) fn is_blocked_kick_return(play: &Play) -> bool {
+	let text = text(play);
+	(is_blocked_kick(play) && recovered_by_the_other_side(play)) || text.contains("return of blocked") || text.contains("blocked field goal recovery")
+}
+
+/// A missed field goal the other side ran back (C1840): ESPN's "No Good",
+/// then a return, or a touchdown.
+fn missed_returned(play: &Play) -> bool {
+	matches!(field_goal(play), Some((Kick::Missed, _)))
+		&& text(play).find("no good").is_some_and(|at| {
+			let rest = text(play)[at..].to_owned();
+			return_yards(&rest).is_some() || rest.contains("touchdown")
+		})
+}
+
+/// The text after the last `word` in `text`: the ball's last change of hands.
+fn after_last<'t>(text: &'t str, word: &str) -> Option<&'t str> {
+	text.rfind(word).map(|at| &text[at + word.len()..])
+}
+
+/// The team ESPN last says recovered the ball: whose it was at the end
+/// (#1102 item 5: a returner's own recovery, then a fumble to the kickers).
+fn last_recovered_by(play: &Play) -> Option<String> {
+	let play = &*before_the_try(play);
+	let original = play.text.as_deref()?;
+	let at = original.to_ascii_lowercase().rfind("recovered by ")? + "recovered by ".len();
+	let (team, _) = original[at..].split_once('-')?;
+	(matches!(team.len(), 2 | 3) && team.bytes().all(|b| b.is_ascii_uppercase())).then(|| self::team(team))
+}
+
+/// The words that say a kick happened, in ESPN's play-by-play.
+const KICKED: [&str; 4] = ["kicks", "punts", "punt is", "field goal"];
+
+/// A kick read as one: whether the returners turned it over, a ball they
+/// muffed or fumbled after the kick that the kickers had at the end. On a
+/// kick ESPN gives the ball to the kickers, so a recovery is read against
+/// them, never against `possession` as a snap's is (#1092). `None` when the
+/// play is not read as a kick: no kick, or a fumble before it (the punter's,
+/// a bad snap: ESPN's "(Aborted)"), which is the kicking team's from
+/// scrimmage. An onside kick is the kickers' to recover, never a turnover.
+/// `play` gives the kind; `stood` the text (`as_it_stood`).
+fn kick_turned_over(play: &Play, stood: &Play) -> Option<bool> {
+	let kickoff = kind(play).contains("kickoff");
+	if !(kickoff || is_punt(play) || is_blocked_kick(play) || missed_returned(play)) {
+		return None;
+	}
+	// A punt or field goal with no kick in its text at all ("(Punt formation)
+	// R.Dixon FUMBLES ..."): the snap never became a kick, so it is read from
+	// scrimmage (#1102 item 10). Read on the whole text: a review's ruling
+	// after "REVERSED." need not restate the kick. A kickoff is always one.
+	if !kickoff && !KICKED.iter().any(|word| text(play).contains(word)) {
+		return None;
+	}
+	let text = text(stood);
+	let kicked = KICKED.iter().filter_map(|word| text.find(word)).min();
+	let fumbled = ["muff", "fumble"].iter().filter_map(|word| text.find(word)).min();
+	let before_the_kick = text.contains("(aborted)") || fumbled.is_some_and(|fumbled| kicked.is_some_and(|kicked| fumbled < kicked));
+	if before_the_kick {
+		return None;
+	}
+	let kickers = last_recovered_by(stood).is_some_and(|team| play.possession.as_deref() == Some(team.as_str()));
+	Some(fumbled.is_some() && kickers && !is_onside(play))
+}
+
+/// Whether the ball the play turned over was the returners', on a kick: the
+/// team that lost it is then the one ESPN did not give the ball (#1092). A
+/// snap's turnover is the offense's, the team ESPN gave it.
+pub(crate) fn lost_by_the_returners(play: &Play) -> bool {
+	let play = &*before_the_try(play);
+	kick_turned_over(play, &as_it_stood(play)) == Some(true)
+}
+
 /// Whether the side ESPN did not give the ball recovered it ("RECOVERED by
 /// TEN-O.Oladejo" on IND's punt).
 fn recovered_by_the_other_side(play: &Play) -> bool {
@@ -426,29 +591,25 @@ pub(crate) fn always_big(play: &Play) -> Option<(Kind, bool)> {
 	let stood = as_it_stood(play);
 	let text = text(&stood);
 	let kickoff = kind(play).contains("kickoff");
-	if kickoff || is_punt(play) || is_blocked_kick(play) {
-		let kicked = ["kicks", "punts", "punt is", "field goal"].iter().filter_map(|word| text.find(word)).min();
-		let fumbled = ["muff", "fumble"].iter().filter_map(|word| text.find(word)).min();
-		// A fumble before the kick (the punter's, a bad snap) is the kicking
-		// team's from scrimmage: a turnover only if the other side has it,
-		// read below. ESPN marks one "(Aborted)"; a kick it names in no word
-		// read here is still read as a kick.
-		let before_the_kick = text.contains("aborted") || fumbled.is_some_and(|fumbled| kicked.is_some_and(|kicked| fumbled < kicked));
-		if !before_the_kick {
-			// On a kick ESPN gives the ball to the kickers, so a ball the
-			// returners muffed or fumbled is turned over when the kickers
-			// recover it.
-			let kickers = recovered_by(&stood).is_some_and(|team| play.possession.as_deref() == Some(team.as_str()));
-			if fumbled.is_some() && kickers && !is_onside(play) {
-				return Some((Kind::FumbleReturn, true));
-			}
-			let returned = !is_blocked_kick(play) || recovered_by_the_other_side(&stood);
-			let kind = if kickoff || !is_punt(play) { Kind::KickReturn } else { Kind::PuntReturn };
-			// A return under an accepted flag on the returners was not the play
-			// (`stood` holds no try, so a flag on the try leaves it standing).
-			let scored = is_touchdown(&stood) && !flagged_against_the_returners(&stood);
-			return (scored && returned && !kickers).then_some((kind, false));
+	// ESPN's scoring-summary text (#1089): a return the other side scored.
+	if let Some((kind, _, false)) = short_form(&text) {
+		if is_touchdown(play) {
+			return Some((kind, false));
 		}
+	}
+	if let Some(turned_over) = kick_turned_over(play, &stood) {
+		// The returners' muff or fumble the kickers had at the end: a
+		// turnover, the kickers' (C1841).
+		if turned_over {
+			return Some((Kind::FumbleReturn, true));
+		}
+		let returned = !is_blocked_kick(play) || recovered_by_the_other_side(&stood);
+		let kind = if kickoff || !is_punt(play) { Kind::KickReturn } else { Kind::PuntReturn };
+		// A return under an accepted flag on the returners was not the play
+		// (`stood` holds no try, so a flag on the try leaves it standing).
+		let scored = is_touchdown(&stood) && !flagged_against_the_returners(&stood);
+		let kickers = last_recovered_by(&stood).is_some_and(|team| play.possession.as_deref() == Some(team.as_str()));
+		return (scored && returned && !kickers).then_some((kind, false));
 	}
 	match turnover(&stood)? {
 		Turnover::Interception => Some((Kind::InterceptionReturn, false)),
@@ -463,8 +624,8 @@ pub(crate) fn always_big(play: &Play) -> Option<(Kind, bool)> {
 /// "TOUCHDOWN" (a flag on the try, a foul on the kickoff after) is not the
 /// play. Only a touchdown has a try, so any other play is itself, and a try
 /// word before the score ("onside kick is recovered") cuts nothing. A
-/// touchdown only its type names is cut at the first try word. `wiped_out`
-/// keeps its own, wider cut: any try word on any play.
+/// touchdown only its type names is cut at the first try word. Every reader
+/// of the play, `wiped_out` included, cuts here (#1121).
 fn before_the_try(play: &Play) -> std::borrow::Cow<'_, Play> {
 	let original = play.text.as_deref().unwrap_or_default();
 	let lower = original.to_ascii_lowercase();
@@ -582,9 +743,17 @@ pub(crate) fn field_goal(play: &Play) -> Option<(Kick, Option<i64>)> {
 		.match_indices("field goal")
 		.map(|(at, _)| at)
 		.find(|at| !text[*at..].starts_with("field goal formation"))?;
-	let at = text[..kick].strip_suffix("yard ").map_or(kick, str::len);
+	let at = text[..kick].strip_suffix("yard ").or_else(|| text[..kick].strip_suffix("yd ")).map_or(kick, str::len);
 	let distance = text[..at].trim_end().rsplit(' ').next().and_then(|word| word.parse().ok());
-	Some((kick_result(&text[at..]), distance))
+	// "Return of Blocked Field Goal" (#1089) says it was blocked before it.
+	let result = if text.contains("blocked field goal") {
+		Kick::Blocked
+	} else if text.contains("missed field goal") {
+		Kick::Missed
+	} else {
+		kick_result(&text[at..])
+	};
+	Some((result, distance))
 }
 
 /// An extra point that missed or was blocked, from a touchdown's text.
@@ -623,18 +792,25 @@ pub(crate) enum Turnover {
 }
 
 /// How the ball changed hands on the play, never on its try: a fumble or an
-/// interception on a touchdown's try is the try's (`before_the_try`).
+/// interception on a touchdown's try is the try's (`before_the_try`). Read
+/// as the play stood (#1093): after a review that reversed it, only ESPN's
+/// ruling after "REVERSED." counts. A kick is read against the kickers
+/// (`kick_turned_over`, #1092): the returners' muff the kickers had at the
+/// end is a fumble lost ([`lost_by_the_returners`] says whose), and a ball
+/// the returners kept, or a blocked kick the other side ran back, is none.
 pub(crate) fn turnover(play: &Play) -> Option<Turnover> {
 	let play = &*before_the_try(play);
-	let text = text(play);
 	if wiped_out(play) {
-		None
-	} else if text.contains("intercepted") || kind(play).contains("interception") {
-		Some(Turnover::Interception)
-	} else if lost_fumble(play, &text) {
-		Some(Turnover::Fumble)
-	} else {
-		on_downs(play).then_some(Turnover::OnDowns)
+		return None;
+	}
+	let stood = as_it_stood(play);
+	let text = text(&stood);
+	match kick_turned_over(play, &stood) {
+		Some(true) => Some(Turnover::Fumble),
+		Some(false) => None,
+		None if text.contains("intercepted") || kind(&stood).contains("interception") => Some(Turnover::Interception),
+		None if lost_fumble(&stood, &text) => Some(Turnover::Fumble),
+		None => on_downs(play).then_some(Turnover::OnDowns),
 	}
 }
 

@@ -105,6 +105,71 @@ fn a_bite_on_the_snap_to_come_is_about_that_snap() {
 	assert!(on_the_drive >= 3, "{on_the_drive} offers matched to their drive");
 }
 
+/// The log as home would have kept it had it been down from `from` to `to`:
+/// no fetch in between, so every play of the outage is first seen at the
+/// first fetch after it, all at once (a backfill).
+#[cfg(test)]
+fn log_with_outage(plays: &[Play], from: chrono::DateTime<chrono::Utc>, to: chrono::DateTime<chrono::Utc>) -> Vec<Entry> {
+	let mut log = PlayLog::default();
+	let end = wall(plays.last().unwrap()) + TimeDelta::minutes(1);
+	let mut fetched = wall(&plays[0]) - TimeDelta::minutes(1);
+	let mut response = 0;
+	while fetched <= end {
+		if fetched < from || fetched > to {
+			let held: Vec<Play> = plays.iter().filter(|p| wall(p) + ESPN_DELAY <= fetched).cloned().collect();
+			log.apply(GAME, response, &fetched.to_rfc3339_opts(SecondsFormat::Secs, true), &held);
+			response += 1;
+		}
+		fetched += CADENCE;
+	}
+	log.entries().to_vec()
+}
+
+/// #1349, C1843: home down for twenty minutes of the second quarter. A
+/// bite said in that time on an offer of the snap to come is about the
+/// snap it would have been about had home been up: each offered scenario
+/// picks the same play from the log with the outage as from the live log.
+/// Read as SE2 has it (when home first saw a play), every snap of the
+/// outage is seen at its end, so the snap to come would be the outage's
+/// first and the 90 s window would leave the bite unmatched.
+#[test]
+fn a_bite_on_the_snap_to_come_across_an_outage_is_about_that_snap() {
+	let plays = plays();
+	let live = recorded_log(&plays);
+	let start = plays.iter().find(|p| p.period == Some(2)).map(wall).unwrap();
+	let (from, to) = (start + TimeDelta::minutes(2), start + TimeDelta::minutes(22));
+	let outage = log_with_outage(&plays, from, to);
+	let want = Some("CHI");
+	let end = wall(plays.last().unwrap()) + TimeDelta::minutes(5);
+	let over = game(want, status(GameState::Post, plays.last()), None);
+	let window = TimeDelta::seconds(90);
+	let (mut judged, mut matched) = (0, 0);
+	for (k, play) in plays
+		.iter()
+		.enumerate()
+		.filter(|(_, p)| is_snap(p) && wall(p) > from + TimeDelta::minutes(1) && wall(p) < to)
+	{
+		let bite = wall(play) - TimeDelta::seconds(10);
+		if plays[..k].iter().any(|p| first_seen(&live, p) > bite) {
+			continue;
+		}
+		let then = game(want, status(GameState::In, Some(play)), Some(Situation::before(play)));
+		for offered in offer(&then, &live, pacific(bite), Mode::Full, Watching::Unknown).scenarios {
+			let said = offered_said(&then, &live, bite, offered.scenario);
+			if !matches!(said, Said::BeforeTheSnap | Said::BeforeTheDrive) {
+				continue;
+			}
+			let up = its_play(&over, &live, end, offered.scenario, said, bite, bite, window).map(|(w, _)| w.play_id);
+			let down = its_play(&over, &outage, end, offered.scenario, said, bite, bite, window).map(|(w, _)| w.play_id);
+			assert_eq!(down, up, "{} before {}", offered.scenario.id(), play.id);
+			judged += 1;
+			matched += usize::from(up.is_some());
+		}
+	}
+	assert!(judged >= 20, "{judged} bites judged across the outage");
+	assert!(matched >= 5, "{matched} of them matched to a play");
+}
+
 /// The log as [`recorded_log`] keeps it, but each touchdown served first
 /// without its try, as ESPN does: its text ends at the touchdown for the
 /// first 30 s, and the try is written into the same play after.
@@ -185,6 +250,28 @@ fn a_bite_before_kickoff_is_about_the_opening_kickoff() {
 	assert_eq!(said, Said::BeforeTheKickoff);
 	let picked = its_play(&over, &log, end, Scenario::CoinToss, said, bite, bite, TimeDelta::seconds(90));
 	assert_eq!(picked.map(|(w, gap)| (w.play_id, gap)), Some((plays[kickoff].id.clone(), -600)));
+}
+
+/// C1843, the kickoff: home down from before the opening kickoff until well
+/// after it. A coin-toss bite said before the kickoff is about it, as live;
+/// one said a minute after it, which home up would have moved past, is
+/// about none, as live, though home first saw the kickoff only at the end of
+/// the outage.
+#[test]
+fn a_coin_toss_bite_across_an_outage_is_read_as_live() {
+	let plays = plays();
+	let live = recorded_log(&plays);
+	let kickoff = plays.iter().position(|p| p.play_type.as_deref() == Some("Kickoff")).unwrap();
+	let kicked = wall(&plays[kickoff]);
+	let outage = log_with_outage(&plays, kicked - TimeDelta::minutes(5), kicked + TimeDelta::minutes(20));
+	let end = wall(plays.last().unwrap()) + TimeDelta::minutes(5);
+	let over = game(Some("CHI"), status(GameState::Post, plays.last()), None);
+	for (bite, about) in [(kicked - TimeDelta::minutes(1), Some(plays[kickoff].id.clone())), (kicked + TimeDelta::minutes(1), None)] {
+		let up = its_play(&over, &live, end, Scenario::CoinToss, Said::BeforeTheKickoff, bite, bite, TimeDelta::seconds(90)).map(|(w, _)| w.play_id);
+		let down = its_play(&over, &outage, end, Scenario::CoinToss, Said::BeforeTheKickoff, bite, bite, TimeDelta::seconds(90)).map(|(w, _)| w.play_id);
+		assert_eq!(up, about, "live, {bite}");
+		assert_eq!(down, about, "across the outage, {bite}");
+	}
 }
 
 /// BM5: a bite not tied to an offer takes the nearer in time of the play
