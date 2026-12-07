@@ -74,24 +74,27 @@ pub async fn bites_of_game(conn: &mut SqliteConnection, game: &str) -> Result<Ve
 		.collect()
 }
 
-/// When each bite of `game` that no pass has matched yet started, as the
-/// phone sent it (`started_at`, RFC 3339 on the phone's clock).
+/// How many bites of `game` no pass has matched yet started before `before`.
 ///
-/// The reconciler counts the ones that have waited too long for their game's
-/// final (paulgsc/server#1347). The times are not ordered, and none says whose
-/// bite it was.
+/// `before` is ISO-8601 UTC to the millisecond, the spelling intake stores
+/// `started_at` in (`instant`), so the two compare as text. The reconciler
+/// counts the bites that have waited too long for their game's final
+/// (paulgsc/server#1347). One row per bite, counted here, so the count is a
+/// `usize` without a conversion that could fail; a game holds few bites.
 ///
 /// # Errors
 /// Any `sqlx` failure.
-pub async fn unmatched_starts(conn: &mut SqliteConnection, game: &str) -> Result<Vec<String>, sqlx::Error> {
-	sqlx::query_scalar!(
-		r#"SELECT b.started_at AS "started_at!" FROM voice_note n JOIN game_bite b ON b.subject_id = n.subject_id AND b.note_id = n.note_id
-		   WHERE n.of_kind = 'game' AND n.of_ref = ?1
+pub async fn unmatched_before(conn: &mut SqliteConnection, game: &str, before: &str) -> Result<usize, sqlx::Error> {
+	let rows = sqlx::query_scalar!(
+		r#"SELECT 1 AS "one!: i64" FROM voice_note n JOIN game_bite b ON b.subject_id = n.subject_id AND b.note_id = n.note_id
+		   WHERE n.of_kind = 'game' AND n.of_ref = ?1 AND b.started_at < ?2
 		     AND NOT EXISTS (SELECT 1 FROM bite_match m WHERE m.subject_id = b.subject_id AND m.note_id = b.note_id)"#,
-		game
+		game,
+		before
 	)
 	.fetch_all(&mut *conn)
-	.await
+	.await?;
+	Ok(rows.len())
 }
 
 /// What a finished game's reconcile depends on that can change.

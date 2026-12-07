@@ -326,14 +326,15 @@ steps! {
 	PhraseIndex => HomeTranscription, "phrase_index", open;
 	/// Open: bites no pass has matched, said more than
 	/// `reconcile::OVERDUE` ago, of a game home fetched but holds no final
-	/// for, so the reconciler skips it every pass (paulgsc/server#1347). The
-	/// feed left the game before its final: home was down past the week's
-	/// rollover, or ESPN never marked it final.
+	/// for, so the reconciler skips it every pass (paulgsc/server#1347). In
+	/// practice a game a team chose, seen live, whose end home missed (down
+	/// past the week's rollover) or that ESPN never called final.
 	BiteNoFinal => BiteMatched, "no_final", open;
 	/// Open: as `no_final`, of a game home never fetched a summary of. The
-	/// feed fetches every listed game's final once ESPN calls it completed, so
-	/// this is a `ref` no game has, or a game home was down for from its
-	/// scoreboard to the next week's. The feed reads no person's data
+	/// feed fetches a game no team chose only once the scoreboard calls it
+	/// completed, so this is a `ref` no game has, a game home missed from
+	/// start to end, or one no team chose whose end home missed or that
+	/// never completed (postponed). The feed reads no person's data
 	/// (`docs/game-feed.md`, GF4), so a bite cannot make it fetch one; this
 	/// count is how the owner hears of them.
 	BiteNeverFetched => BiteMatched, "never_fetched", open;
