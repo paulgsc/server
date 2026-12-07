@@ -7,6 +7,8 @@
 //!   and status ([`scoreboard::parse`]).
 //! - [`summary_url`]: one game's drives and plays, its status, and before
 //!   kickoff the weather forecast ([`summary::parse`]).
+//! - [`schedule_url`]: one team's season, every game with its id, kickoff
+//!   and teams, the weeks ahead included ([`schedule::parse`]).
 //! - Both, while a game is live: the snap to come ([`situation::Situation`]),
 //!   which the play log never holds.
 //!
@@ -25,6 +27,7 @@
 //!   line and its `-1` for no down are read here and nowhere else.
 
 pub mod log;
+pub mod schedule;
 pub mod scoreboard;
 pub mod situation;
 pub mod summary;
@@ -45,6 +48,13 @@ pub fn scoreboard_url() -> String {
 #[must_use]
 pub fn summary_url(game_id: &str) -> String {
 	String::from(BASE_URL) + "/summary?event=" + game_id
+}
+
+/// One team's season schedule, by its abbreviation as the scoreboard spells
+/// it (`SF`, `WSH`); ESPN's path takes it in lower case.
+#[must_use]
+pub fn schedule_url(team: &str) -> String {
+	String::from(BASE_URL) + "/teams/" + &team.to_ascii_lowercase() + "/schedule"
 }
 
 /// A response this crate cannot read at all.

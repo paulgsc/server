@@ -10,6 +10,11 @@
 //!   the game is live, or from its kickoff until a summary says it started
 //!   (the scoreboard may be minutes stale at kickoff); once more after it goes
 //!   final; and never again once a final summary is kept.
+//! - **A chosen team's season** (paulgsc/server#1346, CLK8): each team
+//!   `settings::GameTeams` names has its schedule fetched about once a
+//!   [`Cadence::refresh`], counted from the newest one kept, so a restart
+//!   does not fetch it again. None when the setting names no team (every
+//!   game): there is no team's season to keep.
 //! - **Kept first.** Each response is stored raw, then read, then its plays
 //!   appended, in one transaction (`game_feed_repo::keep`). A fetch that got
 //!   no response at all stores nothing and is logged by kind.
@@ -328,6 +333,9 @@ pub struct Schedule {
 	/// When the scoreboard was last read well: `None` before the first.
 	read_at: Option<DateTime<Utc>>,
 	games: BTreeMap<String, Track>,
+	/// Each chosen team's season fetch, by team; a team no longer chosen is
+	/// dropped, and one chosen again starts from what home kept of it.
+	seasons: BTreeMap<String, Target>,
 }
 
 impl Schedule {
@@ -338,6 +346,7 @@ impl Schedule {
 			scoreboard: Target::now(now),
 			read_at: None,
 			games: BTreeMap::new(),
+			seasons: BTreeMap::new(),
 		}
 	}
 
@@ -494,7 +503,56 @@ pub async fn run_once<F: Fetch>(
 			_ => track.target.failed(now, cadence.live, cadence.backoff_cap),
 		}
 	}
+	seasons(db, fetch, schedule, cadence, teams, clock, &mut pass).await?;
 	Ok(pass)
+}
+
+/// Fetch, keep and read each chosen team's season that is due at `clock()`.
+///
+/// A team first seen this run is due a [`Cadence::refresh`] after the newest
+/// season home kept of it, or at once when it kept none that reads. A good
+/// read is next due a refresh later; anything else backs off from the
+/// scoreboard's cadence, as the scoreboard does. Only the teams named are
+/// fetched, so a setting that names none fetches no season.
+async fn seasons<F: Fetch>(
+	db: &SqlitePool,
+	fetch: &F,
+	schedule: &mut Schedule,
+	cadence: Cadence,
+	teams: &Teams,
+	clock: &(dyn Fn() -> DateTime<Utc> + Sync),
+	pass: &mut Pass,
+) -> Result<(), sqlx::Error> {
+	let now = clock();
+	schedule.seasons.retain(|team, _| teams.iter().any(|named| named == team));
+	for team in teams.iter() {
+		if !schedule.seasons.contains_key(team) {
+			let mut conn = db.acquire().await?;
+			let kept = game_feed_repo::schedule(&mut conn, team, &stamp(now)).await?;
+			// `fetched_at` is `stamp`'s, so it reads; one that did not would
+			// say nothing of when the season was fetched, so it is due now.
+			let next_at = match kept.map(|kept| DateTime::parse_from_rfc3339(&kept.fetched_at)) {
+				Some(Ok(fetched)) => fetched.with_timezone(&Utc) + span(cadence.refresh),
+				Some(Err(_)) | None => now,
+			};
+			schedule.seasons.insert(team.to_owned(), Target { next_at, failures: 0 });
+		}
+		if !schedule.seasons.get(team).is_some_and(|target| target.due(now)) {
+			continue;
+		}
+		let url = nfl_feed::schedule_url(team);
+		let read = fetch_and_keep(db, fetch, Fetched::Schedule(team), &url, clock, pass).await;
+		let Some(target) = schedule.seasons.get_mut(team) else { continue };
+		match read {
+			Ok(Some(Read::Schedule(_))) => target.succeeded(now, cadence.refresh),
+			Ok(_) => target.failed(now, cadence.scoreboard, cadence.backoff_cap),
+			Err(err) => {
+				target.failed(now, cadence.scoreboard, cadence.backoff_cap);
+				return Err(err);
+			}
+		}
+	}
+	Ok(())
 }
 
 /// One fetch: kept, if anything answered, and read. `None` when nothing
@@ -907,8 +965,102 @@ mod tests {
 		Teams::try_from(named.iter().map(|team| (*team).to_owned()).collect::<Vec<_>>()).unwrap()
 	}
 
+	/// A pass for the games `chosen` names. Their seasons are the season
+	/// tests' ([`season_for`]): each is held as fetched, a year off.
 	async fn pass_for(db: &SqlitePool, fetch: &Canned, schedule: &mut Schedule, now: DateTime<Utc>, chosen: &Teams) -> Pass {
+		for team in chosen.iter() {
+			schedule.seasons.entry(team.to_owned()).or_insert(Target {
+				next_at: now + Span::days(365),
+				failures: 0,
+			});
+		}
+		season_for(db, fetch, schedule, now, chosen).await
+	}
+
+	/// A pass for `chosen`, their seasons included.
+	async fn season_for(db: &SqlitePool, fetch: &Canned, schedule: &mut Schedule, now: DateTime<Utc>, chosen: &Teams) -> Pass {
 		run_once(db, fetch, schedule, CADENCE, chosen, &move || now).await.unwrap()
+	}
+
+	const SF_SEASON: &[u8] = include_bytes!("../../../../../crates/nfl_feed/testdata/schedule-sf-2026.json");
+
+	#[tokio::test]
+	async fn a_chosen_teams_season_is_fetched_once_a_day_and_none_while_every_game_is() {
+		let db = pool().await;
+		let fetch = Canned::default();
+		let (board_url, season_url) = (nfl_feed::scoreboard_url(), nfl_feed::schedule_url("SF"));
+		let start = at(TUESDAY);
+		let mut schedule = Schedule::new(start);
+		fetch.answer(&board_url, 200, &board(&[]));
+		assert_eq!(
+			season_for(&db, &fetch, &mut schedule, start, &Teams::default()).await.fetched,
+			["scoreboard"],
+			"no team, no season"
+		);
+
+		let sf = teams(&["SF"]);
+		fetch.answer(&season_url, 200, SF_SEASON);
+		assert_eq!(season_for(&db, &fetch, &mut schedule, start, &sf).await.fetched, ["schedule"]);
+		assert_eq!(fetch.asked(), [board_url.clone(), season_url.clone()]);
+		let mut conn = db.acquire().await.unwrap();
+		let kept = game_feed_repo::schedule(&mut conn, "SF", &stamp(start)).await.unwrap().unwrap();
+		assert_eq!((kept.fetched_at.as_str(), kept.schedule.games.len()), ("2026-11-03T15:00:00.000Z", 17));
+		drop(conn);
+
+		let later = start + Span::hours(23);
+		assert_eq!(season_for(&db, &fetch, &mut schedule, later, &sf).await, Pass::default(), "once a day");
+		let day = start + Span::days(1);
+		fetch.answer(&board_url, 200, &board(&[]));
+		fetch.answer(&season_url, 200, SF_SEASON);
+		assert_eq!(season_for(&db, &fetch, &mut schedule, day, &sf).await.fetched, ["scoreboard", "schedule"]);
+	}
+
+	#[tokio::test]
+	async fn a_restart_counts_the_day_from_the_season_home_kept() {
+		let db = pool().await;
+		let fetch = Canned::default();
+		let (board_url, season_url) = (nfl_feed::scoreboard_url(), nfl_feed::schedule_url("SF"));
+		let (start, sf) = (at(TUESDAY), teams(&["SF"]));
+		let mut schedule = Schedule::new(start);
+		fetch.answer(&board_url, 200, &board(&[]));
+		fetch.answer(&season_url, 200, SF_SEASON);
+		season_for(&db, &fetch, &mut schedule, start, &sf).await;
+
+		let restart = start + Span::hours(2);
+		let mut schedule = Schedule::new(restart);
+		fetch.answer(&board_url, 200, &board(&[]));
+		assert_eq!(
+			season_for(&db, &fetch, &mut schedule, restart, &sf).await.fetched,
+			["scoreboard"],
+			"the scoreboard at once, the season not"
+		);
+		fetch.answer(&season_url, 200, SF_SEASON);
+		assert_eq!(season_for(&db, &fetch, &mut schedule, start + Span::days(1), &sf).await.fetched, ["schedule"]);
+	}
+
+	#[tokio::test]
+	async fn a_refused_season_backs_off_and_a_team_no_longer_chosen_is_let_go() {
+		let db = pool().await;
+		let fetch = Canned::default();
+		let (board_url, season_url) = (nfl_feed::scoreboard_url(), nfl_feed::schedule_url("SF"));
+		let (start, sf) = (at(TUESDAY), teams(&["SF"]));
+		let mut schedule = Schedule::new(start);
+		fetch.answer(&board_url, 200, &board(&[]));
+		fetch.answer(&season_url, 429, b"Too Many Requests");
+		assert_eq!(season_for(&db, &fetch, &mut schedule, start, &sf).await.fetched, ["scoreboard", "rate_limited"]);
+		// Backed off from the scoreboard's cadence, doubled, to the cap: 900 s.
+		let early = start + Span::seconds(899);
+		assert_eq!(season_for(&db, &fetch, &mut schedule, early, &sf).await, Pass::default());
+		let retry = start + Span::seconds(900);
+		fetch.fail(&season_url, "timeout");
+		assert_eq!(season_for(&db, &fetch, &mut schedule, retry, &sf).await.fetched, ["timeout"]);
+		let again = retry + Span::seconds(900);
+		fetch.answer(&season_url, 200, SF_SEASON);
+		assert_eq!(season_for(&db, &fetch, &mut schedule, again, &sf).await.fetched, ["schedule"], "never past the cap");
+		assert_eq!(schedule.seasons.get("SF").map(|target| (target.next_at, target.failures)), Some((again + Span::days(1), 0)));
+
+		assert_eq!(season_for(&db, &fetch, &mut schedule, again, &Teams::default()).await, Pass::default());
+		assert!(schedule.seasons.is_empty(), "every game names no team");
 	}
 
 	/// A start on a Tuesday with no game in the week.

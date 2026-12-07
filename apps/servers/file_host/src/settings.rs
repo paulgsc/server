@@ -128,6 +128,11 @@ impl Teams {
 	pub const fn is_empty(&self) -> bool {
 		self.0.is_empty()
 	}
+
+	/// The teams named, sorted, each once.
+	pub fn iter(&self) -> impl Iterator<Item = &str> {
+		self.0.iter().map(String::as_str)
+	}
 }
 
 impl TryFrom<Vec<String>> for Teams {

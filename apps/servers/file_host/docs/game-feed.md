@@ -9,14 +9,16 @@ same API `apps/playoff_delta_job` reads.
 
 | Piece | What it is |
 | --- | --- |
-| `crates/nfl_feed` | The adapter. Parses a scoreboard and a summary into games, statuses and plays. No I/O: the same bytes always give the same output. |
+| `crates/nfl_feed` | The adapter. Parses a scoreboard, a summary and a team's schedule into games, statuses and plays. No I/O: the same bytes always give the same output. |
 | `crates/db/game_feed` (`game_feed_repo`) | The store. Keeps every response, then appends the plays it adds; replays the log from the kept responses. |
 | `migrations/20261028000200_create_game_feed.up.sql` | `game_feed_response` (every raw response) and `game_feed_play` (the play log). |
 | `migrations/20261029000200_store_each_game_feed_body_once.up.sql` | `game_feed_body` (each body once, by SHA-256); `game_feed_response` names its body by hash. |
 | `src/game_feed.rs`, `src/game_feed/pass.rs` | The worker: configuration, the schedule, one pass, the `Fetch` port. |
 | `src/metrics/game_feed.rs` | Its metrics. |
 
-No HTTP route serves these tables. The paired phone's live game day
+One HTTP route serves what they keep of a team's season, `GET
+/api/v1/games/schedule` (see "A chosen team's season" below), and one a
+game's moment log, `GET /api/v1/games/:id/moments`. The paired phone's live game day
 (`GET /ws/game-week`, `src/websocket/game_live.rs`, GWB4) reads them to make its
 offers: see "The phone's live game day" below.
 
@@ -25,7 +27,8 @@ offers: see "The phone's live game day" below.
 Always started, and following or paused by the operator's switch (see
 "Turning it on"). It wakes every 5 s, reads the switch and the chosen teams,
 and fetches only what its schedule says is due, so an idle wake's only I/O is
-those two indexed reads:
+those two indexed reads (and, once a run for each team newly chosen, one more:
+when its season was last kept):
 
 - **The scoreboard** (`/scoreboard`, the current week), to learn the week's
   games, their kickoffs and their states, as its state says
@@ -78,6 +81,20 @@ those two indexed reads:
   first seen over (home was off during it) is fetched once, unless home
   already keeps a summary that says it is over, so a restart does not fetch
   the week's finished games again.
+- **A chosen team's season** (`/teams/<team>/schedule`, paulgsc/server#1346,
+  CLK8) for each team `settings::GameTeams` names, about once a
+  `game_feed::CADENCE.refresh` (a day), counted from the newest one kept, so a
+  restart does not fetch it again. The scoreboard lists only the current week;
+  this is every game of the team's season, the weeks ahead included, with its
+  id, kickoff and teams, and whether ESPN's kickoff is set or a placeholder
+  (`timeValid`). None while the setting names no team (every game): there is
+  no team's season to keep. It is kept like any answer (GF1), as a
+  `game_feed_response` of kind `schedule` with no `game_id`, found again by
+  its URL (`game_feed_repo::schedule`); it adds no play. A paired phone reads
+  each chosen team's newest from `GET /api/v1/games/schedule`, which, like the
+  moment log, does not read the switch: paused, it serves what was last kept,
+  and `fetchedAt` says how old. Clock (paulgsc/some-ui#3703) places each game
+  ahead of its week from it.
 - **Backoff.** A 429, any other non-200, a body that does not read, or no
   answer pushes that one target out by its own cadence doubled per failure in
   a row, to at most `game_feed::CADENCE.backoff_cap` (900). Its next good
@@ -195,7 +212,7 @@ fetched without bound (GA3), and no response size limit. The worker's class is
 `game_feed_enabled`, `game_feed_last_attempt_timestamp_seconds` (moves on every
 wake), `game_feed_pass_failing` (a storage failure), `game_feed_games_followed`,
 `game_feed_fetches_total{kind}` (what each fetch read as: `scoreboard`,
-`summary`, `rate_limited`, `status`, `not_json`, `not_an_object`, or why there
+`summary`, `schedule`, `rate_limited`, `status`, `not_json`, `not_an_object`, or why there
 was no answer: `timeout`, `connect`, `transport`) and
 `game_feed_plays_added_total`, and the scoreboard's state after each pass that
 ran: `game_feed_asleep` (1 asleep, 0 awake or backing off),

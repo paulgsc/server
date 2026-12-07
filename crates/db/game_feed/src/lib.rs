@@ -24,10 +24,14 @@
 //!   [`situation`] reads it from the newest summary kept for a game by a
 //!   given time; no row holds it, so it adds nothing to what is kept and
 //!   replays like the log does.
+//! - **A team's season is kept like any fetch** (paulgsc/server#1346, CLK8).
+//!   A `schedule` response is one team's season, found again by its URL
+//!   ([`schedule`]); it adds nothing to the play log.
 //! - **Nobody's record.** Public game data, not subject-scoped.
 
 use nfl_feed::{
 	log::{changes, Entry, PlayLog},
+	schedule::{self as season, Schedule},
 	scoreboard::{self, Scoreboard},
 	situation::Situation,
 	summary::{self, Play, Summary},
@@ -43,6 +47,8 @@ pub enum Fetched<'a> {
 	Scoreboard,
 	/// One game's summary, by its ESPN event id.
 	Summary(&'a str),
+	/// One team's season, by its abbreviation (`SF`).
+	Schedule(&'a str),
 }
 
 /// A response as it arrived.
@@ -66,6 +72,7 @@ pub enum Read {
 	Scoreboard(Scoreboard),
 	/// Boxed: a summary is far larger than the other variants.
 	Summary(Box<Summary>),
+	Schedule(Schedule),
 }
 
 impl Read {
@@ -78,6 +85,7 @@ impl Read {
 			Self::Unreadable(err) => err.kind(),
 			Self::Scoreboard(_) => "scoreboard",
 			Self::Summary(_) => "summary",
+			Self::Schedule(_) => "schedule",
 		}
 	}
 }
@@ -92,6 +100,7 @@ pub fn read(fetched: Fetched<'_>, status: u16, body: &[u8]) -> Read {
 	let parsed = match fetched {
 		Fetched::Scoreboard => scoreboard::parse(body).map(Read::Scoreboard),
 		Fetched::Summary(_) => summary::parse(body).map(|summary| Read::Summary(Box::new(summary))),
+		Fetched::Schedule(_) => season::parse(body).map(Read::Schedule),
 	};
 	parsed.unwrap_or_else(Read::Unreadable)
 }
@@ -117,6 +126,7 @@ pub async fn keep(conn: &mut SqliteConnection, response: &Response<'_>) -> Resul
 	let (kind, game_id) = match response.fetched {
 		Fetched::Scoreboard => ("scoreboard", None),
 		Fetched::Summary(game) => ("summary", Some(game)),
+		Fetched::Schedule(_) => ("schedule", None),
 	};
 	let sha256 = hex::encode(Sha256::digest(response.body));
 	let size = i64::try_from(response.body.len()).unwrap_or(i64::MAX);
@@ -322,6 +332,46 @@ pub async fn week(conn: &mut SqliteConnection, as_of: &str) -> Result<Option<Sco
 	.await?;
 	Ok(body.and_then(|body| match read(Fetched::Scoreboard, 200, &body) {
 		Read::Scoreboard(board) => Some(board),
+		_ => None,
+	}))
+}
+
+/// A team's season as home last kept it: the schedule and when it was
+/// fetched.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct KeptSchedule {
+	/// ISO-8601 UTC, the response's `fetched_at`.
+	pub fetched_at: String,
+	pub schedule: Schedule,
+}
+
+/// The newest schedule kept for `team` with a 200 and fetched by `as_of`,
+/// read by [`read`]'s rule.
+///
+/// Found by its URL (`nfl_feed::schedule_url`), the one place a `schedule`
+/// row names its team, through `game_feed_response_schedule_by_url`. `None`
+/// when none was kept, or the newest does not read: a body that does not
+/// read is not passed over for an older one, which would be a season home
+/// already knows is out of date.
+///
+/// # Errors
+/// Any `sqlx` failure.
+pub async fn schedule(conn: &mut SqliteConnection, team: &str, as_of: &str) -> Result<Option<KeptSchedule>, sqlx::Error> {
+	let url = nfl_feed::schedule_url(team);
+	let row = sqlx::query!(
+		"SELECT r.fetched_at, b.body FROM game_feed_response r JOIN game_feed_body b ON b.sha256 = r.sha256
+		 WHERE r.kind = 'schedule' AND r.url = ?1 AND r.status = 200 AND r.fetched_at <= ?2
+		 ORDER BY r.response_id DESC LIMIT 1",
+		url,
+		as_of
+	)
+	.fetch_optional(&mut *conn)
+	.await?;
+	Ok(row.and_then(|row| match read(Fetched::Schedule(team), 200, &row.body) {
+		Read::Schedule(schedule) => Some(KeptSchedule {
+			fetched_at: row.fetched_at,
+			schedule,
+		}),
 		_ => None,
 	}))
 }
@@ -625,6 +675,82 @@ mod tests {
 			.await
 			.unwrap_err();
 		assert!(foreign.to_string().contains("same play"), "{foreign}");
+	}
+
+	const SF: &[u8] = include_bytes!("../../../nfl_feed/testdata/schedule-sf-2026.json");
+
+	fn season<'a>(team: &'a str, url: &'a str, body: &'a [u8], at: &'a str, status: u16) -> Response<'a> {
+		Response {
+			fetched: Fetched::Schedule(team),
+			url,
+			fetched_at: at,
+			status,
+			body,
+		}
+	}
+
+	#[tokio::test]
+	async fn a_teams_season_is_kept_and_its_newest_200_read_back_by_team() {
+		let pool = pool().await;
+		let sf = nfl_feed::schedule_url("SF");
+		let kept = keep_one(&pool, &season("SF", &sf, SF, "2026-12-07T10:00:00.000Z", 200)).await;
+		assert_eq!((kept.read.kind(), kept.added), ("schedule", 0), "a season adds no play");
+		let limited = keep_one(&pool, &season("SF", &sf, b"Too Many Requests", "2026-12-08T10:00:00.000Z", 429)).await;
+		assert_eq!(limited.read.kind(), "rate_limited");
+
+		let mut conn = pool.acquire().await.unwrap();
+		let newest = schedule(&mut conn, "SF", "2026-12-09T00:00:00.000Z").await.unwrap().unwrap();
+		assert_eq!(newest.fetched_at, "2026-12-07T10:00:00.000Z", "a refusal leaves the last season");
+		assert_eq!(newest.schedule, nfl_feed::schedule::parse(SF).unwrap());
+		assert_eq!(schedule(&mut conn, "SF", "2026-12-07T09:59:59.999Z").await.unwrap(), None, "none kept by then");
+		assert_eq!(schedule(&mut conn, "LAR", "2026-12-09T00:00:00.000Z").await.unwrap(), None, "another team's is its own");
+		let row: (Option<String>, String) = sqlx::query_as("SELECT game_id, kind FROM game_feed_response WHERE response_id = ?1")
+			.bind(kept.response_id)
+			.fetch_one(&mut *conn)
+			.await
+			.unwrap();
+		assert_eq!(row, (None, String::from("schedule")));
+		assert_eq!(week(&mut conn, "2026-12-09T00:00:00.000Z").await.unwrap(), None, "a season is not the week");
+		assert!(replay(&mut conn).await.unwrap().is_empty());
+		drop(conn);
+
+		keep_one(&pool, &season("SF", &sf, b"<html>busy</html>", "2026-12-09T10:00:00.000Z", 200)).await;
+		let mut conn = pool.acquire().await.unwrap();
+		assert_eq!(
+			schedule(&mut conn, "SF", "2026-12-10T00:00:00.000Z").await.unwrap(),
+			None,
+			"a newest season that does not read is not passed over for an older one"
+		);
+	}
+
+	/// `20261207000100` widened `kind` by rebuilding `game_feed_response`.
+	/// Undone and run again over a recorded game, it keeps every row and id,
+	/// and the game replays to the same log. Undoing it leaves the seasons
+	/// behind, and no id is handed out twice.
+	#[tokio::test]
+	async fn widening_the_kinds_keeps_every_row_and_the_replay() {
+		const BEFORE: i64 = 20_261_130_000_100;
+		type Row = (i64, String, Option<String>, String, String, i64, String, i64);
+		let pool = pool().await;
+		keep_one(&pool, &summary(PRE, "2026-10-23T00:10:00.000Z")).await;
+		keep_one(&pool, &summary(FINAL, "2026-10-23T03:30:00.000Z")).await;
+		let rows = "SELECT response_id, kind, game_id, url, fetched_at, status, sha256, size FROM game_feed_response ORDER BY response_id";
+		let mut conn = pool.acquire().await.unwrap();
+		let stored = log(&mut conn).await.unwrap();
+		let responses: Vec<Row> = sqlx::query_as(rows).fetch_all(&mut *conn).await.unwrap();
+		drop(conn);
+		let sf = nfl_feed::schedule_url("SF");
+		assert_eq!(keep_one(&pool, &season("SF", &sf, SF, "2026-12-06T10:00:00.000Z", 200)).await.response_id, 3);
+
+		MIGRATOR.undo(&pool, BEFORE).await.unwrap();
+		MIGRATOR.run(&pool).await.unwrap();
+		let mut conn = pool.acquire().await.unwrap();
+		assert_eq!(sqlx::query_as::<_, Row>(rows).fetch_all(&mut *conn).await.unwrap(), responses);
+		assert_eq!(log(&mut conn).await.unwrap(), stored);
+		assert_eq!(replay(&mut conn).await.unwrap(), stored);
+		drop(conn);
+		let next = keep_one(&pool, &season("SF", &sf, SF, "2026-12-07T10:00:00.000Z", 200)).await;
+		assert_eq!(next.response_id, 4, "ids continue where they were, the season left behind included");
 	}
 
 	/// `20261029000200` moved the bodies out of `game_feed_response`. Undone

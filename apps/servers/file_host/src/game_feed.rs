@@ -9,8 +9,10 @@
 //! outbound requests. The worker wakes every [`TICK`], fetches only what its
 //! [`pass::Schedule`] says is due: the scoreboard every 10 minutes
 //! ([`CADENCE`]) while a chosen game is near, a chosen game's summary every
-//! 15 seconds while it is live, once more after it goes final. An idle
-//! wake's only I/O is reading its two settings. GW6 asks for a play within a
+//! 15 seconds while it is live, once more after it goes final, and each
+//! chosen team's season about once a day (CLK8). An idle wake's only I/O is
+//! reading its two settings (and, once a run for each team newly chosen,
+//! when its season was last kept). GW6 asks for a play within a
 //! minute, 8 times in 10; the live cadence plus one tick is 20 s, which
 //! leaves the rest to ESPN's own delay.
 //!
@@ -41,11 +43,12 @@
 //!   and the play log (`game_feed_play`) is appended from it in the same
 //!   transaction. All three tables are append-only; nothing here updates or
 //!   deletes, and a revised play is a new row.
-//! - **It reads ESPN's public API and writes only those three tables.** No
-//!   route serves them; the paired phone's live game day
-//!   (`websocket::game_live`, GWB4) reads them to make its offers, and is
-//!   told after each pass that kept something. No person's data is read or
-//!   written.
+//! - **It reads ESPN's public API and writes only those three tables.** The
+//!   paired phone's live game day (`websocket::game_live`, GWB4) reads them
+//!   to make its offers, and is told after each pass that kept something;
+//!   `routes::games` serves a game's moment log and each chosen team's
+//!   season (`GET /games/schedule`, CLK8) read off them. No person's data is
+//!   read or written.
 //! - **Logs and metrics carry counts and kinds,** never a URL, a body or a
 //!   play's text.
 //! - **It backs off** on a 429, any other refusal, an unreadable body or no
