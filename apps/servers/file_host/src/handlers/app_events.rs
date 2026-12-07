@@ -129,18 +129,14 @@ fn asked(text: &str) -> Option<app_event_repo::Asked> {
 	})
 }
 
-/// The one value of `key` in `query`, as a stored instant and parsed, or
-/// `None` when it is missing, repeated or not an RFC 3339 instant in UTC.
-fn bound(query: &[(String, String)], key: &str) -> Option<(String, chrono::DateTime<chrono::FixedOffset>)> {
+/// The one value of `key` in `query`, as a stored instant, or `None` when
+/// it is missing, repeated or not an RFC 3339 instant in UTC.
+fn bound(query: &[(String, String)], key: &str) -> Option<String> {
 	let mut found = query.iter().filter(|(name, _)| name == key);
 	let (Some((_, value)), None) = (found.next(), found.next()) else {
 		return None;
 	};
-	let stored = app_event_repo::instant(value)?;
-	match chrono::DateTime::parse_from_rfc3339(&stored) {
-		Ok(at) => Some((stored, at)),
-		Err(_) => None,
-	}
+	app_event_repo::instant(value)
 }
 
 /// What a refused `from` or `to` says.
@@ -173,15 +169,18 @@ fn lefts_query(query: &[(String, String)]) -> Result<(String, String, Vec<app_ev
 	} else {
 		problems.push(("affordance", "each <pipeline>.<affordance>.<surface>, the surface apk or web"));
 	}
-	if let (Some((_, start)), Some((_, end))) = (&from, &to) {
-		if end < start {
-			problems.push(("to", "not before from"));
-		} else if *end - *start > Duration::days(LEFTS_DAYS_MAX) {
-			problems.push(("to", "at most 35 days after from"));
+	if let (Some(from), Some(to)) = (&from, &to) {
+		match (chrono::DateTime::parse_from_rfc3339(from), chrono::DateTime::parse_from_rfc3339(to)) {
+			(Ok(start), Ok(end)) if end < start => problems.push(("to", "not before from")),
+			(Ok(start), Ok(end)) if end - start > Duration::days(LEFTS_DAYS_MAX) => problems.push(("to", "at most 35 days after from")),
+			(Ok(_), Ok(_)) => {}
+			// Each is `instant`'s own output, which reads: this is home's
+			// fault, said as one.
+			(Err(err), _) | (_, Err(err)) => return Err(FileHostError::OperationError(err.to_string())),
 		}
 	}
 	match (from, to) {
-		(Some((from, _)), Some((to, _))) if problems.is_empty() => Ok((from, to, affordances)),
+		(Some(from), Some(to)) if problems.is_empty() => Ok((from, to, affordances)),
 		_ => Err(FileHostError::unprocessable_entity(problems)),
 	}
 }
@@ -363,7 +362,7 @@ mod tests {
 		let theirs = left("l9", "2026-12-01T10:00:00.000Z", "topik", "routine-lens", "apk", "read");
 		assert_eq!(call(&app, Method::PUT, "/app-events/l9", Some(&other), &theirs).await.0, StatusCode::OK);
 
-		let path = "/app-events/lefts?from=2026-11-30T00:00:00.000Z&to=2026-12-03T00%3A00%3A00.000Z&affordance=topik.routine-lens.apk&affordance=rust-rounds.week-ticket.apk";
+		let path = "/app-events/lefts?from=2026-12-01T10:00:00.000Z&to=2026-12-03T00%3A00%3A00.000Z&affordance=topik.routine-lens.apk&affordance=rust-rounds.week-ticket.apk";
 		let (status, answer) = call(&app, Method::GET, path, Some(&phone), &Value::Null).await;
 		assert_eq!(status, StatusCode::OK, "{answer}");
 		assert_eq!(
@@ -378,7 +377,7 @@ mod tests {
 				{ "pipeline": "topik", "affordance": "routine-lens", "surface": "apk", "at": "2026-12-03T00:00:00.000Z",
 					"startedAt": "2026-12-02T23:59:00.000Z", "place": "read" },
 			]}),
-			"`to` is in the window, its own instant included"
+			"`from` and `to` are in the window, their own instants included"
 		);
 		assert_eq!(call(&app, Method::GET, path, None, &Value::Null).await.0, StatusCode::UNAUTHORIZED);
 	}

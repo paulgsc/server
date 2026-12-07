@@ -49,10 +49,11 @@ use serde_json::Value;
 use sqlx::SqliteConnection;
 pub use weeks::{weekly, IsoWeek, Role, Seen, Week, WeekUse, Weekly, ZONE};
 
-/// The most events one read answers from its window: the newest, for a
-/// summary or the friction's places; the oldest, for [`lefts`]. A take a
-/// minute, all day, for a month is about 43,000; past this the read says it
-/// is `partial`.
+/// The most events one read answers from its window.
+///
+/// The newest, for a summary or the friction's places; the oldest, for
+/// [`lefts`]. A take a minute, all day, for a month is about 43,000; past
+/// this the read says it is `partial`.
 pub const WINDOW_READ: i64 = 50_000;
 
 /// What a put did.
@@ -403,10 +404,11 @@ pub struct Asked {
 	pub surface: Option<String>,
 }
 
-/// One `left` engagement event, as [`lefts`] reads it: the affordance's ids,
-/// when it was taken and left (each ISO-8601 UTC to the millisecond, as `at`
-/// is stored), where it stopped, and, when the phone knew it, where it went
-/// next. Nothing else of the event.
+/// One `left` engagement event, as [`lefts`] reads it.
+///
+/// The affordance's ids, when it was taken and left (each ISO-8601 UTC to
+/// the millisecond, as `at` is stored), where it stopped, and, when the phone
+/// knew it, where it went next. Nothing else of the event.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Left {
@@ -438,7 +440,8 @@ pub struct Lefts {
 /// `app_event_by_family`, the asked set passed whole as JSON
 /// (`json_each`), so any number of affordances is one statement. At most
 /// [`WINDOW_READ`] come back, with `partial` set past it. A `left` the
-/// stored rules always give a `startedAt` and a `place`; one without either
+/// stored rules always give a `startedAt` that is an instant in UTC and a
+/// `place`; one without either, or whose `startedAt` no longer reads as one,
 /// is a body home no longer reads, [`EventError::Unreadable`].
 ///
 /// Its callers: Rust Rounds' week record, which counts how often each ticket
