@@ -98,6 +98,9 @@ fn a_record_the_phone_would_refuse_to_read_back_is_refused_by_field() {
 	let skip = |body: Value| record("s1", "skip", 0, body);
 	let fine = json!({ "hour": 1140, "practice": "topik", "why": "w" });
 	assert_eq!(fields(&record("s1", "nap", 0, fine.clone())), ["record"], "an unknown kind of record");
+	let mut tagged = skip(fine.clone());
+	tagged["kind"] = json!({ "skip": null });
+	assert_eq!(fields(&tagged), ["record"], "a kind is a string, never serde's tagged form");
 	let mut extra = skip(fine.clone());
 	extra["note"] = json!("x");
 	assert_eq!(fields(&extra), ["record"], "a field the record does not have");
@@ -352,6 +355,9 @@ fn a_tune_the_phone_would_refuse_is_refused() {
 		("bias", json!(1.5)),
 		("decision", json!("maybe")),
 		("decision", json!(null)),
+		("decision", json!({ "accepted": null })),
+		("decision", json!({ "declined": null })),
+		("decision", json!(["accepted"])),
 		("predictor", json!(7)),
 		("param", json!("p".repeat(65))),
 		("to", json!("465")),

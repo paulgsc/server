@@ -119,8 +119,11 @@ impl From<sqlx::Error> for ClockError {
 pub const REWRITTEN: &str = "this Clock record id already holds a different record: the record is append-only";
 
 /// What a record records: the table's `kind`, a closed set.
+///
+/// Read from a string only ([`Kind::try_from`]): serde's own enum reading
+/// would also take `{ "skip": null }`, which would then be stored as sent.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
-#[serde(rename_all = "kebab-case")]
+#[serde(try_from = "String")]
 pub enum Kind {
 	CheckIn,
 	Skip,
@@ -148,6 +151,17 @@ impl Kind {
 			Self::Plan => "plan",
 			Self::Tune => "tune",
 		}
+	}
+}
+
+impl TryFrom<String> for Kind {
+	type Error = &'static str;
+
+	fn try_from(name: String) -> Result<Self, Self::Error> {
+		[Self::CheckIn, Self::Skip, Self::Shift, Self::Event, Self::Dropped, Self::Plan, Self::Tune]
+			.into_iter()
+			.find(|kind| kind.as_str() == name)
+			.ok_or("not a kind of Clock record")
 	}
 }
 
@@ -269,12 +283,25 @@ struct Plan {
 /// and the most a decision may name: ten years of them.
 const TUNE_WEEKS: std::ops::RangeInclusive<i64> = 3..=520;
 
-/// What the owner said to a proposed move: a closed set.
+/// What the owner said to a proposed move: `"accepted"` or `"declined"`,
+/// read from a string only, as [`Kind`] is.
 #[derive(Deserialize)]
-#[serde(rename_all = "lowercase")]
+#[serde(try_from = "String")]
 enum Decision {
 	Accepted,
 	Declined,
+}
+
+impl TryFrom<String> for Decision {
+	type Error = &'static str;
+
+	fn try_from(word: String) -> Result<Self, Self::Error> {
+		match word.as_str() {
+			"accepted" => Ok(Self::Accepted),
+			"declined" => Ok(Self::Declined),
+			_ => Err("a decision is accepted or declined"),
+		}
+	}
 }
 
 /// A tune's body: which predictor's parameter moved `from` one value `to`
