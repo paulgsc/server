@@ -61,8 +61,12 @@ pub async fn state(db: &SqlitePool, hello: &Hello, now: DateTime<Utc>, following
 /// The engine's view of `game_id` as of `at`, as [`state`] makes it.
 ///
 /// The newest scoreboard kept by then lists the game, and its newest summary
-/// kept by then, if any, gives the status and the snap to come. `None` when
-/// that scoreboard does not list it with both teams and a kickoff.
+/// kept by then, if any, gives the status and the snap to come. When that
+/// scoreboard does not list it (a game postponed past ESPN's roll, or a
+/// board home kept only after `at`, as for a bite placed by its week's
+/// calendar, GWB22), its teams and kickoff come from its summary kept by
+/// then, or else its newest; the status is the one kept by then, if any.
+/// `None` when neither names both teams and a kickoff.
 ///
 /// The reconciler (GWB7) reads a game this way at a bite's time.
 ///
@@ -71,11 +75,27 @@ pub async fn state(db: &SqlitePool, hello: &Hello, now: DateTime<Utc>, following
 pub async fn game_at(conn: &mut SqliteConnection, game_id: &str, at: DateTime<Utc>) -> Result<Option<scenario_engine::Game>, sqlx::Error> {
 	let as_of = at.to_rfc3339_opts(SecondsFormat::Millis, true);
 	let week = game_feed_repo::week(conn, &as_of).await?.unwrap_or_default();
-	let Some((game, listed)) = week.games.iter().find(|game| game.id == game_id).and_then(|game| Some((game, listing(game)?))) else {
-		return Ok(None);
-	};
 	let summary = game_feed_repo::summary(conn, game_id, &as_of).await?;
-	Ok(Some(engine_game(game, &listed, summary, at)))
+	if let Some((game, listed)) = week.games.iter().find(|game| game.id == game_id).and_then(|game| Some((game, listing(game)?))) {
+		return Ok(Some(engine_game(game, &listed, summary, at)));
+	}
+	let named = match &summary {
+		Some(by_then) if by_then.home.is_some() && by_then.away.is_some() && by_then.kickoff.is_some() => Some(by_then.clone()),
+		_ => game_feed_repo::summary(conn, game_id, game_feed_repo::ANY_TIME).await?,
+	};
+	let Some(named) = named else { return Ok(None) };
+	let game = scoreboard::Game {
+		id: game_id.to_owned(),
+		kickoff: named.kickoff,
+		status: summary.as_ref().map(|by_then| by_then.status.clone()).unwrap_or_default(),
+		name: None,
+		home: scoreboard::Side { team: named.home, score: None },
+		away: scoreboard::Side { team: named.away, score: None },
+		weather: None,
+		situation: None,
+	};
+	let Some(listed) = listing(&game) else { return Ok(None) };
+	Ok(Some(engine_game(&game, &listed, summary, at)))
 }
 
 /// The engine's view of a listed game, from its newest summary when there is

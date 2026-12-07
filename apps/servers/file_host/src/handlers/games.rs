@@ -193,9 +193,10 @@ pub(crate) async fn get_schedule(_paired: Paired, State(db): State<SqlitePool>) 
 
 /// The moment log of game `id` as of `now`.
 ///
-/// The game is read as the socket reads it (`offer::game_at`): from the newest
-/// scoreboard that lists it, now, or else from the one home had when it last
-/// kept a play of it by `now` (a game of an earlier week). Either way its
+/// The game is read as the reconciler reads it (`offer::game_at`): from the
+/// newest scoreboard that lists it, now, or else from its summary's header
+/// (a game of an earlier week; the summary carries no weather once final),
+/// or else from the board home had when it last kept a play of it by `now`. Either way its
 /// status is the newest summary's kept by `now`, so both paths read a game
 /// the same, and `final` is that summary's. `None` for an id that cannot be
 /// ESPN's, a game home kept no play of by `now`, or one no kept scoreboard

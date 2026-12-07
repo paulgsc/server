@@ -168,7 +168,11 @@ mod tests {
 
 	/// The whole read, listing `ids` of `read` bites.
 	fn whole(read: usize, ids: &[&str]) -> Listed {
-		Listed { games: games(ids), read }
+		Listed {
+			games: games(ids),
+			read,
+			days: vec![],
+		}
 	}
 
 	#[test]

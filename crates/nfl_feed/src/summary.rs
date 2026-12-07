@@ -27,6 +27,12 @@ pub struct Summary {
 	pub situation: Option<Situation>,
 	/// Plays with no id, which the log cannot key: left out, counted.
 	pub skipped: usize,
+	/// The home and away teams (ESPN's abbreviations) and the kickoff, from
+	/// the header: what a scoreboard lists of the game, for a game no board
+	/// at hand lists (a bite placed from the week before's board, GWB22).
+	pub home: Option<String>,
+	pub away: Option<String>,
+	pub kickoff: Option<chrono::DateTime<chrono::Utc>>,
 }
 
 /// One play, normalized. Every field but the id is what ESPN reported, or
@@ -122,8 +128,17 @@ pub fn parse(body: &[u8]) -> Result<Summary, FeedError> {
 		game_id: text(&page["header"]["id"]),
 		status: Status::read(&competition["status"]),
 		weather: crate::Weather::read(&page["gameInfo"]["weather"]),
+		kickoff: competition["date"].as_str().and_then(crate::scoreboard::kickoff),
 		..Summary::default()
 	};
+	for competitor in competition["competitors"].as_array().map_or(&[][..], Vec::as_slice) {
+		let team = text(&competitor["team"]["abbreviation"]);
+		match competitor["homeAway"].as_str() {
+			Some("home") => summary.home = team,
+			Some("away") => summary.away = team,
+			_ => {}
+		}
+	}
 	let mut plays: BTreeMap<String, Play> = BTreeMap::new();
 	// The newest play as ESPN sent it, by the order the list is sorted in;
 	// of a play in two places, the later.
