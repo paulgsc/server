@@ -63,7 +63,7 @@ fn clock_words_read_as_minutes_after_midnight() {
 
 #[test]
 fn bare_times_are_placed_by_kind() {
-	assert_eq!(rows("napped from two to three"), [span(SpanKind::Rest, Some(840), Some(900))]);
+	assert_eq!(super::read("napped from two to three", None).rows, [], "two readings fit: unread (C1886)");
 	assert_eq!(rows("slept from eleven till half six"), [span(SpanKind::Sleep, Some(-60), Some(390))], "the evening before");
 	assert_eq!(rows("slept from twelve till seven"), [span(SpanKind::Sleep, Some(0), Some(420))], "midnight");
 	assert_eq!(rows("slept from 1 till 7"), [span(SpanKind::Sleep, Some(60), Some(420))], "after midnight");
@@ -152,13 +152,13 @@ fn placed_times_follow_what_was_said() {
 	assert_eq!(rows("slept from 11 P.M. to 6 AM"), [span(SpanKind::Sleep, Some(-60), Some(360))]);
 	assert_eq!(rows("slept from noon till two"), [span(SpanKind::Sleep, Some(720), Some(840))], "a nap in the day");
 	assert_eq!(rows("slept from 2pm till 4"), [span(SpanKind::Sleep, Some(840), Some(960))]);
-	assert_eq!(rows("slept from two to four in the afternoon"), [span(SpanKind::Sleep, Some(840), Some(960))]);
+	assert_eq!(super::read("slept from two to four in the afternoon", None).rows, [], "two readings fit: unread (C1886)");
 	assert_eq!(rows("slept from twelve at night till seven"), [span(SpanKind::Sleep, Some(0), Some(420))]);
 	assert_eq!(rows("slept from one at night till eight"), [span(SpanKind::Sleep, Some(60), Some(480))]);
 	assert_eq!(rows("slept from ten at night till six"), [span(SpanKind::Sleep, Some(-120), Some(360))]);
-	assert_eq!(rows("drove from quarter to one till two"), [span(SpanKind::Drive, Some(765), Some(840))]);
+	assert_eq!(super::read("drove from quarter to one till two", None).rows, [], "two readings fit: unread (C1886)");
 	assert_eq!(read("drove from quarter to seven till eight", None).rows, [], "seven and eight could both be either half");
-	assert_eq!(rows("slept at ten"), [span(SpanKind::Sleep, Some(-120), None)], "up is no waking: only woke, wake, got up");
+	assert_eq!(super::read("slept at ten", None).rows, [], "two readings fit: unread (C1886)");
 	assert_eq!(
 		read("slept at ten after being up all day", None).rows,
 		[],
@@ -219,7 +219,7 @@ fn common_speech_still_reads() {
 	assert_eq!(rows("woke at around 6"), [span(SpanKind::Sleep, None, Some(360))]);
 	assert_eq!(rows("drove home at a quarter past six in the evening"), [span(SpanKind::Drive, Some(1095), None)]);
 	assert_eq!(rows("drove at 6 this morning"), [span(SpanKind::Drive, Some(360), None)]);
-	assert_eq!(rows("slept from 2 till 4 this afternoon"), [span(SpanKind::Sleep, Some(840), Some(960))]);
+	assert_eq!(super::read("slept from 2 till 4 this afternoon", None).rows, [], "two readings fit: unread (C1886)");
 	assert_eq!(rows("worked from 4pm till midnight"), [DayRow::Shift { from: 960, until: 1440 }]);
 	assert_eq!(rows("slept till six forty-five"), [span(SpanKind::Sleep, None, Some(405))]);
 	assert_eq!(rows("I woke up at seven"), [span(SpanKind::Sleep, None, Some(420))]);
@@ -229,8 +229,13 @@ fn common_speech_still_reads() {
 #[test]
 fn markers_and_fillers_are_read_only_where_they_belong() {
 	assert_eq!(rows("watched tv from 11pm till midnight"), [span(SpanKind::Leisure, Some(1380), Some(1440))]);
+	assert_eq!(
+		rows("drove from 7 till 12 at night"),
+		[span(SpanKind::Drive, Some(1140), Some(1440))],
+		"7am to midnight is over the longest span"
+	);
 	assert_eq!(rows("worked till midnight"), [span(SpanKind::Work, None, Some(1440))]);
-	assert_eq!(rows("Went to bed at 11 and woke up"), [span(SpanKind::Sleep, Some(-60), None)]);
+	assert_eq!(super::read("Went to bed at 11 and woke up", None).rows, [], "two readings fit: unread (C1886)");
 	assert_eq!(rows("drove home at 6pm"), [span(SpanKind::Drive, Some(1080), None)]);
 	for said in [
 		"Went home from work at 6",
@@ -245,7 +250,6 @@ fn markers_and_fillers_are_read_only_where_they_belong() {
 		"drove home at six",
 		"watched tv from 11 till midnight",
 		"worked from 10 till midnight",
-		"drove from 7 till 12 at night",
 		"worked till 8",
 		"watched tv till 11",
 		"I was working at 9pm",
@@ -264,7 +268,7 @@ fn a_bare_hour_is_placed_only_where_one_reading_fits() {
 	assert_eq!(rows("Slept till midnight"), [span(SpanKind::Sleep, None, Some(0))]);
 	assert_eq!(rows("Work ran 07:00 to 19:30"), [DayRow::Shift { from: 420, until: 1170 }]);
 	assert_eq!(rows("worked from 9 to 5"), [DayRow::Shift { from: 540, until: 1020 }]);
-	assert_eq!(rows("napped from two to three"), [span(SpanKind::Rest, Some(840), Some(900))]);
+	assert_eq!(super::read("napped from two to three", None).rows, [], "two readings fit: unread (C1886)");
 	assert_eq!(rows("slept from eleven to 6am"), [span(SpanKind::Sleep, Some(-60), Some(360))]);
 	for said in [
 		"Worked 7 to 7:30pm",
@@ -287,5 +291,31 @@ fn a_bare_hour_is_placed_only_where_one_reading_fits() {
 		let read = read(said, Some(600));
 		assert!(read.rows.iter().all(|heard| heard.row != span(SpanKind::Drive, Some(1080), None)), "{said}");
 		assert!(read.rows.is_empty() || said == "Woke at 5, drove at 6", "{said}: {:?}", read.rows);
+	}
+}
+
+/// The fifth review's inputs (commit 50bba23's): one placement test for
+/// every clause (C1886), "ten to six" after "at" a time, practice capped.
+#[test]
+fn a_span_is_placed_only_where_exactly_one_pair_of_readings_fits() {
+	assert_eq!(rows("Work ran eight to four thirty"), [DayRow::Shift { from: 480, until: 990 }]);
+	assert_eq!(rows("slept from eleven till half six"), [span(SpanKind::Sleep, Some(-60), Some(390))]);
+	assert_eq!(rows("slept from 1 till 7"), [span(SpanKind::Sleep, Some(60), Some(420))]);
+	assert_eq!(rows("drove from 6:30pm to 7"), [span(SpanKind::Drive, Some(1110), Some(1140))]);
+	for said in [
+		"Drove from 6:30 to 7",
+		"Worked from 6 to 10",
+		"Studied from 6 to 7",
+		"Slept from 7 till 8",
+		"Slept from 10 till 11",
+		"Watched tv from quarter to twelve till midnight",
+		"Drove home at ten to six",
+		"Went to bed at ten to eleven",
+		"Drove home at five to six",
+		"Went to bed at ten to ten",
+		"Did 25 hours of TOPIK",
+		"Slept at 3",
+	] {
+		assert_eq!(super::read(said, Some(600)).rows, [], "{said}");
 	}
 }
