@@ -83,7 +83,7 @@ pub(crate) const TICK: Duration = Duration::from_secs(600);
 ///
 /// With the feed paused (`settings::GameFeed`) no new game goes final at
 /// home, so a pass finds little, but a bite of a game home already kept final
-/// is still matched (GWB8 also calls [`reconcile`] itself).
+/// is still matched.
 ///
 /// The worker is its own task, apart from the game feed's, so the feed still
 /// reads and writes no person's data (`docs/game-feed.md`, GF4; call C160 on
@@ -192,8 +192,7 @@ fn started_at_home(bite: &GameBite) -> Option<DateTime<Utc>> {
 /// Match every bite of `game` to its play, as of `now`, adding a
 /// `bite_match` row for each bite whose match is new or changed.
 ///
-/// Runs after the game's final, and again before the bundle (GWB8); a pass
-/// before the final matches against the plays home has kept so far.
+/// The worker's pass calls it, its only caller, once the game is final.
 ///
 /// # Errors
 /// Any storage failure. A pass that fails part way has added the rows it
@@ -211,7 +210,7 @@ pub(crate) async fn reconcile(db: &SqlitePool, game: &str, now: DateTime<Utc>) -
 		let matched = match_one(&mut conn, game, bite, &log, now).await?;
 		done.matched += usize::from(matches!(matched.method, Method::Nearest | Method::Next));
 		// Read the newest and add in one write transaction, so two passes at
-		// once (the worker's and GWB8's) cannot both add the same match.
+		// once cannot both add the same match.
 		let mut tx = sqlx::Connection::begin_with(&mut *conn, "BEGIN IMMEDIATE").await?;
 		let added = bite_match::add_match(&mut tx, &bite.subject, &bite.note_id, &matched, &stamp).await?;
 		tx.commit().await?;

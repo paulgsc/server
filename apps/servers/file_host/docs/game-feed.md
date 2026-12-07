@@ -291,8 +291,8 @@ which reads bites and writes `bite_match`, is a separate worker (call C160,
   goes final at home, so a pass finds little. Every `reconcile::TICK` (10 minutes) it reads
   the newest scoreboard kept, and reconciles each game whose newest summary
   is final, unless it already did with as many bites as the game has now. A
-  bite said after the final is matched at the next tick. GWB8 calls
-  `reconcile::reconcile` itself before the bundle.
+  bite said after the final is matched at the next tick. The worker is
+  `reconcile::reconcile`'s only caller.
 - **How.** A bite's time on home's clock is its `started_at` plus its
   `clock_offset_ms`. `scenario_engine::plays_that_were` gives every play the
   bite's scenario's rule says was one (the rule "just happened" uses, SE3,
