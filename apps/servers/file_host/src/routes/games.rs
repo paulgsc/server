@@ -10,6 +10,14 @@
 //!                              the quarter and clock of its snap. `404` for
 //!                              a game home has no log of.
 //!
+//! GET /games/schedule   → { teams: [{ team, fetchedAt, season, seasonType,
+//!                              byeWeek, games: [{ id, kickoff,
+//!                              kickoffKnown, week, seasonType, home, away,
+//!                              state, final }] }]: the season of each team
+//!                              the game feed follows (`settings::GameTeams`),
+//!                              as it last kept it; empty when it follows
+//!                              every game (paulgsc/server#1346, CLK8).
+//!
 //! **Trust model:** a [`crate::subject::Paired`] phone, as `/ws/game-week`;
 //! it serves only ESPN's public game data read through the engine. See
 //! `handlers::games`.
@@ -35,7 +43,13 @@ where
 	SqlitePool: FromRef<S>,
 	AuthContext: FromRef<S>,
 {
-	Module::versioned("games", RouteTable::new().get("/games/:id/moments", handlers::get_moments)).with_cors(cors)
+	Module::versioned(
+		"games",
+		RouteTable::new()
+			.get("/games/schedule", handlers::get_schedule)
+			.get("/games/:id/moments", handlers::get_moments),
+	)
+	.with_cors(cors)
 }
 
 fn cors(config: &Config) -> CorsLayer {

@@ -1,8 +1,10 @@
 # nfl_feed
 
 ESPN's NFL site API (`site.api.espn.com/apis/site/v2/sports/football/nfl`),
-parsed: the week's games from `/scoreboard`, and one game's status, weather
-and plays from `/summary?event=<id>`. No I/O: the caller fetches, and the same
+parsed: the week's games from `/scoreboard`, one game's status, weather and
+plays from `/summary?event=<id>`, and one team's season, every game with its
+id, kickoff and teams, from `/teams/<team>/schedule` (`schedule`,
+paulgsc/server#1346). No I/O: the caller fetches, and the same
 bytes always give the same output, which is what lets home replay a game from
 the responses it kept. `log` holds the one rule for what a summary adds to the
 append-only play log. `situation` reads the snap to come while a game is live
@@ -19,6 +21,12 @@ ESPN's data is like.
 `401873023`, with its weather forecast). Each was trimmed by removing keys the
 adapter does not read (logos, links, statistics, the box score, news and the
 like) and re-serialized compactly; no value was changed.
+
+`schedule-sf-2026.json` is the 49ers' 2026 regular season as ESPN sent it on
+2026-12-07: every event kept, each cut to the fields `schedule` reads and
+their neighbours (logos, links, venues, broadcasts and odds removed); no value
+was changed. Its week-18 game has `timeValid: false`, ESPN's placeholder
+kickoff for a slot the league has not set.
 
 No NFL game was live when the situation was written, so its fixtures are
 three live college games ESPN served from the same site API on 2026-10-31
