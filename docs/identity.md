@@ -1283,7 +1283,8 @@ nowhere is marked as such and belongs to review.
     `voice_note` describes each voice note the phone sends home
     (paulgsc/server#460): what it was said for (`reflection`, `jobs`,
     `scene`, `game`, `studio`, `soundbite`, `lens`, `leetype`,
-    `rust-round`, `interview`, `hunch` or `day`) and which one, when the phone recorded it and when it reached
+    `rust-round`, `interview`, `hunch` or `day`, the last once the
+    `of_kind` rebuild that #512 waits on lands) and which one, when the phone recorded it and when it reached
     home, its container (`audio/webm`, `audio/ogg` or `audio/mp4`), its size
     and SHA-256. `voice_note_audio` holds its bytes as the phone sent them,
     written in the same transaction. **A game bite is a voice note** (owner,

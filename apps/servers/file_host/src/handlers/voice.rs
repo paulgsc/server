@@ -1418,6 +1418,10 @@ mod tests {
 		assert_eq!(get(&app, "/voice-notes/n1/day", Some(&phone)).await.0, StatusCode::NOT_FOUND, "a reflection is no day note");
 		assert_eq!(get(&app, "/voice-notes/n9/day", Some(&phone)).await.0, StatusCode::NOT_FOUND);
 		assert_eq!(get(&app, "/voice-notes/n1/day", Some(&other)).await.0, StatusCode::NOT_FOUND);
+		for now in ["0", "1439"] {
+			let path = String::from("/voice-notes/n1/day?now=") + now;
+			assert_eq!(get(&app, &path, Some(&phone)).await.0, StatusCode::NOT_FOUND, "now={now} is a minute of the day");
+		}
 		for now in ["-1", "1440", "x", ""] {
 			let (status, answer) = get(&app, &(String::from("/voice-notes/n1/day?now=") + now), Some(&phone)).await;
 			assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "now={now}");
