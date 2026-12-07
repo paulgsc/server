@@ -278,8 +278,9 @@ async fn newest_summary(conn: &mut SqliteConnection, game: &str, as_of: &str) ->
 /// before it.
 const ANY_TIME: &str = "9999";
 
-/// The fewest plays a final summary holds to be taken as the whole game
-/// (paulgsc/server#1350). An NFL game runs 120 to 180 plays, so a final that
+/// The fewest plays a final summary holds to be taken as the whole game.
+///
+/// paulgsc/server#1350. An NFL game runs 120 to 180 plays, so a final that
 /// reads fewer is ESPN's body missing its drives (`drives.previous`), not
 /// the game: it is fetched again rather than kept as the game's end, since
 /// the feed reads nothing of a game once its final is held, and every bite

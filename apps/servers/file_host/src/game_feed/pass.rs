@@ -972,6 +972,10 @@ mod tests {
 		pass_at(&db, &fetch, &mut schedule, kickoff_plus(10_000)).await;
 		assert_eq!(schedule.short_finals(), 1);
 		assert_eq!(schedule.followed(kickoff_plus(10_015), &Teams::default()), 1, "still followed");
+		assert!(
+			!schedule.due(kickoff_plus(10_015), &Teams::default()).contains(&GAME.to_owned()),
+			"backing off, not at the live cadence"
+		);
 		let mut conn = db.acquire().await.unwrap();
 		assert!(!game_feed_repo::holds_final(&mut conn, GAME).await.unwrap(), "a short final is no final");
 		drop(conn);

@@ -329,7 +329,9 @@ steps! {
 	/// its drives missing. The feed reads it again, backing off, and keeps no
 	/// final for it meanwhile, so its bites wait (and the reconciler holds them
 	/// as `bite-matched/no_final` past a day); it clears once a whole final is
-	/// kept. One ESPN never fills stays open.
+	/// kept. One ESPN never fills stays open while the feed holds the game: a
+	/// restart after the scoreboard dropped it lets it go unread, and its
+	/// bites are then `bite-matched/no_final`'s past a day.
 	GameFeedShortFinal => GameFeed, "short_final", open;
 	/// Open: bites no pass has matched, said more than
 	/// `reconcile::OVERDUE` ago, of a game home fetched but holds no final

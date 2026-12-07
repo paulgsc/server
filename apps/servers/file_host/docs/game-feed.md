@@ -80,7 +80,11 @@ when its season was last kept):
   `holds_final` reads, so a restart and the reconciler agree). The game is
   read again on its target's backoff, to at most `Cadence::backoff_cap`, and
   held open as `failures_open{process="game-feed",step="short_final"}`
-  until a whole final is kept.
+  until a whole final is kept. Bounded in rate, not in time: a chosen game
+  so read keeps the scoreboard awake (every `Cadence::scoreboard`), as a
+  completed game whose summary never reads final does (#534). A restart
+  after the scoreboard dropped the game lets it go unread; its bites are
+  then held as `bite-matched/no_final` past a day.
 - **A game's summary** (`/summary?event=<id>`) every `game_feed::CADENCE.live`
   (15) while the game is live, and from its kickoff while the scoreboard still
   calls it `pre`, since the scoreboard can be ten minutes stale at kickoff. A
