@@ -27,6 +27,12 @@
 //! no such play is kept, marked `unmatched` (GW15). Nothing is ever edited: a
 //! later pass adds a row, and only when the match changed.
 //!
+//! A bite said with no game known (a `day:YYYY-MM-DD` ref, GWB22) is first
+//! placed: in the one game in play when it was said on home's clock, of any
+//! day, or the one of several with a followed team ([`place`]), then matched
+//! there as that game's bites are; or kept unplaced, with why
+//! (docs/game-feed.md, "A bite said with no game known").
+//!
 //! [`propose`] is what the shot writer (GWB9) calls for a bite said first:
 //! the scenario must be in home's set and the engine, replayed at the bite's
 //! time, must say it could have been happening then
@@ -39,17 +45,18 @@
 
 use crate::{
 	failure::{self, Failure, Step},
+	settings::{self, GameTeams, Teams},
 	websocket::game_live::offer::game_at,
 	AppState,
 };
 use chrono::{DateTime, SecondsFormat, TimeDelta, Utc};
 use game_scenarios::{Scenario, CATALOG_VERSION};
 use scenario_engine::{about_a_play, could_be, its_play, offered_said, on_offer, Said, Watching, ENGINE_VERSION};
-use sqlx::SqlitePool;
+use sqlx::{SqliteConnection, SqlitePool};
 use std::{collections::HashMap, time::Duration};
 use tracing::{error, info, warn};
 use voice_repo::{
-	bite_match::{self, GameBite, Mapping, Match, Method},
+	bite_match::{self, GameBite, Mapping, Match, Method, Reason},
 	VoiceError,
 };
 
@@ -155,7 +162,13 @@ fn hold_open(passed: &Result<Pass, VoiceError>) {
 /// waiting on a final is the level [`hold_open`] sets, not a line each tick.
 fn log_pass(passed: &Result<Pass, VoiceError>) {
 	match passed {
-		Ok(Pass { games: 0, failed: 0, .. }) => {}
+		Ok(Pass {
+			games: 0,
+			failed: 0,
+			placed: 0,
+			unplaced: 0,
+			..
+		}) => {}
 		Ok(passed) if passed.failed > 0 => warn!(
 			games = passed.games,
 			bites = passed.bites,
@@ -166,6 +179,10 @@ fn log_pass(passed: &Result<Pass, VoiceError>) {
 			never_fetched = passed.never_fetched,
 			unreadable = passed.unreadable,
 			carried = passed.carried,
+			placed = passed.placed,
+			unplaced = passed.unplaced,
+			waiting = passed.waiting,
+			days_carried = passed.days_carried,
 			"bite reconciler pass: a game's reconcile failed, tried again next pass"
 		),
 		Ok(passed) => info!(
@@ -178,6 +195,10 @@ fn log_pass(passed: &Result<Pass, VoiceError>) {
 			never_fetched = passed.never_fetched,
 			unreadable = passed.unreadable,
 			carried = passed.carried,
+			placed = passed.placed,
+			unplaced = passed.unplaced,
+			waiting = passed.waiting,
+			days_carried = passed.days_carried,
 			"bite reconciler pass"
 		),
 		Err(_) => error!(error = "storage", "bite reconciler pass failed"),
@@ -210,7 +231,9 @@ pub(crate) struct Pass {
 	pub bites: usize,
 	pub matched: usize,
 	pub added: usize,
-	/// Games whose reconcile failed: tried again next pass.
+	/// Games, or day bites (GWB22), whose reconcile failed: tried again
+	/// next pass. A `game-teams` setting that does not read fails the pass's
+	/// day bites as one.
 	pub failed: usize,
 	/// Games due that this pass left for the next, past [`BATCH`].
 	pub carried: usize,
@@ -221,8 +244,19 @@ pub(crate) struct Pass {
 	/// (`failure::Step::BiteNeverFetched`).
 	pub never_fetched: usize,
 	/// Bites left out because their row does not read, over every game
-	/// the worker has reconciled (`failure::Step::BiteUnreadable`).
+	/// the worker has reconciled and every day bite due
+	/// (`failure::Step::BiteUnreadable`).
 	pub unreadable: usize,
+	/// Bites said with no game known (GWB22) placed in a game this pass,
+	/// and matched there.
+	pub placed: usize,
+	/// Such bites found in no game, or in several: kept, unplaced.
+	pub unplaced: usize,
+	/// Such bites left without a row because a game in play when they were
+	/// said holds no whole final yet: due again next pass.
+	pub waiting: usize,
+	/// Such bites due that this pass left for the next, past [`BATCH`].
+	pub days_carried: usize,
 }
 
 /// One worker pass.
@@ -309,7 +343,212 @@ pub(crate) async fn pass(db: &SqlitePool, done: &mut Done, now: DateTime<Utc>) -
 	// listed (it has a bite with no match row). So the sum is of now.
 	done.0.retain(|game, _| listed.contains(game));
 	passed.unreadable = done.0.values().map(|(_, unreadable)| unreadable).sum();
+	place_days(db, now, &mut passed).await?;
 	Ok(passed)
+}
+
+/// Where a bite said with no game known was placed (GWB22).
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Placement {
+	/// In this game, the one in play when it was said (or the one of several
+	/// with a followed team).
+	In(String),
+	/// In none, and why.
+	Unplaced(Reason),
+	/// Not yet: a game in play then holds no whole final.
+	Waits,
+}
+
+/// What placing one day bite did.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Placed {
+	/// Placed and matched: whether a row was added, and whether its match
+	/// is a play.
+	In { added: bool, matched: bool },
+	/// Unplaced: whether a row was added.
+	Unplaced { added: bool },
+	/// Waiting on a final; no row.
+	Waits,
+}
+
+/// Place and match the bites said with no game known that are due
+/// (paulgsc/some-ui#3721, GWB22), at most [`BATCH`] a pass, oldest first,
+/// the rest counted in [`Pass::days_carried`] (R1).
+///
+/// The `game-teams` setting is read once, as of this pass: a later change
+/// places nothing again until an engine bump. One that does not read leaves
+/// every day bite due, said at error and counted in [`Pass::failed`].
+///
+/// # Errors
+/// A storage failure while listing them.
+async fn place_days(db: &SqlitePool, now: DateTime<Utc>, passed: &mut Pass) -> Result<(), VoiceError> {
+	let mut due = {
+		let mut conn = db.acquire().await?;
+		bite_match::day_bites_to_place(&mut conn, i64::from(ENGINE_VERSION)).await?
+	};
+	passed.unreadable += due.unreadable;
+	if due.read.is_empty() {
+		return Ok(());
+	}
+	let teams = match settings::read::<GameTeams>(db).await {
+		Ok(standing) => standing.value.teams,
+		Err(err) => {
+			error!(error = %err, "bite reconciler: the game-teams setting does not read; day bites wait");
+			passed.failed += 1;
+			return Ok(());
+		}
+	};
+	passed.days_carried = due.read.len().saturating_sub(BATCH);
+	due.read.truncate(BATCH);
+	for bite in &due.read {
+		match place_one(db, bite, &teams, now).await {
+			Ok(Placed::In { added, matched }) => {
+				passed.placed += 1;
+				passed.added += usize::from(added);
+				passed.matched += usize::from(matched);
+			}
+			Ok(Placed::Unplaced { added }) => {
+				passed.unplaced += 1;
+				passed.added += usize::from(added);
+			}
+			Ok(Placed::Waits) => passed.waiting += 1,
+			Err(_) => passed.failed += 1,
+		}
+	}
+	Ok(())
+}
+
+/// Place `bite`, said with no game known, by when it was said on home's
+/// clock, and match it in the game it is placed in exactly as a bite of that
+/// game is matched ([`match_one`]); or keep it unplaced, with why.
+///
+/// An unplaced row records the whole play log's newest row as `log_row`,
+/// read before the games are, so a play kept between the reads lists it
+/// again rather than being claimed by it (R2). A placed one records its
+/// game's, as [`reconcile`] does.
+async fn place_one(db: &SqlitePool, bite: &GameBite, teams: &Teams, now: DateTime<Utc>) -> Result<Placed, VoiceError> {
+	let mut conn = db.acquire().await?;
+	let newest = game_feed_repo::newest_row(&mut conn).await?;
+	let found = match started_at_home(bite) {
+		Some(at) => place(&mut conn, at, teams).await?,
+		None => Placement::Unplaced(Reason::NoGameInPlay),
+	};
+	let (matched, missed_the_window) = match found {
+		Placement::Waits => return Ok(Placed::Waits),
+		Placement::Unplaced(reason) => (
+			Match {
+				scenario: bite.scenario().map(str::to_owned),
+				play: None,
+				method: if bite.scenario().is_some() { Method::Unmatched } else { Method::NoScenario },
+				gap_seconds: None,
+				engine_version: i64::from(ENGINE_VERSION),
+				log_row: newest,
+				placed_in: None,
+				reason: Some(reason),
+			},
+			false,
+		),
+		Placement::In(game) => {
+			let log_row = game_feed_repo::newest_play_row(&mut conn, &game).await?;
+			let log = game_feed_repo::game_log(&mut conn, &game).await?;
+			let (matched, missed) = match_one(&mut conn, &game, bite, &log, log_row, now).await?;
+			(Match { placed_in: Some(game), ..matched }, missed)
+		}
+	};
+	let stamp = now.to_rfc3339_opts(SecondsFormat::Millis, true);
+	let (added, _) = record(&mut conn, bite, &matched, missed_the_window, &stamp).await?;
+	Ok(if matched.reason.is_some() {
+		Placed::Unplaced { added }
+	} else {
+		Placed::In {
+			added,
+			matched: matches!(matched.method, Method::Nearest | Method::Next),
+		}
+	})
+}
+
+/// Which game, of any day, was in play at `at` on home's clock (GWB22).
+///
+/// The candidates are the games of the week home's newest scoreboard by
+/// `at` lists (`game_feed_repo::week`, as [`game_at`] reads it). A game was
+/// in play when it had kicked off by `at` and its last kept play (ESPN's
+/// wallclock) was no more than [`WINDOW`] before it: each game's plays read
+/// by `game_feed_play_by_game`, a few hundred rows, about 16 games a week.
+/// The bite's day and time zone are only hints, never read here.
+///
+/// If a game in play then holds no whole final, the bite waits, as a bite
+/// of that game would. Of one game in play, it is placed there; of several,
+/// only in the one with a team `teams` names, if exactly one has; else it
+/// is unplaced. Never a guess.
+async fn place(conn: &mut SqliteConnection, at: DateTime<Utc>, teams: &Teams) -> Result<Placement, VoiceError> {
+	let as_of = at.to_rfc3339_opts(SecondsFormat::Millis, true);
+	let week = game_feed_repo::week(conn, &as_of).await?.unwrap_or_default();
+	let mut in_play = Vec::new();
+	for game in week.games {
+		if game.kickoff.is_none_or(|kickoff| kickoff > at) {
+			continue;
+		}
+		let mut last: Option<DateTime<Utc>> = None;
+		for wallclock in game_feed_repo::wallclocks(conn, &game.id).await? {
+			// ESPN's text: one that does not read says nothing of when the
+			// game was, never an error (as `scenario_engine` reads it).
+			if let Ok(played) = DateTime::parse_from_rfc3339(&wallclock) {
+				last = last.max(Some(played.with_timezone(&Utc)));
+			}
+		}
+		if last.is_some_and(|last| at <= last + WINDOW) {
+			in_play.push(game);
+		}
+	}
+	for game in &in_play {
+		if !game_feed_repo::holds_final(conn, &game.id).await? {
+			return Ok(Placement::Waits);
+		}
+	}
+	Ok(match in_play.as_slice() {
+		[] => Placement::Unplaced(Reason::NoGameInPlay),
+		[one] => Placement::In(one.id.clone()),
+		several => {
+			let followed: Vec<_> = several
+				.iter()
+				.filter(|game| !teams.is_empty() && teams.follows(game.home.team.as_deref(), game.away.team.as_deref()))
+				.collect();
+			match followed.as_slice() {
+				[one] => Placement::In(one.id.clone()),
+				_ => Placement::Unplaced(Reason::SeveralInPlay),
+			}
+		}
+	})
+}
+
+/// Add `matched` as `bite`'s newest match unless it already is, and count
+/// a miss on the phone's own clock once, when its verdict is new (C1844,
+/// #1355). Returns whether a row was added and whether it was so counted.
+///
+/// The bite's offset is never measured later, so such a miss is an event,
+/// not a level that could clear. An engine bump adds the row again, and
+/// counts it again; a log that grew past an `unmatched` row adds one with a
+/// newer `log_row` (#1353, R2) but the same miss, which is not counted
+/// again. A day bite (GWB22) placed in the same game is the same miss too.
+async fn record(conn: &mut SqliteConnection, bite: &GameBite, matched: &Match, missed_the_window: bool, stamp: &str) -> Result<(bool, bool), VoiceError> {
+	// `add_match` checks the newest match, then inserts: IMMEDIATE takes
+	// the write lock before the check, so no other writer lands between
+	// them and the upgrade cannot fail as busy.
+	let mut tx = sqlx::Connection::begin_with(&mut *conn, "BEGIN IMMEDIATE").await?;
+	let before = bite_match::newest_match(&mut tx, &bite.subject, &bite.note_id).await?;
+	let added = bite_match::add_match(&mut tx, &bite.subject, &bite.note_id, matched, stamp).await?;
+	tx.commit().await?;
+	let same_miss = before.is_some_and(|before| {
+		Match {
+			log_row: matched.log_row,
+			..before
+		} == *matched
+	});
+	let counted = added && !same_miss && missed_the_window && bite.bite.offset.is_none();
+	if counted {
+		Failure::alone(Step::BiteUnmeasuredClock, &"a bite said without the live connection missed its play's window");
+	}
+	Ok((added, counted))
 }
 
 /// When `bite` started, on home's clock: the phone's time plus home's clock
@@ -350,30 +589,9 @@ pub(crate) async fn reconcile(db: &SqlitePool, game: &str, now: DateTime<Utc>) -
 	for bite in &bites {
 		let (matched, missed_the_window) = match_one(&mut conn, game, bite, &log, log_row, now).await?;
 		done.matched += usize::from(matches!(matched.method, Method::Nearest | Method::Next));
-		// `add_match` checks the newest match, then inserts: IMMEDIATE takes
-		// the write lock before the check, so no other writer lands between
-		// them and the upgrade cannot fail as busy.
-		let mut tx = sqlx::Connection::begin_with(&mut *conn, "BEGIN IMMEDIATE").await?;
-		let before = bite_match::newest_match(&mut tx, &bite.subject, &bite.note_id).await?;
-		let added = bite_match::add_match(&mut tx, &bite.subject, &bite.note_id, &matched, &stamp).await?;
-		tx.commit().await?;
+		let (added, counted) = record(&mut conn, bite, &matched, missed_the_window, &stamp).await?;
 		done.added += usize::from(added);
-		// A miss on the phone's own clock, counted once, when its verdict is
-		// new (C1844, #1355): the bite's offset is never measured later, so
-		// it is an event, not a level that could clear. An engine bump adds
-		// the row again, and counts it again; a log that grew past an
-		// `unmatched` row adds one with a newer `log_row` (#1353, R2) but the
-		// same miss, which is not counted again.
-		let same_miss = before.is_some_and(|before| {
-			Match {
-				log_row: matched.log_row,
-				..before
-			} == matched
-		});
-		if added && !same_miss && missed_the_window && bite.bite.offset.is_none() {
-			Failure::alone(Step::BiteUnmeasuredClock, &"a bite said without the live connection missed its play's window");
-			done.unmeasured += 1;
-		}
+		done.unmeasured += usize::from(counted);
 	}
 	Ok(done)
 }
@@ -399,6 +617,8 @@ async fn match_one(
 		gap_seconds: None,
 		engine_version,
 		log_row: (method == Method::Unmatched).then_some(log_row).flatten(),
+		placed_in: None,
+		reason: None,
 	};
 	let Some(named) = bite.scenario() else {
 		return Ok((unmatched(None, Method::NoScenario), false));
@@ -460,6 +680,8 @@ async fn match_one(
 				gap_seconds: Some(gap),
 				engine_version,
 				log_row: None,
+				placed_in: None,
+				reason: None,
 			},
 			false,
 		),
@@ -540,6 +762,7 @@ pub(crate) async fn propose(db: &SqlitePool, game: &str, subject: &str, note_id:
 mod tests {
 	use super::{hold_open, pass, propose, reconcile, Done, Pass, Proposal, Reconciled, BATCH, OVERDUE};
 	use crate::failure::{self, held, Step};
+	use admin_setting_repo::SetBy;
 	use chrono::{DateTime, SecondsFormat, TimeDelta, Utc};
 	use game_feed_repo::{Fetched, Response};
 	use metrics_util::debugging::DebuggingRecorder;
@@ -548,7 +771,7 @@ mod tests {
 	use serde_json::{json, Value};
 	use sqlx::{sqlite::SqlitePoolOptions, SqlitePool};
 	use voice_repo::bite_match;
-	use voice_repo::bite_match::{newest_match, Method};
+	use voice_repo::bite_match::{newest_match, Match, Method, Reason};
 	use voice_repo::VoiceError;
 
 	static MIGRATOR: sqlx::migrate::Migrator = sqlx::migrate!("../../../migrations");
@@ -1321,5 +1544,362 @@ mod tests {
 		let again = pass(&db, &mut done, end).await.unwrap();
 		assert_eq!((again.games, again.added), (1, 1), "the mapping changed the game's state");
 		assert_eq!(matched(&db, "later").await.0, Method::Nearest);
+	}
+
+	/// GWB22: a second game of the week, kicked off with the first.
+	const OTHER: &str = "401873011";
+
+	/// The week with [`GAME`] and [`OTHER`], `SF @ SEA`, kicked off together.
+	fn board_of_two() -> Vec<u8> {
+		let side = |home_away: &str, team: &str| json!({ "homeAway": home_away, "team": { "abbreviation": team }, "score": "0" });
+		let event = |id: &str, name: &str, home: &str, away: &str| {
+			json!({
+				"id": id, "date": "2026-10-23T00:15Z", "shortName": name,
+				"status": { "type": { "state": "pre", "completed": false } },
+				"competitions": [{ "competitors": [side("home", home), side("away", away)] }],
+			})
+		};
+		json!({
+			"season": { "year": 2026, "type": 2 }, "week": { "number": 8 },
+			"events": [event(GAME, "NE @ CHI", "CHI", "NE"), event(OTHER, "SF @ SEA", "SEA", "SF")],
+		})
+		.to_string()
+		.into_bytes()
+	}
+
+	/// A bite said with no game known: its `ref` is `day`, its time zone `tz`.
+	#[expect(clippy::too_many_arguments, reason = "a bite's fields, as `bite_on` takes them, and its time zone")]
+	async fn day_bite(db: &SqlitePool, note: &str, day: &str, scenario: Option<&str>, how: &str, started: DateTime<Utc>, offset_ms: Option<i64>, tz: Option<i64>) {
+		sqlx::query(
+			"INSERT INTO voice_note (subject_id, note_id, of_kind, of_ref, recorded_at, content_type, size, sha256, stored_at)
+			 VALUES (?1, ?2, 'game', ?3, ?2, 'audio/webm', 1, 's', 'now')",
+		)
+		.bind(SUBJECT)
+		.bind(note)
+		.bind(day)
+		.execute(db)
+		.await
+		.unwrap();
+		sqlx::query(
+			"INSERT INTO game_bite (subject_id, note_id, scenario_id, how, live_strip, watching, started_at, clock_offset_ms, mode, catalog_version, tz_minutes)
+			 VALUES (?1, ?2, ?3, ?4, '', 1, ?5, ?6, 'standard', 1, ?7)",
+		)
+		.bind(SUBJECT)
+		.bind(note)
+		.bind(scenario)
+		.bind(how)
+		.bind(started.to_rfc3339_opts(SecondsFormat::Millis, true))
+		.bind(offset_ms)
+		.bind(tz)
+		.execute(db)
+		.await
+		.unwrap();
+	}
+
+	/// The bite's newest match, whole.
+	async fn newest(db: &SqlitePool, note: &str) -> Match {
+		let mut conn = db.acquire().await.unwrap();
+		newest_match(&mut conn, SUBJECT, note).await.unwrap().unwrap()
+	}
+
+	/// The owner follows `teams` (`settings::GameTeams`), as JSON.
+	async fn follow(db: &SqlitePool, teams: &str) {
+		admin_setting_repo::append(&mut db.acquire().await.unwrap(), "game-teams", teams, SetBy::Owner, "2026-10-01T00:00:00Z")
+			.await
+			.unwrap();
+	}
+
+	/// GWB22: a bite said with no game known, while one game was in play, is
+	/// placed in that game and matched there as its own bites are; the next
+	/// pass, with nothing new, adds nothing.
+	#[tokio::test]
+	async fn a_day_bite_is_placed_in_the_one_game_in_play_and_matched_there() {
+		let db = pool().await;
+		let plays = plays();
+		let play = third_long(&plays);
+		kept_game(&db, &play).await;
+		let t = wall(&play);
+		day_bite(
+			&db,
+			"day",
+			"day:2026-10-23",
+			Some("in.third-long"),
+			"just-happened",
+			t + TimeDelta::seconds(30),
+			Some(0),
+			None,
+		)
+		.await;
+		let end = wall(plays.last().unwrap()) + TimeDelta::minutes(10);
+		let mut done = Done::default();
+		let first = pass(&db, &mut done, end).await.unwrap();
+		assert_eq!((first.placed, first.unplaced, first.waiting, first.added, first.matched), (1, 0, 0, 1, 1), "{first:?}");
+		let held = newest(&db, "day").await;
+		assert_eq!(
+			(held.placed_in.as_deref(), held.reason, held.method, held.play.as_deref(), held.gap_seconds),
+			(Some(GAME), None, Method::Nearest, Some(play.id.as_str()), Some(30))
+		);
+		let again = pass(&db, &mut done, end + TimeDelta::minutes(10)).await.unwrap();
+		assert_eq!((again.placed, again.added), (0, 0), "nothing new: not placed again");
+	}
+
+	/// GWB22, the Sunday-night case: a game kicked off on one day and ran
+	/// past the owner's midnight, so the phone said the next day. The bite is
+	/// placed by when it was said, in the game in play then, whatever day it
+	/// names: kickoff was 22:15 on 2026-10-22 at the phone's UTC-2, the play
+	/// at 00:26 on 2026-10-23 there.
+	#[tokio::test]
+	async fn a_day_bite_said_past_midnight_is_placed_in_the_game_that_kicked_off_the_day_before() {
+		let db = pool().await;
+		let plays = plays();
+		let late = plays.iter().find(|p| p.wallclock.as_deref() == Some("2026-10-23T02:26:10Z")).unwrap().clone();
+		keep(&db, Fetched::Scoreboard, &board(), at("2026-10-22T23:00:00Z")).await;
+		let end = wall(plays.last().unwrap()) + TimeDelta::minutes(5);
+		keep(&db, Fetched::Summary(GAME), FINAL, end).await;
+		day_bite(
+			&db,
+			"past-midnight",
+			"day:2026-10-23",
+			Some("in.third-long"),
+			"just-happened",
+			wall(&late) + TimeDelta::seconds(20),
+			Some(0),
+			Some(-120),
+		)
+		.await;
+		let passed = pass(&db, &mut Done::default(), end + TimeDelta::minutes(5)).await.unwrap();
+		assert_eq!(passed.placed, 1, "{passed:?}");
+		let held = newest(&db, "past-midnight").await;
+		assert_eq!(
+			(held.placed_in.as_deref(), held.method, held.play.as_deref()),
+			(Some(GAME), Method::Nearest, Some(late.id.as_str()))
+		);
+	}
+
+	/// GWB22: of two games in play, a day bite is placed only in the one with
+	/// a followed team, when exactly one has; with every game followed (no
+	/// team named) or both followed it is unplaced, `several_in_play`, never
+	/// a guess. The setting is read as of the placing pass: a bite unplaced
+	/// before the owner chose a team is not placed again for it.
+	#[tokio::test]
+	async fn of_two_games_in_play_a_day_bite_is_placed_only_by_one_followed_team() {
+		let db = pool().await;
+		let plays = plays();
+		let play = third_long(&plays);
+		let t = wall(&play);
+		let end = wall(plays.last().unwrap()) + TimeDelta::minutes(5);
+		keep(&db, Fetched::Scoreboard, &board_of_two(), at("2026-10-22T23:00:00Z")).await;
+		keep(&db, Fetched::Summary(GAME), FINAL, end).await;
+		keep(&db, Fetched::Summary(OTHER), FINAL, end).await;
+		let mut done = Done::default();
+
+		day_bite(
+			&db,
+			"every",
+			"day:2026-10-22",
+			Some("in.third-long"),
+			"just-happened",
+			t + TimeDelta::seconds(30),
+			Some(0),
+			Some(-300),
+		)
+		.await;
+		let first = pass(&db, &mut done, end + TimeDelta::minutes(1)).await.unwrap();
+		assert_eq!((first.placed, first.unplaced, first.added), (0, 1, 1), "{first:?}");
+		let mut conn = db.acquire().await.unwrap();
+		let newest_row = game_feed_repo::newest_row(&mut conn).await.unwrap();
+		drop(conn);
+		let unplaced = newest(&db, "every").await;
+		assert_eq!(
+			(unplaced.method, unplaced.reason, unplaced.placed_in.as_deref(), unplaced.play.as_deref(), unplaced.log_row),
+			(Method::Unmatched, Some(Reason::SeveralInPlay), None, None, newest_row),
+			"marked with the whole log's newest row"
+		);
+
+		follow(&db, r#"{"teams":["SF"]}"#).await;
+		day_bite(
+			&db,
+			"sf",
+			"day:2026-10-22",
+			Some("in.third-long"),
+			"just-happened",
+			t + TimeDelta::seconds(30),
+			Some(0),
+			None,
+		)
+		.await;
+		let second = pass(&db, &mut done, end + TimeDelta::minutes(2)).await.unwrap();
+		assert_eq!((second.placed, second.unplaced, second.added), (1, 0, 1), "only the new bite: {second:?}");
+		let placed = newest(&db, "sf").await;
+		assert_eq!((placed.placed_in.as_deref(), placed.method), (Some(OTHER), Method::Nearest), "SF's game");
+		assert_eq!(newest(&db, "every").await, unplaced, "placed as of its pass, not again for a new setting");
+
+		follow(&db, r#"{"teams":["CHI","SF"]}"#).await;
+		day_bite(
+			&db,
+			"both",
+			"day:2026-10-22",
+			Some("in.third-long"),
+			"just-happened",
+			t + TimeDelta::seconds(30),
+			Some(0),
+			None,
+		)
+		.await;
+		pass(&db, &mut done, end + TimeDelta::minutes(3)).await.unwrap();
+		assert_eq!(newest(&db, "both").await.reason, Some(Reason::SeveralInPlay), "each game in play has a followed team");
+	}
+
+	/// GWB22: a day bite said while no game was in play is unplaced, marked
+	/// with the whole log's newest row, and not looked at again until that
+	/// log grows; then it is placed in the game whose plays came. It is
+	/// never counted as waiting on a final of a game "day:…", and a bite
+	/// said first and never mapped is unplaced too, with no scenario.
+	#[tokio::test]
+	async fn a_day_bite_with_no_game_in_play_is_placed_once_the_log_passes_its_mark() {
+		let db = pool().await;
+		let plays = plays();
+		let play = third_long(&plays);
+		let t = wall(&play);
+		keep(&db, Fetched::Scoreboard, &board(), at("2026-10-22T23:00:00Z")).await;
+		day_bite(
+			&db,
+			"early",
+			"day:2026-10-22",
+			Some("in.third-long"),
+			"just-happened",
+			t + TimeDelta::seconds(30),
+			Some(0),
+			None,
+		)
+		.await;
+		day_bite(&db, "unsaid", "day:2026-10-22", None, "said-first", t + TimeDelta::seconds(30), Some(0), None).await;
+		let mut done = Done::default();
+		let first = pass(&db, &mut done, t + TimeDelta::minutes(2)).await.unwrap();
+		assert_eq!((first.unplaced, first.added), (2, 2), "{first:?}");
+		let early = newest(&db, "early").await;
+		assert_eq!((early.method, early.reason, early.log_row), (Method::Unmatched, Some(Reason::NoGameInPlay), None));
+		let unsaid = newest(&db, "unsaid").await;
+		assert_eq!((unsaid.method, unsaid.scenario, unsaid.reason), (Method::NoScenario, None, Some(Reason::NoGameInPlay)));
+
+		let later = t + OVERDUE + TimeDelta::minutes(1);
+		let quiet = pass(&db, &mut done, later).await.unwrap();
+		assert_eq!(
+			(quiet.unplaced, quiet.added, quiet.no_final, quiet.never_fetched),
+			(0, 0, 0, 0),
+			"not due: the log has not grown; and no game \"day:...\" waits on a final: {quiet:?}"
+		);
+
+		keep(&db, Fetched::Summary(GAME), FINAL, later).await;
+		let grown = pass(&db, &mut done, later + TimeDelta::minutes(10)).await.unwrap();
+		assert_eq!(grown.placed, 2, "{grown:?}");
+		let placed = newest(&db, "early").await;
+		assert_eq!((placed.placed_in.as_deref(), placed.method, placed.reason), (Some(GAME), Method::Nearest, None));
+		assert_eq!(newest(&db, "unsaid").await.placed_in.as_deref(), Some(GAME));
+	}
+
+	/// GWB22 with R1: a pass places at most `BATCH` day bites, oldest first,
+	/// and counts the rest, which the next pass takes.
+	#[tokio::test]
+	async fn a_pass_places_at_most_batch_day_bites_and_carries_the_rest() {
+		let db = pool().await;
+		keep(&db, Fetched::Scoreboard, &board(), at("2026-10-22T23:00:00Z")).await;
+		let t = at("2026-10-23T01:00:00Z");
+		for n in 0..BATCH + 2 {
+			let note = ["d", &(100 + n).to_string()].concat();
+			day_bite(&db, &note, "day:2026-10-22", Some("in.sack"), "just-happened", t, Some(0), None).await;
+		}
+		let mut done = Done::default();
+		let first = pass(&db, &mut done, t + TimeDelta::minutes(1)).await.unwrap();
+		assert_eq!((first.unplaced, first.days_carried), (BATCH, 2), "{first:?}");
+		let second = pass(&db, &mut done, t + TimeDelta::minutes(11)).await.unwrap();
+		assert_eq!((second.unplaced, second.days_carried), (2, 0), "{second:?}");
+	}
+
+	/// GWB22: a day bite said while a game was in play that holds no whole
+	/// final yet waits, with no row, as a bite of that game would; it is
+	/// placed once the final is kept.
+	#[tokio::test]
+	async fn a_day_bite_waits_while_a_game_in_play_holds_no_whole_final() {
+		let db = pool().await;
+		let plays = plays();
+		let play = third_long(&plays);
+		let t = wall(&play);
+		keep(&db, Fetched::Scoreboard, &board(), at("2026-10-22T23:00:00Z")).await;
+		keep(&db, Fetched::Summary(GAME), &live_through(&play), t + TimeDelta::seconds(5)).await;
+		day_bite(
+			&db,
+			"live",
+			"day:2026-10-22",
+			Some("in.third-long"),
+			"just-happened",
+			t + TimeDelta::seconds(30),
+			Some(0),
+			None,
+		)
+		.await;
+		let mut done = Done::default();
+		for minutes in [2, 12] {
+			let waiting = pass(&db, &mut done, t + TimeDelta::minutes(minutes)).await.unwrap();
+			assert_eq!((waiting.waiting, waiting.added, waiting.placed, waiting.unplaced), (1, 0, 0, 0), "{waiting:?}");
+		}
+		let mut conn = db.acquire().await.unwrap();
+		assert_eq!(newest_match(&mut conn, SUBJECT, "live").await.unwrap(), None, "no row while it waits");
+		drop(conn);
+		let end = wall(plays.last().unwrap()) + TimeDelta::minutes(5);
+		keep(&db, Fetched::Summary(GAME), FINAL, end).await;
+		let placed = pass(&db, &mut done, end + TimeDelta::minutes(1)).await.unwrap();
+		assert_eq!((placed.placed, placed.waiting), (1, 0), "{placed:?}");
+		assert_eq!(newest(&db, "live").await.play.as_deref(), Some(play.id.as_str()));
+	}
+
+	/// GWB22 with #1355: a day bite placed in a game, said on an unmeasured
+	/// clock and missing its play's window, is counted once; when its game's
+	/// log grows it is matched again there (R2), the same miss, not counted
+	/// again.
+	#[tokio::test(flavor = "multi_thread")]
+	async fn a_placed_day_bites_unmeasured_miss_is_counted_once() {
+		let db = pool().await;
+		let plays = plays();
+		let play = third_long(&plays);
+		kept_game(&db, &play).await;
+		let t = wall(&play);
+		day_bite(
+			&db,
+			"slow",
+			"day:2026-10-22",
+			Some("in.third-long"),
+			"just-happened",
+			t + TimeDelta::seconds(30) - TimeDelta::minutes(3),
+			None,
+			None,
+		)
+		.await;
+		let end = wall(plays.last().unwrap()) + TimeDelta::minutes(5);
+		let mut done = Done::default();
+		let recorder = DebuggingRecorder::new();
+		let snapshotter = recorder.snapshotter();
+		let first = metrics::with_local_recorder(&recorder, || {
+			tokio::task::block_in_place(|| tokio::runtime::Handle::current().block_on(pass(&db, &mut done, end)))
+		})
+		.unwrap();
+		assert_eq!(first.placed, 1, "{first:?}");
+		let missed = newest(&db, "slow").await;
+		assert_eq!((missed.placed_in.as_deref(), missed.method), (Some(GAME), Method::Unmatched));
+		assert_eq!(held::seen(&snapshotter).counted(Step::BiteUnmeasuredClock), Some(1));
+
+		let mut revised: Value = serde_json::from_slice(FINAL).unwrap();
+		revised["drives"]["previous"][0]["plays"][0]["text"] = json!("A revised play.");
+		keep(&db, Fetched::Summary(GAME), revised.to_string().as_bytes(), end + TimeDelta::minutes(30)).await;
+		let recorder = DebuggingRecorder::new();
+		let snapshotter = recorder.snapshotter();
+		let grown = metrics::with_local_recorder(&recorder, || {
+			tokio::task::block_in_place(|| tokio::runtime::Handle::current().block_on(pass(&db, &mut done, end + TimeDelta::minutes(40))))
+		})
+		.unwrap();
+		assert_eq!((grown.placed, grown.added), (1, 1), "matched again in its game: {grown:?}");
+		let again = newest(&db, "slow").await;
+		assert!(again.log_row > missed.log_row, "a newer row of its game's log");
+		assert_eq!(held::seen(&snapshotter).counted(Step::BiteUnmeasuredClock), None, "the same miss");
 	}
 }

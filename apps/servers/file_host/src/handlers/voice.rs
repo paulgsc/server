@@ -108,6 +108,8 @@ pub(crate) struct NoteQuery {
 	unit: Option<String>,
 	#[serde(rename = "unitSide")]
 	unit_side: Option<String>,
+	/// A day bite's UTC offset in east-positive minutes (GWB22).
+	tz: Option<String>,
 }
 
 /// `PUT /voice-notes/:id`
@@ -136,8 +138,10 @@ fn refusal(err: VoiceError) -> FileHostError {
 /// `PUT /voice-notes/:id?of=&ref=&at=`, the request body being the audio
 /// itself and its `Content-Type` its container.
 ///
-/// A game bite (`of=game`, `ref` the game's id) also says its bite's fields
-/// (`voice_repo::SaidBite`), stored beside the note in the same transaction.
+/// A game bite (`of=game`, `ref` the game's id, or `day:YYYY-MM-DD` for one
+/// said with no game known, GWB22) also says its bite's fields
+/// (`voice_repo::SaidBite`, `tz` only on a day bite), stored beside the note
+/// in the same transaction.
 /// A Studio take (`of=studio`, `ref` the take as `<project>:<shot>:<take>`)
 /// says nothing more, as a reflection does; a redo is a new note. A take a
 /// list of Drive's takes home already holds names is recorded as on Drive
@@ -183,6 +187,7 @@ pub(crate) async fn put_note(
 			catalog: query.catalog.as_deref(),
 			unit: query.unit.as_deref(),
 			unit_side: query.unit_side.as_deref(),
+			tz: query.tz.as_deref(),
 		},
 	};
 	let note = voice_repo::describe(&id, said, &body).map_err(FileHostError::unprocessable_entity)?;
@@ -2557,5 +2562,38 @@ mod tests {
 				"mode": "standard", "catalog": 2, "unit": "coaching", "unitSide": "BUF"
 			})
 		);
+	}
+
+	/// GWB22 (paulgsc/some-ui#3721): a bite said with no game known reaches
+	/// home with its day and its time zone; a time zone on a bite said with
+	/// the game's id is a 422 naming `tz`, and so is a day that is no date.
+	#[tokio::test]
+	async fn a_day_bite_reaches_home_with_its_time_zone() {
+		const FIELDS: &str = "&at=2026-12-07T20:41:09Z&scenario=in.third-long&how=just-happened&strip=&watching=1\
+			&started=2026-12-07T20:41:07.250Z&mode=standard&catalog=2";
+		let state = state().await;
+		let phone = session(&state, A, Carrier::Bearer).await;
+		let app = app(state);
+
+		let day = ["/voice-notes/d1?of=game&ref=day:2026-12-07&tz=-300", FIELDS].concat();
+		let (status, answer) = put(&app, &day, Some(&phone), "audio/mp4", TAKE).await;
+		assert_eq!(status, StatusCode::OK, "{answer}");
+		assert_eq!((&answer["note"]["ref"], &answer["note"]["bite"]["tz"]), (&json!("day:2026-12-07"), &json!(-300)));
+		let no_tz = ["/voice-notes/d2?of=game&ref=day:2026-12-07", FIELDS].concat();
+		assert_eq!(
+			put(&app, &no_tz, Some(&phone), "audio/mp4", TAKE).await.0,
+			StatusCode::OK,
+			"a day bite may say no time zone"
+		);
+		for (bad, field) in [
+			("/voice-notes/d3?of=game&ref=401772981&tz=60", "tz"),
+			("/voice-notes/d3?of=game&ref=day:2026-12-07&tz=900", "tz"),
+			("/voice-notes/d3?of=game&ref=day:2026-02-30", "ref"),
+			("/voice-notes/d3?of=game&ref=g", "ref"),
+		] {
+			let (status, answer) = put(&app, &[bad, FIELDS].concat(), Some(&phone), "audio/mp4", TAKE).await;
+			assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{bad}");
+			assert!(answer.to_string().contains(field), "{bad}: {answer}");
+		}
 	}
 }

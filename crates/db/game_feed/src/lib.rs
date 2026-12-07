@@ -317,6 +317,35 @@ pub async fn newest_play_row(conn: &mut SqliteConnection, game: &str) -> Result<
 		.await
 }
 
+/// The newest row of the whole play log, if it has one.
+///
+/// One read of its key. The reconciler marks a bite said with no game known that it could
+/// not place with it, and places it again only once the log passes it
+/// (paulgsc/some-ui#3721, GWB22).
+///
+/// # Errors
+/// Any `sqlx` failure.
+pub async fn newest_row(conn: &mut SqliteConnection) -> Result<Option<i64>, sqlx::Error> {
+	sqlx::query_scalar!(r#"SELECT MAX(row_id) AS "row?: i64" FROM game_feed_play"#).fetch_one(&mut *conn).await
+}
+
+/// ESPN's wallclock of each play version kept for `game` that has one.
+///
+/// Oldest row first, read by `game_feed_play_by_game`, a few hundred rows
+/// for a whole game. Text as ESPN wrote it; the reconciler reads the latest
+/// as when the game's last kept play happened (GWB22).
+///
+/// # Errors
+/// Any `sqlx` failure.
+pub async fn wallclocks(conn: &mut SqliteConnection, game: &str) -> Result<Vec<String>, sqlx::Error> {
+	sqlx::query_scalar!(
+		r#"SELECT wallclock AS "wallclock!" FROM game_feed_play WHERE game_id = ?1 AND wallclock IS NOT NULL ORDER BY row_id"#,
+		game
+	)
+	.fetch_all(&mut *conn)
+	.await
+}
+
 /// Whether home ever fetched a summary of `game`, whatever ESPN answered.
 ///
 /// The reconciler names a game home never fetched apart from one fetched but

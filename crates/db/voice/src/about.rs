@@ -11,11 +11,16 @@
 //! [`about`] is pure: the key and every field it fills come from the kind and
 //! the `ref` alone (and, for a Studio take, the idea answer that names it), so
 //! the library can filter its whole list by key before it reads anything
-//! more. What only another table knows (a game bite's scenario and the play
+//! more. The one exception is a game bite said with no game known (GWB22):
+//! the library's own read carries the game home placed it in, and
+//! [`placed`] keys it by that game. What only another table knows (a game bite's scenario and the play
 //! it was matched to, an interview answer's rung) is read for the page the
 //! library answers ([`with_game`], [`with_rung`]).
 
-use crate::{bite_match::Method, is_interview_ref, is_opening_question, is_point, How, Mode, Of, VoiceError, OPENING};
+use crate::{
+	bite_match::{Method, Reason},
+	day_of, is_interview_ref, is_opening_question, is_point, How, Mode, Of, VoiceError, OPENING,
+};
 use game_scenarios::{Half, Phase, Scenario};
 use rust_round_repo::{
 	interview::{Rung, Sent},
@@ -107,12 +112,18 @@ pub enum StudioForm {
 /// play home matched it to.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct GameAbout {
-	/// The game's id (ESPN's event id), the note's `ref`.
+	/// The game's id (ESPN's event id): the note's `ref`, or for a bite said
+	/// with no game known (GWB22), the game home placed it in; while
+	/// unplaced, its `ref` as stored (`day:2026-12-07`).
 	pub game: String,
 	/// The game as ESPN's scoreboard names it (`NE @ CHI`), from the newest
 	/// summary home fetched of it; null while home has fetched none that
-	/// names both teams.
+	/// names both teams, and for a day bite still unplaced.
 	pub label: Option<String>,
+	/// For every bite said with no game known (GWB22), placed or not, its
+	/// `ref`, `day:YYYY-MM-DD`; null for a bite said with a game's id.
+	#[serde(rename = "placedFrom")]
+	pub placed_from: Option<String>,
 	/// The bite as the phone described it; null for a game note with no
 	/// bite row.
 	pub bite: Option<BiteAbout>,
@@ -161,9 +172,13 @@ pub struct MatchAbout {
 	/// play after it was (the snap to come for a bite on its offer, or the
 	/// nearer play for one tied to no offer); else
 	/// why not: `unmatched` (no play the scenario's rule accepts), `not-a-play`
-	/// (the scenario is about a stretch of the game) or `no-scenario` (said
-	/// first and never mapped).
-	pub method: Method,
+	/// (the scenario is about a stretch of the game), `no-scenario` (said
+	/// first and never mapped) or `unplaced` (said with no game known, and
+	/// home placed it in none: `reason` says why, GWB22).
+	pub method: MatchMethod,
+	/// Why a bite said with no game known was placed in no game:
+	/// `no_game_in_play` or `several_in_play`; null otherwise.
+	pub reason: Option<Reason>,
 	/// The scenario it was matched under.
 	pub scenario: Option<String>,
 	/// The bite's start minus the play's time, in seconds: negative when the
@@ -171,6 +186,35 @@ pub struct MatchAbout {
 	pub gap_seconds: Option<i64>,
 	/// The play, as home last saw it; null without one.
 	pub play: Option<Play>,
+}
+
+/// [`MatchAbout::method`]: a stored [`Method`], or `unplaced` for a day
+/// bite home placed in no game (GWB22), whatever its stored method.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum MatchMethod {
+	Nearest,
+	Next,
+	Unmatched,
+	NotAPlay,
+	NoScenario,
+	Unplaced,
+}
+
+impl MatchMethod {
+	/// What the wire says of a match made by `method`, unplaced with `reason`
+	/// or not.
+	#[must_use]
+	pub const fn of(method: Method, reason: Option<Reason>) -> Self {
+		match (reason, method) {
+			(Some(_), _) => Self::Unplaced,
+			(None, Method::Nearest) => Self::Nearest,
+			(None, Method::Next) => Self::Next,
+			(None, Method::Unmatched) => Self::Unmatched,
+			(None, Method::NotAPlay) => Self::NotAPlay,
+			(None, Method::NoScenario) => Self::NoScenario,
+		}
+	}
 }
 
 /// A play of the game's feed, its latest version.
@@ -218,6 +262,7 @@ pub fn about(of: Of, of_ref: &str, idea: Option<(String, String)>) -> About {
 			detail: Detail::Game(Box::new(GameAbout {
 				game: of_ref.to_owned(),
 				label: None,
+				placed_from: day_of(of_ref).map(|_| of_ref.to_owned()),
 				bite: None,
 				matched: None,
 				half: None,
@@ -233,6 +278,20 @@ pub fn about(of: Of, of_ref: &str, idea: Option<(String, String)>) -> About {
 		Of::Studio => studio(of_ref, idea),
 		Of::RustRound => rust_round(of_ref),
 		Of::Interview => interview(of_ref),
+	}
+}
+
+/// `about`, a bite said with no game known (GWB22), as of where home
+/// placed it.
+///
+/// Keyed and named by `game`, so the library's `about` filter
+/// for that game lists it beside the game's own bites. `placed` is the
+/// `placed_in` of the bite's newest match; with none, or for any other
+/// take, `about` is left as it is.
+pub fn placed(about: &mut About, placed: Option<String>) {
+	if let (Detail::Game(game), Some(placed)) = (&mut about.detail, placed) {
+		about.key = key(Of::Game.as_str(), &placed);
+		game.game = placed;
 	}
 }
 
@@ -355,7 +414,10 @@ pub async fn with_game(conn: &mut SqliteConnection, subject: &str, note_id: &str
 	let Detail::Game(game) = &mut about.detail else {
 		return Ok(());
 	};
-	game.label = if let Some(label) = labels.get(&game.game) {
+	game.label = if game.placed_from.as_ref() == Some(&game.game) {
+		// A day bite still unplaced names no game.
+		None
+	} else if let Some(label) = labels.get(&game.game) {
 		label.clone()
 	} else {
 		let label = label(conn, &game.game).await?;
@@ -371,7 +433,8 @@ pub async fn with_game(conn: &mut SqliteConnection, subject: &str, note_id: &str
 			None => None,
 		};
 		game.matched = Some(MatchAbout {
-			method: matched.method,
+			method: MatchMethod::of(matched.method, matched.reason),
+			reason: matched.reason,
 			scenario: matched.scenario,
 			gap_seconds: matched.gap_seconds,
 			play,

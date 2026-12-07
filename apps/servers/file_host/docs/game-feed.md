@@ -436,3 +436,93 @@ which reads bites and writes `bite_match`, is a separate worker (call C160,
   changed; a reader takes a bite's newest. A bite whose newest match was made
   under an older `ENGINE_VERSION` is matched again once, whatever its week, so
   a rule change reaches every bite. Logs carry counts only.
+
+## A bite said with no game known (GWB22)
+
+paulgsc/some-ui#3721. The phone can take a bite before it knows the game
+(no live connection, no game picked). Home places such a bite in the game
+that was in play when it was said, then matches it there as any bite of that
+game. Agreed by the coordinator with the UI session, 2026-12-07.
+
+- **Intake** (`voice_repo::describe`, `PUT /voice-notes/:id?of=game`). A
+  game note's `ref` is ESPN's event id (one or more ASCII digits) or
+  `day:YYYY-MM-DD` with a real calendar date (`voice_repo::day_of`);
+  anything else is a 422 naming `ref`. A day bite may say `tz`, the phone's
+  UTC offset in east-positive whole minutes (`-getTimezoneOffset()`), -840
+  to 840, kept as `game_bite.tz_minutes`
+  (`20261207000400_add_tz_to_game_bite`); a missing one is accepted. `tz`
+  on any other note, a bite said with a game's id included, is a 422 naming
+  `tz`. The day and the offset are hints kept as said: placement reads
+  neither.
+- **Placement** (`reconcile::place`). The instant is the bite's `started`
+  on home's clock (`started_at_home`: the phone's time plus the measured
+  offset). The candidates are the games of the week the newest scoreboard
+  kept by that instant lists, whatever their day. A game was **in play**
+  then when it had kicked off by the instant and its last kept play (ESPN's
+  wallclock) was at most `reconcile::WINDOW` (90 s) before it.
+  - **A guard.** If any game in play then holds no whole final
+    (`game_feed_repo::holds_final`), the bite waits: no row this pass, as a
+    bite of that game would wait (`Pass::waiting`).
+  - **One game in play:** placed in it. **None:** unplaced,
+    `no_game_in_play`. **Several:** placed only in the one with a team the
+    `game-teams` setting names, when exactly one has; otherwise unplaced,
+    `several_in_play`. With no team named (every game followed) several are
+    always unplaced. Never a guess.
+  - **Placed**, it is matched in that game exactly as that game's bites are
+    (`match_one`, with the game's log and `log_row`), and the row records
+    `bite_match.placed_in`. **Unplaced**, the row is `unmatched` (or
+    `no-scenario`, for a bite said first that nothing mapped, since
+    `unmatched` must name a scenario) with `bite_match.reason`
+    (`20261207000500_place_a_day_bite`; a CHECK holds a reason only on
+    those two methods and never with `placed_in`).
+  - **What it does not see.** A game in play then whose plays home had not
+    kept yet (one no team chose is fetched only once completed) is not a
+    candidate. If the bite is unplaced, the next play kept anywhere places
+    it again (below), so such a game is counted once its plays come; a bite
+    already placed in another game is not moved, short of an engine bump.
+- **Relisting, by markers, never a clock** (`bite_match::day_bites_to_place`).
+  A day bite is due when no match of it was made under the current
+  `ENGINE_VERSION`, when a mapping is newer than its match, or:
+  - **unplaced:** once the whole play log's newest row passes the `log_row`
+    its unplaced row recorded (`game_feed_repo::newest_row`, `MAX(row_id)`,
+    one read of the key, taken before the games are read, so a play kept
+    between the two reads lists it again);
+  - **placed and `unmatched`:** once its placed game's log passes its
+    `log_row`, R2's rule for that game.
+  The games' own listing (`games_with_bites_to_match`, and so
+  `bites_of_game`, `bite_state` and `unmatched_before`) excludes `day:`
+  refs, so a day bite is never a game, never `no_final` or `never_fetched`
+  for a game `day:…`. A day bite waiting on a final is not counted overdue
+  yet.
+- **The `game-teams` snapshot.** The setting is read once by the pass that
+  places, and a later change places nothing again: a bite unplaced as
+  `several_in_play` before the owner chose a team stays so until the log
+  passes its mark or the engine is bumped. A setting that does not read
+  leaves every day bite due, said at error and counted in `Pass::failed`.
+- **`ENGINE_VERSION`.** Placing is part of the matching rule (BM3), so it has
+  no version of its own: a bump places every day bite again, under the
+  setting as that pass reads it.
+- **Unmeasured clocks** (#1355). A placed day bite that misses its play's
+  window on an unmeasured clock is counted once, as any bite is
+  (`reconcile::record`); a newer row only because its game's log grew is
+  the same miss. An unplaced bite is no window miss and is never counted.
+- **On the wire** (`voice_repo::about`, `GET /voice-notes/takes`). A day
+  bite's `about.game` is the game it was placed in, else its `ref` as
+  stored (`day:2026-12-07`), and its key follows, so `?about=game:<id>`
+  lists a day bite placed in that game. `about.label` is that game's name,
+  null while unplaced. `about.placedFrom` is the `day:` ref of every day
+  bite, placed or not, and null for a bite said with a game's id.
+  `about.match.method` is `unplaced` when `about.match.reason`
+  (`no_game_in_play` or `several_in_play`) is set. `GET /games/:id/moments`
+  is unchanged.
+- **Against R1 to R3.** R1: at most `BATCH` day bites a pass, oldest note
+  first, the rest counted in `Pass::days_carried` and due next pass; a bite
+  waiting on a final keeps its place in the batch, as a failing game does.
+  R2: what lists a day bite is its newest match's marker against the play
+  log's key or a game's `game_feed_play_by_game`, never a time; placing one
+  reads, per game of one week (about 16), its plays by
+  `game_feed_play_by_game` and, for the few in play, its newest summary: no
+  read over all plays. The candidates come from `game_feed_repo::week` as
+  of the bite's instant, as `game_at` already reads a bite's game. R3: a
+  day bite is read again only when its marker says something changed, or
+  while it waits on a final.

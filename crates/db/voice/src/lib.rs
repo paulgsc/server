@@ -19,8 +19,9 @@
 //!   the note was said for, when, a container the transcriber reads, and a
 //!   size within [`NOTE_CEILING`].
 //! - **A game bite is a voice note** (paulgsc/some-ui#2074, "Decided" 1,
-//!   2026-10-26). Said for [`Of::Game`], its `ref` is the game's id, and what
-//!   it was said about and what the screen showed ([`Bite`]) is `game_bite`'s
+//!   2026-10-26). Said for [`Of::Game`], its `ref` is the game's id, or
+//!   `day:YYYY-MM-DD` for a bite said with no game known (GWB22, [`day_of`]),
+//!   and what it was said about and what the screen showed ([`Bite`]) is `game_bite`'s
 //!   row beside it, written in the same transaction as the note and its
 //!   audio, compared on a replay as the note is, and never updated. Only a
 //!   game note carries a bite, and every game note carries one.
@@ -318,6 +319,12 @@ pub struct Bite {
 	/// Whose unit: the team's code (`CHI`); `None` when the bite is about no
 	/// one team, or said no unit.
 	pub unit_side: Option<String>,
+	/// For a bite said with no game known (a `day:` ref, GWB22), the phone's
+	/// UTC offset then, in east-positive minutes, when it said one; `None`
+	/// for every other bite, and absent from the wire. A hint kept as said:
+	/// home places the bite by when it was said, never by this.
+	#[serde(skip_serializing_if = "Option::is_none")]
+	pub tz: Option<i64>,
 }
 
 /// The containers the phone records in, and the transcriber reads.
@@ -415,6 +422,12 @@ pub struct SaidBite<'a> {
 	/// Whose unit (`unitSide`): a team's code as ESPN writes it, 2 to 4
 	/// capital letters (`CHI`). Optional, and only with `unit`.
 	pub unit_side: Option<&'a str>,
+	/// The phone's UTC offset when the bite was said, in east-positive whole
+	/// minutes (JavaScript's `-getTimezoneOffset()`), -840 to 840. Only a
+	/// bite said with no game known (a `day:YYYY-MM-DD` ref, GWB22) carries
+	/// it, and optionally: home places such a bite by `started`, not by
+	/// this. Part of what a replay must match.
+	pub tz: Option<&'a str>,
 }
 
 impl SaidBite<'_> {
@@ -433,6 +446,7 @@ impl SaidBite<'_> {
 			("catalog", self.catalog),
 			("unit", self.unit),
 			("unitSide", self.unit_side),
+			("tz", self.tz),
 		]
 		.into_iter()
 		.filter_map(|(field, value)| value.map(|_| field))
@@ -567,6 +581,44 @@ const READ: &str = "read";
 /// The second part of a pasted error's `ref` ([`is_rust_round_ref`]).
 const PASTE: &str = "PASTE";
 
+/// What a game bite said with no game known starts its `ref` with
+/// (paulgsc/some-ui#3721, GWB22): `day:YYYY-MM-DD`.
+pub const DAY: &str = "day:";
+
+/// The day a game bite's `ref` names, when it is `day:YYYY-MM-DD` with a
+/// real calendar date.
+///
+/// That is a bite said with no game known (GWB22). The day is
+/// the phone's own, a hint only: home places such a bite by when it was
+/// said, in whatever game was in play then, of any day.
+#[must_use]
+pub fn day_of(of_ref: &str) -> Option<chrono::NaiveDate> {
+	let date = of_ref.strip_prefix(DAY)?.as_bytes();
+	let [y1, y2, y3, y4, b'-', m1, m2, b'-', d1, d2] = *date else {
+		return None;
+	};
+	let digits = [y1, y2, y3, y4, m1, m2, d1, d2];
+	if !digits.iter().all(u8::is_ascii_digit) {
+		return None;
+	}
+	// At most four digits each, so no sum overflows.
+	let number = |part: &[u8]| part.iter().fold(0_u32, |n, digit| n * 10 + u32::from(digit - b'0'));
+	let year = digits[..4].iter().fold(0_i32, |n, digit| n * 10 + i32::from(digit - b'0'));
+	chrono::NaiveDate::from_ymd_opt(year, number(&digits[4..6]), number(&digits[6..]))
+}
+
+/// Whether `of_ref` names what a game bite was said about: ESPN's event id
+/// (one or more ASCII digits), or a day ([`day_of`]) for a bite said with no
+/// game known (GWB22).
+#[must_use]
+pub fn is_game_ref(of_ref: &str) -> bool {
+	(!of_ref.is_empty() && of_ref.bytes().all(|byte| byte.is_ascii_digit())) || day_of(of_ref).is_some()
+}
+
+/// The most minutes a phone's UTC offset may be either way: UTC+14 to
+/// UTC-14, which spans every zone in use.
+const MAX_TZ_MINUTES: i64 = 840;
+
 /// Whether `text` is a non-empty name of at most `max` characters, each a
 /// letter, digit, `-`, `_`, `.` or `:`, as the phone's ids and stamps are.
 fn is_name(text: &str, max: usize) -> bool {
@@ -621,7 +673,10 @@ fn describe_unit(unit: Option<&str>, side: Option<&str>, catalog: Option<i64>, p
 }
 
 /// The bite the phone `said`, or `None` with its problems pushed.
-fn describe_bite(said: SaidBite<'_>, problems: &mut Vec<Problem>) -> Option<Bite> {
+///
+/// `day` is whether the note's `ref` names a day (GWB22): only such a bite
+/// may say `tz`.
+fn describe_bite(said: SaidBite<'_>, day: bool, problems: &mut Vec<Problem>) -> Option<Bite> {
 	let before = problems.len();
 	let how = said.how.and_then(How::named);
 	if how.is_none() {
@@ -687,6 +742,17 @@ fn describe_bite(said: SaidBite<'_>, problems: &mut Vec<Problem>) -> Option<Bite
 		problems.push(("catalog", "not a catalogue version: a whole number from 1"));
 	}
 	let (unit, unit_side) = describe_unit(said.unit, said.unit_side, catalog, problems);
+	let tz = said.tz.and_then(|tz| {
+		let parsed = whole(tz, true, MAX_TZ_MINUTES);
+		if !day {
+			problems.push(("tz", "only a bite said with no game known (a day: ref) says its time zone"));
+			return None;
+		}
+		if parsed.is_none() {
+			problems.push(("tz", "not a UTC offset: whole minutes east of UTC, -840 to 840"));
+		}
+		parsed
+	});
 	match (how, strip, watching, started, mode, catalog) {
 		(Some(how), Some(strip), Some(watching), Some(started), Some(mode), Some(catalog)) if problems.len() == before => Some(Bite {
 			scenario,
@@ -701,6 +767,7 @@ fn describe_bite(said: SaidBite<'_>, problems: &mut Vec<Problem>) -> Option<Bite
 			catalog,
 			unit,
 			unit_side,
+			tz,
 		}),
 		_ => None,
 	}
@@ -751,6 +818,10 @@ pub fn describe(id: &str, said: Said<'_>, body: &[u8]) -> Result<Note, Vec<Probl
 			problems.push(("ref", "not the hunch's name: 1 to 64 letters, digits, '-', '_', '.' or ':'"));
 			None
 		}
+		(Some(Of::Game), Some(of_ref)) if !is_game_ref(of_ref) => {
+			problems.push(("ref", "not what a game bite is about: ESPN's event id (digits), or day:YYYY-MM-DD"));
+			None
+		}
 		(_, of_ref) => of_ref,
 	};
 	let at = said.at.and_then(instant);
@@ -768,7 +839,7 @@ pub fn describe(id: &str, said: Said<'_>, body: &[u8]) -> Result<Note, Vec<Probl
 	}
 	let size = i64::try_from(body.len()).ok();
 	let bite = match of {
-		Some(Of::Game) => describe_bite(said.bite, &mut problems),
+		Some(Of::Game) => describe_bite(said.bite, said.of_ref.is_some_and(|of_ref| day_of(of_ref).is_some()), &mut problems),
 		Some(_) => {
 			for field in said.bite.said() {
 				problems.push((field, "not said for a game: only a game bite carries it"));
@@ -985,8 +1056,8 @@ pub async fn put_note(conn: &mut SqliteConnection, subject: &str, note: &Note, b
 		let unit = bite.unit.map(game_scenarios::Unit::as_str);
 		sqlx::query!(
 			"INSERT INTO game_bite (subject_id, note_id, scenario_id, how, offer_seq, live_strip, context_line, watching,
-			                        started_at, clock_offset_ms, mode, catalog_version, unit, unit_side)
-			 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)",
+			                        started_at, clock_offset_ms, mode, catalog_version, unit, unit_side, tz_minutes)
+			 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)",
 			subject,
 			note.id,
 			bite.scenario,
@@ -1000,7 +1071,8 @@ pub async fn put_note(conn: &mut SqliteConnection, subject: &str, note: &Note, b
 			mode,
 			bite.catalog,
 			unit,
-			bite.unit_side
+			bite.unit_side,
+			bite.tz
 		)
 		.execute(&mut *conn)
 		.await?;
@@ -1150,7 +1222,8 @@ pub async fn audio_body(conn: &mut SqliteConnection, subject: &str, note_id: &st
 /// `sqlx` failure.
 async fn held_bite(conn: &mut SqliteConnection, subject: &str, note_id: &str) -> Result<Bite, VoiceError> {
 	let row = sqlx::query!(
-		r#"SELECT scenario_id, how, offer_seq, live_strip, context_line, watching, started_at, clock_offset_ms, mode, catalog_version, unit, unit_side
+		r#"SELECT scenario_id, how, offer_seq, live_strip, context_line, watching, started_at, clock_offset_ms, mode, catalog_version, unit, unit_side,
+		          tz_minutes
 		   FROM game_bite WHERE subject_id = ?1 AND note_id = ?2"#,
 		subject,
 		note_id
@@ -1171,6 +1244,7 @@ async fn held_bite(conn: &mut SqliteConnection, subject: &str, note_id: &str) ->
 		catalog: row.catalog_version,
 		unit: row.unit.map(|unit| game_scenarios::Unit::named(&unit).ok_or(VoiceError::Unreadable)).transpose()?,
 		unit_side: row.unit_side,
+		tz: row.tz_minutes,
 	})
 }
 
@@ -1248,6 +1322,7 @@ mod tests {
 			catalog: Some("2"),
 			unit: Some("defense"),
 			unit_side: Some("BUF"),
+			tz: None,
 		}
 	}
 
@@ -1347,6 +1422,9 @@ mod tests {
 					"catalog_version",
 					"unit",
 					"unit_side",
+					// GWB22 (paulgsc/some-ui#3721): a day bite's UTC offset, as
+					// agreed with the coordinator and the UI session.
+					"tz_minutes",
 				][..],
 			),
 		] {
@@ -1546,10 +1624,11 @@ mod tests {
 			catalog: Some("0"),
 			unit: Some("defence"),
 			unit_side: Some("Buffalo"),
+			tz: Some("60"),
 		};
 		assert_eq!(
 			fields(describe("b1", said_game(wrong), b"take").unwrap_err()),
-			["how", "scenario", "seq", "strip", "context", "watching", "started", "offset", "mode", "catalog", "unit", "unitSide"]
+			["how", "scenario", "seq", "strip", "context", "watching", "started", "offset", "mode", "catalog", "unit", "unitSide", "tz"]
 		);
 		for odd in ["defense:ours", "DEFENSE", "special teams", ""] {
 			let mut unit = said_bite();
@@ -1619,15 +1698,80 @@ mod tests {
 		}
 	}
 
+	/// GWB22 (paulgsc/some-ui#3721): a game bite's `ref` is ESPN's event id
+	/// or `day:YYYY-MM-DD` with a real date, and only a day bite says `tz`,
+	/// which it may leave out.
+	#[test]
+	fn a_bite_said_with_no_game_known_names_a_real_day_and_may_say_its_time_zone() {
+		let on = |of_ref: &'static str, tz: Option<&'static str>| Said {
+			of_ref: Some(of_ref),
+			..said_game(SaidBite { tz, ..said_bite() })
+		};
+		let day = describe("b1", on("day:2026-12-07", Some("-300")), b"take").unwrap();
+		assert_eq!((day.of_ref.as_str(), day.bite.as_ref().unwrap().tz), ("day:2026-12-07", Some(-300)));
+		let no_tz = describe("b1", on("day:2026-12-07", None), b"take").unwrap();
+		assert_eq!(no_tz.bite.as_ref().unwrap().tz, None, "a day bite may leave its time zone out");
+		for edge in ["840", "-840", "0"] {
+			assert!(describe("b1", on("day:2024-02-29", Some(edge)), b"take").is_ok(), "{edge}");
+		}
+		for of_ref in [
+			"day:2026-02-30",
+			"day:2025-02-29",
+			"day:2026-13-01",
+			"day:2026-1-07",
+			"day:26-12-07",
+			"day:",
+			"day:2026-12-07x",
+			"g",
+			"40177298a",
+			"week:1",
+		] {
+			assert_eq!(fields(describe("b1", on(of_ref, None), b"take").unwrap_err()), ["ref"], "{of_ref}");
+		}
+		for tz in ["841", "-841", "60.5", "+60", "", "east"] {
+			assert_eq!(fields(describe("b1", on("day:2026-12-07", Some(tz)), b"take").unwrap_err()), ["tz"], "{tz}");
+		}
+		assert_eq!(
+			fields(describe("b1", on("401772981", Some("60")), b"take").unwrap_err()),
+			["tz"],
+			"a bite said with the game's id says no time zone"
+		);
+		let wire = serde_json::to_value(&no_tz).unwrap();
+		assert!(wire["bite"].get("tz").is_none(), "absent from the wire when not said");
+		assert_eq!(serde_json::to_value(&day).unwrap()["bite"]["tz"], -300);
+	}
+
+	/// GWB22: a day bite's time zone is kept with it, and a replay must say
+	/// the same one.
+	#[tokio::test]
+	async fn a_day_bites_time_zone_is_kept_and_part_of_a_replay() {
+		let pool = pool().await;
+		let said = |tz| Said {
+			of_ref: Some("day:2026-12-07"),
+			..said_game(SaidBite { tz, ..said_bite() })
+		};
+		let note = describe("b1", said(Some("-480")), b"take").unwrap();
+		let mut tx = pool.begin().await.unwrap();
+		assert_eq!(put_note(&mut tx, "s", &note, b"take", NOW).await.unwrap(), Change::Added);
+		assert_eq!(put_note(&mut tx, "s", &note, b"take", NOW).await.unwrap(), Change::Unchanged);
+		let other = describe("b1", said(Some("60")), b"take").unwrap();
+		assert!(matches!(put_note(&mut tx, "s", &other, b"take", NOW).await, Err(VoiceError::Rewritten)));
+		let held: Option<i64> = sqlx::query_scalar("SELECT tz_minutes FROM game_bite WHERE note_id = 'b1'")
+			.fetch_one(&mut *tx)
+			.await
+			.unwrap();
+		assert_eq!(held, Some(-480));
+	}
+
 	#[test]
 	fn a_note_said_for_anything_else_carries_no_bite() {
 		for of in ["reflection", "jobs", "scene", "studio", "soundbite", "lens", "leetype"] {
 			let mut with_bite = said("2026-10-25T03:10:00Z");
 			with_bite.of = Some(of);
-			with_bite.bite = said_bite();
+			with_bite.bite = SaidBite { tz: Some("60"), ..said_bite() };
 			assert_eq!(
 				fields(describe("n1", with_bite, b"take").unwrap_err()),
-				["scenario", "how", "seq", "strip", "context", "watching", "started", "offset", "mode", "catalog", "unit", "unitSide"],
+				["scenario", "how", "seq", "strip", "context", "watching", "started", "offset", "mode", "catalog", "unit", "unitSide", "tz"],
 				"{of}"
 			);
 			with_bite.bite = SaidBite {
