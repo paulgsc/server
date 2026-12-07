@@ -54,6 +54,7 @@ use voice_repo::{
 };
 
 mod listing;
+mod place;
 
 /// How far from a bite the play it was about may be.
 ///
@@ -158,7 +159,14 @@ fn hold_open(passed: &Result<Pass, VoiceError>) {
 /// waiting on a final is the level [`hold_open`] sets, not a line each tick.
 fn log_pass(passed: &Result<Pass, VoiceError>) {
 	match passed {
-		Ok(Pass { games: 0, failed: 0, .. }) => {}
+		Ok(Pass {
+			games: 0,
+			failed: 0,
+			placed: 0,
+			unplaced: 0,
+			days_carried: 0,
+			..
+		}) => {}
 		Ok(passed) if passed.failed > 0 => warn!(
 			games = passed.games,
 			listing_reads = passed.listing_reads,
@@ -170,6 +178,10 @@ fn log_pass(passed: &Result<Pass, VoiceError>) {
 			never_fetched = passed.never_fetched,
 			unreadable = passed.unreadable,
 			carried = passed.carried,
+			placed = passed.placed,
+			unplaced = passed.unplaced,
+			waiting = passed.waiting,
+			days_carried = passed.days_carried,
 			"bite reconciler pass: a game's reconcile failed, tried again next pass"
 		),
 		Ok(passed) => info!(
@@ -183,6 +195,10 @@ fn log_pass(passed: &Result<Pass, VoiceError>) {
 			never_fetched = passed.never_fetched,
 			unreadable = passed.unreadable,
 			carried = passed.carried,
+			placed = passed.placed,
+			unplaced = passed.unplaced,
+			waiting = passed.waiting,
+			days_carried = passed.days_carried,
 			"bite reconciler pass"
 		),
 		Err(_) => error!(error = "storage", "bite reconciler pass failed"),
@@ -221,6 +237,51 @@ pub(crate) struct Done {
 	/// Which games need a match: the watermarks and the pending set (#1370,
 	/// R2).
 	listing: listing::Listing,
+	/// The bites said with no game known due to be placed, and what home has
+	/// read to place them (GWB22, #1388).
+	days: place::Days,
+	/// The day bites' levels as the last pass that placed them whole left
+	/// them, held through a pass whose placing failed.
+	day_levels: DayLevels,
+}
+
+/// What the day bites add to a pass's levels (`hold_open`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct DayLevels {
+	waiting: usize,
+	no_final: usize,
+	never_fetched: usize,
+	unreadable: usize,
+}
+
+impl DayLevels {
+	const fn of(days: &Pass) -> Self {
+		Self {
+			waiting: days.waiting,
+			no_final: days.no_final,
+			never_fetched: days.never_fetched,
+			unreadable: days.unreadable,
+		}
+	}
+}
+
+impl Pass {
+	/// Add what placing the day bites did: its events as counted, its
+	/// levels as `levels` says.
+	const fn add_days(&mut self, days: &Self, levels: DayLevels) {
+		self.matched += days.matched;
+		self.added += days.added;
+		self.failed += days.failed;
+		self.placed += days.placed;
+		self.unplaced += days.unplaced;
+		self.days_carried += days.days_carried;
+		self.failed_days += days.failed_days;
+		self.placings += days.placings;
+		self.waiting += levels.waiting;
+		self.no_final += levels.no_final;
+		self.never_fetched += levels.never_fetched;
+		self.unreadable += levels.unreadable;
+	}
 }
 
 /// What one worker pass did, in counts.
@@ -251,6 +312,23 @@ pub(crate) struct Pass {
 	/// worker's first pass, and the bites of the games it probed. None in a
 	/// later pass in which nothing changed and nothing waits on a final.
 	pub listing_reads: usize,
+	/// Bites said with no game known (GWB22) placed in a game this pass, and
+	/// matched there.
+	pub placed: usize,
+	/// Such bites kept in no game, or in several, this pass, or renamed by a
+	/// newer mapping: final, short of an engine bump.
+	pub unplaced: usize,
+	/// Such bites not yet decided: counted overdue past [`OVERDUE`] in
+	/// [`Pass::no_final`] or [`Pass::never_fetched`] by what they wait on.
+	pub waiting: usize,
+	/// Such bites decided but left for the next pass, past [`BATCH`].
+	pub days_carried: usize,
+	/// Such bites whose row failed to write this pass (also in
+	/// [`Pass::failed`]).
+	pub failed_days: usize,
+	/// Such bites whose decision was worked out afresh this pass, their basis
+	/// new or changed; one whose basis held costs nothing and is not counted.
+	pub placings: usize,
 }
 
 /// One worker pass.
@@ -291,7 +369,7 @@ pub(crate) async fn pass(db: &SqlitePool, done: &mut Done, now: DateTime<Utc>) -
 	let mut passed = Pass::default();
 	{
 		let mut conn = db.acquire().await?;
-		let to_match = list(&mut conn, &mut done.listing, &mut passed).await?;
+		let to_match = list(&mut conn, &mut done.listing, &mut done.days, &mut passed).await?;
 		let week = game_feed_repo::week(&mut conn, &as_of).await?.unwrap_or_default();
 		let mut games: Vec<String> = week.games.into_iter().map(|game| game.id).collect();
 		for game in &to_match {
@@ -347,7 +425,7 @@ pub(crate) async fn pass(db: &SqlitePool, done: &mut Done, now: DateTime<Utc>) -
 		passed.carried = carried.len();
 		for (game, held) in carried {
 			if held.is_none() && !done.carried.contains_key(&game) {
-				let unreadable = bite_match::bites_of_game(&mut conn, &game).await?.unreadable;
+				let unreadable = bite_match::bites_of_game(&mut conn, &game, i64::from(ENGINE_VERSION)).await?.unreadable;
 				done.carried.insert(game, unreadable);
 			}
 		}
@@ -380,20 +458,46 @@ pub(crate) async fn pass(db: &SqlitePool, done: &mut Done, now: DateTime<Utc>) -
 		done.carried.remove(&game);
 		done.games.insert(game, (state, reconciled.unreadable));
 	}
+	// The day bites (GWB22) take the slots the games left of BATCH (R1).
+	let used = passed.games + passed.failed;
+	place_days(db, done, now, BATCH.saturating_sub(used), &mut passed).await;
 	// A game no longer listed is looked at by no pass, so what `Done` held of
 	// it is let go: its unreadable bites were deleted, or it would still be
 	// pending (it has a bite with no match row). So the sum is of now.
 	done.games.retain(|game, _| listed.contains(game));
 	done.carried.retain(|game, _| listed.contains(game));
-	passed.unreadable = done.games.values().map(|(_, unreadable)| unreadable).sum::<usize>() + done.carried.values().sum::<usize>();
+	passed.unreadable += done.games.values().map(|(_, unreadable)| unreadable).sum::<usize>() + done.carried.values().sum::<usize>();
 	Ok(passed)
+}
+
+/// Place the day bites due (GWB22) with at most `budget` decided, and add
+/// what that did to `passed`.
+async fn place_days(db: &SqlitePool, done: &mut Done, now: DateTime<Utc>, budget: usize, passed: &mut Pass) {
+	// A storage failure among them fails their half alone: the games' levels
+	// are still set, the day bites' are held as the last whole pass left them
+	// (`hold_open`: a pass that failed looked at nothing whole), and they are
+	// looked at again next pass.
+	let mut days = Pass::default();
+	let placed = place::place_days(db, &mut done.days, now, budget, &mut days).await;
+	let levels = match placed {
+		Ok(()) => {
+			done.day_levels = DayLevels::of(&days);
+			done.day_levels
+		}
+		Err(error) => {
+			days.failed += 1;
+			warn!(error = %error, "bite reconciler: placing day bites failed, tried again next pass");
+			done.day_levels
+		}
+	};
+	passed.add_days(&days, levels);
 }
 
 /// `game`'s [`State`] now: per-bite work, so read only for a game the pass
 /// reconciles or one [`Done`] holds a state of to compare (R3).
 async fn state_of(conn: &mut sqlx::SqliteConnection, game: &str) -> Result<State, VoiceError> {
 	Ok(State {
-		bites: bite_match::bite_state(conn, game).await?,
+		bites: bite_match::bite_state(conn, game, i64::from(ENGINE_VERSION)).await?,
 		log: game_feed_repo::newest_play_row(conn, game).await?,
 	})
 }
@@ -420,9 +524,15 @@ async fn read_state(db: &SqlitePool, game: &str) -> Result<State, VoiceError> {
 /// once the bite at the mark is gone, every game bite is read by the rule
 /// instead ([`listing::Phase::Fresh`]). Every row read is counted in
 /// [`Pass::listing_reads`].
-async fn list(conn: &mut sqlx::SqliteConnection, listing: &mut listing::Listing, passed: &mut Pass) -> Result<Vec<String>, VoiceError> {
+///
+/// The same reads find the bites said with no game known that are due to be
+/// placed (GWB22): every one in the whole read, and past the marks a new day
+/// bite, or one given a mapping, each read by its key. A day bite placed in
+/// a game is listed under that game by the rule
+/// (`bite_match::needs_match`); one given a mapping lists it.
+async fn list(conn: &mut sqlx::SqliteConnection, listing: &mut listing::Listing, days: &mut place::Days, passed: &mut Pass) -> Result<Vec<String>, VoiceError> {
 	let plan = plan(conn, listing).await?;
-	let read = read(conn, listing, &plan, passed).await?;
+	let read = read(conn, listing, days, &plan, passed).await?;
 	Ok(listing.step(plan, read))
 }
 
@@ -442,11 +552,34 @@ async fn plan(conn: &mut sqlx::SqliteConnection, listing: &listing::Listing) -> 
 }
 
 /// [`list`]'s reads, as `plan` says, each of rows at or below its marks.
-async fn read(conn: &mut sqlx::SqliteConnection, listing: &listing::Listing, plan: &listing::Plan, passed: &mut Pass) -> Result<listing::Read, VoiceError> {
+async fn read(
+	conn: &mut sqlx::SqliteConnection,
+	listing: &listing::Listing,
+	day_bites: &mut place::Days,
+	plan: &listing::Plan,
+	passed: &mut Pass,
+) -> Result<listing::Read, VoiceError> {
 	let mut read = listing::Read::default();
+	let engine_version = i64::from(ENGINE_VERSION);
 	if let Some(after) = &plan.after {
 		let bites = bite_match::games_of_bites(conn, after.bite_row(), plan.marks.bite_row()).await?;
 		let mappings = bite_match::games_of_mappings(conn, after.mapping, plan.marks.mapping).await?;
+		let mut days = bites.days.clone();
+		days.extend(mappings.days.iter().cloned());
+		days.sort_unstable();
+		days.dedup();
+		for key in days {
+			let due = bite_match::day_bite_due(conn, &key, engine_version).await?;
+			passed.listing_reads += 1;
+			if due.read.is_empty() && due.unreadable == 0 {
+				// Placed under this engine: a mapping lists its game.
+				if let Some(game) = bite_match::newest_match(conn, &key.0, &key.1).await?.and_then(|matched| matched.placed_in) {
+					read.deltas.push(game);
+				}
+			} else {
+				day_bites.add(due);
+			}
+		}
 		let logged = bite_match::games_logged(conn, after.play, plan.marks.play).await?;
 		passed.listing_reads += bites.read + mappings.read + logged.read;
 		read.deltas.extend(bites.games);
@@ -462,9 +595,12 @@ async fn read(conn: &mut sqlx::SqliteConnection, listing: &listing::Listing, pla
 			}
 		}
 	} else {
-		let whole = bite_match::games_to_match(conn, i64::from(ENGINE_VERSION)).await?;
+		let whole = bite_match::games_to_match(conn, engine_version).await?;
 		passed.listing_reads += whole.read;
 		read.whole = Some(whole);
+		let due = bite_match::day_bites_to_place(conn, engine_version).await?;
+		passed.listing_reads += due.read.len() + due.unreadable;
+		day_bites.whole(due);
 	}
 	Ok(read)
 }
@@ -492,7 +628,7 @@ fn started_at_home(bite: &GameBite) -> Option<DateTime<Utc>> {
 /// added; the next pass carries on from them.
 pub(crate) async fn reconcile(db: &SqlitePool, game: &str, now: DateTime<Utc>) -> Result<Reconciled, VoiceError> {
 	let mut conn = db.acquire().await?;
-	let bite_match::Bites { read: bites, unreadable } = bite_match::bites_of_game(&mut conn, game).await?;
+	let bite_match::Bites { read: bites, unreadable } = bite_match::bites_of_game(&mut conn, game, i64::from(ENGINE_VERSION)).await?;
 	// The row first: a play the feed commits between the two reads is then
 	// in the log but past the row, so it lists the game again rather than
 	// an `unmatched` row claiming plays its log never reached.
@@ -506,33 +642,56 @@ pub(crate) async fn reconcile(db: &SqlitePool, game: &str, now: DateTime<Utc>) -
 	};
 	for bite in &bites {
 		let (matched, missed_the_window) = match_one(&mut conn, game, bite, &log, log_row, now).await?;
+		// A day bite placed in this game (GWB22) is one of its bites, and its
+		// match names the game it was placed in.
+		let matched = Match {
+			placed_in: bite.day.is_some().then(|| game.to_owned()),
+			..matched
+		};
 		done.matched += usize::from(matches!(matched.method, Method::Nearest | Method::Next));
-		// `add_match` checks the newest match, then inserts: IMMEDIATE takes
-		// the write lock before the check, so no other writer lands between
-		// them and the upgrade cannot fail as busy.
-		let mut tx = sqlx::Connection::begin_with(&mut *conn, "BEGIN IMMEDIATE").await?;
-		let before = bite_match::newest_match(&mut tx, &bite.subject, &bite.note_id).await?;
-		let added = bite_match::add_match(&mut tx, &bite.subject, &bite.note_id, &matched, &stamp).await?;
-		tx.commit().await?;
+		let (added, counted) = record_counted(&mut conn, bite, &matched, missed_the_window, &stamp).await?;
 		done.added += usize::from(added);
-		// A miss on the phone's own clock, counted once, when its verdict is
-		// new (C1844, #1355): the bite's offset is never measured later, so
-		// it is an event, not a level that could clear. An engine bump adds
-		// the row again, and counts it again; a log that grew past an
-		// `unmatched` row adds one with a newer `log_row` (#1353, R2) but the
-		// same miss, which is not counted again.
-		let same_miss = before.is_some_and(|before| {
-			Match {
-				log_row: matched.log_row,
-				..before
-			} == matched
-		});
-		if added && !same_miss && missed_the_window && bite.bite.offset.is_none() {
-			Failure::alone(Step::BiteUnmeasuredClock, &"a bite said without the live connection missed its play's window");
-			done.unmeasured += 1;
-		}
+		done.unmeasured += usize::from(counted);
 	}
 	Ok(done)
+}
+
+/// Add `matched` as `bite`'s newest match unless it already is, and count a
+/// miss on the phone's own clock once, when its verdict is new. Returns
+/// whether a row was added.
+///
+/// # Errors
+/// Any storage failure.
+pub(crate) async fn record(conn: &mut sqlx::SqliteConnection, bite: &GameBite, matched: &Match, missed_the_window: bool, stamp: &str) -> Result<bool, VoiceError> {
+	Ok(record_counted(conn, bite, matched, missed_the_window, stamp).await?.0)
+}
+
+/// [`record`], and whether the miss was counted.
+async fn record_counted(conn: &mut sqlx::SqliteConnection, bite: &GameBite, matched: &Match, missed_the_window: bool, stamp: &str) -> Result<(bool, bool), VoiceError> {
+	// `add_match` checks the newest match, then inserts: IMMEDIATE takes
+	// the write lock before the check, so no other writer lands between
+	// them and the upgrade cannot fail as busy.
+	let mut tx = sqlx::Connection::begin_with(&mut *conn, "BEGIN IMMEDIATE").await?;
+	let before = bite_match::newest_match(&mut tx, &bite.subject, &bite.note_id).await?;
+	let added = bite_match::add_match(&mut tx, &bite.subject, &bite.note_id, matched, stamp).await?;
+	tx.commit().await?;
+	// A miss on the phone's own clock, counted once, when its verdict is
+	// new (C1844, #1355): the bite's offset is never measured later, so
+	// it is an event, not a level that could clear. An engine bump adds
+	// the row again, and counts it again; a log that grew past an
+	// `unmatched` row adds one with a newer `log_row` (#1353, R2) but the
+	// same miss, which is not counted again.
+	let same_miss = before.is_some_and(|before| {
+		Match {
+			log_row: matched.log_row,
+			..before
+		} == *matched
+	});
+	let counted = added && !same_miss && missed_the_window && bite.bite.offset.is_none();
+	if counted {
+		Failure::alone(Step::BiteUnmeasuredClock, &"a bite said without the live connection missed its play's window");
+	}
+	Ok((added, counted))
 }
 
 /// `bite`'s match against `log`, which holds every row up to `log_row`, and
@@ -666,7 +825,7 @@ pub(crate) enum Proposal {
 )]
 pub(crate) async fn propose(db: &SqlitePool, game: &str, subject: &str, note_id: &str, scenario_id: &str, now: DateTime<Utc>) -> Result<Proposal, VoiceError> {
 	let mut conn = db.acquire().await?;
-	let bites = bite_match::bites_of_game(&mut conn, game).await?.read;
+	let bites = bite_match::bites_of_game(&mut conn, game, i64::from(ENGINE_VERSION)).await?.read;
 	let Some(bite) = bites.iter().find(|bite| bite.subject == subject && bite.note_id == note_id) else {
 		return Ok(Proposal::NoSuchBite);
 	};
@@ -701,6 +860,7 @@ pub(crate) async fn propose(db: &SqlitePool, game: &str, subject: &str, note_id:
 mod tests {
 	use super::{hold_open, listing::Phase, pass, plan, propose, read, reconcile, Done, Pass, Proposal, Reconciled, BATCH, OVERDUE};
 	use crate::failure::{self, held, Step};
+	use crate::game_feed::pass::POST_GRACE;
 	use chrono::{DateTime, SecondsFormat, TimeDelta, Utc};
 	use game_feed_repo::{Fetched, Response};
 	use game_scenarios::CATALOG_VERSION;
@@ -709,7 +869,7 @@ mod tests {
 	use serde_json::{json, Value};
 	use sqlx::{sqlite::SqlitePoolOptions, SqlitePool};
 	use voice_repo::bite_match;
-	use voice_repo::bite_match::{newest_match, Mapping, Method};
+	use voice_repo::bite_match::{newest_match, Mapping, Match, Method, Reason};
 	use voice_repo::VoiceError;
 
 	static MIGRATOR: sqlx::migrate::Migrator = sqlx::migrate!("../../../migrations");
@@ -1540,36 +1700,6 @@ mod tests {
 		assert_eq!(matched(&db, "later").await.0, Method::Nearest);
 	}
 
-	/// GWB22, C1847: a bite said with no game known is left alone until
-	/// placing ships: no row, never counted waiting on a final of a game
-	/// "day:…", never read as a game; the game's own bites are matched.
-	#[tokio::test]
-	async fn a_day_bite_is_left_alone_and_the_games_bites_are_still_matched() {
-		let db = pool().await;
-		let plays = plays();
-		let play = third_long(&plays);
-		kept_game(&db, &play).await;
-		let t = wall(&play);
-		bite(&db, "game", Some("in.third-long"), "just-happened", t + TimeDelta::seconds(30), Some(0)).await;
-		bite_on(&db, "day:2026-10-22", "day", Some("in.third-long"), "just-happened", t + TimeDelta::seconds(30), Some(0)).await;
-		let mut done = Done::default();
-		let end = wall(plays.last().unwrap()) + TimeDelta::minutes(5);
-		let first = pass(&db, &mut done, end).await.unwrap();
-		assert_eq!((first.games, first.bites, first.added), (1, 1, 1), "the game's bite alone: {first:?}");
-		assert_eq!(matched(&db, "game").await.0, Method::Nearest);
-		let late = pass(&db, &mut done, t + OVERDUE + TimeDelta::hours(1)).await.unwrap();
-		assert_eq!((late.no_final, late.never_fetched, late.failed), (0, 0, 0), "{late:?}");
-		let mut conn = db.acquire().await.unwrap();
-		assert_eq!(newest_match(&mut conn, SUBJECT, "day").await.unwrap(), None, "no row");
-		drop(conn);
-		assert!(!done.listing.is_pending("day:2026-10-22"), "the whole read never listed it");
-		// One said after the marks, read as a delta: never listed either.
-		bite_on(&db, "day:2026-10-23", "day-2", Some("in.third-long"), "just-happened", t, Some(0)).await;
-		let delta = pass(&db, &mut done, t + OVERDUE + TimeDelta::hours(2)).await.unwrap();
-		assert_eq!((delta.listing_reads, delta.no_final, delta.never_fetched), (1, 0, 0), "read, not listed: {delta:?}");
-		assert!(!done.listing.is_pending("day:2026-10-23"));
-	}
-
 	/// A bite on `game` already matched under the running engine, as a
 	/// pass would leave it: settled.
 	async fn settled_bite(db: &SqlitePool, game: &str, note: &str, started: DateTime<Utc>) {
@@ -1655,14 +1785,9 @@ mod tests {
 		keep(&db, Fetched::Summary(other), FINAL, end + TimeDelta::minutes(55)).await;
 		let grown = pass(&db, &mut done, end + TimeDelta::minutes(60)).await.unwrap();
 		assert_eq!((grown.games, grown.added, grown.listing_reads), (1, 1, 2), "{grown:?}");
-		let mut conn = db.acquire().await.unwrap();
-		let newest_row = game_feed_repo::newest_play_row(&mut conn, other).await.unwrap();
-		assert_eq!(
-			newest_match(&mut conn, SUBJECT, "new").await.unwrap().unwrap().log_row,
-			newest_row,
-			"made against the grown log"
-		);
-		drop(conn);
+		// No board lists the game, so its teams and kickoff come from its
+		// summary (`game_at`): matched against the grown log.
+		assert_eq!(matched(&db, "new").await.0, Method::Nearest, "its play is in the grown log");
 		assert_eq!(pass(&db, &mut done, end + TimeDelta::minutes(70)).await.unwrap(), Pass::default(), "settled again");
 	}
 
@@ -1819,7 +1944,7 @@ mod tests {
 		bite(&db, "mid-pass", Some("in.third-long"), "just-happened", wall(&play) + TimeDelta::seconds(30), Some(0)).await;
 		let mut conn = db.acquire().await.unwrap();
 		let mut passed = Pass::default();
-		let got = read(&mut conn, &done.listing, &marks, &mut passed).await.unwrap();
+		let got = read(&mut conn, &done.listing, &mut done.days, &marks, &mut passed).await.unwrap();
 		drop(conn);
 		assert_eq!(done.listing.step(marks, got), Vec::<String>::new(), "past this pass's marks");
 		let next = pass(&db, &mut done, end + TimeDelta::minutes(10)).await.unwrap();
@@ -1852,5 +1977,526 @@ mod tests {
 		let next = pass(&db, &mut done, end + TimeDelta::minutes(10)).await.unwrap();
 		assert_eq!((next.games, next.added), (1, 1), "{next:?}");
 		assert_eq!(matched(&db, "new").await.0, Method::Nearest);
+	}
+
+	// GWB22 (paulgsc/server#1388): a bite said with no game known, placed by
+	// ESPN's league calendar.
+
+	/// Another game, `SF @ SEA`, for a bite that could be in either.
+	const OTHER: &str = "401873099";
+
+	/// ESPN's minute spelling, as the calendar and kickoffs are written.
+	fn minute(at: DateTime<Utc>) -> String {
+		at.format("%Y-%m-%dT%H:%MZ").to_string()
+	}
+
+	/// The league as the scoreboard carries it (`leagues`), for the 2026
+	/// season with regular-season week 1 starting at `week1` (07:00Z on a
+	/// Wednesday): four preseason weeks before it, eighteen regular weeks,
+	/// four postseason weeks, then the Off Season to 2027-08-01. Each end is
+	/// written as its last minute, as ESPN writes it.
+	fn league(week1: &str) -> Value {
+		let week1 = at(week1);
+		let span =
+			|value: i64, start: DateTime<Utc>, end: DateTime<Utc>| json!({ "value": value.to_string(), "startDate": minute(start), "endDate": minute(end - TimeDelta::minutes(1)) });
+		let run = |from: DateTime<Utc>, count: i64| -> Vec<Value> { (0..count).map(|n| span(n + 1, from + TimeDelta::weeks(n), from + TimeDelta::weeks(n + 1))).collect() };
+		let pre = week1 - TimeDelta::weeks(4);
+		let post = week1 + TimeDelta::weeks(18);
+		let off = post + TimeDelta::weeks(4);
+		json!([{
+			"season": { "year": 2026 },
+			"calendar": [
+				{ "value": "1", "entries": run(pre, 4) },
+				{ "value": "2", "entries": run(week1, 18) },
+				{ "value": "3", "entries": run(post, 4) },
+				span(4, off, at("2027-08-01T07:00:00Z")),
+			],
+		}])
+	}
+
+	/// Week 1 of the calendar most tests use: week 8 is 2026-10-21 to
+	/// 2026-10-28, which holds the recorded game (2026-10-23T00:15Z).
+	const WEEK1: &str = "2026-09-02T07:00:00Z";
+
+	/// A scoreboard of `(season type, week)` under the calendar from
+	/// `week1`, listing `games`: id, kickoff as ESPN writes it, home, away.
+	fn board_in(week1: &str, week: (i64, i64), games: &[(&str, &str, &str, &str)]) -> Vec<u8> {
+		let side = |home_away: &str, team: &str| json!({ "homeAway": home_away, "team": { "abbreviation": team }, "score": "0" });
+		let events: Vec<Value> = games
+			.iter()
+			.map(|(id, kickoff, home, away)| {
+				let name = [*away, " @ ", *home].concat();
+				json!({
+					"id": id, "date": kickoff, "shortName": name,
+					"status": { "type": { "state": "pre", "completed": false } },
+					"competitions": [{ "competitors": [side("home", home), side("away", away)] }],
+				})
+			})
+			.collect();
+		json!({ "leagues": league(week1), "season": { "year": 2026, "type": week.0 }, "week": { "number": week.1 }, "events": events })
+			.to_string()
+			.into_bytes()
+	}
+
+	/// [`board_in`] under [`WEEK1`], a regular-season week.
+	fn board_of(week: i64, games: &[(&str, &str, &str, &str)]) -> Vec<u8> {
+		board_in(WEEK1, (2, week), games)
+	}
+
+	/// Week 8 with the recorded game.
+	fn week8() -> Vec<u8> {
+		board_of(8, &[(GAME, "2026-10-23T00:15Z", "CHI", "NE")])
+	}
+
+	/// `board` with game `id`'s status set.
+	fn with_status(board: &[u8], id: &str, state: &str, completed: bool) -> Vec<u8> {
+		let mut page: Value = serde_json::from_slice(board).unwrap();
+		for event in page["events"].as_array_mut().unwrap() {
+			if event["id"] == id {
+				event["status"] = json!({ "type": { "state": state, "completed": completed } });
+			}
+		}
+		page.to_string().into_bytes()
+	}
+
+	/// The recorded game as home keeps it with a calendar: week 8's board
+	/// the evening before, and the final once it is over.
+	async fn kept_week8(db: &SqlitePool) {
+		let plays = plays();
+		keep(db, Fetched::Scoreboard, &week8(), at("2026-10-22T23:00:00Z")).await;
+		keep(db, Fetched::Summary(GAME), FINAL, wall(plays.last().unwrap()) + TimeDelta::minutes(5)).await;
+	}
+
+	/// A bite said with no game known, on `day`, `how` about `scenario`.
+	async fn day_bite(db: &SqlitePool, note: &str, scenario: Option<&str>, how: &str, started: DateTime<Utc>, offset_ms: Option<i64>) {
+		let day = ["day:", &started.format("%Y-%m-%d").to_string()].concat();
+		bite_on(db, &day, note, scenario, how, started, offset_ms).await;
+	}
+
+	/// The bite's newest match, whole.
+	async fn newest(db: &SqlitePool, note: &str) -> Option<Match> {
+		let mut conn = db.acquire().await.unwrap();
+		newest_match(&mut conn, SUBJECT, note).await.unwrap()
+	}
+
+	/// How many match rows the bite has.
+	async fn rows_of(db: &SqlitePool, note: &str) -> i64 {
+		sqlx::query_scalar("SELECT COUNT(*) FROM bite_match WHERE note_id = ?1")
+			.bind(note)
+			.fetch_one(db)
+			.await
+			.unwrap()
+	}
+
+	/// The owner's `game-teams` setting, stored as `value` whether it reads
+	/// or not.
+	async fn teams(db: &SqlitePool, value: &str, when: &str) {
+		admin_setting_repo::append(&mut db.acquire().await.unwrap(), "game-teams", value, admin_setting_repo::SetBy::Owner, when)
+			.await
+			.unwrap();
+	}
+
+	/// A bite said during the game, on the third and long, measured.
+	async fn during(db: &SqlitePool, note: &str) -> DateTime<Utc> {
+		let play = third_long(&plays());
+		let t = wall(&play) + TimeDelta::seconds(30);
+		day_bite(db, note, Some("in.third-long"), "just-happened", t, Some(0)).await;
+		t
+	}
+
+	/// Placed in the one game in play, and matched there as its own bites
+	/// are, once its candidates are final and the grace has passed; the next
+	/// pass adds nothing. Before the grace it waits, not overdue.
+	#[tokio::test]
+	async fn a_day_bite_is_placed_in_the_one_game_in_play_and_matched_there() {
+		let db = pool().await;
+		kept_week8(&db).await;
+		let t = during(&db, "day").await;
+		let mut done = Done::default();
+		let early = pass(&db, &mut done, t + TimeDelta::hours(1)).await.unwrap();
+		assert_eq!((early.waiting, early.placed, early.never_fetched, early.no_final), (1, 0, 0, 0), "{early:?}");
+		let now = t + POST_GRACE + TimeDelta::minutes(1);
+		let first = pass(&db, &mut done, now).await.unwrap();
+		assert_eq!((first.placed, first.unplaced, first.waiting, first.added), (1, 0, 0, 1), "{first:?}");
+		let held = newest(&db, "day").await.unwrap();
+		let play = third_long(&plays());
+		assert_eq!(
+			(held.placed_in.as_deref(), held.reason, held.method, held.play.as_deref(), held.gap_seconds),
+			(Some(GAME), None, Method::Nearest, Some(play.id.as_str()), Some(30))
+		);
+		let again = pass(&db, &mut done, now + TimeDelta::minutes(10)).await.unwrap();
+		assert_eq!((again.placed, again.added), (0, 0), "nothing new: {again:?}");
+		assert_eq!(rows_of(&db, "day").await, 1);
+		// A restart reads it again as its game's bite, and adds nothing.
+		let restarted = pass(&db, &mut Done::default(), now + TimeDelta::minutes(20)).await.unwrap();
+		assert_eq!((restarted.placed, restarted.added), (0, 0), "{restarted:?}");
+	}
+
+	/// Round 3's M1: the feed paused across a roll. Home kept week 8's board,
+	/// then nothing until week 10: the bite's week is a lookup of its instant,
+	/// so it is placed, never decided on the wrong week.
+	#[tokio::test]
+	async fn a_feed_paused_across_a_roll_places_by_the_calendar() {
+		let db = pool().await;
+		kept_week8(&db).await;
+		keep(
+			&db,
+			Fetched::Scoreboard,
+			&board_of(10, &[("401873050", "2026-11-06T01:15Z", "KC", "BUF")]),
+			at("2026-11-05T12:00:00Z"),
+		)
+		.await;
+		during(&db, "day").await;
+		let passed = pass(&db, &mut Done::default(), at("2026-11-05T13:00:00Z")).await.unwrap();
+		assert_eq!(passed.placed, 1, "{passed:?}");
+		assert_eq!(newest(&db, "day").await.unwrap().placed_in.as_deref(), Some(GAME));
+	}
+
+	/// A week home never kept a readable board of waits, counted
+	/// `never_fetched` past OVERDUE, and is never decided on a guess.
+	#[tokio::test]
+	async fn a_week_home_never_saw_waits_counted_never_fetched() {
+		let db = pool().await;
+		kept_week8(&db).await;
+		keep(
+			&db,
+			Fetched::Scoreboard,
+			&board_of(10, &[("401873050", "2026-11-06T01:15Z", "KC", "BUF")]),
+			at("2026-11-05T12:00:00Z"),
+		)
+		.await;
+		let t = at("2026-10-31T18:00:00Z");
+		day_bite(&db, "week9", Some("in.third-long"), "just-happened", t, Some(0)).await;
+		let mut done = Done::default();
+		let passed = pass(&db, &mut done, t + OVERDUE + TimeDelta::hours(1)).await.unwrap();
+		assert_eq!((passed.waiting, passed.never_fetched, passed.placed, passed.unplaced), (1, 1, 0, 0), "{passed:?}");
+		assert_eq!(newest(&db, "week9").await, None);
+	}
+
+	/// A week whose window held no board when first looked at is read again:
+	/// a board of it kept later (the feed resumed) decides the bite.
+	#[tokio::test]
+	async fn a_week_first_seen_empty_reads_a_board_kept_later() {
+		let db = pool().await;
+		kept_week8(&db).await;
+		let t = at("2026-10-29T12:00:00Z");
+		day_bite(&db, "week9", Some("in.third-long"), "just-happened", t, Some(0)).await;
+		let mut done = Done::default();
+		let empty = pass(&db, &mut done, t + POST_GRACE + TimeDelta::hours(1)).await.unwrap();
+		assert_eq!((empty.waiting, empty.unplaced), (1, 0), "{empty:?}");
+		keep(
+			&db,
+			Fetched::Scoreboard,
+			&board_of(9, &[("401873020", "2026-10-30T00:15Z", "KC", "BUF")]),
+			t + TimeDelta::hours(10),
+		)
+		.await;
+		let later = pass(&db, &mut done, t + TimeDelta::hours(11)).await.unwrap();
+		assert_eq!((later.unplaced, later.waiting), (1, 0), "{later:?}");
+		assert_eq!(newest(&db, "week9").await.unwrap().reason, Some(Reason::NoGameInPlay));
+	}
+
+	/// Round 4's M1: no "between weeks". A bite on the Tuesday before the
+	/// roll, with week 8's board on both sides of it, is in week 8 by the
+	/// calendar and decided; one just after the calendar's week change,
+	/// before ESPN rolled, is in week 9 once a board of it is kept.
+	#[tokio::test]
+	async fn a_bite_between_two_boards_of_the_same_week_is_decided() {
+		let db = pool().await;
+		kept_week8(&db).await;
+		keep(&db, Fetched::Scoreboard, &week8(), at("2026-10-27T20:00:00Z")).await;
+		keep(&db, Fetched::Scoreboard, &week8(), at("2026-10-28T09:00:00Z")).await;
+		keep(
+			&db,
+			Fetched::Scoreboard,
+			&board_of(9, &[("401873020", "2026-10-30T00:15Z", "KC", "BUF")]),
+			at("2026-10-29T12:00:00Z"),
+		)
+		.await;
+		day_bite(&db, "tuesday", Some("in.third-long"), "just-happened", at("2026-10-27T12:00:00Z"), Some(0)).await;
+		day_bite(&db, "wednesday", Some("in.third-long"), "just-happened", at("2026-10-28T08:00:00Z"), Some(0)).await;
+		let passed = pass(&db, &mut Done::default(), at("2026-10-29T13:00:00Z")).await.unwrap();
+		assert_eq!((passed.unplaced, passed.waiting), (2, 0), "{passed:?}");
+		for note in ["tuesday", "wednesday"] {
+			let held = newest(&db, note).await.unwrap();
+			assert_eq!((held.reason, held.placed_in, held.method), (Some(Reason::NoGameInPlay), None, Method::Unmatched), "{note}");
+		}
+	}
+
+	/// Round 4's M2: an outage from week 17 to the Wild Card. A bite in week
+	/// 18 is never read as "the week after 17": no board of week 18 was
+	/// kept, so it waits.
+	#[tokio::test]
+	async fn an_outage_across_a_season_type_change_waits_for_the_missing_week() {
+		let db = pool().await;
+		keep(
+			&db,
+			Fetched::Scoreboard,
+			&board_of(17, &[("401873170", "2027-01-01T01:15Z", "KC", "BUF")]),
+			at("2026-12-31T12:00:00Z"),
+		)
+		.await;
+		keep(
+			&db,
+			Fetched::Scoreboard,
+			&board_in(WEEK1, (3, 1), &[("401873300", "2027-01-09T21:30Z", "KC", "HOU")]),
+			at("2027-01-08T12:00:00Z"),
+		)
+		.await;
+		let t = at("2027-01-03T20:00:00Z");
+		day_bite(&db, "week18", Some("in.third-long"), "just-happened", t, Some(0)).await;
+		let passed = pass(&db, &mut Done::default(), t + OVERDUE + TimeDelta::hours(1)).await.unwrap();
+		assert_eq!((passed.waiting, passed.never_fetched, passed.unplaced), (1, 1, 0), "{passed:?}");
+	}
+
+	/// Round 4's S1: a game postponed past ESPN's roll (2020's BAL–PIT). The
+	/// week before's newest board gives its new kickoff, inside the bite's
+	/// week; the bite's own week's board does not list it. It is a
+	/// candidate, and the bite is placed in it.
+	#[tokio::test]
+	async fn a_game_postponed_past_the_roll_is_still_a_candidate() {
+		let db = pool().await;
+		let plays = plays();
+		// Week 9 is 2026-10-21 to 2026-10-28 here; the game was week 8's.
+		let week1 = "2026-08-26T07:00:00Z";
+		keep(
+			&db,
+			Fetched::Scoreboard,
+			&board_in(week1, (2, 8), &[(GAME, "2026-10-23T00:15Z", "CHI", "NE")]),
+			at("2026-10-20T12:00:00Z"),
+		)
+		.await;
+		keep(
+			&db,
+			Fetched::Scoreboard,
+			&board_in(week1, (2, 9), &[("401873020", "2026-10-26T00:15Z", "KC", "BUF")]),
+			at("2026-10-21T12:00:00Z"),
+		)
+		.await;
+		keep(&db, Fetched::Summary(GAME), FINAL, wall(plays.last().unwrap()) + TimeDelta::minutes(5)).await;
+		let t = during(&db, "late").await;
+		let passed = pass(&db, &mut Done::default(), t + POST_GRACE + TimeDelta::minutes(1)).await.unwrap();
+		assert_eq!(passed.placed, 1, "{passed:?}");
+		let held = newest(&db, "late").await.unwrap();
+		let play = third_long(&plays);
+		assert_eq!(
+			(held.placed_in.as_deref(), held.method, held.play.as_deref()),
+			(Some(GAME), Method::Nearest, Some(play.id.as_str())),
+			"matched though no board at its time lists the game"
+		);
+	}
+
+	/// Round 3's M2 and S2: boards that do not read are passed over, the
+	/// newest one included, and a game whose kickoff does not read waits.
+	#[tokio::test]
+	async fn an_unreadable_board_is_passed_over_and_an_unread_kickoff_waits() {
+		let db = pool().await;
+		kept_week8(&db).await;
+		keep(&db, Fetched::Scoreboard, b"<html>", at("2026-10-23T05:00:00Z")).await;
+		let t = during(&db, "day").await;
+		let passed = pass(&db, &mut Done::default(), t + POST_GRACE + TimeDelta::minutes(1)).await.unwrap();
+		assert_eq!(passed.placed, 1, "{passed:?}");
+
+		let db = pool().await;
+		keep(&db, Fetched::Scoreboard, &board_of(8, &[(GAME, "Thursday", "CHI", "NE")]), at("2026-10-22T23:00:00Z")).await;
+		let plays = plays();
+		keep(&db, Fetched::Summary(GAME), FINAL, wall(plays.last().unwrap()) + TimeDelta::minutes(5)).await;
+		let t = during(&db, "day").await;
+		let passed = pass(&db, &mut Done::default(), t + OVERDUE + TimeDelta::hours(1)).await.unwrap();
+		assert_eq!((passed.waiting, passed.never_fetched, passed.placed), (1, 1, 0), "{passed:?}");
+	}
+
+	/// Round 1's M1 and round 3's S1: a waiting bite whose basis is unchanged
+	/// costs nothing and takes no slot, though an identical board is kept
+	/// every pass; a whole final kept is a change, and it is decided.
+	#[tokio::test]
+	async fn an_unchanged_basis_takes_no_slot_while_identical_boards_land() {
+		let db = pool().await;
+		keep(&db, Fetched::Scoreboard, &week8(), at("2026-10-22T23:00:00Z")).await;
+		let t = during(&db, "day").await;
+		let mut done = Done::default();
+		let mut now = t + POST_GRACE + TimeDelta::minutes(1);
+		let first = pass(&db, &mut done, now).await.unwrap();
+		assert_eq!((first.waiting, first.placings), (1, 1), "waits on the game's final: {first:?}");
+		for _ in 0..3 {
+			now += TimeDelta::minutes(10);
+			keep(&db, Fetched::Scoreboard, &week8(), now - TimeDelta::minutes(1)).await;
+			let held = pass(&db, &mut done, now).await.unwrap();
+			assert_eq!((held.waiting, held.placings, held.placed), (1, 0, 0), "{held:?}");
+		}
+		let plays = plays();
+		keep(&db, Fetched::Summary(GAME), FINAL, wall(plays.last().unwrap()) + TimeDelta::minutes(5)).await;
+		let placed = pass(&db, &mut done, now + TimeDelta::minutes(10)).await.unwrap();
+		assert_eq!((placed.placed, placed.placings), (1, 1), "{placed:?}");
+		assert_eq!(done.days.due(), 0);
+	}
+
+	/// Several in play: the followed team tells them apart; a setting that
+	/// does not read holds only the bites that need it; a game the week's
+	/// newest board calls off is not in play.
+	#[tokio::test]
+	async fn several_in_play_are_told_apart_by_the_followed_team_or_not_at_all() {
+		let db = pool().await;
+		let plays = plays();
+		let two = board_of(8, &[(GAME, "2026-10-23T00:15Z", "CHI", "NE"), (OTHER, "2026-10-23T02:00Z", "SEA", "SF")]);
+		keep(&db, Fetched::Scoreboard, &two, at("2026-10-22T23:00:00Z")).await;
+		let over = wall(plays.last().unwrap()) + TimeDelta::minutes(5);
+		keep(&db, Fetched::Summary(GAME), FINAL, over).await;
+		keep(&db, Fetched::Summary(OTHER), FINAL, over).await;
+		teams(&db, r#"{"teams":"SEA"}"#, "2026-10-01T00:00:00Z").await;
+		day_bite(&db, "one", Some("in.third-long"), "just-happened", at("2026-10-23T01:00:00Z"), Some(0)).await;
+		day_bite(&db, "two", Some("in.third-long"), "just-happened", at("2026-10-23T02:30:00Z"), Some(0)).await;
+		let mut done = Done::default();
+		let now = at("2026-10-23T12:00:00Z");
+		let unread = pass(&db, &mut done, now).await.unwrap();
+		assert_eq!((unread.placed, unread.waiting), (1, 1), "only the bite of several waits: {unread:?}");
+		assert_eq!(newest(&db, "one").await.unwrap().placed_in.as_deref(), Some(GAME));
+		assert_eq!(newest(&db, "two").await, None);
+		teams(&db, r#"{"teams":["SEA"]}"#, "2026-10-23T12:05:00Z").await;
+		let read = pass(&db, &mut done, now + TimeDelta::minutes(10)).await.unwrap();
+		assert_eq!(read.placed, 1, "{read:?}");
+		assert_eq!(newest(&db, "two").await.unwrap().placed_in.as_deref(), Some(OTHER));
+
+		// Following both tells them apart no more; called off, one is out.
+		let db = pool().await;
+		keep(&db, Fetched::Scoreboard, &two, at("2026-10-22T23:00:00Z")).await;
+		keep(&db, Fetched::Summary(GAME), FINAL, over).await;
+		keep(&db, Fetched::Summary(OTHER), FINAL, over).await;
+		teams(&db, r#"{"teams":["CHI","SEA"]}"#, "2026-10-01T00:00:00Z").await;
+		day_bite(&db, "two", Some("in.third-long"), "just-happened", at("2026-10-23T02:30:00Z"), Some(0)).await;
+		pass(&db, &mut Done::default(), now).await.unwrap();
+		assert_eq!(newest(&db, "two").await.unwrap().reason, Some(Reason::SeveralInPlay));
+		let db = pool().await;
+		keep(&db, Fetched::Scoreboard, &two, at("2026-10-22T23:00:00Z")).await;
+		keep(&db, Fetched::Scoreboard, &with_status(&two, OTHER, "post", false), at("2026-10-23T05:00:00Z")).await;
+		keep(&db, Fetched::Summary(GAME), FINAL, over).await;
+		day_bite(&db, "two", Some("in.third-long"), "just-happened", at("2026-10-23T02:30:00Z"), Some(0)).await;
+		pass(&db, &mut Done::default(), now).await.unwrap();
+		assert_eq!(newest(&db, "two").await.unwrap().placed_in.as_deref(), Some(GAME), "the other called off");
+	}
+
+	/// The decision is final: an unplaced bite stays so as its game's log
+	/// grows, and a mapping only renames it, its reason kept.
+	#[tokio::test]
+	async fn an_unplaced_bite_is_final_and_a_mapping_only_renames_it() {
+		let db = pool().await;
+		kept_week8(&db).await;
+		let t = at("2026-10-24T12:00:00Z");
+		day_bite(&db, "first", None, "said-first", t, Some(0)).await;
+		let mut done = Done::default();
+		let now = t + POST_GRACE + TimeDelta::minutes(1);
+		pass(&db, &mut done, now).await.unwrap();
+		let held = newest(&db, "first").await.unwrap();
+		assert_eq!((held.method, held.reason, held.scenario), (Method::NoScenario, Some(Reason::NoGameInPlay), None));
+		keep(&db, Fetched::Summary(GAME), &live_through(&third_long(&plays())), now).await;
+		pass(&db, &mut done, now + TimeDelta::minutes(10)).await.unwrap();
+		assert_eq!(rows_of(&db, "first").await, 1, "the log grew: still final");
+		let mapping = Mapping {
+			scenario: "in.third-long".to_owned(),
+			proposed_by: "shot-writer",
+			catalog_version: i64::from(CATALOG_VERSION),
+			engine_version: i64::from(scenario_engine::ENGINE_VERSION),
+		};
+		bite_match::add_mapping(&mut db.acquire().await.unwrap(), SUBJECT, "first", &mapping, "2026-10-25T00:00:00.000Z")
+			.await
+			.unwrap();
+		let renamed = pass(&db, &mut done, now + TimeDelta::minutes(20)).await.unwrap();
+		assert_eq!((renamed.unplaced, renamed.placed), (1, 0), "{renamed:?}");
+		let held = newest(&db, "first").await.unwrap();
+		assert_eq!(
+			(held.method, held.reason, held.scenario.as_deref(), held.placed_in),
+			(Method::Unmatched, Some(Reason::NoGameInPlay), Some("in.third-long"), None)
+		);
+		pass(&db, &mut done, now + TimeDelta::minutes(30)).await.unwrap();
+		pass(&db, &mut Done::default(), now + TimeDelta::minutes(40)).await.unwrap();
+		assert_eq!(rows_of(&db, "first").await, 2, "renamed once, and a restart adds nothing");
+	}
+
+	/// A placed bite is a bite of its game: unmatched against a short log,
+	/// it is matched again once the log holds its play, still placed there.
+	#[tokio::test]
+	async fn a_placed_bite_is_matched_again_when_its_games_log_grows() {
+		let db = pool().await;
+		let plays = plays();
+		let play = third_long(&plays);
+		keep(&db, Fetched::Scoreboard, &week8(), at("2026-10-22T23:00:00Z")).await;
+		keep(&db, Fetched::Summary(GAME), &short_final(&play), wall(plays.last().unwrap()) + TimeDelta::minutes(5)).await;
+		let t = during(&db, "day").await;
+		let mut done = Done::default();
+		let now = t + POST_GRACE + TimeDelta::minutes(1);
+		pass(&db, &mut done, now).await.unwrap();
+		let held = newest(&db, "day").await.unwrap();
+		assert_eq!((held.method, held.placed_in.as_deref()), (Method::Unmatched, Some(GAME)));
+		keep(&db, Fetched::Summary(GAME), FINAL, now + TimeDelta::minutes(1)).await;
+		let again = pass(&db, &mut done, now + TimeDelta::minutes(10)).await.unwrap();
+		assert_eq!((again.games, again.added), (1, 1), "{again:?}");
+		let held = newest(&db, "day").await.unwrap();
+		assert_eq!(
+			(held.method, held.placed_in.as_deref(), held.play.as_deref()),
+			(Method::Nearest, Some(GAME), Some(play.id.as_str()))
+		);
+	}
+
+	/// An engine bump places a day bite again: its old match, made under an
+	/// older engine, says nothing now.
+	#[tokio::test]
+	async fn an_engine_bump_places_a_day_bite_again() {
+		let db = pool().await;
+		kept_week8(&db).await;
+		let t = during(&db, "day").await;
+		sqlx::query(
+			"INSERT INTO bite_match (subject_id, note_id, scenario_id, method, engine_version, matched_at, reason)
+			 VALUES (?1, 'day', 'in.third-long', 'unmatched', ?2, '2026-10-23T12:00:00.000Z', 'several_in_play')",
+		)
+		.bind(SUBJECT)
+		.bind(i64::from(scenario_engine::ENGINE_VERSION) - 1)
+		.execute(&db)
+		.await
+		.unwrap();
+		let passed = pass(&db, &mut Done::default(), t + POST_GRACE + TimeDelta::minutes(1)).await.unwrap();
+		assert_eq!(passed.placed, 1, "{passed:?}");
+		let held = newest(&db, "day").await.unwrap();
+		assert_eq!((held.placed_in.as_deref(), held.reason), (Some(GAME), None));
+	}
+
+	/// S9 (#1355): a placed bite said on an unmeasured clock that misses its
+	/// play's window is counted once, not again each pass.
+	#[tokio::test(flavor = "multi_thread")]
+	async fn a_placed_bites_unmeasured_miss_is_counted_once() {
+		let db = pool().await;
+		kept_week8(&db).await;
+		let play = third_long(&plays());
+		let t = wall(&play) + TimeDelta::seconds(30) - TimeDelta::minutes(3);
+		day_bite(&db, "slow", Some("in.third-long"), "just-happened", t, None).await;
+		let now = t + POST_GRACE + TimeDelta::minutes(1);
+		let recorder = DebuggingRecorder::new();
+		let snapshotter = recorder.snapshotter();
+		let mut done = Done::default();
+		metrics::with_local_recorder(&recorder, || {
+			tokio::task::block_in_place(|| {
+				tokio::runtime::Handle::current().block_on(async {
+					pass(&db, &mut done, now).await.unwrap();
+					pass(&db, &mut done, now + TimeDelta::minutes(10)).await.unwrap();
+					pass(&db, &mut Done::default(), now + TimeDelta::minutes(20)).await.unwrap();
+				});
+			});
+		});
+		let held = newest(&db, "slow").await.unwrap();
+		assert_eq!((held.method, held.placed_in.as_deref()), (Method::Unmatched, Some(GAME)));
+		assert_eq!(held::seen(&snapshotter).counted(Step::BiteUnmeasuredClock), Some(1));
+	}
+
+	/// A bite said with no game known is never read as a game's id: never
+	/// listed under its day, and never counted waiting on a final of it.
+	#[tokio::test]
+	async fn a_day_bite_is_never_listed_as_a_game() {
+		let db = pool().await;
+		kept_week8(&db).await;
+		let t = during(&db, "day").await;
+		bite(&db, "game", Some("in.third-long"), "just-happened", t, Some(0)).await;
+		let mut done = Done::default();
+		let passed = pass(&db, &mut done, t + POST_GRACE + TimeDelta::minutes(1)).await.unwrap();
+		assert_eq!((passed.games, passed.placed, passed.no_final, passed.never_fetched), (1, 1, 0, 0), "{passed:?}");
+		assert!(!done.listing.is_pending("day:2026-10-23"));
 	}
 }
