@@ -47,7 +47,7 @@ use game_scenarios::{Scenario, CATALOG_VERSION};
 use scenario_engine::{about_a_play, could_be, its_play, offered_said, on_offer, Said, Watching, ENGINE_VERSION};
 use sqlx::SqlitePool;
 use std::{collections::HashMap, time::Duration};
-use tracing::{error, info};
+use tracing::{error, info, warn};
 use voice_repo::{
 	bite_match::{self, GameBite, Mapping, Match, Method},
 	VoiceError,
@@ -86,6 +86,8 @@ pub(crate) struct Reconciled {
 	pub matched: usize,
 	/// Rows added: bites whose match changed or was new.
 	pub added: usize,
+	/// Bites left out because their row does not read (#1348).
+	pub unreadable: usize,
 }
 
 /// How often the worker looks for games gone final. A bite is matched
@@ -125,7 +127,9 @@ pub(crate) fn start(state: &AppState) {
 	});
 }
 
-/// Sets the bites waiting on a final as the pass found them (#1347): a level,
+/// Sets what the pass could not match, as it found it: bites waiting on a
+/// final (#1347), bites that do not read and games whose reconcile failed
+/// (#1348). Each is a level,
 /// set afresh by each pass that looked, so one fixed clears itself
 /// (`failure::open`). A pass that failed looked at nothing whole and leaves
 /// them as they stand; [`log_pass`] says it at error.
@@ -133,6 +137,8 @@ fn hold_open(passed: &Result<Pass, VoiceError>) {
 	if let Ok(passed) = passed {
 		failure::open(Step::BiteNoFinal, passed.no_final);
 		failure::open(Step::BiteNeverFetched, passed.never_fetched);
+		failure::open(Step::BiteUnreadable, passed.unreadable);
+		failure::open(Step::BiteGameFailed, passed.failed);
 	}
 }
 
@@ -141,6 +147,12 @@ fn hold_open(passed: &Result<Pass, VoiceError>) {
 fn log_pass(passed: &Result<Pass, VoiceError>) {
 	match passed {
 		Ok(Pass { games: 0, failed: 0, .. }) => {}
+		Ok(passed) if passed.failed > 0 => warn!(
+			games = passed.games,
+			failed = passed.failed,
+			unreadable = passed.unreadable,
+			"bite reconciler pass: a game's reconcile failed, tried again next pass"
+		),
 		Ok(passed) => info!(
 			games = passed.games,
 			bites = passed.bites,
@@ -149,6 +161,7 @@ fn log_pass(passed: &Result<Pass, VoiceError>) {
 			failed = passed.failed,
 			no_final = passed.no_final,
 			never_fetched = passed.never_fetched,
+			unreadable = passed.unreadable,
 			"bite reconciler pass"
 		),
 		Err(_) => error!(error = "storage", "bite reconciler pass failed"),
@@ -156,9 +169,13 @@ fn log_pass(passed: &Result<Pass, VoiceError>) {
 }
 
 /// Each game the worker reconciled since it started, with its
-/// [`bite_match::bite_state`] then.
+/// [`bite_match::bite_state`] then and how many of its bites did not read.
+///
+/// The unreadable ones have no match row, so after a restart their game is
+/// reconciled again and counted afresh; between, `Done` holds the count, so a
+/// pass that skips the game still reports them (#1348).
 #[derive(Debug, Clone, Default)]
-pub(crate) struct Done(HashMap<String, i64>);
+pub(crate) struct Done(HashMap<String, (i64, usize)>);
 
 /// What one worker pass did, in counts.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -176,6 +193,9 @@ pub(crate) struct Pass {
 	/// Bites past [`OVERDUE`] with no match, of a game never fetched
 	/// (`failure::Step::BiteNeverFetched`).
 	pub never_fetched: usize,
+	/// Bites left out because their row does not read, over every game
+	/// the worker has reconciled (`failure::Step::BiteUnreadable`).
+	pub unreadable: usize,
 }
 
 /// One worker pass.
@@ -226,7 +246,7 @@ pub(crate) async fn pass(db: &SqlitePool, done: &mut Done, now: DateTime<Utc>) -
 				continue;
 			}
 			let state = bite_match::bite_state(&mut conn, &game).await?;
-			if done.0.get(&game) != Some(&state) {
+			if done.0.get(&game).map(|(held, _)| *held) != Some(state) {
 				due.push((game, state));
 			}
 		}
@@ -240,8 +260,9 @@ pub(crate) async fn pass(db: &SqlitePool, done: &mut Done, now: DateTime<Utc>) -
 		passed.bites += reconciled.bites;
 		passed.matched += reconciled.matched;
 		passed.added += reconciled.added;
-		done.0.insert(game, state);
+		done.0.insert(game, (state, reconciled.unreadable));
 	}
+	passed.unreadable = done.0.values().map(|(_, unreadable)| unreadable).sum();
 	Ok(passed)
 }
 
@@ -264,11 +285,12 @@ fn started_at_home(bite: &GameBite) -> Option<DateTime<Utc>> {
 /// added; the next pass carries on from them.
 pub(crate) async fn reconcile(db: &SqlitePool, game: &str, now: DateTime<Utc>) -> Result<Reconciled, VoiceError> {
 	let mut conn = db.acquire().await?;
-	let bites = bite_match::bites_of_game(&mut conn, game).await?;
+	let bite_match::Bites { read: bites, unreadable } = bite_match::bites_of_game(&mut conn, game).await?;
 	let log = game_feed_repo::game_log(&mut conn, game).await?;
 	let stamp = now.to_rfc3339_opts(SecondsFormat::Millis, true);
 	let mut done = Reconciled {
 		bites: bites.len(),
+		unreadable,
 		..Reconciled::default()
 	};
 	for bite in &bites {
@@ -394,7 +416,7 @@ pub(crate) enum Proposal {
 )]
 pub(crate) async fn propose(db: &SqlitePool, game: &str, subject: &str, note_id: &str, scenario_id: &str, now: DateTime<Utc>) -> Result<Proposal, VoiceError> {
 	let mut conn = db.acquire().await?;
-	let bites = bite_match::bites_of_game(&mut conn, game).await?;
+	let bites = bite_match::bites_of_game(&mut conn, game).await?.read;
 	let Some(bite) = bites.iter().find(|bite| bite.subject == subject && bite.note_id == note_id) else {
 		return Ok(Proposal::NoSuchBite);
 	};
@@ -589,7 +611,15 @@ mod tests {
 
 		let now = wall(plays.last().unwrap()) + TimeDelta::minutes(10);
 		let done = reconcile(&db, GAME, now).await.unwrap();
-		assert_eq!(done, Reconciled { bites: 6, matched: 2, added: 6 });
+		assert_eq!(
+			done,
+			Reconciled {
+				bites: 6,
+				matched: 2,
+				added: 6,
+				unreadable: 0
+			}
+		);
 		assert_eq!(matched(&db, "on-time").await, (Method::Nearest, Some(play.id.clone()), Some(30)));
 		assert_eq!(matched(&db, "fast-phone").await, (Method::Nearest, Some(play.id.clone()), Some(30)));
 		assert_eq!(matched(&db, "pregame").await, (Method::NotAPlay, None, None));
@@ -798,11 +828,14 @@ mod tests {
 			hold_open(&Ok(Pass {
 				no_final: 2,
 				never_fetched: 3,
+				unreadable: 4,
+				failed: 5,
 				..Pass::default()
 			}));
 		});
 		let seen = held::seen(&snapshotter);
 		assert_eq!((seen.open(Step::BiteNoFinal), seen.open(Step::BiteNeverFetched)), (Some(2.0), Some(3.0)));
+		assert_eq!((seen.open(Step::BiteUnreadable), seen.open(Step::BiteGameFailed)), (Some(4.0), Some(5.0)));
 
 		metrics::with_local_recorder(&recorder, || {
 			failure::open(Step::BiteNoFinal, 2);
@@ -823,6 +856,36 @@ mod tests {
 		});
 		let seen = held::seen(&snapshotter);
 		assert_eq!((seen.open(Step::BiteNoFinal), seen.open(Step::BiteNeverFetched)), (Some(0.0), Some(0.0)));
+	}
+
+	/// #1348: a bite that does not read is left out, its game's other bites
+	/// are matched, and it stays counted while later passes skip the game.
+	#[tokio::test]
+	async fn a_bite_that_does_not_read_holds_up_no_other_and_stays_counted() {
+		let db = pool().await;
+		let plays = plays();
+		let play = third_long(&plays);
+		kept_game(&db, &play).await;
+		let t = wall(&play);
+		bite(&db, "good", Some("in.third-long"), "just-happened", t + TimeDelta::seconds(30), Some(0)).await;
+		bite(&db, "drifted", Some("in.third-long"), "just-happened", t + TimeDelta::seconds(30), Some(0)).await;
+		// The table refuses a name no build reads, so the drift is planted.
+		let mut conn = db.acquire().await.unwrap();
+		sqlx::query("PRAGMA ignore_check_constraints = ON").execute(&mut *conn).await.unwrap();
+		sqlx::query("DROP TRIGGER game_bite_is_append_only").execute(&mut *conn).await.unwrap();
+		sqlx::query("UPDATE game_bite SET mode = 'loud' WHERE note_id = 'drifted'")
+			.execute(&mut *conn)
+			.await
+			.unwrap();
+		drop(conn);
+
+		let end = wall(plays.last().unwrap()) + TimeDelta::minutes(5);
+		let mut done = Done::default();
+		let first = pass(&db, &mut done, end).await.unwrap();
+		assert_eq!((first.games, first.bites, first.added, first.failed, first.unreadable), (1, 1, 1, 0, 1), "{first:?}");
+		assert_eq!(matched(&db, "good").await.0, Method::Nearest);
+		let again = pass(&db, &mut done, end + TimeDelta::minutes(10)).await.unwrap();
+		assert_eq!((again.games, again.unreadable), (0, 1), "skipped, still counted: {again:?}");
 	}
 
 	#[tokio::test]
