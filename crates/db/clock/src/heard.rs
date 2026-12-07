@@ -17,10 +17,11 @@
 //!   derived on each read and never kept.
 //! - **One placement test** (C1886): every reading of each time, the pairs
 //!   that make a span of at most 16 hours, and the span only if exactly one
-//!   pair is left. Two conventions narrow the readings, each one a call the
+//!   pair is left. Two conventions shape the readings, each one a call the
 //!   owner may move: a sleep that crosses midnight is a night, so its bare
 //!   end five to eleven is the morning (C1887); work stays within the day,
-//!   while a leisure, a rest or a drive may cross midnight (C1888).
+//!   while a leisure, a rest or a drive may cross midnight, a reading the
+//!   others do not get (C1888).
 //! - **Wall times, not instants.** A [`Clock`] is minutes after midnight on
 //!   the note's day, negative for the evening before; the phone places it in
 //!   its own zone. Home knows no zone, so "now" is the phone's to give.
@@ -38,7 +39,8 @@
 //!   practice word and its minutes ("did twenty minutes of TOPIK"); a
 //!   check-in going on now, when the phone gives `now`.
 //! - **Unread:** any clause with a word outside its shape's short list
-//!   (names, places, "yesterday", "finished", "with Sam"); a bare time said
+//!   (names, most places, "yesterday", "finished", "with Sam"; "home" only
+//!   for a drive); a bare time said
 //!   alone outside sleep ("drove home at six"); any span two readings fit
 //!   ("napped from two to three", "watched TV from 10 till 1"); two kinds
 //!   or two spans in one clause; a negation; a duration under any kind but

@@ -325,11 +325,11 @@ fn a_span_is_placed_only_where_exactly_one_pair_of_readings_fits() {
 	}
 }
 
-/// C1887: a sleep whose start can be the evening before is a night, so its
-/// bare end five to eleven is the morning; one whose start cannot keeps
-/// both readings of its end, and two readings leave it unread.
+/// C1887: a sleep that crosses midnight from its start is a night, so its
+/// bare end five to eleven is the morning; one that does not keeps both
+/// readings of its end, and two readings leave it unread.
 #[test]
-fn a_sleep_is_a_night_only_when_its_start_can_be_the_evening_before() {
+fn a_sleep_is_a_night_only_when_it_crosses_midnight() {
 	assert_eq!(rows("slept from eleven till half six"), [span(SpanKind::Sleep, Some(-60), Some(390))]);
 	assert_eq!(rows("slept till half six"), [span(SpanKind::Sleep, None, Some(390))]);
 	for said in [
@@ -383,10 +383,19 @@ fn the_known_limits_say_what_reads_and_what_does_not() {
 		"drove home at six",
 		"napped from two to three",
 		"watched TV from 10 till 1",
-		"worked with Sam",
+		"worked 9 to 5 with Sam",
 		"worked 9 to 5 yesterday",
 		"Did 17 hours of TOPIK",
 	] {
 		assert_eq!(super::read(said, Some(600)).rows, [], "{said}");
 	}
+}
+
+/// C1887 and C1888 also read clauses that had no fitting pair before
+/// (cd7e092's review): the one pair now left is the plain reading.
+#[test]
+fn a_night_or_an_evening_said_with_its_meridiem_reads() {
+	assert_eq!(rows("slept from 6pm till 11"), [span(SpanKind::Sleep, Some(1080), Some(1380))]);
+	assert_eq!(rows("watched TV from 10pm till 1am"), [span(SpanKind::Leisure, Some(-120), Some(60))]);
+	assert_eq!(rows("drove from 11pm till 2am"), [span(SpanKind::Drive, Some(-60), Some(120))]);
 }
