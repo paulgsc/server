@@ -1446,9 +1446,21 @@ fn a_kick_is_turned_over_by_the_returners_only() {
 	let lost = muffed.just_happened.iter().find(|j| j.scenario == Scenario::Turnover).unwrap();
 	assert_eq!(
 		(lost.unit, lost.unit_side.as_deref()),
-		(Some(game_scenarios::Unit::Defense), Some("NE")),
-		"NE wants: CHI lost it to NE"
+		(Some(game_scenarios::Unit::SpecialTeams), Some("NE")),
+		"C1841: NE's coverage team"
 	);
+
+	// #1102 item 10: a punt with no kick in its text, the punter's fumble
+	// the other side recovered, is a fumble lost from scrimmage.
+	let no_kick = at_the_punt(shaped("Punt", "(Punt formation) R.Dixon FUMBLES at NE 30, RECOVERED by CHI-S.Brown at NE 28."));
+	assert_eq!(turnover(&no_kick), Some("NE lost a fumble"));
+	// "aborted" outside ESPN's "(Aborted)" does not make a returner's muff
+	// the punter's fumble before the kick.
+	let not_aborted = at_the_punt(shaped(
+		"Punt",
+		"R.Dixon punts 45 yards to CHI 10, Center-E.Deckers. K.Raymond MUFFS catch after an aborted fair catch signal, RECOVERED by NE-D.Muasau at CHI 12.",
+	));
+	assert_eq!(turnover(&not_aborted), Some("CHI lost a fumble"));
 
 	let then_fumbled = at_the_punt(shaped(
 		"Punt",
@@ -1526,6 +1538,23 @@ fn a_scoring_summary_text_gives_its_yards() {
 	let pass = at_the_punt(shaped("Passing Touchdown", "Darren Waller 50 Yd pass from Bryce Young (Ryan Fitzgerald PAT blocked)"));
 	let (play, _) = big_of(&pass).unwrap();
 	assert_eq!((play.kind, play.size, play.by.as_str(), play.yards, play.scored), (Kind::Pass, Size::Huge, "NE", 50, true));
+	// A two-point try's "for" in the parentheses is the try's.
+	let for_two = at_the_punt(shaped(
+		"Passing Touchdown",
+		"Darren Waller 50 Yd pass from Bryce Young (Bryce Young Pass to Tommy Tremble for Two-Point Conversion)",
+	));
+	assert_eq!(big_of(&for_two).map(|(play, _)| play.yards), Some(50));
+	// With no parentheses, the try is still to come.
+	let untried = at_the_punt(shaped("Passing Touchdown", "Darren Waller 50 Yd pass from Bryce Young"));
+	let try_line = &untried.iter().find(|j| j.scenario.id() == "in.two-point").unwrap().line;
+	assert!(try_line.contains("to come"), "{try_line}");
+	// A missed field goal run back in the summary's form is a miss, not a make.
+	let missed = at_the_punt(shaped(
+		"Missed Field Goal Return Touchdown",
+		"Xavier Yerk 109 Yd Missed Field Goal Return (Jake Elliott Kick)",
+	));
+	let kick_line = &missed.iter().find(|j| j.scenario.id() == "in.kick").unwrap().line;
+	assert!(kick_line.contains("no good"), "{kick_line}");
 
 	let blocked = at_the_punt(shaped(
 		"Blocked Field Goal Touchdown",

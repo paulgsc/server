@@ -294,7 +294,8 @@ pub(crate) fn is_touchdown(play: &Play) -> bool {
 /// "(Ryan Fitzgerald PAT blocked)"), so it is never one to come.
 pub(crate) fn try_pending(play: &Play) -> bool {
 	let text = text(play);
-	is_touchdown(play) && !TRY_WORDS.iter().any(|word| text.contains(word)) && short_form(&text).is_none()
+	let tried_in_parentheses = short_form(&text).is_some() && text.contains('(');
+	is_touchdown(play) && !TRY_WORDS.iter().any(|word| text.contains(word)) && !tried_in_parentheses
 }
 
 /// How a touchdown's try went, as far as its text says.
@@ -357,7 +358,10 @@ pub(crate) fn gain(play: &Play) -> Option<i64> {
 /// team ESPN gave the ball; none for a field goal (a kick, no gain) or a text
 /// with ESPN's "for N yards" (the play-by-play form). `text` is lower case.
 fn short_form(text: &str) -> Option<(Kind, i64, bool)> {
-	if text.contains(" for ") {
+	// The play-by-play form says "for N yards"; the summary's try, in its
+	// parentheses, may say "for Two-Point Conversion".
+	let play = text.split('(').next().unwrap_or_default();
+	if play.contains(" for ") {
 		return None;
 	}
 	if text.contains("blocked punt recovery") {
@@ -367,7 +371,11 @@ fn short_form(text: &str) -> Option<(Kind, i64, bool)> {
 		return Some((Kind::KickReturn, 0, false));
 	}
 	let at = text.find(" yd ")?;
-	let yards = text[..at].rsplit(' ').next()?.parse().ok()?;
+	let yards = match text[..at].rsplit(' ').next()?.parse::<i64>() {
+		Ok(yards) => yards,
+		// Words before " yd " that are no number: not ESPN's summary form.
+		Err(_not_a_number) => return None,
+	};
 	let rest = &text[at + " yd ".len()..];
 	let kinds = [
 		("pass from", Kind::Pass, true),
@@ -532,8 +540,16 @@ fn kick_turned_over(play: &Play, stood: &Play) -> Option<bool> {
 	if !(kickoff || is_punt(play) || is_blocked_kick(play) || missed_returned(play)) {
 		return None;
 	}
+	const KICKED: [&str; 4] = ["kicks", "punts", "punt is", "field goal"];
+	// A punt or field goal with no kick in its text at all ("(Punt formation)
+	// R.Dixon FUMBLES ..."): the snap never became a kick, so it is read from
+	// scrimmage (#1102 item 10). Read on the whole text: a review's ruling
+	// after "REVERSED." need not restate the kick. A kickoff is always one.
+	if !kickoff && !KICKED.iter().any(|word| text(play).contains(word)) {
+		return None;
+	}
 	let text = text(stood);
-	let kicked = ["kicks", "punts", "punt is", "field goal"].iter().filter_map(|word| text.find(word)).min();
+	let kicked = KICKED.iter().filter_map(|word| text.find(word)).min();
 	let fumbled = ["muff", "fumble"].iter().filter_map(|word| text.find(word)).min();
 	let before_the_kick = text.contains("(aborted)") || fumbled.is_some_and(|fumbled| kicked.is_some_and(|kicked| fumbled < kicked));
 	if before_the_kick {
@@ -728,7 +744,13 @@ pub(crate) fn field_goal(play: &Play) -> Option<(Kick, Option<i64>)> {
 	let at = text[..kick].strip_suffix("yard ").or_else(|| text[..kick].strip_suffix("yd ")).map_or(kick, str::len);
 	let distance = text[..at].trim_end().rsplit(' ').next().and_then(|word| word.parse().ok());
 	// "Return of Blocked Field Goal" (#1089) says it was blocked before it.
-	let result = if text.contains("blocked field goal") { Kick::Blocked } else { kick_result(&text[at..]) };
+	let result = if text.contains("blocked field goal") {
+		Kick::Blocked
+	} else if text.contains("missed field goal") {
+		Kick::Missed
+	} else {
+		kick_result(&text[at..])
+	};
 	Some((result, distance))
 }
 

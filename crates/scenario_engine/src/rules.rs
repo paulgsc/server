@@ -417,14 +417,20 @@ impl<'s> Cx<'s> {
 			Moment::BigPlay => self.big_play(i).and_then(|big| self.gained(play, big.kind, &big.by)),
 			Moment::LeadChange => {
 				let scorer = self.scorer(i)?;
+				// The kickers' score off the returners' muff, with yards or none
+				// (recovered in the end zone): their special teams' (C1841).
+				if read::lost_by_the_returners(play) {
+					return self.gained(play, Kind::FumbleReturn, scorer);
+				}
 				match read::gain_by(play) {
-					// A return for the score: the returners', or the kickers'
-					// off the returners' muff.
-					Some((kind, _, theirs)) if !theirs || read::lost_by_the_returners(play) => self.gained(play, kind, scorer),
+					// A return for the score: the returners'.
+					Some((kind, _, false)) => self.gained(play, kind, scorer),
 					_ => self.by_the_ball(Some(scorer)),
 				}
 			}
-			// The team that lost it: on a kick, the returners (#1092).
+			// The team that lost it, by the ball; on a kick the returners
+			// muffed, special teams', both sides of it (C1841).
+			Moment::Turnover if read::lost_by_the_returners(play) => self.gained(play, Kind::FumbleReturn, offense?),
 			Moment::Turnover => self.by_the_ball(self.lost_it(play)),
 			Moment::Penalty | Moment::Sack | Moment::Injury | Moment::ThirdAndLong | Moment::Snap | Moment::RedZone | Moment::OpeningDrive => self.by_the_ball(offense),
 			Moment::TwoMinute | Moment::Halftime | Moment::Pregame | Moment::Final | Moment::Watching => None,
