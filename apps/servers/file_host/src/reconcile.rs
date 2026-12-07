@@ -93,6 +93,12 @@ pub(crate) struct Reconciled {
 	pub unreadable: usize,
 }
 
+/// The most games one pass reconciles (#1353, R1): policy, not a
+/// deployment constant. A pass's work is this many games' logs and bites;
+/// an engine bump over every game with a bite finishes across passes, a
+/// tick apart, the oldest first.
+pub(crate) const BATCH: usize = 20;
+
 /// How often the worker looks for games gone final. A bite is matched
 /// within this of its game's final, or of reaching home after it.
 pub(crate) const TICK: Duration = Duration::from_secs(600);
@@ -159,6 +165,7 @@ fn log_pass(passed: &Result<Pass, VoiceError>) {
 			no_final = passed.no_final,
 			never_fetched = passed.never_fetched,
 			unreadable = passed.unreadable,
+			carried = passed.carried,
 			"bite reconciler pass: a game's reconcile failed, tried again next pass"
 		),
 		Ok(passed) => info!(
@@ -170,6 +177,7 @@ fn log_pass(passed: &Result<Pass, VoiceError>) {
 			no_final = passed.no_final,
 			never_fetched = passed.never_fetched,
 			unreadable = passed.unreadable,
+			carried = passed.carried,
 			"bite reconciler pass"
 		),
 		Err(_) => error!(error = "storage", "bite reconciler pass failed"),
@@ -204,6 +212,8 @@ pub(crate) struct Pass {
 	pub added: usize,
 	/// Games whose reconcile failed: tried again next pass.
 	pub failed: usize,
+	/// Games due that this pass left for the next, past [`BATCH`].
+	pub carried: usize,
 	/// Bites past [`OVERDUE`] with no match, of a game fetched but not final
 	/// (`failure::Step::BiteNoFinal`).
 	pub no_final: usize,
@@ -226,8 +236,12 @@ pub(crate) struct Pass {
 /// [`State`] (its bites, their mappings and its play log). A restart
 /// reconciles again, which adds nothing unchanged.
 ///
+/// At most [`BATCH`] due games are reconciled, oldest first; the rest are
+/// counted in [`Pass::carried`] and due next pass.
+///
 /// A game whose reconcile fails is counted in [`Pass::failed`] and tried
-/// again next pass; it does not hold up the games after it.
+/// again next pass; within the batch it does not hold up the games after it,
+/// though a game failing every pass keeps its place in the batch.
 ///
 /// A game with a bite to match that holds no final is skipped, and its bites
 /// past [`OVERDUE`] are counted by why (#1347): [`Pass::no_final`] when home
@@ -273,6 +287,12 @@ pub(crate) async fn pass(db: &SqlitePool, done: &mut Done, now: DateTime<Utc>) -
 			}
 		}
 	}
+	// R1 (#1353): at most BATCH games a pass, oldest first (ESPN's event ids
+	// rise with the schedule); the rest are still due at the next tick,
+	// since `Done` holds only the games reconciled.
+	due.sort_by(|(a, _), (b, _)| a.cmp(b));
+	passed.carried = due.len().saturating_sub(BATCH);
+	due.truncate(BATCH);
 	for (game, state) in due {
 		let Ok(reconciled) = reconcile(db, &game, now).await else {
 			passed.failed += 1;
@@ -297,7 +317,7 @@ pub(crate) async fn pass(db: &SqlitePool, done: &mut Done, now: DateTime<Utc>) -
 /// measured the phone's clock is taken as exact, and the window is not
 /// widened for it (C1844, #1355): a wider one would match more bites to the
 /// wrong play. One that so misses its play's window is counted once, when
-/// its `unmatched` row is added (`failure::Step::BiteUnmeasuredClock`).
+/// that verdict is new (`failure::Step::BiteUnmeasuredClock`).
 fn started_at_home(bite: &GameBite) -> Option<DateTime<Utc>> {
 	let phone = DateTime::parse_from_rfc3339(&bite.bite.started).ok()?.with_timezone(&Utc);
 	Some(phone + TimeDelta::milliseconds(bite.bite.offset.unwrap_or(0)))
@@ -316,6 +336,10 @@ fn started_at_home(bite: &GameBite) -> Option<DateTime<Utc>> {
 pub(crate) async fn reconcile(db: &SqlitePool, game: &str, now: DateTime<Utc>) -> Result<Reconciled, VoiceError> {
 	let mut conn = db.acquire().await?;
 	let bite_match::Bites { read: bites, unreadable } = bite_match::bites_of_game(&mut conn, game).await?;
+	// The row first: a play the feed commits between the two reads is then
+	// in the log but past the row, so it lists the game again rather than
+	// an `unmatched` row claiming plays its log never reached.
+	let log_row = game_feed_repo::newest_play_row(&mut conn, game).await?;
 	let log = game_feed_repo::game_log(&mut conn, game).await?;
 	let stamp = now.to_rfc3339_opts(SecondsFormat::Millis, true);
 	let mut done = Reconciled {
@@ -324,20 +348,29 @@ pub(crate) async fn reconcile(db: &SqlitePool, game: &str, now: DateTime<Utc>) -
 		..Reconciled::default()
 	};
 	for bite in &bites {
-		let (matched, missed_the_window) = match_one(&mut conn, game, bite, &log, now).await?;
+		let (matched, missed_the_window) = match_one(&mut conn, game, bite, &log, log_row, now).await?;
 		done.matched += usize::from(matches!(matched.method, Method::Nearest | Method::Next));
 		// `add_match` checks the newest match, then inserts: IMMEDIATE takes
 		// the write lock before the check, so no other writer lands between
 		// them and the upgrade cannot fail as busy.
 		let mut tx = sqlx::Connection::begin_with(&mut *conn, "BEGIN IMMEDIATE").await?;
+		let before = bite_match::newest_match(&mut tx, &bite.subject, &bite.note_id).await?;
 		let added = bite_match::add_match(&mut tx, &bite.subject, &bite.note_id, &matched, &stamp).await?;
 		tx.commit().await?;
 		done.added += usize::from(added);
-		// A miss on the phone's own clock, counted once, when its row is
-		// added (C1844, #1355): the bite's offset is never measured later, so
+		// A miss on the phone's own clock, counted once, when its verdict is
+		// new (C1844, #1355): the bite's offset is never measured later, so
 		// it is an event, not a level that could clear. An engine bump adds
-		// the row again, and counts it again.
-		if added && missed_the_window && bite.bite.offset.is_none() {
+		// the row again, and counts it again; a log that grew past an
+		// `unmatched` row adds one with a newer `log_row` (#1353, R2) but the
+		// same miss, which is not counted again.
+		let same_miss = before.is_some_and(|before| {
+			Match {
+				log_row: matched.log_row,
+				..before
+			} == matched
+		});
+		if added && !same_miss && missed_the_window && bite.bite.offset.is_none() {
 			Failure::alone(Step::BiteUnmeasuredClock, &"a bite said without the live connection missed its play's window");
 			done.unmeasured += 1;
 		}
@@ -345,10 +378,19 @@ pub(crate) async fn reconcile(db: &SqlitePool, game: &str, now: DateTime<Utc>) -
 	Ok(done)
 }
 
-/// `bite`'s match, and whether it is `unmatched` because no play its rule
-/// accepts fell within [`WINDOW`] of it (not for a scenario or a time home
-/// could not read, or a game it held no view of).
-async fn match_one(conn: &mut sqlx::SqliteConnection, game_id: &str, bite: &GameBite, log: &[nfl_feed::log::Entry], now: DateTime<Utc>) -> Result<(Match, bool), VoiceError> {
+/// `bite`'s match against `log`, which holds every row up to `log_row`, and
+/// whether it is `unmatched` because no play its rule accepts fell within
+/// [`WINDOW`] of it (not for a scenario or a time home could not read, or a
+/// game it held no view of). An `unmatched` one records `log_row`, so its game
+/// is listed again only once the log passes it (#1353, R2).
+async fn match_one(
+	conn: &mut sqlx::SqliteConnection,
+	game_id: &str,
+	bite: &GameBite,
+	log: &[nfl_feed::log::Entry],
+	log_row: Option<i64>,
+	now: DateTime<Utc>,
+) -> Result<(Match, bool), VoiceError> {
 	let engine_version = i64::from(ENGINE_VERSION);
 	let unmatched = |scenario: Option<&str>, method| Match {
 		scenario: scenario.map(str::to_owned),
@@ -356,6 +398,7 @@ async fn match_one(conn: &mut sqlx::SqliteConnection, game_id: &str, bite: &Game
 		method,
 		gap_seconds: None,
 		engine_version,
+		log_row: (method == Method::Unmatched).then_some(log_row).flatten(),
 	};
 	let Some(named) = bite.scenario() else {
 		return Ok((unmatched(None, Method::NoScenario), false));
@@ -416,6 +459,7 @@ async fn match_one(conn: &mut sqlx::SqliteConnection, game_id: &str, bite: &Game
 				play: Some(was.play_id),
 				gap_seconds: Some(gap),
 				engine_version,
+				log_row: None,
 			},
 			false,
 		),
@@ -494,14 +538,16 @@ pub(crate) async fn propose(db: &SqlitePool, game: &str, subject: &str, note_id:
 
 #[cfg(test)]
 mod tests {
-	use super::{hold_open, pass, propose, reconcile, Done, Pass, Proposal, Reconciled, OVERDUE};
+	use super::{hold_open, pass, propose, reconcile, Done, Pass, Proposal, Reconciled, BATCH, OVERDUE};
 	use crate::failure::{self, held, Step};
 	use chrono::{DateTime, SecondsFormat, TimeDelta, Utc};
 	use game_feed_repo::{Fetched, Response};
 	use metrics_util::debugging::DebuggingRecorder;
 	use nfl_feed::summary::Play;
+	use scenario_engine::ENGINE_VERSION;
 	use serde_json::{json, Value};
 	use sqlx::{sqlite::SqlitePoolOptions, SqlitePool};
+	use voice_repo::bite_match;
 	use voice_repo::bite_match::{newest_match, Method};
 	use voice_repo::VoiceError;
 
@@ -955,6 +1001,83 @@ mod tests {
 		assert_eq!((again.added, again.unmeasured), (0, 0), "counted once, not each pass");
 	}
 
+	/// #1355 with #1353's R2: an unmeasured miss whose game's log grows gets a
+	/// row with the newer `log_row`, but it is the same miss, so it is not
+	/// counted again.
+	#[tokio::test(flavor = "multi_thread")]
+	async fn an_unmeasured_miss_is_not_counted_again_when_its_log_grows() {
+		let db = pool().await;
+		let plays = plays();
+		let play = third_long(&plays);
+		kept_game(&db, &play).await;
+		let t = wall(&play);
+		bite(
+			&db,
+			"slow",
+			Some("in.third-long"),
+			"just-happened",
+			t + TimeDelta::seconds(30) - TimeDelta::minutes(3),
+			None,
+		)
+		.await;
+		let end = wall(plays.last().unwrap()) + TimeDelta::minutes(5);
+		assert_eq!(reconcile(&db, GAME, end).await.unwrap().unmeasured, 1);
+		// ESPN revises a play: the log grows past the miss's row.
+		let mut revised: Value = serde_json::from_slice(FINAL).unwrap();
+		revised["drives"]["previous"][0]["plays"][0]["text"] = json!("A revised play.");
+		keep(&db, Fetched::Summary(GAME), revised.to_string().as_bytes(), end + TimeDelta::minutes(30)).await;
+		let recorder = DebuggingRecorder::new();
+		let snapshotter = recorder.snapshotter();
+		let grown = metrics::with_local_recorder(&recorder, || {
+			tokio::task::block_in_place(|| tokio::runtime::Handle::current().block_on(reconcile(&db, GAME, end + TimeDelta::minutes(40))))
+		})
+		.unwrap();
+		assert_eq!((grown.added, grown.unmeasured), (1, 0), "a newer row, the same miss: {grown:?}");
+		assert_eq!(matched(&db, "slow").await.0, Method::Unmatched, "still a miss, not a match");
+		assert_eq!(held::seen(&snapshotter).counted(Step::BiteUnmeasuredClock), None);
+	}
+
+	/// The same, for a miss recorded before #1353: its row has no `log_row`,
+	/// so the first pass after the deploy adds one with it, the same miss,
+	/// and does not count it again.
+	#[tokio::test(flavor = "multi_thread")]
+	async fn an_unmeasured_miss_recorded_before_log_rows_is_not_counted_again() {
+		let db = pool().await;
+		let plays = plays();
+		let play = third_long(&plays);
+		kept_game(&db, &play).await;
+		let t = wall(&play);
+		bite(
+			&db,
+			"slow",
+			Some("in.third-long"),
+			"just-happened",
+			t + TimeDelta::seconds(30) - TimeDelta::minutes(3),
+			None,
+		)
+		.await;
+		let end = wall(plays.last().unwrap()) + TimeDelta::minutes(5);
+		assert_eq!(reconcile(&db, GAME, end).await.unwrap().unmeasured, 1);
+		// The row as a build before #1353 wrote it: the same miss, no log_row.
+		sqlx::query(
+			"INSERT INTO bite_match (subject_id, note_id, scenario_id, play_id, method, gap_seconds, engine_version, matched_at, log_row)
+			 SELECT subject_id, note_id, scenario_id, play_id, method, gap_seconds, engine_version, matched_at, NULL
+			 FROM bite_match WHERE note_id = 'slow' ORDER BY match_id DESC LIMIT 1",
+		)
+		.execute(&db)
+		.await
+		.unwrap();
+		let recorder = DebuggingRecorder::new();
+		let snapshotter = recorder.snapshotter();
+		let after = metrics::with_local_recorder(&recorder, || {
+			tokio::task::block_in_place(|| tokio::runtime::Handle::current().block_on(reconcile(&db, GAME, end + TimeDelta::minutes(10))))
+		})
+		.unwrap();
+		assert_eq!((after.added, after.unmeasured), (1, 0), "the row gains its log_row, the same miss: {after:?}");
+		assert_eq!(matched(&db, "slow").await.0, Method::Unmatched);
+		assert_eq!(held::seen(&snapshotter).counted(Step::BiteUnmeasuredClock), None);
+	}
+
 	/// #1348: a bite that does not read is left out, its game's other bites
 	/// are matched, and it stays counted while later passes skip the game.
 	#[tokio::test]
@@ -1098,6 +1221,61 @@ mod tests {
 		bite(&db, "second", Some("in.third-long"), "just-happened", t + TimeDelta::seconds(30), Some(0)).await;
 		let again = pass(&db, &mut done, end + TimeDelta::minutes(10)).await.unwrap();
 		assert_eq!((again.games, again.added), (1, 1), "{again:?}");
+	}
+
+	/// #1353, R1: a pass reconciles at most BATCH games, oldest first; the
+	/// rest wait for the next tick and are not lost.
+	#[tokio::test]
+	async fn a_pass_reconciles_at_most_batch_games_and_carries_the_rest() {
+		let db = pool().await;
+		let plays = plays();
+		let t = wall(&third_long(&plays));
+		let end = wall(plays.last().unwrap()) + TimeDelta::minutes(5);
+		let games: Vec<String> = (0..BATCH + 3).map(|n| (401_870_000 + n).to_string()).collect();
+		for game in &games {
+			keep(&db, Fetched::Summary(game), FINAL, end).await;
+			bite_on(&db, game, &["bite-", game].concat(), Some("in.third-long"), "just-happened", t, Some(0)).await;
+		}
+		let mut done = Done::default();
+		let first = pass(&db, &mut done, end).await.unwrap();
+		assert_eq!((first.games, first.carried), (BATCH, 3), "{first:?}");
+		let carried: Vec<&String> = games.iter().filter(|game| !done.0.contains_key(*game)).collect();
+		assert_eq!(carried, games[BATCH..].iter().collect::<Vec<_>>(), "the newest ids wait, oldest first");
+		let second = pass(&db, &mut done, end + TimeDelta::minutes(10)).await.unwrap();
+		assert_eq!((second.games, second.carried), (3, 0), "the rest, a tick later: {second:?}");
+		assert_eq!(pass(&db, &mut done, end + TimeDelta::minutes(20)).await.unwrap().games, 0);
+	}
+
+	/// #1353, R2: an unmatched bite's match records the log row it was made
+	/// against, so its game is listed again only once the log passes it, and
+	/// a re-match that leaves it unmatched settles it again.
+	#[tokio::test]
+	async fn an_unmatched_bite_is_listed_again_only_when_its_log_grows() {
+		let db = pool().await;
+		let plays = plays();
+		let play = third_long(&plays);
+		kept_game(&db, &play).await;
+		let end = wall(plays.last().unwrap()) + TimeDelta::minutes(5);
+		// Thirty minutes out: unmatched whatever the log holds.
+		bite(&db, "far", Some("in.third-long"), "just-happened", wall(&play) + TimeDelta::minutes(30), Some(0)).await;
+		let listed = |db: SqlitePool| async move {
+			let mut conn = db.acquire().await.unwrap();
+			bite_match::games_with_bites_to_match(&mut conn, i64::from(ENGINE_VERSION)).await.unwrap()
+		};
+		reconcile(&db, GAME, end).await.unwrap();
+		assert_eq!(matched(&db, "far").await.0, Method::Unmatched);
+		assert!(listed(db.clone()).await.is_empty(), "nothing grew since its match");
+		// ESPN revises a play: the log grows.
+		let mut revised: Value = serde_json::from_slice(FINAL).unwrap();
+		revised["drives"]["previous"][0]["plays"][0]["text"] = json!("A revised play.");
+		keep(&db, Fetched::Summary(GAME), revised.to_string().as_bytes(), end + TimeDelta::minutes(30)).await;
+		assert_eq!(listed(db.clone()).await, [GAME.to_owned()]);
+		assert_eq!(
+			reconcile(&db, GAME, end + TimeDelta::minutes(40)).await.unwrap().added,
+			1,
+			"the new row records the newer log"
+		);
+		assert!(listed(db.clone()).await.is_empty(), "and settles");
 	}
 
 	#[tokio::test]
