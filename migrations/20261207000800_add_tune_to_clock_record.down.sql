@@ -1,4 +1,4 @@
--- Reverses 20261207000600_add_tune_to_clock_record.up.sql.
+-- Reverses 20261207000800_add_tune_to_clock_record.up.sql.
 --
 -- **It refuses rather than discards,** as
 -- 20261130000100_add_superseded_to_cards_essay_video_deletion.down.sql does:

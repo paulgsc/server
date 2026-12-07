@@ -4,8 +4,8 @@ use sqlx::{sqlite::SqlitePoolOptions, SqlitePool};
 
 static MIGRATOR: sqlx::migrate::Migrator = sqlx::migrate!("../../../migrations");
 const PREVIOUS_MIGRATION: i64 = 20_261_207_000_100;
-/// The migration before `20261207000600_add_tune_to_clock_record`.
-const BEFORE_TUNE: i64 = 20_261_207_000_500;
+/// The migration before `20261207000800_add_tune_to_clock_record`.
+const BEFORE_TUNE: i64 = 20_261_207_000_700;
 const NOW: &str = "2026-12-07T09:00:01.000Z";
 const AT: &str = "2026-12-07T09:00:00.000Z";
 const A: &str = "subject-a";

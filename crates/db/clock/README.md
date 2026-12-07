@@ -18,6 +18,6 @@ canonical text, whatever order its keys came in.
 
 The rules are in `src/lib.rs` and in
 `migrations/20261207000200_create_clock_record.up.sql`, which
-`migrations/20261207000600_add_tune_to_clock_record.up.sql` rebuilt to
+`migrations/20261207000800_add_tune_to_clock_record.up.sql` rebuilt to
 add `tune`. The one caller is
 `file_host`'s `handlers::clock`.
