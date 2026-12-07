@@ -668,13 +668,15 @@ const LONGEST: Clock = 16 * HOUR;
 /// A placed time has its own; a bare one the morning's and the
 /// afternoon's (twelve o'clock: midnight and noon). A sleep's start may also be the
 /// evening before, when it would fall from 18:00; no other span crosses
-/// midnight. A sleep's bare end five to eleven is only the morning ("slept
-/// till half six"). Midnight as any other span's end is the day's end.
-fn readings((minutes, said): (Clock, Said), sleep: bool, start: bool) -> Vec<Clock> {
+/// midnight. A sleep's bare end five to eleven is only the morning when the
+/// sleep is a `night`: said alone ("slept till half six"), or after a start
+/// that can be the evening before (C1887, a convention the owner may move).
+/// Midnight as any other span's end is the day's end.
+fn readings((minutes, said): (Clock, Said), sleep: bool, start: bool, night: bool) -> Vec<Clock> {
 	let mut all = match said {
 		Said::Placed if !sleep && !start && minutes == 0 => vec![DAY],
 		Said::Placed => vec![minutes],
-		Said::Bare(5..=11) if sleep && !start => vec![minutes],
+		Said::Bare(5..=11) if sleep && !start && night => vec![minutes],
 		// The two halves of the day: "half twelve" 00:30 and 12:30,
 		// "quarter to twelve" 11:45 and 23:45.
 		Said::Bare(_) => vec![minutes % HALF_DAY, minutes % HALF_DAY + HALF_DAY],
@@ -706,14 +708,21 @@ fn placed(kind: SpanKind, from: Option<(Clock, Said)>, until: Option<(Clock, Sai
 	let sleep = kind == SpanKind::Sleep;
 	let (from, until) = match (from, until) {
 		(Some(start), Some(end)) => {
-			let ends = readings(end, sleep, false);
-			let pairs = readings(start, sleep, true).into_iter().flat_map(|start| ends.iter().map(move |end| (start, *end)));
+			let starts = readings(start, sleep, true, false);
+			// A sleep whose start can be the evening before is a night: its
+			// bare end five to eleven is the morning (C1887). One that cannot
+			// ("slept from 3 till 6") keeps both readings of its end.
+			let night = starts.iter().any(|at| *at < 0);
+			let ends = readings(end, sleep, false, night);
+			let pairs = starts.into_iter().flat_map(|start| ends.iter().map(move |end| (start, *end)));
 			let (start, end) = one(pairs.filter(|(start, end)| start < end && end - start <= LONGEST))?;
 			(Some(start), Some(end))
 		}
 		(Some(_), None) if sleep => return None,
-		(Some(start), None) => (Some(one(readings(start, sleep, true).into_iter())?), None),
-		(None, Some(end)) => (None, Some(one(readings(end, sleep, false).into_iter())?)),
+		(Some(start), None) => (Some(one(readings(start, sleep, true, false).into_iter())?), None),
+		// A sleep's end said alone is the night's (C1887): "slept till half
+		// six".
+		(None, Some(end)) => (None, Some(one(readings(end, sleep, false, true).into_iter())?)),
 		(None, None) => (None, None),
 	};
 	Some((from, until))
