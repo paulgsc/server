@@ -486,6 +486,10 @@ async fn chosen(conn: &mut SqliteConnection, subject: &str, ask: &Ask) -> Result
 		          heard.heard_at AS "heard_at?: String", heard.duration_ms AS "duration_ms?: i64",
 		          moved.to_station AS "to_station?: String", moved.moved_at AS "moved_at?: String", moved.seq AS "seq?: i64",
 		          answer.idea_id AS "idea?: String", answer.question AS "question?: String",
+		          CASE WHEN note.of_kind = 'game' AND note.of_ref >= 'day:' AND note.of_ref < 'day;' THEN
+		            (SELECT m.placed_in FROM bite_match AS m WHERE m.subject_id = note.subject_id AND m.note_id = note.note_id
+		             ORDER BY m.match_id DESC LIMIT 1)
+		          END AS "placed_in?: String",
 		          gone.deleted_at AS "let_go_at?: String", gone.went AS "went?: String", gone.stayed AS "stayed?: String",
 		          EXISTS (SELECT 1 FROM studio_take_on_drive AS drive WHERE drive.subject_id = note.subject_id AND drive.note_id = note.note_id) AS "on_drive!: bool"
 		   FROM voice_note AS note
@@ -552,10 +556,15 @@ async fn chosen(conn: &mut SqliteConnection, subject: &str, ask: &Ask) -> Result
 			(None, Some(_)) => Status::SetAside,
 			(None, None) => Status::Kept,
 		};
+		// A day bite (GWB22) is about the game home placed it in, by its
+		// newest match: `bite_match_by_bite`, one read by key. None is placed
+		// yet (call C1847), so this reads none.
+		let mut about = about::about(of, &row.of_ref, idea);
+		about::placed(&mut about, row.placed_in);
 		all.push((
 			words,
 			Take {
-				about: Some(about::about(of, &row.of_ref, idea)),
+				about: Some(about),
 				id: row.id,
 				kind: of,
 				of_ref: Some(row.of_ref),
@@ -1259,6 +1268,109 @@ mod tests {
 		assert_eq!(oldest.takes.first().map(|take| take.id.as_str()), Some("gone"));
 		let heard = read(&mut conn, &[("kind", "all"), ("q", "catch")]).await.unwrap();
 		assert_eq!((heard.takes.len(), heard.matched, heard.by), (1, Some(1), By::Words), "what home heard, in any kind");
+	}
+
+	/// GWB22 (paulgsc/some-ui#3721), C1847: a bite said with no game known
+	/// is about its day, its label null and its match null, since nothing
+	/// places it yet. The rows placing will write (planted here) already read
+	/// as agreed: one placed is about its game and listed under it, one
+	/// unplaced says so, and why; each says the day it was said with.
+	#[tokio::test]
+	async fn a_day_bite_is_about_its_day_and_the_wire_holds_what_placing_will_write() {
+		use serde_json::json;
+		let pool = pool().await;
+		note(&pool, A, "with-id", "game", "401772", "2026-12-07T01:00:00.000Z").await;
+		note(&pool, A, "placed", "game", "day:2026-12-07", "2026-12-07T01:01:00.000Z").await;
+		note(&pool, A, "unplaced", "game", "day:2026-12-07", "2026-12-07T01:02:00.000Z").await;
+		note(&pool, A, "said", "game", "day:2026-12-07", "2026-12-07T01:03:00.000Z").await;
+		for id in ["with-id", "placed", "unplaced", "said"] {
+			sqlx::query(
+				"INSERT INTO game_bite (subject_id, note_id, scenario_id, how, live_strip, watching, started_at, mode, catalog_version, tz_minutes)
+				 VALUES (?1, ?2, 'in.third-long', 'just-happened', '', 1, '2026-12-07T01:00:00.000Z', 'standard', 2, ?3)",
+			)
+			.bind(A)
+			.bind(id)
+			.bind((id != "with-id").then_some(-300))
+			.execute(&pool)
+			.await
+			.unwrap();
+		}
+		sqlx::query(
+			"INSERT INTO game_feed_body (sha256, body) VALUES (?1, CAST(?2 AS BLOB));
+			 INSERT INTO game_feed_response (kind, game_id, url, fetched_at, status, sha256, size)
+			 VALUES ('summary', '401772', 'u', 'then', 200, ?1, length(CAST(?2 AS BLOB)));
+			 INSERT INTO game_feed_play (game_id, espn_play_id, period, clock, play_type, text, response_id, supersedes, seen_at)
+			 VALUES ('401772', 'p9', 3, '4:12', 'Pass Incompletion', 'incomplete', 1, NULL, 'then')",
+		)
+		.bind("0".repeat(64))
+		.bind(r#"{"header":{"competitions":[{"competitors":[{"homeAway":"home","team":{"abbreviation":"CHI"}},{"homeAway":"away","team":{"abbreviation":"NE"}}]}]}}"#)
+		.execute(&pool)
+		.await
+		.unwrap();
+		sqlx::query(
+			"INSERT INTO bite_match (subject_id, note_id, scenario_id, play_id, method, gap_seconds, engine_version, matched_at, log_row, placed_in, reason)
+			 VALUES (?1, 'with-id', 'in.third-long', 'p9', 'nearest', 8, 5, 'then', NULL, NULL, NULL),
+			        (?1, 'placed', 'in.third-long', 'p9', 'nearest', 9, 5, 'then', NULL, '401772', NULL),
+			        (?1, 'unplaced', 'in.third-long', NULL, 'unmatched', NULL, 5, 'then', 1, NULL, 'several_in_play')",
+		)
+		.bind(A)
+		.execute(&pool)
+		.await
+		.unwrap();
+		let mut conn = pool.acquire().await.unwrap();
+		let all = read(&mut conn, &[("kind", "game")]).await.unwrap();
+		let about = |id: &str| {
+			let take = all.takes.iter().find(|take| take.id == id).unwrap();
+			serde_json::to_value(take.about.as_ref().unwrap()).unwrap()
+		};
+		let with_id = about("with-id");
+		assert_eq!(
+			(
+				&with_id["key"],
+				&with_id["game"],
+				&with_id["placedFrom"],
+				&with_id["match"]["method"],
+				&with_id["match"]["reason"]
+			),
+			(&json!("game:401772"), &json!("401772"), &json!(null), &json!("nearest"), &json!(null)),
+			"a bite said with the game's id: as before, placed from no day"
+		);
+		let said = about("said");
+		assert_eq!(
+			(&said["key"], &said["game"], &said["label"], &said["placedFrom"], &said["match"]),
+			(
+				&json!("game:day:2026-12-07"),
+				&json!("day:2026-12-07"),
+				&json!(null),
+				&json!("day:2026-12-07"),
+				&json!(null)
+			),
+			"a day bite as every one reads today: about its day, no row"
+		);
+		let placed = about("placed");
+		assert_eq!(
+			(&placed["key"], &placed["game"], &placed["label"], &placed["placedFrom"]),
+			(&json!("game:401772"), &json!("401772"), &json!("NE @ CHI"), &json!("day:2026-12-07"))
+		);
+		assert_eq!(
+			(&placed["match"]["method"], &placed["match"]["reason"], &placed["match"]["play"]["id"]),
+			(&json!("nearest"), &json!(null), &json!("p9")),
+			"matched in the game it was placed in"
+		);
+		let unplaced = about("unplaced");
+		assert_eq!(
+			(&unplaced["key"], &unplaced["game"], &unplaced["label"], &unplaced["placedFrom"]),
+			(&json!("game:day:2026-12-07"), &json!("day:2026-12-07"), &json!(null), &json!("day:2026-12-07"))
+		);
+		assert_eq!(
+			(&unplaced["match"]["method"], &unplaced["match"]["reason"], &unplaced["match"]["play"]),
+			(&json!("unplaced"), &json!("several_in_play"), &json!(null))
+		);
+
+		let of_game = read(&mut conn, &[("kind", "game"), ("about", "game:401772")]).await.unwrap();
+		let mut ids: Vec<&str> = of_game.takes.iter().map(|take| take.id.as_str()).collect();
+		ids.sort_unstable();
+		assert_eq!(ids, ["placed", "with-id"], "a day bite placed in the game is listed under it");
 	}
 
 	#[tokio::test]

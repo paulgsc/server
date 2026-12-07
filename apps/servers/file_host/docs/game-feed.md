@@ -436,3 +436,52 @@ which reads bites and writes `bite_match`, is a separate worker (call C160,
   changed; a reader takes a bite's newest. A bite whose newest match was made
   under an older `ENGINE_VERSION` is matched again once, whatever its week, so
   a rule change reaches every bite. Logs carry counts only.
+
+## A bite said with no game known (GWB22)
+
+paulgsc/some-ui#3721. The phone can take a bite before it knows the game
+(no live connection, no game picked). **Call C1847** (the coordinator,
+2026-12-07) ships such a bite **without placing it** in a game, and
+supersedes C1845 and C1846, which tried to.
+
+- **Why not placed yet.** Placing a bite needs the week it was said in, its
+  start and its end. Four review rounds of placing by the scoreboard
+  snapshots home keeps (C1823, C1845, C1846) each found it guessing at week
+  boundaries: a bite between two weeks read as never seen, a season type's
+  change (week 17 to the Wild Card) read as the next week, a postponed game
+  played after ESPN rolled the scoreboard, a feed paused across a roll.
+  Snapshots say which week ESPN shows when home looked, not when a week
+  begins or ends.
+- **The follow-up** places a day bite by ESPN's league calendar
+  (`leagues[0].calendar` in the scoreboard: each week's start and end),
+  in the game in play when it was said, or none, or several told apart by
+  the followed teams, and from then on matches it as a bite of that game.
+  `bite_match.placed_in` and `bite_match.reason`
+  (`20261207000500_place_a_day_bite`) and the wire below wait for it: no
+  row carries either column yet.
+- **Intake** (`voice_repo::describe`, `PUT /voice-notes/:id?of=game`). A
+  game note's `ref` is ESPN's event id (one or more ASCII digits) or
+  `day:YYYY-MM-DD` with a real calendar date (`voice_repo::day_of`);
+  anything else is a 422 naming `ref`. A day bite may say `tz`, the phone's
+  UTC offset in east-positive whole minutes (`-getTimezoneOffset()`), -840
+  to 840, kept as `game_bite.tz_minutes`
+  (`20261207000400_add_tz_to_game_bite`) and part of what a replay must
+  match; a missing one is accepted. `tz` on any other note, a bite said
+  with a game's id included, is a 422 naming `tz`. An offset is coarse
+  location (docs/identity.md).
+- **The reconciler leaves it alone.** `bite_match::games_with_bites_to_match`
+  leaves out `day:` refs, so a day is never read as a game's id: a day
+  bite gets no row, is matched to no play, and is never counted
+  `bite-matched/no_final` or `never_fetched`. A bite said with a game's id
+  is matched as before.
+- **On the wire** (`voice_repo::about`, `GET /voice-notes/takes`), as agreed
+  with the UI session. `about.placedFrom` is the `day:` ref of every day
+  bite, null for a bite said with a game's id. A day bite's `about.game`
+  is its `ref` as stored (`day:2026-12-07`), its key `game:day:2026-12-07`,
+  `about.label` null and `about.match` null, since it has no row. The type
+  already holds what placing will write: `about.match.method` `unplaced`
+  with `about.match.reason` (`no_game_in_play` or `several_in_play`), and
+  a placed day bite read as its game's, under `?about=game:<id>` (the
+  takes read asks each game note's newest match for its `placed_in`, one
+  read by key, which finds none today). `GET /games/:id/moments` is
+  unchanged.

@@ -1,0 +1,14 @@
+-- A bite said with no game known (paulgsc/some-ui#3721, GWB22): the phone's
+-- UTC offset when it was said, in east-positive minutes (JavaScript's
+-- `-getTimezoneOffset()`), at most 14 hours either way. Said only with a
+-- `day:YYYY-MM-DD` ref, whose day it is the phone's local day in, and
+-- optional there: home places such a bite by when it was said (`started_at`
+-- plus the measured clock offset), never by this. A hint kept with the bite,
+-- as said. NULL on every bite said with a game's id, and on a day bite that
+-- said none.
+--
+-- Additive: SQLite adds the column with its CHECK in place, so no rebuild,
+-- and `game_bite_is_append_only` and `game_bite_leaves_with_account` stand
+-- as they were (docs/schema.md, invariant 2). Part of what a replay must
+-- match, as the unit is.
+ALTER TABLE game_bite ADD COLUMN tz_minutes INTEGER CHECK (tz_minutes IS NULL OR tz_minutes BETWEEN -840 AND 840);

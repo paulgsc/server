@@ -399,6 +399,8 @@ async fn match_one(
 		gap_seconds: None,
 		engine_version,
 		log_row: (method == Method::Unmatched).then_some(log_row).flatten(),
+		placed_in: None,
+		reason: None,
 	};
 	let Some(named) = bite.scenario() else {
 		return Ok((unmatched(None, Method::NoScenario), false));
@@ -460,6 +462,8 @@ async fn match_one(
 				gap_seconds: Some(gap),
 				engine_version,
 				log_row: None,
+				placed_in: None,
+				reason: None,
 			},
 			false,
 		),
@@ -1321,5 +1325,32 @@ mod tests {
 		let again = pass(&db, &mut done, end).await.unwrap();
 		assert_eq!((again.games, again.added), (1, 1), "the mapping changed the game's state");
 		assert_eq!(matched(&db, "later").await.0, Method::Nearest);
+	}
+
+	/// GWB22, C1847: a bite said with no game known is left alone until
+	/// placing ships: no row, never counted waiting on a final of a game
+	/// "day:…", never read as a game; the game's own bites are matched.
+	#[tokio::test]
+	async fn a_day_bite_is_left_alone_and_the_games_bites_are_still_matched() {
+		let db = pool().await;
+		let plays = plays();
+		let play = third_long(&plays);
+		kept_game(&db, &play).await;
+		let t = wall(&play);
+		bite(&db, "game", Some("in.third-long"), "just-happened", t + TimeDelta::seconds(30), Some(0)).await;
+		bite_on(&db, "day:2026-10-22", "day", Some("in.third-long"), "just-happened", t + TimeDelta::seconds(30), Some(0)).await;
+		let mut done = Done::default();
+		let end = wall(plays.last().unwrap()) + TimeDelta::minutes(5);
+		let first = pass(&db, &mut done, end).await.unwrap();
+		assert_eq!((first.games, first.bites, first.added), (1, 1, 1), "the game's bite alone: {first:?}");
+		assert_eq!(matched(&db, "game").await.0, Method::Nearest);
+		let late = pass(&db, &mut done, t + OVERDUE + TimeDelta::hours(1)).await.unwrap();
+		assert_eq!((late.no_final, late.never_fetched, late.failed), (0, 0, 0), "{late:?}");
+		let mut conn = db.acquire().await.unwrap();
+		assert_eq!(newest_match(&mut conn, SUBJECT, "day").await.unwrap(), None, "no row");
+		assert_eq!(
+			bite_match::games_with_bites_to_match(&mut conn, i64::from(ENGINE_VERSION)).await.unwrap(),
+			Vec::<String>::new()
+		);
 	}
 }

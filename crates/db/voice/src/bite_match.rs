@@ -51,6 +51,7 @@ pub async fn bites_of_game(conn: &mut SqliteConnection, game: &str) -> Result<Bi
 	let rows = sqlx::query!(
 		r#"SELECT b.subject_id AS "subject_id!", b.note_id AS "note_id!", b.scenario_id, b.how, b.offer_seq, b.live_strip,
 		          b.context_line, b.watching, b.started_at, b.clock_offset_ms, b.mode, b.catalog_version, b.unit, b.unit_side,
+		          b.tz_minutes,
 		          (SELECT m.scenario_id FROM bite_mapping m WHERE m.subject_id = b.subject_id AND m.note_id = b.note_id
 		           ORDER BY m.mapping_id DESC LIMIT 1) AS "mapped?: String"
 		   FROM voice_note n JOIN game_bite b ON b.subject_id = n.subject_id AND b.note_id = n.note_id
@@ -90,6 +91,7 @@ pub async fn bites_of_game(conn: &mut SqliteConnection, game: &str) -> Result<Bi
 				catalog: row.catalog_version,
 				unit,
 				unit_side: row.unit_side,
+				tz: row.tz_minutes,
 			},
 			mapped: row.mapped,
 		});
@@ -174,12 +176,18 @@ pub async fn bite_state(conn: &mut SqliteConnection, game: &str) -> Result<BiteS
 /// new row, so a bite still unmatched is not listed again until the log
 /// grows again.
 ///
+/// Never a bite said with no game known (a `day:YYYY-MM-DD` ref, GWB22): its
+/// `ref` names no game, and placing it in one is a follow-up (call C1847),
+/// so until then it is listed under no game and matched to no play. Its day
+/// read as a game's id would hold it as `never_fetched` for good. The game
+/// notes are read as before, the `day:` range filtered out.
+///
 /// # Errors
 /// Any `sqlx` failure.
 pub async fn games_with_bites_to_match(conn: &mut SqliteConnection, engine_version: i64) -> Result<Vec<String>, sqlx::Error> {
 	sqlx::query_scalar!(
 		r#"SELECT DISTINCT n.of_ref AS "game!" FROM voice_note n JOIN game_bite b ON b.subject_id = n.subject_id AND b.note_id = n.note_id
-		   WHERE n.of_kind = 'game'
+		   WHERE n.of_kind = 'game' AND NOT (n.of_ref >= 'day:' AND n.of_ref < 'day;')
 		     AND (NOT EXISTS (SELECT 1 FROM bite_match m WHERE m.subject_id = b.subject_id AND m.note_id = b.note_id)
 		          OR (SELECT MAX(p.mapped_at) FROM bite_mapping p WHERE p.subject_id = b.subject_id AND p.note_id = b.note_id)
 		             >= (SELECT MAX(m.matched_at) FROM bite_match m WHERE m.subject_id = b.subject_id AND m.note_id = b.note_id)
@@ -259,6 +267,44 @@ pub struct Match {
 	/// of the match, so a log that grew past it makes the next match a new
 	/// row, and a game is listed again only once its log passes it.
 	pub log_row: Option<i64>,
+	/// For a bite said with no game known (a `day:` ref, GWB22), the game home
+	/// placed it in; `None` otherwise. No build writes it yet: placing day
+	/// bites is a follow-up (call C1847), which this column waits for.
+	pub placed_in: Option<String>,
+	/// For such a bite home could not place, why; `None` otherwise, and on
+	/// every row until that follow-up.
+	pub reason: Option<Reason>,
+}
+
+/// Why a bite said with no game known was not placed in a game (GWB22).
+/// The wire already names these (`about.match.reason`); no row carries one
+/// until placing ships (call C1847).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Reason {
+	/// No game was in play when it was said.
+	NoGameInPlay,
+	/// More than one was, and not exactly one of them has a followed team.
+	SeveralInPlay,
+}
+
+impl Reason {
+	const ALL: [Self; 2] = [Self::NoGameInPlay, Self::SeveralInPlay];
+
+	/// The stored and wire name.
+	#[must_use]
+	pub const fn as_str(self) -> &'static str {
+		match self {
+			Self::NoGameInPlay => "no_game_in_play",
+			Self::SeveralInPlay => "several_in_play",
+		}
+	}
+
+	/// The reason stored as `name`.
+	#[must_use]
+	pub fn named(name: &str) -> Option<Self> {
+		Self::ALL.into_iter().find(|reason| reason.as_str() == name)
+	}
 }
 
 /// The bite's newest match, if any pass has made one.
@@ -268,7 +314,7 @@ pub struct Match {
 /// [`VoiceError::Storage`] for any `sqlx` failure.
 pub async fn newest_match(conn: &mut SqliteConnection, subject: &str, note_id: &str) -> Result<Option<Match>, VoiceError> {
 	let row = sqlx::query!(
-		"SELECT scenario_id, play_id, method, gap_seconds, engine_version, log_row FROM bite_match
+		"SELECT scenario_id, play_id, method, gap_seconds, engine_version, log_row, placed_in, reason FROM bite_match
 		 WHERE subject_id = ?1 AND note_id = ?2 ORDER BY match_id DESC LIMIT 1",
 		subject,
 		note_id
@@ -284,6 +330,8 @@ pub async fn newest_match(conn: &mut SqliteConnection, subject: &str, note_id: &
 				gap_seconds: row.gap_seconds,
 				engine_version: row.engine_version,
 				log_row: row.log_row,
+				placed_in: row.placed_in,
+				reason: row.reason.map(|reason| Reason::named(&reason).ok_or(VoiceError::Unreadable)).transpose()?,
 			})
 		})
 		.transpose()
@@ -301,9 +349,11 @@ pub async fn add_match(conn: &mut SqliteConnection, subject: &str, note_id: &str
 		return Ok(false);
 	}
 	let method = matched.method.as_str();
+	let reason = matched.reason.map(Reason::as_str);
 	sqlx::query!(
-		"INSERT INTO bite_match (subject_id, note_id, scenario_id, play_id, method, gap_seconds, engine_version, matched_at, log_row)
-		 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+		"INSERT INTO bite_match (subject_id, note_id, scenario_id, play_id, method, gap_seconds, engine_version, matched_at, log_row,
+		                         placed_in, reason)
+		 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
 		subject,
 		note_id,
 		matched.scenario,
@@ -312,7 +362,9 @@ pub async fn add_match(conn: &mut SqliteConnection, subject: &str, note_id: &str
 		matched.gap_seconds,
 		matched.engine_version,
 		now,
-		matched.log_row
+		matched.log_row,
+		matched.placed_in,
+		reason
 	)
 	.execute(&mut *conn)
 	.await?;
@@ -356,7 +408,7 @@ pub async fn add_mapping(conn: &mut SqliteConnection, subject: &str, note_id: &s
 
 #[cfg(test)]
 mod tests {
-	use super::{add_mapping, add_match, bites_of_game, newest_match, Mapping, Match, Method};
+	use super::{add_mapping, add_match, bites_of_game, games_with_bites_to_match, newest_match, Mapping, Match, Method, Reason};
 	use crate::{How, Mode};
 	use sqlx::{sqlite::SqlitePoolOptions, SqlitePool};
 
@@ -408,6 +460,8 @@ mod tests {
 			gap_seconds: Some(gap),
 			engine_version: 2,
 			log_row: None,
+			placed_in: None,
+			reason: None,
 		}
 	}
 
@@ -544,8 +598,24 @@ mod tests {
 			gap_seconds: None,
 			engine_version: 2,
 			log_row: None,
+			placed_in: None,
+			reason: None,
 		};
 		assert!(add_match(&mut conn, "a", "n1", &no_scenario, NOW).await.is_err());
+		// The columns placing will write (C1847) hold their rules already.
+		let unplaced_but_matched = Match {
+			reason: Some(Reason::NoGameInPlay),
+			..nearest("p1", 1)
+		};
+		assert!(add_match(&mut conn, "a", "n1", &unplaced_but_matched, NOW).await.is_err(), "a reason only on a miss");
+		let placed_and_unplaced = Match {
+			play: None,
+			gap_seconds: None,
+			placed_in: Some("401".to_owned()),
+			reason: Some(Reason::SeveralInPlay),
+			..unmatched_with_play.clone()
+		};
+		assert!(add_match(&mut conn, "a", "n1", &placed_and_unplaced, NOW).await.is_err(), "placed or not, never both");
 		let unknown = Mapping {
 			proposed_by: "someone",
 			..mapping("in.sack")
@@ -553,6 +623,17 @@ mod tests {
 		assert!(add_mapping(&mut conn, "a", "n1", &unknown, NOW).await.is_err());
 		drop(conn);
 		assert_eq!(rows(&pool, "bite_match").await + rows(&pool, "bite_mapping").await, 0);
+	}
+
+	/// GWB22, C1847: a bite said with no game known names no game, so it is
+	/// never listed as one, matched or not.
+	#[tokio::test]
+	async fn a_day_bite_is_never_listed_as_a_game() {
+		let pool = pool().await;
+		bite(&pool, "a", "day", "day:2026-12-07", Some("in.third-long"), "offered").await;
+		bite(&pool, "a", "game", "401", Some("in.sack"), "just-happened").await;
+		let mut conn = pool.acquire().await.unwrap();
+		assert_eq!(games_with_bites_to_match(&mut conn, 2).await.unwrap(), ["401"], "a day is no game");
 	}
 
 	#[tokio::test]
