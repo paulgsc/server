@@ -15,9 +15,39 @@
 //!   the phone can say "I didn't catch: …".
 //! - **Pure.** The same words read the same rows every time, so the rows are
 //!   derived on each read and never kept.
+//! - **One placement test** (C1886): every reading of each time, the pairs
+//!   that make a span of at most 16 hours, and the span only if exactly one
+//!   pair is left. Two conventions narrow the readings, each one a call the
+//!   owner may move: a sleep that crosses midnight is a night, so its bare
+//!   end five to eleven is the morning (C1887); work stays within the day,
+//!   while a leisure, a rest or a drive may cross midnight (C1888).
 //! - **Wall times, not instants.** A [`Clock`] is minutes after midnight on
 //!   the note's day, negative for the evening before; the phone places it in
 //!   its own zone. Home knows no zone, so "now" is the phone's to give.
+//!
+//! # Known limits
+//!
+//! Precision over recall: an unread clause costs the owner a tap on the
+//! phone, which asks "morning or evening?" for it; a wrong row costs their
+//! trust in every row.
+//!
+//! - **Reads:** a sleep, work, drive, practice, leisure or rest span whose
+//!   times have one placement ("slept till half six", "work ran eight to
+//!   four thirty", "slept from eleven till half six", "drove home at 6pm",
+//!   "worked from 4pm till midnight"); a practice said with "did" or a
+//!   practice word and its minutes ("did twenty minutes of TOPIK"); a
+//!   check-in going on now, when the phone gives `now`.
+//! - **Unread:** any clause with a word outside its shape's short list
+//!   (names, places, "yesterday", "finished", "with Sam"); a bare time said
+//!   alone outside sleep ("drove home at six"); any span two readings fit
+//!   ("napped from two to three", "watched TV from 10 till 1"); two kinds
+//!   or two spans in one clause; a negation; a duration under any kind but
+//!   practice; a practice over [`MAX_PRACTICE_MINUTES`].
+//! - **Where the next rule comes from:** seven fresh reviews found the
+//!   cases above by imagining sentences. Any further rule comes only from
+//!   the owner's real day notes, which home keeps as voice notes and their
+//!   hearing: a real note that read wrong, or went unread when it plainly
+//!   said one thing, is the evidence a new rule needs.
 
 use serde::Serialize;
 
@@ -668,9 +698,11 @@ const LONGEST: Clock = 16 * HOUR;
 /// A placed time has its own; a bare one the morning's and the
 /// afternoon's (twelve o'clock: midnight and noon). A sleep's start may also be the
 /// evening before, when it would fall from 18:00; no other span crosses
-/// midnight. A sleep's bare end five to eleven is only the morning when the
-/// sleep is a `night`: said alone ("slept till half six"), or after a start
-/// that can be the evening before (C1887, a convention the owner may move).
+/// midnight but a leisure, a rest or a drive, whose start [`placed`] gives
+/// the evening before too (C1888). A sleep's bare end five to eleven is only
+/// the morning when the sleep is a `night`: said alone ("slept till half
+/// six"), or crossing midnight from its start on the clock's face (C1887, a
+/// convention the owner may move).
 /// Midnight as any other span's end is the day's end.
 fn readings((minutes, said): (Clock, Said), sleep: bool, start: bool, night: bool) -> Vec<Clock> {
 	let mut all = match said {
@@ -708,11 +740,20 @@ fn placed(kind: SpanKind, from: Option<(Clock, Said)>, until: Option<(Clock, Sai
 	let sleep = kind == SpanKind::Sleep;
 	let (from, until) = match (from, until) {
 		(Some(start), Some(end)) => {
-			let starts = readings(start, sleep, true, false);
-			// A sleep whose start can be the evening before is a night: its
-			// bare end five to eleven is the morning (C1887). One that cannot
-			// ("slept from 3 till 6") keeps both readings of its end.
-			let night = starts.iter().any(|at| *at < 0);
+			let mut starts = readings(start, sleep, true, false);
+			// A leisure, a rest or a drive may cross midnight too ("watched
+			// TV from 10 till 1"): its start may be the evening before, so a
+			// clause that reads either way is unread (C1888). Work keeps the
+			// day-shift scope; a sleep has its own (above).
+			if matches!(kind, SpanKind::Leisure | SpanKind::Rest | SpanKind::Drive) {
+				let evening: Vec<Clock> = starts.iter().filter(|at| **at >= 18 * HOUR).map(|at| at - DAY).collect();
+				starts.extend(evening);
+			}
+			// A sleep is a night when its end crosses midnight from its
+			// start, on the clock's face: "eleven till half six" (6:30 is
+			// before 11), not "6pm till 7". A night's bare end five to eleven
+			// is the morning (C1887); any other keeps both readings.
+			let night = start.0.rem_euclid(HALF_DAY) > end.0.rem_euclid(HALF_DAY);
 			let ends = readings(end, sleep, false, night);
 			let pairs = starts.into_iter().flat_map(|start| ends.iter().map(move |end| (start, *end)));
 			let (start, end) = one(pairs.filter(|(start, end)| start < end && end - start <= LONGEST))?;

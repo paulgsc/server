@@ -74,11 +74,7 @@ fn bare_times_are_placed_by_kind() {
 	assert_eq!(rows("woke at half six"), [span(SpanKind::Sleep, None, Some(390))]);
 	assert_eq!(read("watched tv from eight", None).rows, [], "a lone bare eight could be either half of the day");
 	assert_eq!(read("watched tv from two", None).rows, [], "a bare time said alone, outside sleep, is unread");
-	assert_eq!(
-		rows("slept from eight to eight"),
-		[span(SpanKind::Sleep, Some(-240), Some(480))],
-		"a long night, not a contradiction"
-	);
+	assert_eq!(super::read("slept from eight to eight", None).rows, [], "two readings fit: unread (C1886)");
 }
 
 #[test]
@@ -305,12 +301,8 @@ fn a_span_is_placed_only_where_exactly_one_pair_of_readings_fits() {
 	assert_eq!(rows("Work ran eight to four thirty"), [DayRow::Shift { from: 480, until: 990 }]);
 	assert_eq!(rows("slept from eleven till half six"), [span(SpanKind::Sleep, Some(-60), Some(390))]);
 	assert_eq!(super::read("slept from 1 till 7", None).rows, [], "two readings fit: unread (C1886, C1887)");
-	assert_eq!(rows("drove from 6:30pm to 7"), [span(SpanKind::Drive, Some(1110), Some(1140))]);
-	assert_eq!(
-		rows("watched tv from 9pm till 12"),
-		[span(SpanKind::Leisure, Some(1260), Some(1440))],
-		"a bare twelve as an end may be midnight"
-	);
+	assert_eq!(super::read("drove from 6:30pm to 7", None).rows, [], "two readings fit: unread (C1886)");
+	assert_eq!(super::read("watched tv from 9pm till 12", None).rows, [], "two readings fit: unread (C1886)");
 	for said in [
 		"Drove from 6:30 to 7",
 		"Worked from 6 to 10",
@@ -348,5 +340,53 @@ fn a_sleep_is_a_night_only_when_its_start_can_be_the_evening_before() {
 		"slept from twelve till seven",
 	] {
 		assert_eq!(super::read(said, None).rows, [], "{said}");
+	}
+}
+
+/// The seventh review's inputs (commits e809f6f and d6f7aaf): a night
+/// crosses midnight (C1887); a leisure, rest or drive may (C1888).
+#[test]
+fn a_night_crosses_midnight_and_so_may_an_evening() {
+	assert_eq!(rows("slept from eleven till half six"), [span(SpanKind::Sleep, Some(-60), Some(390))]);
+	assert_eq!(rows("slept from ten at night till six"), [span(SpanKind::Sleep, Some(-120), Some(360))]);
+	assert_eq!(rows("slept from 11pm to 6am"), [span(SpanKind::Sleep, Some(-60), Some(360))]);
+	assert_eq!(rows("Work ran eight to four thirty"), [DayRow::Shift { from: 480, until: 990 }]);
+	for said in [
+		"Slept from 6pm till 7",
+		"slept from 7pm till 9",
+		"slept from 8 in the evening till 10",
+		"slept from 6:30pm to 8",
+		"went to bed at 9pm and woke up at 11",
+		"Watched TV from 10 till 1",
+		"gaming from 9 till 1",
+		"drove from 11 till 1",
+	] {
+		assert_eq!(super::read(said, None).rows, [], "{said}");
+	}
+}
+
+/// The module doc's "Known limits" examples, held to what it says.
+#[test]
+fn the_known_limits_say_what_reads_and_what_does_not() {
+	for said in [
+		"slept till half six",
+		"work ran eight to four thirty",
+		"slept from eleven till half six",
+		"drove home at 6pm",
+		"worked from 4pm till midnight",
+		"did twenty minutes of TOPIK",
+	] {
+		assert_eq!(rows(said).len(), 1, "{said}");
+	}
+	assert_eq!(super::read("I'm driving now", Some(600)).rows.len(), 1);
+	for said in [
+		"drove home at six",
+		"napped from two to three",
+		"watched TV from 10 till 1",
+		"worked with Sam",
+		"worked 9 to 5 yesterday",
+		"Did 17 hours of TOPIK",
+	] {
+		assert_eq!(super::read(said, Some(600)).rows, [], "{said}");
 	}
 }
