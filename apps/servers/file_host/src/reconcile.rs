@@ -983,6 +983,28 @@ mod tests {
 		assert_eq!(pass(&db, &mut done, later + TimeDelta::minutes(20)).await.unwrap(), Pass::default(), "and only once");
 	}
 
+	/// #1351, a fresh review: a game still in the week whose play log grows is
+	/// read again, though its bites are as they were (`State::log`).
+	#[tokio::test]
+	async fn a_game_of_the_week_whose_log_grows_is_read_again() {
+		let db = pool().await;
+		let plays = plays();
+		let play = third_long(&plays);
+		let before = plays.iter().take_while(|p| p.id != play.id).last().unwrap().clone();
+		let t = wall(&play);
+		keep(&db, Fetched::Scoreboard, &board(), at("2026-10-22T23:00:00Z")).await;
+		keep(&db, Fetched::Summary(GAME), &short_final(&before), t + TimeDelta::minutes(1)).await;
+		bite(&db, "waiting", Some("in.third-long"), "just-happened", t + TimeDelta::seconds(30), Some(0)).await;
+		let mut done = Done::default();
+		assert_eq!(pass(&db, &mut done, t + TimeDelta::minutes(2)).await.unwrap().added, 1);
+		assert_eq!(matched(&db, "waiting").await.0, Method::Unmatched);
+
+		keep(&db, Fetched::Summary(GAME), FINAL, t + TimeDelta::minutes(3)).await;
+		let grown = pass(&db, &mut done, t + TimeDelta::minutes(12)).await.unwrap();
+		assert_eq!((grown.games, grown.added), (1, 1), "{grown:?}");
+		assert_eq!(matched(&db, "waiting").await.0, Method::Nearest);
+	}
+
 	/// #1351: a bite deleted and another said between two passes is a change,
 	/// though the game holds as many bites as before.
 	#[tokio::test]

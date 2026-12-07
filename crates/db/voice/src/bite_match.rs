@@ -127,10 +127,13 @@ pub async fn unmatched_before(conn: &mut SqliteConnection, game: &str, before: &
 /// (a count alone did not, paulgsc/server#1351).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct BiteState {
+	/// How many bites the game holds.
 	pub bites: i64,
 	/// The newest bite's `game_bite` rowid: a new bite is always newer.
 	pub newest_bite: Option<i64>,
+	/// How many mappings its bites have, all of them.
 	pub mappings: i64,
+	/// The newest of those mappings' ids.
 	pub newest_mapping: Option<i64>,
 }
 
