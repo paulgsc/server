@@ -576,7 +576,11 @@ C1845, C1846) each found the guess wrong at a week's edge.
   waiting bite is read again by its key each pass, so one deleted while it
   waited is let go rather than counted for good, as a game waiting on its
   final reads its bites each pass; one deleted while not overdue is let go
-  at the next restart.
+  at the next restart. A day bite whose row does not read is held by key and
+  read again each pass, one read each, so one deleted or mended leaves the
+  `unreadable` level; such bites are rare (the table's CHECKs allow only
+  names the build reads). A pass whose placing fails on storage keeps the
+  day bites' levels as the last whole one left them.
 - **Counted while it waits** (#1347): past `reconcile::OVERDUE` (a day), as
   `bite-matched/never_fetched` when it waits on a calendar or a week home
   never kept a readable board of (once `ROLL` past the week's start, so a

@@ -240,6 +240,48 @@ pub(crate) struct Done {
 	/// The bites said with no game known due to be placed, and what home has
 	/// read to place them (GWB22, #1388).
 	days: place::Days,
+	/// The day bites' levels as the last pass that placed them whole left
+	/// them, held through a pass whose placing failed.
+	day_levels: DayLevels,
+}
+
+/// What the day bites add to a pass's levels (`hold_open`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct DayLevels {
+	waiting: usize,
+	no_final: usize,
+	never_fetched: usize,
+	unreadable: usize,
+}
+
+impl DayLevels {
+	const fn of(days: &Pass) -> Self {
+		Self {
+			waiting: days.waiting,
+			no_final: days.no_final,
+			never_fetched: days.never_fetched,
+			unreadable: days.unreadable,
+		}
+	}
+}
+
+impl Pass {
+	/// Add what placing the day bites did: its events as counted, its
+	/// levels as `levels` says.
+	const fn add_days(&mut self, days: &Self, levels: DayLevels) {
+		self.matched += days.matched;
+		self.added += days.added;
+		self.failed += days.failed;
+		self.placed += days.placed;
+		self.unplaced += days.unplaced;
+		self.days_carried += days.days_carried;
+		self.failed_days += days.failed_days;
+		self.placings += days.placings;
+		self.waiting += levels.waiting;
+		self.no_final += levels.no_final;
+		self.never_fetched += levels.never_fetched;
+		self.unreadable += levels.unreadable;
+	}
 }
 
 /// What one worker pass did, in counts.
@@ -418,12 +460,7 @@ pub(crate) async fn pass(db: &SqlitePool, done: &mut Done, now: DateTime<Utc>) -
 	}
 	// The day bites (GWB22) take the slots the games left of BATCH (R1).
 	let used = passed.games + passed.failed;
-	// A storage failure among them fails their half alone: the games' levels
-	// below are still set, and the day bites are looked at again next pass.
-	if place::place_days(db, &mut done.days, now, BATCH.saturating_sub(used), &mut passed).await.is_err() {
-		passed.failed += 1;
-		warn!(error = "storage", "bite reconciler: placing day bites failed, tried again next pass");
-	}
+	place_days(db, done, now, BATCH.saturating_sub(used), &mut passed).await;
 	// A game no longer listed is looked at by no pass, so what `Done` held of
 	// it is let go: its unreadable bites were deleted, or it would still be
 	// pending (it has a bite with no match row). So the sum is of now.
@@ -431,6 +468,29 @@ pub(crate) async fn pass(db: &SqlitePool, done: &mut Done, now: DateTime<Utc>) -
 	done.carried.retain(|game, _| listed.contains(game));
 	passed.unreadable += done.games.values().map(|(_, unreadable)| unreadable).sum::<usize>() + done.carried.values().sum::<usize>();
 	Ok(passed)
+}
+
+/// Place the day bites due (GWB22) with at most `budget` decided, and add
+/// what that did to `passed`.
+async fn place_days(db: &SqlitePool, done: &mut Done, now: DateTime<Utc>, budget: usize, passed: &mut Pass) {
+	// A storage failure among them fails their half alone: the games' levels
+	// are still set, the day bites' are held as the last whole pass left them
+	// (`hold_open`: a pass that failed looked at nothing whole), and they are
+	// looked at again next pass.
+	let mut days = Pass::default();
+	let placed = place::place_days(db, &mut done.days, now, budget, &mut days).await;
+	let levels = match placed {
+		Ok(()) => {
+			done.day_levels = DayLevels::of(&days);
+			done.day_levels
+		}
+		Err(error) => {
+			days.failed += 1;
+			warn!(error = %error, "bite reconciler: placing day bites failed, tried again next pass");
+			done.day_levels
+		}
+	};
+	passed.add_days(&days, levels);
 }
 
 /// `game`'s [`State`] now: per-bite work, so read only for a game the pass
@@ -2111,6 +2171,29 @@ mod tests {
 		let passed = pass(&db, &mut done, t + OVERDUE + TimeDelta::hours(1)).await.unwrap();
 		assert_eq!((passed.waiting, passed.never_fetched, passed.placed, passed.unplaced), (1, 1, 0, 0), "{passed:?}");
 		assert_eq!(newest(&db, "week9").await, None);
+	}
+
+	/// A week whose window held no board when first looked at is read again:
+	/// a board of it kept later (the feed resumed) decides the bite.
+	#[tokio::test]
+	async fn a_week_first_seen_empty_reads_a_board_kept_later() {
+		let db = pool().await;
+		kept_week8(&db).await;
+		let t = at("2026-10-29T12:00:00Z");
+		day_bite(&db, "week9", Some("in.third-long"), "just-happened", t, Some(0)).await;
+		let mut done = Done::default();
+		let empty = pass(&db, &mut done, t + POST_GRACE + TimeDelta::hours(1)).await.unwrap();
+		assert_eq!((empty.waiting, empty.unplaced), (1, 0), "{empty:?}");
+		keep(
+			&db,
+			Fetched::Scoreboard,
+			&board_of(9, &[("401873020", "2026-10-30T00:15Z", "KC", "BUF")]),
+			t + TimeDelta::hours(10),
+		)
+		.await;
+		let later = pass(&db, &mut done, t + TimeDelta::hours(11)).await.unwrap();
+		assert_eq!((later.unplaced, later.waiting), (1, 0), "{later:?}");
+		assert_eq!(newest(&db, "week9").await.unwrap().reason, Some(Reason::NoGameInPlay));
 	}
 
 	/// Round 4's M1: no "between weeks". A bite on the Tuesday before the

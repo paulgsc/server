@@ -122,9 +122,15 @@ impl Days {
 
 	/// Read each day bite held as unreadable again by its key: one gone, or
 	/// no longer due, leaves; one that reads now is due like any other.
+	/// All are read before any is let go, so a storage failure part way
+	/// keeps every one held.
 	async fn recheck_unreadable(&mut self, conn: &mut SqliteConnection) -> Result<(), VoiceError> {
-		for key in std::mem::take(&mut self.unreadable) {
-			let read = bite_match::day_bite_due(conn, &key, i64::from(ENGINE_VERSION)).await?;
+		let mut reads = Vec::with_capacity(self.unreadable.len());
+		for key in &self.unreadable {
+			reads.push(bite_match::day_bite_due(conn, key, i64::from(ENGINE_VERSION)).await?);
+		}
+		self.unreadable.clear();
+		for read in reads {
 			self.add(read);
 		}
 		Ok(())
@@ -283,7 +289,8 @@ impl Calendars {
 			});
 		}
 		if last.end().is_some_and(|end| at >= end) {
-			return Some(Lookup::Unknown);
+			// A newer calendar may be past a walk cut short.
+			return self.whole.then_some(Lookup::Unknown);
 		}
 		if first.start().is_some_and(|start| at < start) {
 			return self.older_done.then_some(Lookup::Unknown);
@@ -326,9 +333,11 @@ impl Seen {
 	async fn refresh(&mut self, conn: &mut SqliteConnection, week: &Week, budget: &mut Budget) -> Result<bool, VoiceError> {
 		let start = stamp(week.start - ROLL);
 		let end = stamp(week.end + ROLL);
-		while let Some(top) = self.top.clone() {
+		// Up from what was read; from the window's start when a walk down
+		// found it empty, so boards kept in it since are still read.
+		while let Some(top) = self.top.clone().or_else(|| self.bottom.then(|| (start.clone(), i64::MIN))) {
 			if !budget.take() {
-				return Ok(self.board.is_some());
+				return Ok(false);
 			}
 			let Some(kept) = game_feed_repo::board_after(conn, &top.0, top.1, &end).await? else {
 				break;
@@ -556,17 +565,20 @@ impl Looking<'_> {
 		};
 		let (board, games) = if let Lookup::Week(week) = lookup {
 			let before = calendars.before(&week);
+			// Both weeks are read, so neither loses its place when the other
+			// is cut short.
+			let mut whole = true;
 			for of in std::iter::once(week).chain(before) {
-				let whole = if let Some(whole) = self.read.get(&of) {
-					*whole
+				whole &= if let Some(read) = self.read.get(&of) {
+					*read
 				} else {
-					let whole = self.weeks.entry(of).or_default().refresh(self.conn, &of, &mut self.budget).await?;
-					self.read.insert(of, whole);
-					whole
+					let read = self.weeks.entry(of).or_default().refresh(self.conn, &of, &mut self.budget).await?;
+					self.read.insert(of, read);
+					read
 				};
-				if !whole {
-					return Ok(None);
-				}
+			}
+			if !whole {
+				return Ok(None);
 			}
 			let board = if self.weeks.get(&week).is_some_and(|seen| seen.board.is_some()) {
 				BoardOf::Held

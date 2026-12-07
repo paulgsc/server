@@ -190,10 +190,8 @@ macro_rules! day_bites {
 			.collect();
 		let all: Vec<BiteKey> = rows.iter().map(|row| (row.subject_id.clone(), row.note_id.clone())).collect();
 		let bites = read_bites!(rows);
-		let unreadable_keys = all
-			.into_iter()
-			.filter(|key| !bites.read.iter().any(|bite| bite.subject == key.0 && bite.note_id == key.1))
-			.collect();
+		let read: std::collections::HashSet<(&str, &str)> = bites.read.iter().map(|bite| (bite.subject.as_str(), bite.note_id.as_str())).collect();
+		let unreadable_keys = all.into_iter().filter(|key| !read.contains(&(key.0.as_str(), key.1.as_str()))).collect();
 		DayBites {
 			unreadable_keys,
 			read: bites
