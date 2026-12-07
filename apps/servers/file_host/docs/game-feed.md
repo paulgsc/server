@@ -384,6 +384,13 @@ which reads bites and writes `bite_match`, is a separate worker (call C160,
   fetch one: the feed reads no person's data (GF4), so it cannot know which
   games have bites. Once a final is kept, the bites are matched at the next
   tick and the count clears.
+- **A bite that does not read, a game that fails** (#1348). A bite whose row
+  does not read back (a `how`, `mode` or `unit` the build does not name; the
+  table's CHECKs allow only names it reads, tested) is left out, so the
+  game's other bites still match, and held as `unreadable`. A final game
+  whose reconcile fails part way is tried again each pass and held as
+  `game_failed` while it keeps failing, with a warning each pass. Both are
+  `failures_open{process="bite-matched"}` levels `HomeFailuresOpen` tells.
 - **A said-first proposal** (`reconcile::propose`, for the shot writer,
   GWB9) is a `bite_mapping` row only if the scenario is in home's set and
   `scenario_engine::could_be` at the bite's time holds it; a refused one adds

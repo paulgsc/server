@@ -347,6 +347,20 @@ steps! {
 	/// (`docs/game-feed.md`, GF4), so a bite cannot make it fetch one; this
 	/// count is how the owner hears of them.
 	BiteNeverFetched => BiteMatched, "never_fetched", open;
+	/// Open: bites whose stored row does not read back
+	/// (`voice_repo::bite_match::bites_of_game`): a `how`, `mode` or `unit`
+	/// this build does not name. Left out so the game's other bites still
+	/// match, and held here, since nothing else would show them
+	/// (paulgsc/server#1348). The table's CHECKs allow only names the build
+	/// reads (tested), so one means a build's names drifted from the table.
+	BiteUnreadable => BiteMatched, "unreadable", open;
+	/// Open: final games whose reconcile failed this pass (a storage error
+	/// part way): tried again next pass, so a level while it keeps failing,
+	/// its bites unmatched meanwhile (paulgsc/server#1348, #1187). A game is
+	/// looked at only while it is in the newest week or has a bite to match,
+	/// so one whose every bite is matched may leave the level while its
+	/// reconcile would still fail; it has nothing left to match.
+	BiteGameFailed => BiteMatched, "game_failed", open;
 }
 
 /// Starts every `failures_total{process, step}` series at 0, once at boot.
