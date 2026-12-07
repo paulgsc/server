@@ -82,7 +82,7 @@ pub struct Last {
 ///   those held, but not 0, reads as a reset `increase()` adds whole, a
 ///   `DeployFailed` for an hour with no deploy behind it. A run that fails
 ///   within the same sweep as the repair is missed when its total equals
-///   the one held, or when file_host restarted while the record was
+///   the one held, or when `file_host` restarted while the record was
 ///   unreadable and no sample from before the restart is left in the hour
 ///   (a new series' first sample is no increase);
 /// - the last run's time and exit code and the newest epoch seen, which
@@ -199,10 +199,9 @@ mod tests {
 	/// HD3 (#1208), C1511: while the record can't be read its run totals
 	/// stay as last read (a lower bound still true), and once read again
 	/// they are what it now says (`record_state` says what a repair costs);
-	/// read from no
-	/// earlier tick (a restart) they are absent, never 0. What states a
-	/// current value (the last run, the newest epoch, the marker's age) is a
-	/// gap. Family: unreadable from the start, read then unreadable, then
+	/// read from no earlier tick (a restart) they are absent, never 0. What
+	/// states a current value (the last run, the newest epoch, the marker's
+	/// age) is a gap. Family: unreadable from the start, read then unreadable, then
 	/// read anew; the marker absent, waiting, unreadable.
 	#[test]
 	fn an_unreadable_record_holds_its_totals_and_gaps_the_rest_never_zero() {

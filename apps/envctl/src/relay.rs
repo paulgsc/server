@@ -795,7 +795,7 @@ impl Side for RealSide<'_> {
 
 /// Count one `what` in `state.json`. Strictly: a record that cannot be read
 /// is never written anew from nothing, which would drop its last pull and
-/// its totals; file_host's `HomeFailuresOpen` says so instead.
+/// its totals; `file_host`'s `HomeFailuresOpen` says so instead.
 pub(crate) fn count_in(demand: &mut dyn Demand, what: &str) {
 	let mut state = match demand.read_state() {
 		Ok(state) => state,
@@ -1199,7 +1199,7 @@ mod tests {
 		std::fs::create_dir_all(blocker.join("held")).unwrap();
 		let mut counted = Vec::new();
 		record(&host, deploy::EXIT_DEPLOYED, false, Some(tried(205)), 1_796_464_800, &mut |what| {
-			counted.push(what.to_owned())
+			counted.push(what.to_owned());
 		});
 		assert_eq!(counted, ["report_failed"]);
 		assert_eq!(host.outbox().unwrap(), Vec::<Value>::new());
@@ -1207,7 +1207,7 @@ mod tests {
 
 		std::fs::remove_dir_all(&blocker).unwrap();
 		record(&host, deploy::EXIT_DEPLOYED, false, Some(tried(205)), 1_796_464_900, &mut |what| {
-			counted.push(what.to_owned())
+			counted.push(what.to_owned());
 		});
 		assert_eq!(counted, ["report_failed"], "nothing more");
 		assert_eq!(host.outbox().unwrap().len(), 1, "queued, not skipped as a repeat");
@@ -1224,7 +1224,9 @@ mod tests {
 		let host = RealHost::new(dir.clone(), &state, "home", None, Vec::new()).unwrap();
 		let mut counted = Vec::new();
 		for serial in 1..=u64::try_from(OUTBOX_KEPT).unwrap() + 2 {
-			record(&host, deploy::EXIT_DEPLOYED, false, Some(tried(serial)), 0, &mut |what| counted.push(what.to_owned()));
+			record(&host, deploy::EXIT_DEPLOYED, false, Some(tried(serial)), 0, &mut |what| {
+				counted.push(what.to_owned());
+			});
 		}
 		assert_eq!(host.outbox().unwrap().len(), OUTBOX_KEPT);
 		assert_eq!(counted, ["report_failed", "report_failed"]);

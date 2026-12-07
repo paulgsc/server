@@ -619,7 +619,7 @@ relay, step 6). The deploy itself polls nothing (the owner's ask,
    gap and the 6 hours hold no ask back; but envctl reads it strictly and
    refuses every on-demand or relayed pass over it, never writing it anew
    from nothing, so no on-demand deploy pulls until someone repairs it,
-   by deleting it; the next ask then has no last pull to wait on, once
+   by deleting it, after which the first ask waits on no earlier pull
    (#1208, #1224, #1326).
 5. **Loud.** Five alerts reach the owner (the fifth, `DeployRelayFailing`,
    is the relay's, step 6): `DeployFailed` (a deploy rolled

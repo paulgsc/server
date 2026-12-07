@@ -886,7 +886,7 @@ pub(crate) trait Demand {
 	fn clear_marker(&mut self);
 	/// `state.json`, strictly: empty when there is none, an error when it is
 	/// there and cannot be read, so nothing writes it anew from nothing
-	/// (#1224, #1326) and no pull gap is read as passed. file_host's sweep
+	/// (#1224, #1326) and no pull gap is read as passed. `file_host`'s sweep
 	/// reads the same file, and `HomeFailuresOpen` (at `read_state`) tells
 	/// the owner while it stays unreadable.
 	fn read_state(&mut self) -> Result<Map<String, Value>, String>;
@@ -935,7 +935,7 @@ pub(crate) const fn whole(seconds: f64) -> i64 {
 /// refused and its marker cleared (else the path unit starts it again at
 /// once), and the record is left as it is, never written anew from nothing.
 /// The refusal is counted where the record can still be read from:
-/// file_host's `HomeFailuresOpen` at `read_state` (#1326).
+/// `file_host`'s `HomeFailuresOpen` at `read_state` (#1326).
 fn state_or_refuse(demand: &mut dyn Demand, say: &mut dyn FnMut(&str)) -> Option<Map<String, Value>> {
 	match demand.read_state() {
 		Ok(state) => Some(state),
@@ -1206,7 +1206,7 @@ fn relayed(host: &mut dyn Host, demand: &mut dyn Demand, asked: u64, options: &O
 /// Never leave the marker behind a crash: the path unit would start the pass
 /// again at once. The failure is recorded for the alert; a record that
 /// cannot be read is left as it is, never written anew from nothing
-/// (file_host's `HomeFailuresOpen` says so).
+/// (`file_host`'s `HomeFailuresOpen` says so).
 pub(crate) fn record_crash(demand: &mut dyn Demand, wall: f64) {
 	let mut state = match demand.read_state() {
 		Ok(state) => state,
