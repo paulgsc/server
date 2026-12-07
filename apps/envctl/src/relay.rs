@@ -203,8 +203,9 @@ pub(crate) trait Side {
 	/// The outbox: reports not yet in the mailbox, oldest first; an error
 	/// when it is there and cannot be read.
 	fn reports(&mut self) -> Result<Vec<Value>, String>;
-	/// The outbox, rewritten with what is left.
-	fn keep_reports(&mut self, left: &[Value]);
+	/// The outbox, rewritten with what is left; an error when it could not
+	/// be (it is then as it was).
+	fn keep_reports(&mut self, left: &[Value]) -> Result<(), String>;
 	/// Put one report of `serial` in `deployed` ([`post_walk`]); returns the
 	/// name it took.
 	fn post(&mut self, serial: u64, body: Vec<u8>) -> Result<String, PostFailure>;
@@ -213,7 +214,8 @@ pub(crate) trait Side {
 	fn asks(&mut self, after: i64) -> Result<Vec<Ask>, String>;
 	/// The highest `seq` consumed; an error when its record cannot be read.
 	fn cursor(&mut self) -> Result<i64, String>;
-	fn set_cursor(&mut self, seq: i64);
+	/// An error when the cursor could not be written.
+	fn set_cursor(&mut self, seq: i64) -> Result<(), String>;
 	/// Why a marker cannot be written now (one waits, or the pull gap holds);
 	/// an error when the record that says when the last pull was cannot be
 	/// read.
@@ -227,6 +229,9 @@ pub(crate) trait Side {
 	fn want(&mut self, serial: u64, seq: i64) -> Result<bool, String>;
 	/// Count one failure (`relay_failed` or `report_failed`).
 	fn count(&mut self, what: &str);
+	/// An error when `state.json` is there and cannot be read: the record
+	/// every count goes to, read at the start of each tick (#1326).
+	fn record(&mut self) -> Result<(), String>;
 }
 
 /// The exit status of a tick: 0 when nothing failed, 1 when anything did
@@ -239,6 +244,14 @@ pub(crate) const EXIT_FAILED: u8 = 1;
 pub(crate) fn tick(side: &mut dyn Side, say: &mut dyn FnMut(&str)) -> u8 {
 	let mut failed = false;
 	let done = |failed: bool| if failed { EXIT_FAILED } else { deploy::EXIT_DEPLOYED };
+
+	// 0. The record. Not counted (the count lives in the record that cannot
+	//    be read; file_host's HomeFailuresOpen says so), but never a tick
+	//    that exits 0, ask or none (#1326).
+	if let Err(err) = side.record() {
+		say(&format!("relay: {err}; nothing this tick does can be counted"));
+		failed = true;
+	}
 
 	// 1. The outbox. One that may yet be taken stays, with everything after
 	//    it, so the mailbox receives them in order; one the mailbox will
@@ -289,7 +302,13 @@ pub(crate) fn tick(side: &mut dyn Side, say: &mut dyn FnMut(&str)) -> u8 {
 				}
 			}
 			if changed {
-				side.keep_reports(&left);
+				if let Err(err) = side.keep_reports(&left) {
+					// Those posted are posted again next tick, under the
+					// next names: counted, never a quiet repeat.
+					say(&format!("relay: the outbox could not be rewritten ({err}); what was posted stays in it"));
+					side.count("report_failed");
+					failed = true;
+				}
 			}
 		}
 	}
@@ -342,8 +361,7 @@ pub(crate) fn tick(side: &mut dyn Side, say: &mut dyn FnMut(&str)) -> u8 {
 	let newest = asks.iter().filter_map(|ask| ask.serial.map(|serial| (ask.seq, serial))).max_by_key(|(seq, _)| *seq);
 	let Some((seq, asked)) = newest else {
 		say(&format!("relay: {} ask(s) arrived, none of which names a serial; nothing to do", asks.len()));
-		side.set_cursor(highest);
-		return done(failed);
+		return done(consume(side, highest, say) || failed);
 	};
 	say(&format!("relay: the coordinator asks for release {asked}"));
 
@@ -398,8 +416,20 @@ pub(crate) fn tick(side: &mut dyn Side, say: &mut dyn FnMut(&str)) -> u8 {
 			say(&format!("relay: release {asked} is not newer than home's ({applied}); nothing to do"));
 		}
 	}
-	side.set_cursor(highest);
-	done(failed)
+	done(consume(side, highest, say) || failed)
+}
+
+/// The asks up to `highest` consumed; true when the cursor could not be
+/// written, which is counted (they are read again next tick).
+fn consume(side: &mut dyn Side, highest: i64, say: &mut dyn FnMut(&str)) -> bool {
+	match side.set_cursor(highest) {
+		Ok(()) => false,
+		Err(err) => {
+			say(&format!("relay: the cursor could not be written ({err}); the asks are read again next tick"));
+			side.count("relay_failed");
+			true
+		}
+	}
 }
 
 // ── Reports ─────────────────────────────────────────────────────────────────
@@ -680,8 +710,8 @@ impl Side for RealSide<'_> {
 		self.host.outbox()
 	}
 
-	fn keep_reports(&mut self, left: &[Value]) {
-		self.host.set_outbox(left);
+	fn keep_reports(&mut self, left: &[Value]) -> Result<(), String> {
+		self.host.set_outbox(left)
 	}
 
 	fn post(&mut self, serial: u64, body: Vec<u8>) -> Result<String, PostFailure> {
@@ -716,15 +746,15 @@ impl Side for RealSide<'_> {
 		self.host.relay_cursor()
 	}
 
-	fn set_cursor(&mut self, seq: i64) {
-		self.host.set_relay_cursor(seq);
+	fn set_cursor(&mut self, seq: i64) -> Result<(), String> {
+		self.host.set_relay_cursor(seq)
 	}
 
 	fn waiting(&mut self) -> Result<Option<String>, String> {
 		if self.demand.read_marker().is_some() {
 			return Ok(Some("a deploy is already asked for".to_owned()));
 		}
-		let state = self.demand.read_state_strict()?;
+		let state = self.demand.read_state()?;
 		let Some(last_pull) = state.get("last_pull_at").and_then(Value::as_i64) else {
 			return Ok(None);
 		};
@@ -755,21 +785,30 @@ impl Side for RealSide<'_> {
 	}
 
 	fn count(&mut self, what: &str) {
-		// Strictly: a record that cannot be read is never written anew from
-		// nothing, which would drop its last pull and its totals.
-		let mut state = match self.demand.read_state_strict() {
-			Ok(state) => state,
-			Err(err) => {
-				println!("relay: could not count {what}: {err} (file_host's HomeFailuresOpen says so)");
-				return;
-			}
-		};
-		let mut counts = deploy::counts_of(&state);
-		deploy::bump(&mut counts, what, 1);
-		state.insert("counts".to_owned(), Value::Object(counts));
-		if let Err(err) = self.demand.write_state(&state) {
-			println!("relay: could not count {what} in state.json: {err:#}");
+		count_in(self.demand, what);
+	}
+
+	fn record(&mut self) -> Result<(), String> {
+		self.demand.read_state().map(drop)
+	}
+}
+
+/// Count one `what` in `state.json`. Strictly: a record that cannot be read
+/// is never written anew from nothing, which would drop its last pull and
+/// its totals; `file_host`'s `HomeFailuresOpen` says so instead.
+pub(crate) fn count_in(demand: &mut dyn Demand, what: &str) {
+	let mut state = match demand.read_state() {
+		Ok(state) => state,
+		Err(err) => {
+			println!("relay: could not count {what}: {err} (file_host's HomeFailuresOpen says so)");
+			return;
 		}
+	};
+	let mut counts = deploy::counts_of(&state);
+	deploy::bump(&mut counts, what, 1);
+	state.insert("counts".to_owned(), Value::Object(counts));
+	if let Err(err) = demand.write_state(&state) {
+		println!("relay: could not count {what} in state.json: {err:#}");
 	}
 }
 
@@ -781,8 +820,10 @@ pub(crate) fn repeats(last: Option<&(u64, String)>, report: &Report) -> bool {
 }
 
 /// After a deploy pass: its report, into the outbox, unless it repeats the
-/// last one. Never fails the pass; what it cannot do it says.
-pub(crate) fn record(host: &RealHost, code: u8, skipped: bool, tried: Option<(u64, String)>, at: i64) {
+/// last one. Never fails the pass; what it cannot do it says, and each
+/// report lost (not queued, or the oldest dropped past [`OUTBOX_KEPT`]) is
+/// handed to `count` as `report_failed` (#1326).
+pub(crate) fn record(host: &RealHost, code: u8, skipped: bool, tried: Option<(u64, String)>, at: i64, count: &mut dyn FnMut(&str)) {
 	let Some(report) = report_of(code, skipped, tried, at) else {
 		println!("deploy: main's release could not be read, so there is no release to report to the mailbox");
 		return;
@@ -790,8 +831,10 @@ pub(crate) fn record(host: &RealHost, code: u8, skipped: bool, tried: Option<(u6
 	let outbox = match host.outbox() {
 		Ok(outbox) => outbox,
 		Err(err) => {
-			// Not written anew from nothing: the relay counts it each tick.
+			// Not written anew from nothing (the relay also counts the
+			// outbox each tick it cannot read it).
 			println!("deploy: release {}'s outcome is not queued for the mailbox: {err}", report.serial);
+			count("report_failed");
 			return;
 		}
 	};
@@ -808,8 +851,23 @@ pub(crate) fn record(host: &RealHost, code: u8, skipped: bool, tried: Option<(u6
 		println!("deploy: release {} is {} as last reported; nothing new for the mailbox", report.serial, report.outcome);
 		return;
 	}
-	host.set_outbox(&queue(outbox, &report));
+	let dropped = (outbox.len() + 1).saturating_sub(OUTBOX_KEPT);
+	// Only once it is in the outbox is it the last reported: one that never
+	// reached it is never a repeat to skip (#1326).
+	if let Err(err) = host.set_outbox(&queue(outbox, &report)) {
+		println!("deploy: release {}'s outcome is not queued for the mailbox: {err}", report.serial);
+		count("report_failed");
+		return;
+	}
+	if dropped > 0 {
+		println!("deploy: the outbox keeps {OUTBOX_KEPT} reports; the oldest {dropped} were dropped unposted");
+		for _ in 0..dropped {
+			count("report_failed");
+		}
+	}
 	if let Err(err) = host.set_last_reported(report.serial, report.outcome) {
+		// This report is queued and will be posted: only a later same
+		// report is queued again, under another of the release's names.
 		println!("deploy: the last report could not be recorded: {err}");
 	}
 	println!(
@@ -822,19 +880,7 @@ pub(crate) fn record(host: &RealHost, code: u8, skipped: bool, tried: Option<(u6
 /// `state.json`, strictly.
 pub(crate) fn count_early(demand: &mut RealDemand, why: &str) {
 	println!("relay: {why}");
-	let mut state = match demand.read_state_strict() {
-		Ok(state) => state,
-		Err(err) => {
-			println!("relay: could not count it: {err}");
-			return;
-		}
-	};
-	let mut counts = deploy::counts_of(&state);
-	deploy::bump(&mut counts, "relay_failed", 1);
-	state.insert("counts".to_owned(), Value::Object(counts));
-	if let Err(err) = demand.write_state(&state) {
-		println!("relay: could not count it in state.json: {err:#}");
-	}
+	count_in(demand, "relay_failed");
 }
 
 /// The words that run sops as `as_user`, from the shell's own sops.
@@ -896,6 +942,8 @@ mod tests {
 		Asks,
 		Applied,
 		State,
+		/// The outbox and the cursor cannot be written.
+		Write,
 	}
 
 	#[derive(Default)]
@@ -920,8 +968,12 @@ mod tests {
 			Ok(self.outbox.clone())
 		}
 
-		fn keep_reports(&mut self, left: &[Value]) {
+		fn keep_reports(&mut self, left: &[Value]) -> Result<(), String> {
+			if self.down == Some(Down::Write) {
+				return Err("could not write reports.json".to_owned());
+			}
 			self.outbox = left.to_vec();
+			Ok(())
 		}
 
 		fn post(&mut self, serial: u64, _body: Vec<u8>) -> Result<String, PostFailure> {
@@ -953,8 +1005,12 @@ mod tests {
 			Ok(self.cursor)
 		}
 
-		fn set_cursor(&mut self, seq: i64) {
+		fn set_cursor(&mut self, seq: i64) -> Result<(), String> {
+			if self.down == Some(Down::Write) {
+				return Err("could not write relay.json".to_owned());
+			}
 			self.cursor = seq;
+			Ok(())
 		}
 
 		fn waiting(&mut self) -> Result<Option<String>, String> {
@@ -986,6 +1042,13 @@ mod tests {
 
 		fn count(&mut self, what: &str) {
 			self.counts.push(what.to_owned());
+		}
+
+		fn record(&mut self) -> Result<(), String> {
+			if self.down == Some(Down::State) {
+				return Err("state.json is not JSON".to_owned());
+			}
+			Ok(())
 		}
 	}
 
@@ -1094,6 +1157,134 @@ mod tests {
 		};
 		assert_eq!(run(&mut side).0, EXIT_FAILED);
 		assert_eq!(side.counts, ["relay_failed"]);
+	}
+
+	/// #1326: an outbox or a cursor that cannot be written is counted, never
+	/// only said.
+	#[test]
+	fn an_outbox_or_cursor_that_cannot_be_written_is_counted() {
+		let report = report_of(deploy::EXIT_DEPLOYED, false, Some(tried(205)), 1_796_464_800).unwrap();
+		let mut side = FakeSide {
+			outbox: queue(Vec::new(), &report),
+			down: Some(Down::Write),
+			..FakeSide::default()
+		};
+		assert_eq!(run(&mut side).0, EXIT_FAILED);
+		assert_eq!(side.counts, ["report_failed"]);
+		assert_eq!(side.outbox.len(), 1, "as it was");
+
+		let mut side = FakeSide {
+			asks: vec![ask(4, 204)],
+			main: 205,
+			applied: Some(205),
+			down: Some(Down::Write),
+			..FakeSide::default()
+		};
+		let (code, said) = run(&mut side);
+		assert_eq!(code, EXIT_FAILED);
+		assert_eq!((side.counts.as_slice(), side.cursor), (&["relay_failed".to_owned()][..], 0), "{said:?}");
+	}
+
+	/// #1326: a report whose outbox write fails is an error for the caller
+	/// to count, and is not recorded as the last reported, so the same
+	/// report next time is queued, not skipped as a repeat.
+	#[test]
+	fn a_report_that_never_reached_the_outbox_is_no_repeat() {
+		let dir = std::env::temp_dir().join(format!("envctl-relay-record-{}", std::process::id()));
+		let state = dir.join("state");
+		std::fs::create_dir_all(&state).unwrap();
+		let host = RealHost::new(dir.clone(), &state, "home", None, Vec::new()).unwrap();
+		// The outbox's temporary file is a folder: its write fails.
+		let blocker = state.join(".reports.json.tmp");
+		std::fs::create_dir_all(blocker.join("held")).unwrap();
+		let mut counted = Vec::new();
+		record(&host, deploy::EXIT_DEPLOYED, false, Some(tried(205)), 1_796_464_800, &mut |what| {
+			counted.push(what.to_owned());
+		});
+		assert_eq!(counted, ["report_failed"]);
+		assert_eq!(host.outbox().unwrap(), Vec::<Value>::new());
+		assert_eq!(host.last_reported().unwrap(), None, "never the last reported");
+
+		std::fs::remove_dir_all(&blocker).unwrap();
+		record(&host, deploy::EXIT_DEPLOYED, false, Some(tried(205)), 1_796_464_900, &mut |what| {
+			counted.push(what.to_owned());
+		});
+		assert_eq!(counted, ["report_failed"], "nothing more");
+		assert_eq!(host.outbox().unwrap().len(), 1, "queued, not skipped as a repeat");
+		assert_eq!(host.last_reported().unwrap(), Some((205, "ready".to_owned())));
+		std::fs::remove_dir_all(&dir).unwrap();
+	}
+
+	/// #1326: reports dropped past [`OUTBOX_KEPT`] are counted, one each.
+	#[test]
+	fn reports_dropped_from_a_full_outbox_are_counted() {
+		let dir = std::env::temp_dir().join(format!("envctl-relay-full-{}", std::process::id()));
+		let state = dir.join("state");
+		std::fs::create_dir_all(&state).unwrap();
+		let host = RealHost::new(dir.clone(), &state, "home", None, Vec::new()).unwrap();
+		let mut counted = Vec::new();
+		for serial in 1..=u64::try_from(OUTBOX_KEPT).unwrap() + 2 {
+			record(&host, deploy::EXIT_DEPLOYED, false, Some(tried(serial)), 0, &mut |what| {
+				counted.push(what.to_owned());
+			});
+		}
+		assert_eq!(host.outbox().unwrap().len(), OUTBOX_KEPT);
+		assert_eq!(counted, ["report_failed", "report_failed"]);
+		std::fs::remove_dir_all(&dir).unwrap();
+	}
+
+	/// #1326: a `relay.json` that cannot be read is written anew by `record`,
+	/// as by the cursor, so it stops failing every later report's record.
+	#[test]
+	fn an_unreadable_relay_record_is_written_anew_by_a_report() {
+		let dir = std::env::temp_dir().join(format!("envctl-relay-anew-{}", std::process::id()));
+		let state = dir.join("state");
+		std::fs::create_dir_all(&state).unwrap();
+		std::fs::write(state.join("relay.json"), "not json").unwrap();
+		let host = RealHost::new(dir.clone(), &state, "home", None, Vec::new()).unwrap();
+		record(&host, deploy::EXIT_DEPLOYED, false, Some(tried(205)), 0, &mut |what| panic!("{what}"));
+		assert_eq!(host.last_reported().unwrap(), Some((205, "ready".to_owned())));
+		std::fs::remove_dir_all(&dir).unwrap();
+	}
+
+	/// #1326: writing `last` keeps a cursor the record already holds.
+	#[test]
+	fn a_report_keeps_the_relays_cursor() {
+		let dir = std::env::temp_dir().join(format!("envctl-relay-keep-{}", std::process::id()));
+		let state = dir.join("state");
+		std::fs::create_dir_all(&state).unwrap();
+		let host = RealHost::new(dir.clone(), &state, "home", None, Vec::new()).unwrap();
+		host.set_relay_cursor(9).unwrap();
+		record(&host, deploy::EXIT_DEPLOYED, false, Some(tried(205)), 0, &mut |what| panic!("{what}"));
+		assert_eq!(host.relay_cursor().unwrap(), 9);
+		assert_eq!(host.last_reported().unwrap(), Some((205, "ready".to_owned())));
+		std::fs::remove_dir_all(&dir).unwrap();
+	}
+
+	/// #1326: a record that cannot be read fails the tick, ask or none.
+	#[test]
+	fn an_unreadable_record_fails_a_tick_with_no_ask() {
+		let mut side = FakeSide {
+			down: Some(Down::State),
+			..FakeSide::default()
+		};
+		let (code, said) = run(&mut side);
+		assert_eq!(code, EXIT_FAILED, "{said:?}");
+		assert!(side.counts.is_empty(), "nothing to count it in");
+	}
+
+	/// #1326: a count over a record that cannot be read writes nothing.
+	#[test]
+	fn a_count_over_an_unreadable_record_writes_nothing() {
+		let dir = std::env::temp_dir().join(format!("envctl-relay-count-{}", std::process::id()));
+		std::fs::create_dir_all(&dir).unwrap();
+		let mut demand = RealDemand::new(dir.clone());
+		count_in(&mut demand, "report_failed");
+		assert_eq!(demand.read_state().unwrap()["counts"], json!({"report_failed": 1}));
+		std::fs::write(dir.join("state.json"), "not json").unwrap();
+		count_in(&mut demand, "report_failed");
+		assert_eq!(std::fs::read_to_string(dir.join("state.json")).unwrap(), "not json");
+		std::fs::remove_dir_all(&dir).unwrap();
 	}
 
 	fn tried(serial: u64) -> (u64, String) {
