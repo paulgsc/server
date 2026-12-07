@@ -3,7 +3,7 @@ use serde_json::{json, Value};
 use sqlx::{sqlite::SqlitePoolOptions, SqlitePool};
 
 static MIGRATOR: sqlx::migrate::Migrator = sqlx::migrate!("../../../migrations");
-const PREVIOUS_MIGRATION: i64 = 20_261_130_000_100;
+const PREVIOUS_MIGRATION: i64 = 20_261_207_000_100;
 const NOW: &str = "2026-12-07T09:00:01.000Z";
 const AT: &str = "2026-12-07T09:00:00.000Z";
 const A: &str = "subject-a";
