@@ -331,7 +331,7 @@ pub(crate) async fn reconcile(db: &SqlitePool, game: &str, now: DateTime<Utc>) -
 	let bite_match::Bites { read: bites, unreadable } = bite_match::bites_of_game(&mut conn, game).await?;
 	// The row first: a play the feed commits between the two reads is then
 	// in the log but past the row, so it lists the game again rather than
-	// being recorded as matched against a log that never held it.
+	// an `unmatched` row claiming plays its log never reached.
 	let log_row = game_feed_repo::newest_play_row(&mut conn, game).await?;
 	let log = game_feed_repo::game_log(&mut conn, game).await?;
 	let stamp = now.to_rfc3339_opts(SecondsFormat::Millis, true);
@@ -354,7 +354,7 @@ pub(crate) async fn reconcile(db: &SqlitePool, game: &str, now: DateTime<Utc>) -
 	Ok(done)
 }
 
-/// `bite`'s match against `log`, whose newest row is `log_row`: an
+/// `bite`'s match against `log`, which holds every row up to `log_row`: an
 /// `unmatched` one records it, so its game is listed again only once the
 /// log passes it (#1353, R2).
 async fn match_one(
