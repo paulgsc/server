@@ -361,6 +361,12 @@ steps! {
 	/// so one whose every bite is matched may leave the level while its
 	/// reconcile would still fail; it has nothing left to match.
 	BiteGameFailed => BiteMatched, "game_failed", open;
+	/// A bite said without the live connection (no `clock_offset_ms`, so its
+	/// time is the phone's own) that missed its play's window: counted once,
+	/// when its `unmatched` row is added, since its offset is never measured
+	/// later (paulgsc/server#1355). The window is not widened for it (C1844).
+	/// An engine bump adds its row again, and counts it again.
+	BiteUnmeasuredClock => BiteMatched, "unmeasured_clock";
 }
 
 /// Starts every `failures_total{process, step}` series at 0, once at boot.
