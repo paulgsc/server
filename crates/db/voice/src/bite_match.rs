@@ -164,44 +164,286 @@ pub async fn bite_state(conn: &mut SqliteConnection, game: &str) -> Result<BiteS
 	})
 }
 
-/// The games with a bite no pass has matched since it was said or last mapped.
+/// Where the newest game bite sits in `game_bite`: its rowid, and whose bite
+/// it is (paulgsc/server#1370).
 ///
-/// Whichever week they were in: a bite that reached home late, a game that
-/// left the newest scoreboard before it was reconciled, a mapping added
-/// after, a bite whose newest match was made under an engine older than
-/// `engine_version` (so a rule change re-matches every bite once, #3040), or
-/// a bite whose newest match is `unmatched` and whose game's play log grew
-/// past the row that match was made against (paulgsc/server#1351, #1353):
-/// plays that came later may hold its play. The match made then records the
-/// new row, so a bite still unmatched is not listed again until the log
-/// grows again.
-///
-/// Never a bite said with no game known (a `day:YYYY-MM-DD` ref, GWB22): its
-/// `ref` names no game, and placing it in one is a follow-up (call C1847),
-/// so until then it is listed under no game and matched to no play. Its day
-/// read as a game's id would hold it as `never_fetched` for good. The game
-/// notes are read as before, the `day:` range filtered out.
+/// The reconciler's listing reads new bites past a rowid. `game_bite` has no
+/// `INTEGER PRIMARY KEY`, let alone `AUTOINCREMENT`, so a new row gets one
+/// more than the largest rowid the table holds: once the newest bites are
+/// deleted (they leave with their account), a later bite can take a rowid at
+/// or below a mark already read past. The key is kept with the rowid so the
+/// listing can tell ([`bite_still_at`]). Subjects are random and never come
+/// back, so the same key cannot return under the same rowid.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BiteMark {
+	pub rowid: i64,
+	pub subject: String,
+	pub note_id: String,
+}
+
+/// The newest game bite's [`BiteMark`], if there is any bite: one read at
+/// the end of the rowid's b-tree.
 ///
 /// # Errors
 /// Any `sqlx` failure.
-pub async fn games_with_bites_to_match(conn: &mut SqliteConnection, engine_version: i64) -> Result<Vec<String>, sqlx::Error> {
+pub async fn newest_bite(conn: &mut SqliteConnection) -> Result<Option<BiteMark>, sqlx::Error> {
+	let row = sqlx::query!(r#"SELECT rowid AS "rowid!: i64", subject_id AS "subject_id!", note_id AS "note_id!" FROM game_bite ORDER BY rowid DESC LIMIT 1"#)
+		.fetch_optional(&mut *conn)
+		.await?;
+	Ok(row.map(|row| BiteMark {
+		rowid: row.rowid,
+		subject: row.subject_id,
+		note_id: row.note_id,
+	}))
+}
+
+/// Whether `mark`'s bite still holds its rowid: one read by rowid. When it
+/// does not, the newest bites were deleted since, and a bite said after may
+/// hold a rowid at or below the mark.
+///
+/// # Errors
+/// Any `sqlx` failure.
+pub async fn bite_still_at(conn: &mut SqliteConnection, mark: &BiteMark) -> Result<bool, sqlx::Error> {
 	sqlx::query_scalar!(
-		r#"SELECT DISTINCT n.of_ref AS "game!" FROM voice_note n JOIN game_bite b ON b.subject_id = n.subject_id AND b.note_id = n.note_id
-		   WHERE n.of_kind = 'game' AND NOT (n.of_ref >= 'day:' AND n.of_ref < 'day;')
-		     AND (NOT EXISTS (SELECT 1 FROM bite_match m WHERE m.subject_id = b.subject_id AND m.note_id = b.note_id)
-		          OR (SELECT MAX(p.mapped_at) FROM bite_mapping p WHERE p.subject_id = b.subject_id AND p.note_id = b.note_id)
-		             >= (SELECT MAX(m.matched_at) FROM bite_match m WHERE m.subject_id = b.subject_id AND m.note_id = b.note_id)
-		          OR (SELECT m.engine_version FROM bite_match m WHERE m.subject_id = b.subject_id AND m.note_id = b.note_id
-		              ORDER BY m.match_id DESC LIMIT 1) < ?1
-		          OR EXISTS (SELECT 1 FROM bite_match m
-		                     WHERE m.match_id = (SELECT MAX(l.match_id) FROM bite_match l WHERE l.subject_id = b.subject_id AND l.note_id = b.note_id)
-		                       AND m.method = 'unmatched'
-		                       AND (SELECT MAX(p.row_id) FROM game_feed_play p WHERE p.game_id = n.of_ref) > COALESCE(m.log_row, -1)))
-		   ORDER BY n.of_ref"#,
+		r#"SELECT EXISTS (SELECT 1 FROM game_bite WHERE rowid = ?1 AND subject_id = ?2 AND note_id = ?3) AS "held!: bool""#,
+		mark.rowid,
+		mark.subject,
+		mark.note_id
+	)
+	.fetch_one(&mut *conn)
+	.await
+}
+
+/// The newest `bite_mapping.mapping_id`, 0 with none: one read at the end of
+/// its key. `AUTOINCREMENT`, so an id is never given twice, even after the
+/// newest rows left with their account.
+///
+/// # Errors
+/// Any `sqlx` failure.
+pub async fn newest_mapping(conn: &mut SqliteConnection) -> Result<i64, sqlx::Error> {
+	sqlx::query_scalar!(r#"SELECT COALESCE(MAX(mapping_id), 0) AS "newest!: i64" FROM bite_mapping"#)
+		.fetch_one(&mut *conn)
+		.await
+}
+
+/// The newest `game_feed_play.row_id` of any game, 0 with none: one read at
+/// the end of its key. `AUTOINCREMENT`, and the play log is never deleted
+/// from.
+///
+/// # Errors
+/// Any `sqlx` failure.
+pub async fn newest_play(conn: &mut SqliteConnection) -> Result<i64, sqlx::Error> {
+	sqlx::query_scalar!(r#"SELECT COALESCE(MAX(row_id), 0) AS "newest!: i64" FROM game_feed_play"#)
+		.fetch_one(&mut *conn)
+		.await
+}
+
+/// The games a read listed, and how many rows it read to find them.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Listed {
+	/// Each game once, in id order. Never a `day:` ref (GWB22).
+	pub games: Vec<String>,
+	/// Rows read: bites, mappings or play-log games, whether they listed a
+	/// game or not.
+	pub read: usize,
+}
+
+impl Listed {
+	fn of(rows: Vec<Option<String>>) -> Self {
+		let read = rows.len();
+		let mut games: Vec<String> = rows.into_iter().flatten().collect();
+		games.sort_unstable();
+		games.dedup();
+		Self { games, read }
+	}
+}
+
+/// The games of the bites whose `game_bite` rowid is in `(after, upto]`: a
+/// range read on the rowid. A new bite has no match, so its game needs one.
+///
+/// Never a `day:` ref, nor a note that is not a game's.
+///
+/// # Errors
+/// Any `sqlx` failure.
+pub async fn games_of_bites(conn: &mut SqliteConnection, after: i64, upto: i64) -> Result<Listed, sqlx::Error> {
+	let rows = sqlx::query_scalar!(
+		r#"SELECT CASE WHEN n.of_kind = 'game' AND NOT (n.of_ref >= 'day:' AND n.of_ref < 'day;') THEN n.of_ref END AS "game?: String"
+		   FROM game_bite b LEFT JOIN voice_note n ON n.subject_id = b.subject_id AND n.note_id = b.note_id
+		   WHERE b.rowid > ?1 AND b.rowid <= ?2"#,
+		after,
+		upto
+	)
+	.fetch_all(&mut *conn)
+	.await?;
+	Ok(Listed::of(rows))
+}
+
+/// The games of the bites given a mapping whose `mapping_id` is in
+/// `(after, upto]`: a range read on the key, each bite then read by its own.
+///
+/// Never a `day:` ref.
+///
+/// # Errors
+/// Any `sqlx` failure.
+pub async fn games_of_mappings(conn: &mut SqliteConnection, after: i64, upto: i64) -> Result<Listed, sqlx::Error> {
+	let rows = sqlx::query_scalar!(
+		r#"SELECT CASE WHEN b.note_id IS NOT NULL AND n.of_kind = 'game' AND NOT (n.of_ref >= 'day:' AND n.of_ref < 'day;')
+		               THEN n.of_ref END AS "game?: String"
+		   FROM bite_mapping m
+		   LEFT JOIN game_bite b ON b.subject_id = m.subject_id AND b.note_id = m.note_id
+		   LEFT JOIN voice_note n ON n.subject_id = m.subject_id AND n.note_id = m.note_id
+		   WHERE m.mapping_id > ?1 AND m.mapping_id <= ?2"#,
+		after,
+		upto
+	)
+	.fetch_all(&mut *conn)
+	.await?;
+	Ok(Listed::of(rows))
+}
+
+/// The games whose play log gained a row with `row_id` in `(after, upto]`:
+/// a range read on the key, one row per game.
+///
+/// # Errors
+/// Any `sqlx` failure.
+pub async fn games_logged(conn: &mut SqliteConnection, after: i64, upto: i64) -> Result<Listed, sqlx::Error> {
+	let rows = sqlx::query_scalar!(
+		r#"SELECT DISTINCT game_id AS "game?: String" FROM game_feed_play WHERE row_id > ?1 AND row_id <= ?2"#,
+		after,
+		upto
+	)
+	.fetch_all(&mut *conn)
+	.await?;
+	Ok(Listed::of(rows))
+}
+
+/// Whether a game's bites need a match, and how many bites were read to say.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Probe {
+	pub needs: bool,
+	/// The game's bites, each read by its key.
+	pub read: usize,
+}
+
+impl Probe {
+	fn of(rows: &[bool]) -> Self {
+		Self {
+			needs: rows.contains(&true),
+			read: rows.len(),
+		}
+	}
+}
+
+/// Whether a bite of `game` is `unmatched` behind its game's play log.
+///
+/// That is, its newest match is `unmatched` and was made against a play-log
+/// row older than the game's newest (paulgsc/server#1353): plays that came
+/// later may hold its play. The
+/// game's bites by `voice_note_by_ref`, each newest match by
+/// `bite_match_by_bite`, the log's newest row by `game_feed_play_by_game`; a
+/// game with no bites costs that one probe.
+///
+/// # Errors
+/// Any `sqlx` failure.
+pub async fn unmatched_behind_log(conn: &mut SqliteConnection, game: &str) -> Result<Probe, sqlx::Error> {
+	let rows = sqlx::query_scalar!(
+		r#"SELECT EXISTS (SELECT 1 FROM bite_match m
+		                  WHERE m.match_id = (SELECT MAX(l.match_id) FROM bite_match l WHERE l.subject_id = b.subject_id AND l.note_id = b.note_id)
+		                    AND m.method = 'unmatched'
+		                    AND (SELECT MAX(p.row_id) FROM game_feed_play p WHERE p.game_id = ?1) > COALESCE(m.log_row, -1)) AS "behind!: bool"
+		   FROM voice_note n JOIN game_bite b ON b.subject_id = n.subject_id AND b.note_id = n.note_id
+		   WHERE n.of_kind = 'game' AND n.of_ref = ?1"#,
+		game
+	)
+	.fetch_all(&mut *conn)
+	.await?;
+	Ok(Probe::of(&rows))
+}
+
+/// Whether a bite of `game` needs a match.
+///
+/// By the whole rule a bite is listed by: no match yet, a mapping newer than its newest match, a newest
+/// match made under an engine older than `engine_version`, or an `unmatched`
+/// one its log grew past ([`unmatched_behind_log`]). Read by the game's own
+/// bites, through the indexes [`unmatched_behind_log`] names.
+///
+/// # Errors
+/// Any `sqlx` failure.
+pub async fn needs_match(conn: &mut SqliteConnection, game: &str, engine_version: i64) -> Result<Probe, sqlx::Error> {
+	let rows = sqlx::query_scalar!(
+		r#"SELECT (NOT EXISTS (SELECT 1 FROM bite_match m WHERE m.subject_id = b.subject_id AND m.note_id = b.note_id)
+		           OR (SELECT MAX(p.mapped_at) FROM bite_mapping p WHERE p.subject_id = b.subject_id AND p.note_id = b.note_id)
+		              >= (SELECT MAX(m.matched_at) FROM bite_match m WHERE m.subject_id = b.subject_id AND m.note_id = b.note_id)
+		           OR (SELECT m.engine_version FROM bite_match m WHERE m.subject_id = b.subject_id AND m.note_id = b.note_id
+		               ORDER BY m.match_id DESC LIMIT 1) < ?2
+		           OR EXISTS (SELECT 1 FROM bite_match m
+		                      WHERE m.match_id = (SELECT MAX(l.match_id) FROM bite_match l WHERE l.subject_id = b.subject_id AND l.note_id = b.note_id)
+		                        AND m.method = 'unmatched'
+		                        AND (SELECT MAX(p.row_id) FROM game_feed_play p WHERE p.game_id = ?1) > COALESCE(m.log_row, -1))) AS "needs!: bool"
+		   FROM voice_note n JOIN game_bite b ON b.subject_id = n.subject_id AND b.note_id = n.note_id
+		   WHERE n.of_kind = 'game' AND n.of_ref = ?1"#,
+		game,
 		engine_version
 	)
 	.fetch_all(&mut *conn)
-	.await
+	.await?;
+	Ok(Probe::of(&rows))
+}
+
+/// One page of the restart backlog ([`backlog_page`]).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Page {
+	/// The games of the page's bites that need a match.
+	pub listed: Listed,
+	/// The rowid of the page's last bite: where the next page starts.
+	/// `None` for a page with no bite.
+	pub last: Option<i64>,
+}
+
+/// The games needing a match among one page of bites, for the backlog.
+///
+/// The bites whose `game_bite` rowid is in `(after, upto]`, at most `limit`
+/// of them in rowid order, each judged by the whole rule [`needs_match`]
+/// judges a game's bites by (an engine older than `engine_version`
+/// included): the games of the ones that need a match.
+///
+/// The reconciler walks every bite once this way after a restart, the only
+/// time `ENGINE_VERSION` can change (paulgsc/server#1370). Never a `day:`
+/// ref, nor a note that is not a game's; such a bite still counts as read
+/// and moves the page on.
+///
+/// # Errors
+/// Any `sqlx` failure.
+pub async fn backlog_page(conn: &mut SqliteConnection, after: i64, upto: i64, limit: i64, engine_version: i64) -> Result<Page, sqlx::Error> {
+	let rows = sqlx::query!(
+		r#"SELECT b.rowid AS "rowid!: i64",
+		          CASE WHEN n.of_kind = 'game' AND NOT (n.of_ref >= 'day:' AND n.of_ref < 'day;')
+		                AND (NOT EXISTS (SELECT 1 FROM bite_match m WHERE m.subject_id = b.subject_id AND m.note_id = b.note_id)
+		                     OR (SELECT MAX(p.mapped_at) FROM bite_mapping p WHERE p.subject_id = b.subject_id AND p.note_id = b.note_id)
+		                        >= (SELECT MAX(m.matched_at) FROM bite_match m WHERE m.subject_id = b.subject_id AND m.note_id = b.note_id)
+		                     OR (SELECT m.engine_version FROM bite_match m WHERE m.subject_id = b.subject_id AND m.note_id = b.note_id
+		                         ORDER BY m.match_id DESC LIMIT 1) < ?4
+		                     OR EXISTS (SELECT 1 FROM bite_match m
+		                                WHERE m.match_id = (SELECT MAX(l.match_id) FROM bite_match l
+		                                                    WHERE l.subject_id = b.subject_id AND l.note_id = b.note_id)
+		                                  AND m.method = 'unmatched'
+		                                  AND (SELECT MAX(p.row_id) FROM game_feed_play p WHERE p.game_id = n.of_ref) > COALESCE(m.log_row, -1)))
+		          THEN n.of_ref END AS "game?: String"
+		   FROM game_bite b LEFT JOIN voice_note n ON n.subject_id = b.subject_id AND n.note_id = b.note_id
+		   WHERE b.rowid > ?1 AND b.rowid <= ?2
+		   ORDER BY b.rowid LIMIT ?3"#,
+		after,
+		upto,
+		limit,
+		engine_version
+	)
+	.fetch_all(&mut *conn)
+	.await?;
+	let last = rows.last().map(|row| row.rowid);
+	Ok(Page {
+		listed: Listed::of(rows.into_iter().map(|row| row.game).collect()),
+		last,
+	})
 }
 
 /// How a bite was matched.
@@ -408,7 +650,9 @@ pub async fn add_mapping(conn: &mut SqliteConnection, subject: &str, note_id: &s
 
 #[cfg(test)]
 mod tests {
-	use super::{add_mapping, add_match, bites_of_game, games_with_bites_to_match, newest_match, Mapping, Match, Method, Reason};
+	use super::{
+		add_mapping, add_match, backlog_page, bites_of_game, games_of_bites, games_of_mappings, needs_match, newest_bite, newest_match, Mapping, Match, Method, Reason,
+	};
 	use crate::{How, Mode};
 	use sqlx::{sqlite::SqlitePoolOptions, SqlitePool};
 
@@ -633,7 +877,52 @@ mod tests {
 		bite(&pool, "a", "day", "day:2026-12-07", Some("in.third-long"), "offered").await;
 		bite(&pool, "a", "game", "401", Some("in.sack"), "just-happened").await;
 		let mut conn = pool.acquire().await.unwrap();
-		assert_eq!(games_with_bites_to_match(&mut conn, 2).await.unwrap(), ["401"], "a day is no game");
+		add_mapping(&mut conn, "a", "day", &mapping("in.sack"), NOW).await.unwrap();
+		let upto = newest_bite(&mut conn).await.unwrap().unwrap().rowid;
+		let bites = games_of_bites(&mut conn, 0, upto).await.unwrap();
+		assert_eq!((bites.games, bites.read), (vec!["401".to_owned()], 2), "a day is no game, though read");
+		let mappings = games_of_mappings(&mut conn, 0, 1).await.unwrap();
+		assert_eq!((mappings.games.len(), mappings.read), (0, 1), "nor is its mapping's");
+		let page = backlog_page(&mut conn, 0, upto, 20, 2).await.unwrap();
+		assert_eq!((page.listed.games, page.last), (vec!["401".to_owned()], Some(upto)));
+	}
+
+	/// #1370: a backlog page reads at most its limit of bites, in rowid
+	/// order, and judges each by the whole rule.
+	#[tokio::test]
+	async fn a_backlog_page_is_bounded_and_judges_each_bite() {
+		let pool = pool().await;
+		bite(&pool, "a", "n1", "401", Some("in.third-long"), "offered").await;
+		bite(&pool, "a", "n2", "402", Some("in.sack"), "just-happened").await;
+		bite(&pool, "a", "n3", "403", Some("in.sack"), "just-happened").await;
+		let mut conn = pool.acquire().await.unwrap();
+		// n1 settled under engine 2; n2 matched under engine 1.
+		add_match(&mut conn, "a", "n1", &nearest("p1", 1), NOW).await.unwrap();
+		add_match(
+			&mut conn,
+			"a",
+			"n2",
+			&Match {
+				engine_version: 1,
+				..nearest("p1", 1)
+			},
+			NOW,
+		)
+		.await
+		.unwrap();
+		let upto = newest_bite(&mut conn).await.unwrap().unwrap().rowid;
+		let first = backlog_page(&mut conn, 0, upto, 2, 2).await.unwrap();
+		assert_eq!(
+			(first.listed.games.clone(), first.listed.read),
+			(vec!["402".to_owned()], 2),
+			"n1 settled, n2 an older engine"
+		);
+		let second = backlog_page(&mut conn, first.last.unwrap(), upto, 2, 2).await.unwrap();
+		assert_eq!((second.listed.games, second.last), (vec!["403".to_owned()], Some(upto)), "n3 has no match");
+		let past = backlog_page(&mut conn, upto, upto, 2, 2).await.unwrap();
+		assert_eq!((past.listed.read, past.last), (0, None));
+		assert!(!needs_match(&mut conn, "401", 2).await.unwrap().needs);
+		assert!(needs_match(&mut conn, "402", 2).await.unwrap().needs);
 	}
 
 	#[tokio::test]

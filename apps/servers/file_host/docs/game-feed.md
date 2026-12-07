@@ -421,9 +421,41 @@ which reads bites and writes `bite_match`, is a separate worker (call C160,
     redoing work per bite.** A match records the play-log row it was made
     against (`bite_match.log_row`, for an `unmatched` one), and a game is
     listed again only once its log passes that row: an integer compare on
-    `bite_match_by_bite` and `game_feed_play_by_game`. The listing still
-    walks every game bite once a pass to find them; making that walk itself
-    incremental is #1370.
+    `bite_match_by_bite` and `game_feed_play_by_game`. A pass reads only
+    what changed since the last one (#1370, `reconcile::listing`):
+    - **Watermarks.** Each pass first takes the newest `game_bite` rowid,
+      `bite_mapping.mapping_id` and `game_feed_play.row_id`, then reads the
+      rows past the last pass's marks and at or below its own, each a range
+      read on the key, so a row committed mid-pass is read the next pass. A
+      new bite lists its game (it has no match); a new mapping lists its
+      bite's game; a game whose log gained rows is listed if one of its
+      bites, read by `voice_note_by_ref`, has a newest match `unmatched`
+      below its newest row. `bite_mapping` and `game_feed_play` are
+      `AUTOINCREMENT`, so an id is never given twice. `game_bite` has only a
+      rowid, which SQLite gives again once the newest bites are deleted (they
+      leave with their account), so the mark keeps the newest bite's key
+      too, and when that bite is gone the backlog is walked again.
+    - **Pending.** A listed game stays in a pending set until a pass
+      reconciles it, finds it already reconciled at its `State` (R3), or,
+      holding no final, finds no bite of it needing a match. A game carried
+      past `BATCH` (R1), or whose reconcile failed, stays, so the listing
+      never drops one. A game waiting on its final is counted overdue each
+      pass while pending (#1347). A game with a bite that does not read
+      stays pending, since that bite never gets a match row, and stays
+      counted (#1348).
+    - **Backlog.** The watermarks and the pending set are held in the
+      worker's memory (`reconcile::Done`), not stored: a restart loses them
+      by design. On a fresh start the worker takes its marks, then walks
+      every bite up to the bite mark by the whole rule (no match, a mapping
+      newer than the newest match, a match under an older `ENGINE_VERSION`,
+      an `unmatched` match below the log), `BATCH` bites a pass, while the
+      deltas past the marks are read as usual. The engine-version test is
+      needed only there: the version changes only with a new build, so only
+      across a restart. A restart so costs one walk over every game bite, in
+      pages: with `N` bites, `N / BATCH` passes a `TICK` apart before a bite
+      matched under an older engine is certain to be listed (2,000 bites:
+      100 passes, about 17 hours). Once walked, a pass in which nothing
+      changed and nothing is pending reads no bite (`Pass::listing_reads`).
   - **R3: no per-game work for a game whose state has not changed.** The
     worker's `Done` holds each reconciled game's `reconcile::State` (its
     bites, mappings and play log); a game is reconciled again only when that
@@ -469,8 +501,9 @@ supersedes C1845 and C1846, which tried to.
   match; a missing one is accepted. `tz` on any other note, a bite said
   with a game's id included, is a 422 naming `tz`. An offset is coarse
   location (docs/identity.md).
-- **The reconciler leaves it alone.** `bite_match::games_with_bites_to_match`
-  leaves out `day:` refs, so a day is never read as a game's id: a day
+- **The reconciler leaves it alone.** The listing's reads
+  (`bite_match::games_of_bites`, `games_of_mappings`, `backlog_page`)
+  leave out `day:` refs, so a day is never read as a game's id: a day
   bite gets no row, is matched to no play, and is never counted
   `bite-matched/no_final` or `never_fetched`. A bite said with a game's id
   is matched as before.
