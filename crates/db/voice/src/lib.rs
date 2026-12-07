@@ -209,6 +209,12 @@ kinds! {
 	/// hunch no phrase did finds its take by it. Heard in English, never told
 	/// a phrase ([`crate::verdict::expected_language`]).
 	Hunch => "hunch",
+	/// The owner's day said aloud for Clock (paulgsc/some-ui#3712, CLK9):
+	/// what they slept, worked, drove and practised. Its `ref` is the day it
+	/// is about, a bare ISO date ([`date_of`]). Heard in English, and read
+	/// into Clock rows only when the phone asks (`clock_repo::heard`):
+	/// nothing is stored from it but the note and its hearing.
+	Day => "day",
 }
 
 impl Of {
@@ -593,7 +599,15 @@ pub const DAY: &str = "day:";
 /// said, in whatever game was in play then, of any day.
 #[must_use]
 pub fn day_of(of_ref: &str) -> Option<chrono::NaiveDate> {
-	let date = of_ref.strip_prefix(DAY)?.as_bytes();
+	date_of(of_ref.strip_prefix(DAY)?)
+}
+
+/// The real calendar date `text` is, as `YYYY-MM-DD` and nothing else, in
+/// the years 2000 to 2100: a game bite's day ([`day_of`]) and a day note's
+/// `ref` ([`Of::Day`]) alike.
+#[must_use]
+pub fn date_of(text: &str) -> Option<chrono::NaiveDate> {
+	let date = text.as_bytes();
 	let [y1, y2, y3, y4, b'-', m1, m2, b'-', d1, d2] = *date else {
 		return None;
 	};
@@ -604,7 +618,7 @@ pub fn day_of(of_ref: &str) -> Option<chrono::NaiveDate> {
 	// At most four digits each, so no sum overflows.
 	let number = |part: &[u8]| part.iter().fold(0_u32, |n, digit| n * 10 + u32::from(digit - b'0'));
 	let year = digits[..4].iter().fold(0_i32, |n, digit| n * 10 + i32::from(digit - b'0'));
-	// A day a bite could be said on: no NFL season before 2000 or after 2100.
+	// A day a note could be said on: none before 2000 or after 2100.
 	if !(2000..=2100).contains(&year) {
 		return None;
 	}
@@ -799,7 +813,7 @@ pub fn describe(id: &str, said: Said<'_>, body: &[u8]) -> Result<Note, Vec<Probl
 	if of.is_none() {
 		problems.push((
 			"of",
-			"not what a note is said for: reflection, jobs, scene, game, studio, soundbite, lens, leetype, rust-round, interview or hunch",
+			"not what a note is said for: reflection, jobs, scene, game, studio, soundbite, lens, leetype, rust-round, interview, hunch or day",
 		));
 	}
 	let of_ref = said.of_ref.filter(|of_ref| is_name(of_ref, MAX_REF_CHARS));
@@ -820,6 +834,10 @@ pub fn describe(id: &str, said: Said<'_>, body: &[u8]) -> Result<Note, Vec<Probl
 		}
 		(Some(Of::Hunch), Some(of_ref)) if !is_name(of_ref, MAX_ID_CHARS) => {
 			problems.push(("ref", "not the hunch's name: 1 to 64 letters, digits, '-', '_', '.' or ':'"));
+			None
+		}
+		(Some(Of::Day), Some(of_ref)) if date_of(of_ref).is_none() => {
+			problems.push(("ref", "not the day it is about: YYYY-MM-DD"));
 			None
 		}
 		(Some(Of::Game), Some(of_ref)) if !is_game_ref(of_ref) => {
@@ -1105,12 +1123,14 @@ pub async fn put_note(conn: &mut SqliteConnection, subject: &str, note: &Note, b
 ///
 /// - [`Of::Hunch`]: as every other kind, under the same ruling: a spoken
 ///   hunch is a recording home keeps (paulgsc/server#1261, KP4).
+/// - [`Of::Day`]: as every other kind, under the same ruling: a day said
+///   for Clock is a recording home keeps (paulgsc/some-ui#3712, CLK9).
 ///
 /// So every kind is played back, and still only to the note's own subject's
 /// paired phone. The kinds are listed one by one, not taken from every
 /// [`Of`], so a kind added later is not played back until someone lists it
 /// and says why.
-pub const PLAYED_BACK: [Of; 11] = [
+pub const PLAYED_BACK: [Of; 12] = [
 	Of::Reflection,
 	Of::Jobs,
 	Of::Scene,
@@ -1122,6 +1142,7 @@ pub const PLAYED_BACK: [Of; 11] = [
 	Of::RustRound,
 	Of::Interview,
 	Of::Hunch,
+	Of::Day,
 ];
 
 /// What home holds of a note's audio short of its bytes: its container and
@@ -2566,7 +2587,8 @@ mod tests {
 				"leetype",
 				"rust-round",
 				"interview",
-				"hunch"
+				"hunch",
+				"day"
 			]
 		);
 		for of in Of::ALL {
@@ -2585,7 +2607,8 @@ mod tests {
 				"leetype",
 				"rust-round",
 				"interview",
-				"hunch"
+				"hunch",
+				"day"
 			]
 		);
 	}

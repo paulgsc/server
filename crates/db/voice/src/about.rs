@@ -72,6 +72,8 @@ pub enum Detail {
 	/// A hunch said on KPLAY's shop: the phone's name for it, the one its
 	/// lookup sent (paulgsc/server#1261).
 	Hunch { hunch: String },
+	/// A day said for Clock: the day, `YYYY-MM-DD`.
+	Day { day: String },
 	/// A `LeetType` answer: the session file and its screen.
 	Leetype { file: String, screen: Option<String> },
 	/// A note said on a Rust Rounds card, a week's ticket or a pasted error.
@@ -258,6 +260,7 @@ pub fn about(of: Of, of_ref: &str, idea: Option<(String, String)>) -> About {
 		Of::Soundbite => plain(of.as_str(), Detail::Soundbite { how: of_ref.to_owned() }),
 		Of::Lens => plain(of.as_str(), Detail::Lens { line: of_ref.to_owned() }),
 		Of::Hunch => plain(of.as_str(), Detail::Hunch { hunch: of_ref.to_owned() }),
+		Of::Day => plain(of.as_str(), Detail::Day { day: of_ref.to_owned() }),
 		Of::Game => About {
 			key: key(of.as_str(), of_ref),
 			detail: Detail::Game(Box::new(GameAbout {

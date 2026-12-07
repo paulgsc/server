@@ -304,6 +304,82 @@ pub(crate) async fn get_heard(subject: SubjectId, State(db): State<SqlitePool>, 
 	Ok(Json(NoteHeard { heard, verdict }))
 }
 
+/// `GET /voice-notes/:id/day`: what home made of a day said for Clock.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(tag = "state", rename_all = "lowercase")]
+pub(crate) enum DayHeard {
+	/// Home has not heard the note yet.
+	Waiting,
+	/// Home heard it: the rows the rules read (`clock_repo::heard`), each
+	/// with the words it came from, and every clause they did not read, as
+	/// heard.
+	Heard { rows: Vec<clock_repo::heard::Heard>, unread: Vec<String> },
+	/// Home could not hear it: the newest verdict's kind (`garbled`,
+	/// `nothing_said` or `failed`) and its reasons, as Needs-your-attention
+	/// names them (`voice_repo::attention`).
+	Unheard { verdict: &'static str, reasons: Vec<String> },
+}
+
+/// `GET /voice-notes/:id/day`'s query: `now`, the wall minute of the day the
+/// phone says the note was said, which starts a check-in ("I'm driving
+/// now"). Home knows no zone, so the phone gives it; without it, a check-in
+/// is left unread.
+#[derive(Debug, Deserialize)]
+pub(crate) struct DayAsk {
+	now: Option<String>,
+}
+
+/// `GET /voice-notes/:id/day?now=`
+///
+/// The caller's day note `id` (`of=day`, paulgsc/some-ui#3712, CLK9), read
+/// into Clock rows: `waiting` until home has heard it, then `heard` with the
+/// rows and what was left unread, or `unheard` with why. A case of
+/// [`get_heard`]: the same snapshot of the note's ending and its verdict,
+/// with the words read by `clock_repo::heard::read` on every ask. Nothing is
+/// stored from the rows, and home writes no Clock record from them: the
+/// owner's tick on the phone, sent as an ordinary record, is the only write.
+///
+/// Reads only. The words never reach a log line: the span skips every
+/// argument.
+///
+/// # Errors
+/// 401 without a session, 403 for a browser's (Clock is the APK's) or from
+/// an untrusted origin, 404 for a note the caller's subject does not hold
+/// or one said for anything but a day, 422 for a `now` that is not a minute
+/// of the day (0 to 1439), and 500 for a storage failure.
+#[axum::debug_handler(state = crate::AppState)]
+#[instrument(name = "voice_day_get", skip_all, fields(otel.kind = "server"))]
+pub(crate) async fn get_day(paired: Paired, State(db): State<SqlitePool>, Path(id): Path<String>, Query(ask): Query<DayAsk>) -> Result<Json<DayHeard>, FileHostError> {
+	let now = match ask.now.as_deref().map(str::parse::<i64>) {
+		None => None,
+		Some(Ok(minute)) if (0..24 * 60).contains(&minute) => Some(minute),
+		Some(_) => return Err(FileHostError::unprocessable_entity([("now", "must be a minute of the day: 0 to 1439")])),
+	};
+	let subject = paired.subject.as_str();
+	// One snapshot, so the note's ending and its verdict are read together.
+	let mut conn = db.begin().await?;
+	if voice_repo::ref_of(&mut conn, subject, &id, Of::Day).await?.flatten().is_none() {
+		return Err(FileHostError::NotFound);
+	}
+	let hearing = voice_repo::transcript::heard(&mut conn, subject, &id).await.map_err(refusal)?;
+	let verdict = voice_repo::verdict::of_note(&mut conn, subject, &id).await.map_err(refusal)?;
+	Ok(Json(match (hearing, verdict) {
+		(Hearing::NotHeld, _) => return Err(FileHostError::NotFound),
+		(_, Some(verdict)) if verdict.kind != voice_repo::verdict::Kind::Heard => DayHeard::Unheard {
+			verdict: verdict.kind.as_str(),
+			reasons: verdict.reasons,
+		},
+		(Hearing::Heard(transcript), _) => {
+			let read = clock_repo::heard::read(&transcript.text, now);
+			DayHeard::Heard {
+				rows: read.rows,
+				unread: read.unread,
+			}
+		}
+		(Hearing::Waiting, _) => DayHeard::Waiting,
+	}))
+}
+
 /// `GET /voice-notes/:id/audio`
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -1187,7 +1263,7 @@ mod tests {
 		let state = state().await;
 		let phone = session(&state, A, Carrier::Bearer).await;
 		let app = app(state);
-		assert_eq!(module().descriptors().count(), 15);
+		assert_eq!(module().descriptors().count(), 16);
 		// A route named under `/voice-notes/` takes that name from the notes'
 		// ids, so `voice_repo` must refuse it as one (`ROUTE_NAMES`).
 		for route in module().descriptors() {

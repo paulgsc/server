@@ -13,6 +13,10 @@
 //!                                      model, heardAt } }: what home heard
 //!                                      in the note, or null while it has
 //!                                      not heard it yet
+//! GET /voice-notes/:id/day?now=      → { state: waiting } | { state: heard,
+//!                                      rows, unread } | { state: unheard,
+//!                                      verdict, reasons }: a day note
+//!                                      read into Clock rows (CLK9)
 //! PUT /voice-notes/:id/set-aside?at=  → 204, no body: the owner let the
 //!                                      note go; home sets it aside and
 //!                                      keeps it (idempotent, the first
@@ -170,6 +174,7 @@ where
 		.put("/voice-notes/:id", handlers::put_note)
 		.get("/voice-notes/on-drive", handlers::get_on_drive)
 		.get("/voice-notes/:id/heard", handlers::get_heard)
+		.get("/voice-notes/:id/day", handlers::get_day)
 		.put("/voice-notes/:id/set-aside", handlers::put_set_aside)
 		.get("/voice-notes/:id/station", handlers::get_station)
 		.post("/voice-notes/:id/station", handlers::post_station)
