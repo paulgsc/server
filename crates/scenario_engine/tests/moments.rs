@@ -1359,13 +1359,19 @@ fn the_try_never_changes_its_touchdowns_reading() {
 /// just after `before`: "just happened" keeps only its first few.
 #[cfg(test)]
 fn was(before: &[Play], shown: Play) -> Vec<scenario_engine::Happened> {
+	was_for(Some("NE"), before, shown)
+}
+
+/// [`was`], read through the side `want` wants.
+#[cfg(test)]
+fn was_for(want: Option<&str>, before: &[Play], shown: Play) -> Vec<scenario_engine::Happened> {
 	let seen = wall(&shown) + TimeDelta::seconds(10);
 	let id = shown.id.clone();
 	let mut held = before.to_vec();
 	held.push(shown);
 	let mut log = PlayLog::default();
 	log.apply(GAME, 1, &seen.to_rfc3339_opts(SecondsFormat::Secs, true), &held);
-	let g = game(Some("NE"), status(GameState::In, held.last()), None);
+	let g = game(want, status(GameState::In, held.last()), None);
 	scenario_engine::moment_log(&g, log.entries(), seen + TimeDelta::seconds(5))
 		.into_iter()
 		.map(|logged| logged.happened)
@@ -1449,6 +1455,34 @@ fn a_kick_is_turned_over_by_the_returners_only() {
 		(Some(game_scenarios::Unit::SpecialTeams), Some("NE")),
 		"C1841: NE's coverage team"
 	);
+
+	// CHI wanted: its own special teams muffed it (C1841, both sides).
+	let theirs = was_for(
+		Some("CHI"),
+		&plays[..punt],
+		shaped(
+			"Punt",
+			"R.Dixon punts 45 yards to CHI 10, Center-E.Deckers. K.Raymond MUFFS catch, RECOVERED by NE-D.Muasau at CHI 12.",
+		),
+	);
+	let lost = theirs.iter().find(|j| j.scenario == Scenario::Turnover).unwrap();
+	assert_eq!((lost.unit, lost.unit_side.as_deref()), (Some(game_scenarios::Unit::SpecialTeams), Some("CHI")));
+
+	// The kickers' score off the muff, no yards in its text, that put NE
+	// ahead: the lead change is their special teams' too.
+	let (away, home) = (plays[..punt].iter().rev().find_map(|p| p.away_score), plays[..punt].iter().rev().find_map(|p| p.home_score));
+	assert!(away < home, "NE (away) trails before the punt");
+	let scored = Play {
+		away_score: home.map(|home| home + 4),
+		home_score: home,
+		..shaped(
+			"Punt",
+			"R.Dixon punts 45 yards to CHI 10, Center-E.Deckers. K.Raymond MUFFS catch, RECOVERED by NE-D.Muasau at CHI 0. TOUCHDOWN. A.Borregales extra point is GOOD, Center-J.Weeks, Holder-B.Baringer.",
+		)
+	};
+	let ahead = was(&plays[..punt], scored);
+	let changed = ahead.iter().find(|j| j.scenario.id() == "in.fell-behind").unwrap();
+	assert_eq!((changed.unit, changed.unit_side.as_deref()), (Some(game_scenarios::Unit::SpecialTeams), Some("NE")));
 
 	// #1102 item 10: a punt with no kick in its text, the punter's fumble
 	// the other side recovered, is a fumble lost from scrimmage.

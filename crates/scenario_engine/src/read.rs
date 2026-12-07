@@ -527,6 +527,9 @@ fn last_recovered_by(play: &Play) -> Option<String> {
 	(matches!(team.len(), 2 | 3) && team.bytes().all(|b| b.is_ascii_uppercase())).then(|| self::team(team))
 }
 
+/// The words that say a kick happened, in ESPN's play-by-play.
+const KICKED: [&str; 4] = ["kicks", "punts", "punt is", "field goal"];
+
 /// A kick read as one: whether the returners turned it over, a ball they
 /// muffed or fumbled after the kick that the kickers had at the end. On a
 /// kick ESPN gives the ball to the kickers, so a recovery is read against
@@ -540,7 +543,6 @@ fn kick_turned_over(play: &Play, stood: &Play) -> Option<bool> {
 	if !(kickoff || is_punt(play) || is_blocked_kick(play) || missed_returned(play)) {
 		return None;
 	}
-	const KICKED: [&str; 4] = ["kicks", "punts", "punt is", "field goal"];
 	// A punt or field goal with no kick in its text at all ("(Punt formation)
 	// R.Dixon FUMBLES ..."): the snap never became a kick, so it is read from
 	// scrimmage (#1102 item 10). Read on the whole text: a review's ruling
