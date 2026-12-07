@@ -452,9 +452,10 @@ pub async fn with_game(conn: &mut SqliteConnection, subject: &str, note_id: &str
 	game.half = match (in_game, matched_period) {
 		(false, _) => None,
 		(true, Some(period)) => Half::of_period(period),
+		// A day bite not placed in a game has no game's plays to read.
 		(true, None) => match said_at {
-			Some(at) => period_seen_by(conn, &game.game, &at).await?.and_then(Half::of_period),
-			None => None,
+			Some(at) if game.placed_from.as_deref() != Some(game.game.as_str()) => period_seen_by(conn, &game.game, &at).await?.and_then(Half::of_period),
+			_ => None,
 		},
 	};
 	game.bite = Some(bite);

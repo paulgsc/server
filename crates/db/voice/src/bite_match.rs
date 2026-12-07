@@ -179,8 +179,8 @@ pub async fn bite_state(conn: &mut SqliteConnection, game: &str) -> Result<BiteS
 /// Never a bite said with no game known (a `day:YYYY-MM-DD` ref, GWB22): its
 /// `ref` names no game, and placing it in one is a follow-up (call C1847),
 /// so until then it is listed under no game and matched to no play. Its day
-/// read as a game's id would hold it as `never_fetched` for good. Read as one
-/// range of `voice_note_by_ref` left out.
+/// read as a game's id would hold it as `never_fetched` for good. The game
+/// notes are read as before, the `day:` range filtered out.
 ///
 /// # Errors
 /// Any `sqlx` failure.

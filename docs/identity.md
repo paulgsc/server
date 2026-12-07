@@ -1314,7 +1314,9 @@ nowhere is marked as such and belongs to review.
     is `bite_mapping`, and beside it `bite_match` holds which play each bite
     was matched to (paulgsc/some-ui#2081, `20261113000500_create_bite_match`):
     both name the bite by id and hold only the scenario, ESPN's play id,
-    versions and times, never what was said or the screen's strip. Both are
+    versions and times (and, in `bite_match`, the game a bite said with no
+    game known was placed in or why none: `placed_in`, `reason`), never what
+    was said or the screen's strip. Both are
     append-only (a later pass is a new row, and a reader takes the newest)
     and leave with the account by the sweep and their own trigger; no log
     line holds whose bite was matched or to what. Only
@@ -1325,9 +1327,10 @@ nowhere is marked as such and belongs to review.
     comparison, so a retry that learned it is the same bite and the first
     stored value stays), and leaves with the account by both the sweep and
     its own trigger. No log line `file_host` writes holds a bite's strip or
-    context line. Both are the game situation the screen showed, not what
-    was said, and they travel in the request's query, so a reverse proxy in
-    front of home that logs request URIs would see them; this repo does not
+    context line, or a day bite's UTC offset (`tz`). The first two are the
+    game situation the screen showed, not what was said; all three travel in
+    the request's query, so a reverse proxy in front of home that logs
+    request URIs would see them, the offset included; this repo does not
     configure that proxy, and nothing here holds it to that. **A Studio take is a voice note** too
     (paulgsc/server#552; paulgsc/some-ui#2260, ST12): one said for
     `studio`, its `ref` the take as `<project>:<shot>:<take>` within the

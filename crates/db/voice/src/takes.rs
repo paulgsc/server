@@ -486,7 +486,7 @@ async fn chosen(conn: &mut SqliteConnection, subject: &str, ask: &Ask) -> Result
 		          heard.heard_at AS "heard_at?: String", heard.duration_ms AS "duration_ms?: i64",
 		          moved.to_station AS "to_station?: String", moved.moved_at AS "moved_at?: String", moved.seq AS "seq?: i64",
 		          answer.idea_id AS "idea?: String", answer.question AS "question?: String",
-		          CASE WHEN note.of_kind = 'game' THEN
+		          CASE WHEN note.of_kind = 'game' AND note.of_ref >= 'day:' AND note.of_ref < 'day;' THEN
 		            (SELECT m.placed_in FROM bite_match AS m WHERE m.subject_id = note.subject_id AND m.note_id = note.note_id
 		             ORDER BY m.match_id DESC LIMIT 1)
 		          END AS "placed_in?: String",

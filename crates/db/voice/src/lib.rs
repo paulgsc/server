@@ -604,6 +604,10 @@ pub fn day_of(of_ref: &str) -> Option<chrono::NaiveDate> {
 	// At most four digits each, so no sum overflows.
 	let number = |part: &[u8]| part.iter().fold(0_u32, |n, digit| n * 10 + u32::from(digit - b'0'));
 	let year = digits[..4].iter().fold(0_i32, |n, digit| n * 10 + i32::from(digit - b'0'));
+	// A day a bite could be said on: no NFL season before 2000 or after 2100.
+	if !(2000..=2100).contains(&year) {
+		return None;
+	}
 	chrono::NaiveDate::from_ymd_opt(year, number(&digits[4..6]), number(&digits[6..]))
 }
 

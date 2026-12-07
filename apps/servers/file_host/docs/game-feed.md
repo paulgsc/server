@@ -441,8 +441,8 @@ which reads bites and writes `bite_match`, is a separate worker (call C160,
 
 paulgsc/some-ui#3721. The phone can take a bite before it knows the game
 (no live connection, no game picked). **Call C1847** (the coordinator,
-2026-12-07) ships such a bite **without placing it** in a game, and moves
-C1845 and C1846, which tried to.
+2026-12-07) ships such a bite **without placing it** in a game, and
+supersedes C1845 and C1846, which tried to.
 
 - **Why not placed yet.** Placing a bite needs the week it was said in, its
   start and its end. Four review rounds of placing by the scoreboard
