@@ -73,7 +73,8 @@ fn bare_times_are_placed_by_kind() {
 	assert_eq!(rows("worked 9 to 5"), [DayRow::Shift { from: 540, until: 1020 }]);
 	assert_eq!(rows("work ran 08:00 to 16:30"), [DayRow::Shift { from: 480, until: 990 }]);
 	assert_eq!(rows("woke at half six"), [span(SpanKind::Sleep, None, Some(390))]);
-	assert_eq!(rows("watched tv from eight"), [span(SpanKind::Leisure, Some(480), None)]);
+	assert_eq!(read("watched tv from eight", None).rows, [], "a lone bare eight could be either half of the day");
+	assert_eq!(rows("watched tv from two"), [span(SpanKind::Leisure, Some(840), None)]);
 	assert_eq!(
 		rows("slept from eight to eight"),
 		[span(SpanKind::Sleep, Some(-240), Some(480))],
@@ -218,4 +219,33 @@ fn common_speech_still_reads() {
 	assert_eq!(rows("worked from 4 till midnight"), [DayRow::Shift { from: 960, until: 1440 }]);
 	assert_eq!(rows("slept till six forty-five"), [span(SpanKind::Sleep, None, Some(405))]);
 	assert_eq!(rows("I woke up at seven"), [span(SpanKind::Sleep, None, Some(420))]);
+}
+
+/// The third review's inputs (commit 7555da9's).
+#[test]
+fn markers_and_fillers_are_read_only_where_they_belong() {
+	assert_eq!(rows("watched tv from 11 till midnight"), [span(SpanKind::Leisure, Some(1380), Some(1440))]);
+	assert_eq!(rows("worked from 10 till midnight"), [DayRow::Shift { from: 1320, until: 1440 }]);
+	assert_eq!(rows("drove from 7 till 12 at night"), [span(SpanKind::Drive, Some(1140), Some(1440))]);
+	assert_eq!(rows("worked till midnight"), [span(SpanKind::Work, None, Some(1440))]);
+	assert_eq!(rows("Went to bed at 11 and woke up"), [span(SpanKind::Sleep, Some(-60), None)]);
+	assert_eq!(rows("drove home at six"), [span(SpanKind::Drive, Some(1080), None)]);
+	for said in [
+		"Went home from work at 6",
+		"Home from work at 5:30",
+		"I was home from the office at 6",
+		"From work I went home at 6",
+		"Worked and ran from 6 to 7",
+		"Had a nap and ran at 4",
+		"did an hour of TOPIK yesterday",
+		"did twenty minutes of TOPIK twice",
+		"drove home at seven",
+		"worked till 8",
+		"watched tv till 11",
+		"I was working at 9pm",
+		"I was driving at 6",
+	] {
+		let read = read(said, Some(600));
+		assert_eq!(read.rows, [], "{said}");
+	}
 }
