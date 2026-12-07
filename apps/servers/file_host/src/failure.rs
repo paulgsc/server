@@ -324,6 +324,15 @@ steps! {
 	/// on; it stays open until a release with a shelf that reads. The meaning
 	/// index is the transcriber's, so it is the transcriber's step.
 	PhraseIndex => HomeTranscription, "phrase_index", open;
+	/// Open: games whose newest summary ESPN called final with too few plays
+	/// to be the game (`game_feed_repo::MIN_FINAL_PLAYS`, paulgsc/server#1350):
+	/// its drives missing. The feed reads it again, backing off, and keeps no
+	/// final for it meanwhile, so its bites wait (and the reconciler holds them
+	/// as `bite-matched/no_final` past a day); it clears once a whole final is
+	/// kept. One ESPN never fills stays open while the feed holds the game: a
+	/// restart after the scoreboard dropped it lets it go unread, and its
+	/// bites are then `bite-matched/no_final`'s past a day.
+	GameFeedShortFinal => GameFeed, "short_final", open;
 	/// Open: bites no pass has matched, said more than
 	/// `reconcile::OVERDUE` ago, of a game home fetched but holds no final
 	/// for, so the reconciler skips it every pass (paulgsc/server#1347). In
@@ -338,6 +347,20 @@ steps! {
 	/// (`docs/game-feed.md`, GF4), so a bite cannot make it fetch one; this
 	/// count is how the owner hears of them.
 	BiteNeverFetched => BiteMatched, "never_fetched", open;
+	/// Open: bites whose stored row does not read back
+	/// (`voice_repo::bite_match::bites_of_game`): a `how`, `mode` or `unit`
+	/// this build does not name. Left out so the game's other bites still
+	/// match, and held here, since nothing else would show them
+	/// (paulgsc/server#1348). The table's CHECKs allow only names the build
+	/// reads (tested), so one means a build's names drifted from the table.
+	BiteUnreadable => BiteMatched, "unreadable", open;
+	/// Open: final games whose reconcile failed this pass (a storage error
+	/// part way): tried again next pass, so a level while it keeps failing,
+	/// its bites unmatched meanwhile (paulgsc/server#1348, #1187). A game is
+	/// looked at only while it is in the newest week or has a bite to match,
+	/// so one whose every bite is matched may leave the level while its
+	/// reconcile would still fail; it has nothing left to match.
+	BiteGameFailed => BiteMatched, "game_failed", open;
 	/// A bite said without the live connection (no `clock_offset_ms`, so its
 	/// time is the phone's own) that missed its play's window: counted once,
 	/// when its `unmatched` row is added, since its offset is never measured
