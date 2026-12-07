@@ -56,7 +56,6 @@ fn clock_words_read_as_minutes_after_midnight() {
 		("slept till 6.30", 390),
 		("slept till seven o'clock", 420),
 		("slept till noon", 720),
-		("slept till twelve", 720),
 	] {
 		assert_eq!(rows(said), [span(SpanKind::Sleep, None, Some(until))], "{said}");
 	}
@@ -69,12 +68,12 @@ fn bare_times_are_placed_by_kind() {
 	assert_eq!(rows("slept from twelve till seven"), [span(SpanKind::Sleep, Some(0), Some(420))], "midnight");
 	assert_eq!(rows("slept from 1 till 7"), [span(SpanKind::Sleep, Some(60), Some(420))], "after midnight");
 	assert_eq!(rows("slept from 11pm to 6am"), [span(SpanKind::Sleep, Some(-60), Some(360))]);
-	assert_eq!(rows("drove from five to six in the evening"), [span(SpanKind::Drive, Some(1020), Some(1080))]);
+	assert_eq!(rows("drove from five pm to six"), [span(SpanKind::Drive, Some(1020), Some(1080))]);
 	assert_eq!(rows("worked 9 to 5"), [DayRow::Shift { from: 540, until: 1020 }]);
 	assert_eq!(rows("work ran 08:00 to 16:30"), [DayRow::Shift { from: 480, until: 990 }]);
 	assert_eq!(rows("woke at half six"), [span(SpanKind::Sleep, None, Some(390))]);
 	assert_eq!(read("watched tv from eight", None).rows, [], "a lone bare eight could be either half of the day");
-	assert_eq!(rows("watched tv from two"), [span(SpanKind::Leisure, Some(840), None)]);
+	assert_eq!(read("watched tv from two", None).rows, [], "a bare time said alone, outside sleep, is unread");
 	assert_eq!(
 		rows("slept from eight to eight"),
 		[span(SpanKind::Sleep, Some(-240), Some(480))],
@@ -158,7 +157,7 @@ fn placed_times_follow_what_was_said() {
 	assert_eq!(rows("slept from one at night till eight"), [span(SpanKind::Sleep, Some(60), Some(480))]);
 	assert_eq!(rows("slept from ten at night till six"), [span(SpanKind::Sleep, Some(-120), Some(360))]);
 	assert_eq!(rows("drove from quarter to one till two"), [span(SpanKind::Drive, Some(765), Some(840))]);
-	assert_eq!(rows("drove from quarter to seven till eight"), [span(SpanKind::Drive, Some(405), Some(480))]);
+	assert_eq!(read("drove from quarter to seven till eight", None).rows, [], "seven and eight could both be either half");
 	assert_eq!(rows("slept at ten"), [span(SpanKind::Sleep, Some(-120), None)], "up is no waking: only woke, wake, got up");
 	assert_eq!(
 		read("slept at ten after being up all day", None).rows,
@@ -210,13 +209,18 @@ fn common_speech_still_reads() {
 		[span(SpanKind::Drive, Some(1260), None), span(SpanKind::Sleep, Some(-60), Some(360))],
 		"a sentence ending in p.m. still ends"
 	);
-	assert_eq!(rows("Slept from eleven to seven, worked nine to five, drove home at six").len(), 3);
+	let day = super::read("Slept from eleven to seven, worked nine to five, drove home at six", None);
+	assert_eq!(
+		day.rows.into_iter().map(|heard| heard.row).collect::<Vec<_>>(),
+		[span(SpanKind::Sleep, Some(-60), Some(420)), DayRow::Shift { from: 540, until: 1020 }]
+	);
+	assert_eq!(day.unread, ["drove home at six"], "six alone could be either half of the day");
 	assert_eq!(rows("slept till about seven"), [span(SpanKind::Sleep, None, Some(420))]);
 	assert_eq!(rows("woke at around 6"), [span(SpanKind::Sleep, None, Some(360))]);
-	assert_eq!(rows("drove home at a quarter past six"), [span(SpanKind::Drive, Some(1095), None)]);
+	assert_eq!(rows("drove home at a quarter past six in the evening"), [span(SpanKind::Drive, Some(1095), None)]);
 	assert_eq!(rows("drove at 6 this morning"), [span(SpanKind::Drive, Some(360), None)]);
 	assert_eq!(rows("slept from 2 till 4 this afternoon"), [span(SpanKind::Sleep, Some(840), Some(960))]);
-	assert_eq!(rows("worked from 4 till midnight"), [DayRow::Shift { from: 960, until: 1440 }]);
+	assert_eq!(rows("worked from 4pm till midnight"), [DayRow::Shift { from: 960, until: 1440 }]);
 	assert_eq!(rows("slept till six forty-five"), [span(SpanKind::Sleep, None, Some(405))]);
 	assert_eq!(rows("I woke up at seven"), [span(SpanKind::Sleep, None, Some(420))]);
 }
@@ -224,12 +228,10 @@ fn common_speech_still_reads() {
 /// The third review's inputs (commit 7555da9's).
 #[test]
 fn markers_and_fillers_are_read_only_where_they_belong() {
-	assert_eq!(rows("watched tv from 11 till midnight"), [span(SpanKind::Leisure, Some(1380), Some(1440))]);
-	assert_eq!(rows("worked from 10 till midnight"), [DayRow::Shift { from: 1320, until: 1440 }]);
-	assert_eq!(rows("drove from 7 till 12 at night"), [span(SpanKind::Drive, Some(1140), Some(1440))]);
+	assert_eq!(rows("watched tv from 11pm till midnight"), [span(SpanKind::Leisure, Some(1380), Some(1440))]);
 	assert_eq!(rows("worked till midnight"), [span(SpanKind::Work, None, Some(1440))]);
 	assert_eq!(rows("Went to bed at 11 and woke up"), [span(SpanKind::Sleep, Some(-60), None)]);
-	assert_eq!(rows("drove home at six"), [span(SpanKind::Drive, Some(1080), None)]);
+	assert_eq!(rows("drove home at 6pm"), [span(SpanKind::Drive, Some(1080), None)]);
 	for said in [
 		"Went home from work at 6",
 		"Home from work at 5:30",
@@ -240,6 +242,10 @@ fn markers_and_fillers_are_read_only_where_they_belong() {
 		"did an hour of TOPIK yesterday",
 		"did twenty minutes of TOPIK twice",
 		"drove home at seven",
+		"drove home at six",
+		"watched tv from 11 till midnight",
+		"worked from 10 till midnight",
+		"drove from 7 till 12 at night",
 		"worked till 8",
 		"watched tv till 11",
 		"I was working at 9pm",
@@ -247,5 +253,39 @@ fn markers_and_fillers_are_read_only_where_they_belong() {
 	] {
 		let read = read(said, Some(600));
 		assert_eq!(read.rows, [], "{said}");
+	}
+}
+
+/// The fourth review's inputs (commit bcdc95b's): a bare hour is placed
+/// only where one reading fits; where two would, the clause is unread.
+#[test]
+fn a_bare_hour_is_placed_only_where_one_reading_fits() {
+	assert_eq!(rows("Woke up at midnight"), [span(SpanKind::Sleep, None, Some(0))]);
+	assert_eq!(rows("Slept till midnight"), [span(SpanKind::Sleep, None, Some(0))]);
+	assert_eq!(rows("Work ran 07:00 to 19:30"), [DayRow::Shift { from: 420, until: 1170 }]);
+	assert_eq!(rows("worked from 9 to 5"), [DayRow::Shift { from: 540, until: 1020 }]);
+	assert_eq!(rows("napped from two to three"), [span(SpanKind::Rest, Some(840), Some(900))]);
+	assert_eq!(rows("slept from eleven to 6am"), [span(SpanKind::Sleep, Some(-60), Some(360))]);
+	for said in [
+		"Worked 7 to 7:30pm",
+		"Worked from 9 till 11pm",
+		"Watched tv till 12",
+		"Worked till 12",
+		"worked till quarter to twelve",
+		"Watched tv from 8 to 10",
+		"Played from 7 to 9",
+		"Watched tv till 1",
+		"Woke at 5, drove at 6",
+		"Slept till 1",
+		"Slept till 12",
+		"Slept till half twelve",
+		"I was asleep at 3",
+		"Slept till 7 and went to bed at 11",
+		"Did 20 minutes of TOPIK on Monday",
+		"Did 20 minutes of TOPIK a day",
+	] {
+		let read = read(said, Some(600));
+		assert!(read.rows.iter().all(|heard| heard.row != span(SpanKind::Drive, Some(1080), None)), "{said}");
+		assert!(read.rows.is_empty() || said == "Woke at 5, drove at 6", "{said}: {:?}", read.rows);
 	}
 }

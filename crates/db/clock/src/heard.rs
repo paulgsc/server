@@ -326,15 +326,16 @@ fn time_at(words: &[&str], at: usize) -> Option<(Clock, Said, usize)> {
 			(minutes, Said::Bare(hour), 2 + skip)
 		}
 		_ if word.contains([':', '.']) => {
-			let (hour, minute) = word.split_once([':', '.'])?;
+			let (hour_text, minute) = word.split_once([':', '.'])?;
 			if minute.len() != 2 {
 				return None;
 			}
-			let (hour, minute) = (number(hour)?, number(minute)?);
+			let (hour, minute) = (number(hour_text)?, number(minute)?);
 			if hour > 23 || minute > 59 {
 				return None;
 			}
-			(hour * HOUR + minute, bare_or_placed(hour), 1)
+			// "07:00" is a 24-hour time: placed.
+			(hour * HOUR + minute, if hour_text.starts_with('0') { Said::Placed } else { bare_or_placed(hour) }, 1)
 		}
 		_ => {
 			let hour = number(word)?;
@@ -487,7 +488,7 @@ fn filler(lower: &[&str], at: usize, kind: SpanKind) -> bool {
 
 /// Words that say a practice was not just this day's ("TOPIK yesterday",
 /// "twice", "every day").
-const NOT_ONE_DAY: [&str; 12] = [
+const NOT_ONE_DAY: [&str; 26] = [
 	"yesterday",
 	"last",
 	"night",
@@ -500,6 +501,20 @@ const NOT_ONE_DAY: [&str; 12] = [
 	"morning",
 	"evening",
 	"daily",
+	"day",
+	"days",
+	"each",
+	"per",
+	"most",
+	"weekend",
+	"monday",
+	"tuesday",
+	"wednesday",
+	"thursday",
+	"friday",
+	"saturday",
+	"sunday",
+	"a",
 ];
 
 /// Whether a kind word says a thing going on now: a present participle
@@ -557,7 +572,10 @@ fn row(words: &[(String, &str)], now: Option<Clock>) -> Option<DayRow> {
 		.position(|word| matches!(*word, "woke" | "wake"))
 		.or_else(|| lower.windows(2).position(|pair| pair == ["got", "up"]));
 	// "was working at 9pm" says a state, not when it started.
-	if lower.windows(2).any(|pair| matches!(pair[0], "was" | "were") && pair[1].ends_with("ing")) {
+	if lower
+		.windows(2)
+		.any(|pair| matches!(pair[0], "was" | "were") && (pair[1].ends_with("ing") || pair[1] == "asleep"))
+	{
 		return None;
 	}
 	let mut used = vec![false; lower.len()];
@@ -582,6 +600,11 @@ fn row(words: &[(String, &str)], now: Option<Clock>) -> Option<DayRow> {
 				continue;
 			}
 		};
+		// A start said after its end ("slept till 7 and went to bed at 11")
+		// is another span.
+		if !end && until.is_some() {
+			return None;
+		}
 		let slot = if end { &mut until } else { &mut from };
 		if slot.is_some() {
 			return None;
@@ -618,53 +641,97 @@ fn row(words: &[(String, &str)], now: Option<Clock>) -> Option<DayRow> {
 	})
 }
 
-/// Times placed in the day.
-///
-/// - A bare start before a placed afternoon end ("two to four in the
-///   afternoon") is in the afternoon too.
-/// - Sleep: a placed start from 18:00, or a bare one said seven to twelve,
-///   is the evening before (twelve is midnight); a bare end is the morning,
-///   unless the start was in the day ("from noon till two").
-/// - Anything else: a bare start one to six, or a bare end one to six with
-///   no start, is the afternoon; a bare end at or before its start is twelve
-///   hours later; a bare seven to eleven said alone is unread.
-/// - Midnight as an end is the day's end.
-///
-/// A span that still ends at or before it starts, lasts a day or more, or
-/// ends after the day, is unread.
-fn placed(kind: SpanKind, from: Option<(Clock, Said)>, until: Option<(Clock, Said)>) -> Option<(Option<Clock>, Option<Clock>)> {
-	let sleep = kind == SpanKind::Sleep;
-	// Midnight as an end is the day's end, so a bare start before it is
-	// the evening ("from 11 till midnight").
-	let until = until.map(|(minutes, said)| if said == Said::Placed && minutes == 0 { (DAY, said) } else { (minutes, said) });
-	// A bare hour seven to eleven said alone, outside sleep, could be either
-	// half of the day: unread.
-	let lone = |time: Option<(Clock, Said)>| matches!(time, Some((_, Said::Bare(7..=11))));
-	if !sleep && ((lone(from) && until.is_none()) || (lone(until) && from.is_none())) {
-		return None;
+/// The readings a time said may have: a placed one, its own; a bare one,
+/// the morning's and the afternoon's (twelve: just after midnight, and
+/// noon).
+fn readings((minutes, said): (Clock, Said)) -> Vec<Clock> {
+	match said {
+		Said::Placed => vec![minutes],
+		Said::Bare(12) => vec![minutes - HALF_DAY, minutes],
+		Said::Bare(_) => vec![minutes, minutes + HALF_DAY],
 	}
-	let from = match (from, until) {
-		(Some((minutes, Said::Bare(_))), Some((end, Said::Placed))) if end >= HALF_DAY && minutes < HALF_DAY && minutes + HALF_DAY < end => {
-			Some((minutes + HALF_DAY, Said::Placed))
-		}
-		_ => from,
+}
+
+/// Times placed in the day. A bare time ("seven") is placed only where one
+/// reading fits the rule below; where two would, the clause is unread.
+///
+/// - **Sleep.** A bare start seven to eleven is the evening before, twelve
+///   midnight, one to four the small hours; five or six is unread. A bare
+///   end five to eleven is the morning; twelve or one to four is unread. A
+///   bare start before a placed end, or a bare end after a placed start in
+///   the day (a nap), is the one reading within twelve hours of the other.
+///   A placed start from 18:00 is the evening before.
+/// - **Anything else.** A bare time said alone is unread. Two bare times
+///   read by the waking day (a start seven to eleven the morning, twelve
+///   noon, one to six the afternoon), the end the first reading after the
+///   start; both said seven to eleven is unread. A bare time beside a
+///   placed one is the one reading that makes a span; two readings that
+///   both do is unread. Midnight as an end is the day's end.
+///
+/// A span that ends at or before it starts, lasts a day or more, or ends
+/// after the day, is unread.
+fn placed(kind: SpanKind, from: Option<(Clock, Said)>, until: Option<(Clock, Said)>) -> Option<(Option<Clock>, Option<Clock>)> {
+	let bare = |time: Option<(Clock, Said)>| match time {
+		Some((_, Said::Bare(hour))) => Some(hour),
+		_ => None,
 	};
-	let from = from.map(|(minutes, said)| match said {
-		Said::Placed if sleep && minutes >= 18 * HOUR => minutes - DAY,
-		Said::Bare(hour) if sleep && hour >= 7 => minutes - HALF_DAY,
-		Said::Bare(hour) if !sleep && (1..=6).contains(&hour) => minutes + HALF_DAY,
-		Said::Placed | Said::Bare(_) => minutes,
-	});
-	let until = until.map(|(minutes, said)| match (said, from) {
-		(Said::Bare(_), Some(from)) if minutes <= from && (!sleep || from >= 0) => minutes + HALF_DAY,
-		(Said::Bare(hour), None) if !sleep && (1..=6).contains(&hour) => minutes + HALF_DAY,
-		_ => minutes,
-	});
+	let (from, until) = if kind == SpanKind::Sleep {
+		let from = match (from, until) {
+			(Some(start), Some(end @ (_, Said::Placed))) if bare(Some(start)).is_some() => {
+				let night = readings(start).into_iter().chain([start.0 + HALF_DAY - DAY]);
+				Some(one(night.filter(|at| *at < end.0 && end.0 - at <= HALF_DAY))?)
+			}
+			(Some((minutes, Said::Placed)), _) if minutes >= 18 * HOUR => Some(minutes - DAY),
+			(Some((minutes, Said::Placed)), _) => Some(minutes),
+			(Some((minutes, Said::Bare(hour))), _) => Some(match hour {
+				// Seven to eleven the evening before; twelve midnight.
+				7..=12 => minutes - HALF_DAY,
+				1..=4 => minutes,
+				_ => return None,
+			}),
+			(None, _) => None,
+		};
+		let until = match (until, from) {
+			(Some(end @ (_, Said::Bare(_))), Some(start)) if start >= 6 * HOUR => Some(one(readings(end).into_iter().filter(|at| *at > start && at - start <= HALF_DAY))?),
+			(Some((minutes, Said::Placed | Said::Bare(5..=11))), _) => Some(minutes),
+			(Some(_), _) => return None,
+			(None, _) => None,
+		};
+		(from, until)
+	} else {
+		// Midnight as an end is the day's end.
+		let until = until.map(|(minutes, said)| if said == Said::Placed && minutes == 0 { (DAY, said) } else { (minutes, said) });
+		match (from, until) {
+			(Some((_, Said::Bare(_))), None) | (None, Some((_, Said::Bare(_)))) => return None,
+			(Some((from, _)), None) => (Some(from), None),
+			(None, Some((until, _))) => (None, Some(until)),
+			(Some(start @ (_, Said::Bare(first))), Some(end @ (_, Said::Bare(last)))) => {
+				if (7..=11).contains(&first) && (7..=11).contains(&last) {
+					return None;
+				}
+				let start = if (7..=11).contains(&first) { readings(start)[0] } else { readings(start)[1] };
+				let end = readings(end).into_iter().find(|at| *at > start)?;
+				(Some(start), Some(end))
+			}
+			(Some(start), Some(end)) => {
+				let pairs = readings(start).into_iter().flat_map(|start| readings(end).into_iter().map(move |end| (start, end)));
+				let (start, end) = one(pairs.filter(|(start, end)| start < end && end - start < DAY && *end <= DAY))?;
+				(Some(start), Some(end))
+			}
+			(None, None) => (None, None),
+		}
+	};
 	match (from, until) {
 		(Some(from), Some(until)) if until <= from || until - from >= DAY => None,
 		(_, Some(until)) if until > DAY => None,
 		pair => Some(pair),
 	}
+}
+
+/// The only item of `items`, or none when there are none or several.
+fn one<T>(mut items: impl Iterator<Item = T>) -> Option<T> {
+	let first = items.next()?;
+	items.next().is_none().then_some(first)
 }
 
 #[cfg(test)]
