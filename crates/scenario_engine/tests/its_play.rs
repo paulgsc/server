@@ -252,6 +252,28 @@ fn a_bite_before_kickoff_is_about_the_opening_kickoff() {
 	assert_eq!(picked.map(|(w, gap)| (w.play_id, gap)), Some((plays[kickoff].id.clone(), -600)));
 }
 
+/// C1843, the kickoff: home down from before the opening kickoff until well
+/// after it. A coin-toss bite said before the kickoff is about it, as live;
+/// one said a minute after it, which home up would have moved past, is
+/// about none, as live, though home first saw the kickoff only at the end of
+/// the outage.
+#[test]
+fn a_coin_toss_bite_across_an_outage_is_read_as_live() {
+	let plays = plays();
+	let live = recorded_log(&plays);
+	let kickoff = plays.iter().position(|p| p.play_type.as_deref() == Some("Kickoff")).unwrap();
+	let kicked = wall(&plays[kickoff]);
+	let outage = log_with_outage(&plays, kicked - TimeDelta::minutes(5), kicked + TimeDelta::minutes(20));
+	let end = wall(plays.last().unwrap()) + TimeDelta::minutes(5);
+	let over = game(Some("CHI"), status(GameState::Post, plays.last()), None);
+	for (bite, about) in [(kicked - TimeDelta::minutes(1), Some(plays[kickoff].id.clone())), (kicked + TimeDelta::minutes(1), None)] {
+		let up = its_play(&over, &live, end, Scenario::CoinToss, Said::BeforeTheKickoff, bite, bite, TimeDelta::seconds(90)).map(|(w, _)| w.play_id);
+		let down = its_play(&over, &outage, end, Scenario::CoinToss, Said::BeforeTheKickoff, bite, bite, TimeDelta::seconds(90)).map(|(w, _)| w.play_id);
+		assert_eq!(up, about, "live, {bite}");
+		assert_eq!(down, about, "across the outage, {bite}");
+	}
+}
+
 /// BM5: a bite not tied to an offer takes the nearer in time of the play
 /// before it and the play after it.
 #[test]
