@@ -38,7 +38,7 @@
 //! whose bite it was (docs/identity.md).
 
 use crate::{
-	failure::{self, Step},
+	failure::{self, Failure, Step},
 	websocket::game_live::offer::game_at,
 	AppState,
 };
@@ -86,6 +86,9 @@ pub(crate) struct Reconciled {
 	pub matched: usize,
 	/// Rows added: bites whose match changed or was new.
 	pub added: usize,
+	/// Of the rows added, `unmatched` ones of a bite that missed its play's
+	/// window on a phone clock home never measured: each counted (#1355).
+	pub unmeasured: usize,
 	/// Bites left out because their row does not read (#1348).
 	pub unreadable: usize,
 }
@@ -290,7 +293,11 @@ pub(crate) async fn pass(db: &SqlitePool, done: &mut Done, now: DateTime<Utc>) -
 }
 
 /// When `bite` started, on home's clock: the phone's time plus home's clock
-/// minus the phone's, when the live connection measured it.
+/// minus the phone's, when the live connection measured it. With none
+/// measured the phone's clock is taken as exact, and the window is not
+/// widened for it (C1844, #1355): a wider one would match more bites to the
+/// wrong play. One that so misses its play's window is counted once, when
+/// its `unmatched` row is added (`failure::Step::BiteUnmeasuredClock`).
 fn started_at_home(bite: &GameBite) -> Option<DateTime<Utc>> {
 	let phone = DateTime::parse_from_rfc3339(&bite.bite.started).ok()?.with_timezone(&Utc);
 	Some(phone + TimeDelta::milliseconds(bite.bite.offset.unwrap_or(0)))
@@ -317,7 +324,7 @@ pub(crate) async fn reconcile(db: &SqlitePool, game: &str, now: DateTime<Utc>) -
 		..Reconciled::default()
 	};
 	for bite in &bites {
-		let matched = match_one(&mut conn, game, bite, &log, now).await?;
+		let (matched, missed_the_window) = match_one(&mut conn, game, bite, &log, now).await?;
 		done.matched += usize::from(matches!(matched.method, Method::Nearest | Method::Next));
 		// `add_match` checks the newest match, then inserts: IMMEDIATE takes
 		// the write lock before the check, so no other writer lands between
@@ -326,11 +333,22 @@ pub(crate) async fn reconcile(db: &SqlitePool, game: &str, now: DateTime<Utc>) -
 		let added = bite_match::add_match(&mut tx, &bite.subject, &bite.note_id, &matched, &stamp).await?;
 		tx.commit().await?;
 		done.added += usize::from(added);
+		// A miss on the phone's own clock, counted once, when its row is
+		// added (C1844, #1355): the bite's offset is never measured later, so
+		// it is an event, not a level that could clear. An engine bump adds
+		// the row again, and counts it again.
+		if added && missed_the_window && bite.bite.offset.is_none() {
+			Failure::alone(Step::BiteUnmeasuredClock, &"a bite said without the live connection missed its play's window");
+			done.unmeasured += 1;
+		}
 	}
 	Ok(done)
 }
 
-async fn match_one(conn: &mut sqlx::SqliteConnection, game_id: &str, bite: &GameBite, log: &[nfl_feed::log::Entry], now: DateTime<Utc>) -> Result<Match, VoiceError> {
+/// `bite`'s match, and whether it is `unmatched` because no play its rule
+/// accepts fell within [`WINDOW`] of it (not for a scenario or a time home
+/// could not read, or a game it held no view of).
+async fn match_one(conn: &mut sqlx::SqliteConnection, game_id: &str, bite: &GameBite, log: &[nfl_feed::log::Entry], now: DateTime<Utc>) -> Result<(Match, bool), VoiceError> {
 	let engine_version = i64::from(ENGINE_VERSION);
 	let unmatched = |scenario: Option<&str>, method| Match {
 		scenario: scenario.map(str::to_owned),
@@ -340,18 +358,18 @@ async fn match_one(conn: &mut sqlx::SqliteConnection, game_id: &str, bite: &Game
 		engine_version,
 	};
 	let Some(named) = bite.scenario() else {
-		return Ok(unmatched(None, Method::NoScenario));
+		return Ok((unmatched(None, Method::NoScenario), false));
 	};
 	// A scenario home's set does not hold (said under a newer set) has no
 	// rule here to match it by: kept, unmatched.
 	let (Some(scenario), Some(at)) = (Scenario::from_id(named), started_at_home(bite)) else {
-		return Ok(unmatched(Some(named), Method::Unmatched));
+		return Ok((unmatched(Some(named), Method::Unmatched), false));
 	};
 	if !about_a_play(scenario) {
-		return Ok(unmatched(Some(named), Method::NotAPlay));
+		return Ok((unmatched(Some(named), Method::NotAPlay), false));
 	}
 	let Some(game) = game_at(conn, game_id, at).await? else {
-		return Ok(unmatched(Some(named), Method::Unmatched));
+		return Ok((unmatched(Some(named), Method::Unmatched), false));
 	};
 	// Only an offer can be of the snap to come. The offer the bite took was
 	// on home's screen at its start, or, if the phone had not yet heard that
@@ -385,20 +403,23 @@ async fn match_one(conn: &mut sqlx::SqliteConnection, game_id: &str, bite: &Game
 	let said = if stale { Said::After } else { said };
 	let found = its_play(&game, log, now, scenario, said, at, offered, WINDOW).map(|found| (said, found));
 	Ok(match found {
-		Some((said, (was, gap))) => Match {
-			scenario: Some(named.to_owned()),
-			// `next` whenever the bite was said ahead of its play: by its offer,
-			// or a bite not tied to one whose nearer play came after it.
-			method: if was.at > at || matches!(said, Said::BeforeTheSnap | Said::BeforeTheDrive | Said::BeforeTheKickoff) {
-				Method::Next
-			} else {
-				Method::Nearest
+		Some((said, (was, gap))) => (
+			Match {
+				scenario: Some(named.to_owned()),
+				// `next` whenever the bite was said ahead of its play: by its offer,
+				// or a bite not tied to one whose nearer play came after it.
+				method: if was.at > at || matches!(said, Said::BeforeTheSnap | Said::BeforeTheDrive | Said::BeforeTheKickoff) {
+					Method::Next
+				} else {
+					Method::Nearest
+				},
+				play: Some(was.play_id),
+				gap_seconds: Some(gap),
+				engine_version,
 			},
-			play: Some(was.play_id),
-			gap_seconds: Some(gap),
-			engine_version,
-		},
-		None => unmatched(Some(named), Method::Unmatched),
+			false,
+		),
+		None => (unmatched(Some(named), Method::Unmatched), true),
 	})
 }
 
@@ -635,12 +656,15 @@ mod tests {
 
 		let now = wall(plays.last().unwrap()) + TimeDelta::minutes(10);
 		let done = reconcile(&db, GAME, now).await.unwrap();
+		// `too-late`, unmeasured and outside the window, is the one counted:
+		// home cannot tell a late bite from a slow phone (#1355).
 		assert_eq!(
 			done,
 			Reconciled {
 				bites: 6,
 				matched: 2,
 				added: 6,
+				unmeasured: 1,
 				unreadable: 0
 			}
 		);
@@ -880,6 +904,55 @@ mod tests {
 		});
 		let seen = held::seen(&snapshotter);
 		assert_eq!((seen.open(Step::BiteNoFinal), seen.open(Step::BiteNeverFetched)), (Some(0.0), Some(0.0)));
+	}
+
+	/// #1355, C1844: a bite with no measured clock offset is read on the
+	/// phone's own clock, the window not widened for it. One that so misses
+	/// its play's window is counted once, when its row is added; one that
+	/// matches, one measured, and one unmatched for another reason are not.
+	#[tokio::test(flavor = "multi_thread")]
+	async fn a_bite_that_missed_its_window_on_an_unmeasured_clock_is_counted_once() {
+		let db = pool().await;
+		let plays = plays();
+		let play = third_long(&plays);
+		kept_game(&db, &play).await;
+		let t = wall(&play);
+		// The phone's clock three minutes slow, and never measured.
+		bite(
+			&db,
+			"slow",
+			Some("in.third-long"),
+			"just-happened",
+			t + TimeDelta::seconds(30) - TimeDelta::minutes(3),
+			None,
+		)
+		.await;
+		bite(&db, "right", Some("in.third-long"), "just-happened", t + TimeDelta::seconds(30), None).await;
+		bite(
+			&db,
+			"measured",
+			Some("in.third-long"),
+			"just-happened",
+			t + TimeDelta::seconds(30) - TimeDelta::minutes(3),
+			Some(0),
+		)
+		.await;
+		// Unmatched, but by a scenario home's set does not hold, not its clock.
+		bite(&db, "newer-set", Some("in.not-in-this-set"), "just-happened", t, None).await;
+		let end = wall(plays.last().unwrap()) + TimeDelta::minutes(5);
+		let recorder = DebuggingRecorder::new();
+		let snapshotter = recorder.snapshotter();
+		let first = metrics::with_local_recorder(&recorder, || {
+			tokio::task::block_in_place(|| tokio::runtime::Handle::current().block_on(reconcile(&db, GAME, end)))
+		})
+		.unwrap();
+		assert_eq!(matched(&db, "slow").await.0, Method::Unmatched);
+		assert_eq!(matched(&db, "right").await.0, Method::Nearest);
+		assert_eq!(matched(&db, "newer-set").await.0, Method::Unmatched);
+		assert_eq!(first.unmeasured, 1, "{first:?}");
+		assert_eq!(held::seen(&snapshotter).counted(Step::BiteUnmeasuredClock), Some(1));
+		let again = reconcile(&db, GAME, end).await.unwrap();
+		assert_eq!((again.added, again.unmeasured), (0, 0), "counted once, not each pass");
 	}
 
 	/// #1348: a bite that does not read is left out, its game's other bites
