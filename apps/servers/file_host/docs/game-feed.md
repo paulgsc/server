@@ -73,6 +73,14 @@ when its season was last kept):
   final summary, the phone's game day shows it from the scoreboard alone.
   One no read ever saw completed (postponed, say) is dropped once it leaves
   the scoreboard, never fetched.
+- **A final is whole, or it is read again** (#1350). A summary that says
+  final but holds fewer than `game_feed_repo::MIN_FINAL_PLAYS` (60) plays is
+  ESPN's body missing its drives, not the game's end: it is kept, as every
+  response is, but no final is held for the game (`whole_final`, which
+  `holds_final` reads, so a restart and the reconciler agree). The game is
+  read again on its target's backoff, to at most `Cadence::backoff_cap`, and
+  held open as `failures_open{process="game-feed",step="short_final"}`
+  until a whole final is kept.
 - **A game's summary** (`/summary?event=<id>`) every `game_feed::CADENCE.live`
   (15) while the game is live, and from its kickoff while the scoreboard still
   calls it `pre`, since the scoreboard can be ten minutes stale at kickoff. A

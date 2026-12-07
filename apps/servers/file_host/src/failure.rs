@@ -324,6 +324,13 @@ steps! {
 	/// on; it stays open until a release with a shelf that reads. The meaning
 	/// index is the transcriber's, so it is the transcriber's step.
 	PhraseIndex => HomeTranscription, "phrase_index", open;
+	/// Open: games whose newest summary ESPN called final with too few plays
+	/// to be the game (`game_feed_repo::MIN_FINAL_PLAYS`, paulgsc/server#1350):
+	/// its drives missing. The feed reads it again, backing off, and keeps no
+	/// final for it meanwhile, so its bites wait (and the reconciler holds them
+	/// as `bite-matched/no_final` past a day); it clears once a whole final is
+	/// kept. One ESPN never fills stays open.
+	GameFeedShortFinal => GameFeed, "short_final", open;
 	/// Open: bites no pass has matched, said more than
 	/// `reconcile::OVERDUE` ago, of a game home fetched but holds no final
 	/// for, so the reconciler skips it every pass (paulgsc/server#1347). In

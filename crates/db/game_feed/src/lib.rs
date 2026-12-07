@@ -278,13 +278,30 @@ async fn newest_summary(conn: &mut SqliteConnection, game: &str, as_of: &str) ->
 /// before it.
 const ANY_TIME: &str = "9999";
 
+/// The fewest plays a final summary holds to be taken as the whole game
+/// (paulgsc/server#1350). An NFL game runs 120 to 180 plays, so a final that
+/// reads fewer is ESPN's body missing its drives (`drives.previous`), not
+/// the game: it is fetched again rather than kept as the game's end, since
+/// the feed reads nothing of a game once its final is held, and every bite
+/// of it would be matched against what is missing. Policy, not a deployment
+/// constant.
+pub const MIN_FINAL_PLAYS: usize = 60;
+
+/// Whether `summary` is the game's whole end: final, and holding at least
+/// [`MIN_FINAL_PLAYS`] plays.
+#[must_use]
+pub fn whole_final(summary: &Summary) -> bool {
+	summary.status.is_final() && summary.plays.len() >= MIN_FINAL_PLAYS
+}
+
 /// Whether the newest summary kept for `game` with a 200 says the game is
-/// over, so a restarted worker need not fetch it again.
+/// over with its plays whole ([`whole_final`]), so a restarted worker need
+/// not fetch it again.
 ///
 /// # Errors
 /// Any `sqlx` failure.
 pub async fn holds_final(conn: &mut SqliteConnection, game: &str) -> Result<bool, sqlx::Error> {
-	Ok(newest_summary(conn, game, ANY_TIME).await?.is_some_and(|summary| summary.status.is_final()))
+	Ok(newest_summary(conn, game, ANY_TIME).await?.is_some_and(|summary| whole_final(&summary)))
 }
 
 /// Whether home ever fetched a summary of `game`, whatever ESPN answered.
