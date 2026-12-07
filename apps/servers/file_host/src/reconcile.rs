@@ -944,8 +944,9 @@ mod tests {
 	}
 
 	/// The game's final summary without `missing`: a final that reads as whole
-	/// (more than `MIN_FINAL_PLAYS`, #1350) but lacks one play, as a body ESPN
-	/// served before it had that play would.
+	/// (at least `MIN_FINAL_PLAYS`, #1350) but lacks one play. It stands in for
+	/// any growth of a held final's log; in production that is a game held as a
+	/// short final before #1350, which the feed now reads again.
 	fn short_final(missing: &Play) -> Vec<u8> {
 		let mut page: Value = serde_json::from_slice(FINAL).unwrap();
 		for drive in page["drives"]["previous"].as_array_mut().unwrap() {
@@ -979,7 +980,7 @@ mod tests {
 		keep(&db, Fetched::Summary(GAME), FINAL, later).await;
 		let grown = pass(&db, &mut done, later + TimeDelta::minutes(10)).await.unwrap();
 		assert_eq!((grown.games, grown.added), (1, 1), "{grown:?}");
-		assert_eq!(matched(&db, "waiting").await.0, Method::Nearest);
+		assert_eq!(matched(&db, "waiting").await, (Method::Nearest, Some(play.id.clone()), Some(30)));
 		assert_eq!(pass(&db, &mut done, later + TimeDelta::minutes(20)).await.unwrap(), Pass::default(), "and only once");
 	}
 
@@ -1001,7 +1002,7 @@ mod tests {
 		keep(&db, Fetched::Summary(GAME), FINAL, t + TimeDelta::minutes(3)).await;
 		let grown = pass(&db, &mut done, t + TimeDelta::minutes(12)).await.unwrap();
 		assert_eq!((grown.games, grown.added), (1, 1), "{grown:?}");
-		assert_eq!(matched(&db, "waiting").await.0, Method::Nearest);
+		assert_eq!(matched(&db, "waiting").await, (Method::Nearest, Some(play.id.clone()), Some(30)));
 	}
 
 	/// #1351: a bite deleted and another said between two passes is a change,
