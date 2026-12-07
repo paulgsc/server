@@ -43,15 +43,16 @@ mod weeks;
 
 use std::collections::BTreeMap;
 
-pub use model::{instant, parse_event, Event, Outcome, Problem, Went, BODY_CEILING, MAX_MS};
+pub use model::{instant, is_name, parse_event, Event, Outcome, Problem, Went, BODY_CEILING, MAX_MS};
 use serde::Serialize;
 use serde_json::Value;
 use sqlx::SqliteConnection;
 pub use weeks::{weekly, IsoWeek, Role, Seen, Week, WeekUse, Weekly, ZONE};
 
-/// The most events of a family one summary reads from its window: the
-/// newest. A take a minute, all day, for a month is about 43,000; past this
-/// the summary says it is `partial`.
+/// The most events one read answers from its window: the newest, for a
+/// summary or the friction's places; the oldest, for [`lefts`]. A take a
+/// minute, all day, for a month is about 43,000; past this the read says it
+/// is `partial`.
 pub const WINDOW_READ: i64 = 50_000;
 
 /// What a put did.
@@ -403,8 +404,9 @@ pub struct Asked {
 }
 
 /// One `left` engagement event, as [`lefts`] reads it: the affordance's ids,
-/// when it was taken and left, where it stopped, and, when the phone knew
-/// it, where it went next. Nothing else of the event.
+/// when it was taken and left (each ISO-8601 UTC to the millisecond, as `at`
+/// is stored), where it stopped, and, when the phone knew it, where it went
+/// next. Nothing else of the event.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Left {
@@ -495,7 +497,9 @@ async fn lefts_to(conn: &mut SqliteConnection, subject: &str, asked: &[Asked], f
 			partial = true;
 			break;
 		}
-		let (Some(started_at), Some(place)) = (row.started_at, row.place) else {
+		// `startedAt` is kept as the phone sent it, checked to be an instant
+		// in UTC: answered in the stored form, as `at` is.
+		let (Some(started_at), Some(place)) = (row.started_at.as_deref().and_then(instant), row.place) else {
 			return Err(EventError::Unreadable);
 		};
 		lefts.push(Left {

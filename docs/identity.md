@@ -2580,8 +2580,8 @@ nowhere is marked as such and belongs to review.
     written only by `PUT /app-events/:id`, readable only by its own subject,
     as counts per family, process and screen, and per pipeline, affordance
     and surface (`GET /app-events/summary`), and, for the affordances asked,
-    as its own `left` events (their ids, place, next and instants, nothing
-    else) over at most 35 days (`GET /app-events/lefts`, at most 16
+    as its own `left` events (their ids, surface, place, next and instants,
+    nothing else) over at most 35 days (`GET /app-events/lefts`, at most 16
     affordances and `app_event_repo::WINDOW_READ` events a read), so the phone
     can find its sittings (paulgsc/some-ui#3761, CLK15; call C1854),
     and deleted with the account by both the sweep and the migration's

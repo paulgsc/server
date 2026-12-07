@@ -116,66 +116,77 @@ pub(crate) const LEFTS_DAYS_MAX: i64 = 35;
 pub(crate) const LEFTS_ASKED_MAX: usize = 16;
 
 /// `affordance`, as `<pipeline>.<affordance>.<surface>`: the pipeline up to
-/// the first `.`, the surface after the last (`apk` or `web`, never with a
-/// `.`), and the affordance between, which may hold one.
+/// the first `.`, the surface after the last (`apk` or `web`), and the
+/// affordance between, which may hold a `.` as a registry id may. A pipeline
+/// id with a `.` can't be asked for this way; the registry has none.
 fn asked(text: &str) -> Option<app_event_repo::Asked> {
 	let (pipeline, rest) = text.split_once('.')?;
 	let (affordance, surface) = rest.rsplit_once('.')?;
-	let name = |part: &str| !part.is_empty() && part.len() <= 64 && part.bytes().all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || matches!(byte, b'-' | b'.'));
-	(name(pipeline) && !pipeline.contains('.') && name(affordance) && matches!(surface, "apk" | "web")).then(|| app_event_repo::Asked {
+	(app_event_repo::is_name(pipeline) && app_event_repo::is_name(affordance) && matches!(surface, "apk" | "web")).then(|| app_event_repo::Asked {
 		pipeline: pipeline.to_owned(),
 		affordance: affordance.to_owned(),
 		surface: Some(surface.to_owned()),
 	})
 }
 
+/// The one value of `key` in `query`, as a stored instant and parsed, or
+/// `None` when it is missing, repeated or not an RFC 3339 instant in UTC.
+fn bound(query: &[(String, String)], key: &str) -> Option<(String, chrono::DateTime<chrono::FixedOffset>)> {
+	let mut found = query.iter().filter(|(name, _)| name == key);
+	let (Some((_, value)), None) = (found.next(), found.next()) else {
+		return None;
+	};
+	let stored = app_event_repo::instant(value)?;
+	match chrono::DateTime::parse_from_rfc3339(&stored) {
+		Ok(at) => Some((stored, at)),
+		Err(_) => None,
+	}
+}
+
+/// What a refused `from` or `to` says.
+const BOUND: &str = "once, an RFC 3339 instant in UTC";
+
 /// The window and affordances a `GET /app-events/lefts` asks for, checked:
 /// `from` and `to` once each, RFC 3339 instants in UTC, `to` not before
 /// `from` and at most [`LEFTS_DAYS_MAX`] days after it; 1 to
-/// [`LEFTS_ASKED_MAX`] `affordance`s, each `<pipeline>.<affordance>.<surface>`.
+/// [`LEFTS_ASKED_MAX`] `affordance` parameters, each
+/// `<pipeline>.<affordance>.<surface>`, a repeat read once.
 fn lefts_query(query: &[(String, String)]) -> Result<(String, String, Vec<app_event_repo::Asked>), FileHostError> {
 	let mut problems: Vec<(&'static str, &'static str)> = Vec::new();
-	let once = |key: &str| {
-		let mut found = query.iter().filter(|(name, _)| name == key);
-		match (found.next(), found.next()) {
-			(Some((_, value)), None) => app_event_repo::instant(value),
-			_ => None,
-		}
-	};
-	let (from, to) = (once("from"), once("to"));
+	let (from, to) = (bound(query, "from"), bound(query, "to"));
 	if from.is_none() {
-		problems.push(("from", "once, an RFC 3339 instant in UTC"));
+		problems.push(("from", BOUND));
 	}
 	if to.is_none() {
-		problems.push(("to", "once, an RFC 3339 instant in UTC"));
+		problems.push(("to", BOUND));
 	}
+	let given: Vec<&String> = query.iter().filter(|(name, _)| name == "affordance").map(|(_, value)| value).collect();
 	let mut affordances = Vec::new();
-	for (_, value) in query.iter().filter(|(name, _)| name == "affordance") {
-		match asked(value) {
-			Some(one) if !affordances.contains(&one) => affordances.push(one),
-			Some(_) => {}
-			None => {
-				problems.push(("affordance", "each <pipeline>.<affordance>.<surface>, the surface apk or web"));
-				break;
+	if given.is_empty() || given.len() > LEFTS_ASKED_MAX {
+		problems.push(("affordance", "1 to 16 of them"));
+	} else if let Some(read) = given.iter().map(|value| asked(value)).collect::<Option<Vec<_>>>() {
+		for one in read {
+			if !affordances.contains(&one) {
+				affordances.push(one);
 			}
 		}
+	} else {
+		problems.push(("affordance", "each <pipeline>.<affordance>.<surface>, the surface apk or web"));
 	}
-	if affordances.is_empty() || affordances.len() > LEFTS_ASKED_MAX {
-		problems.push(("affordance", "1 to 16 of them"));
-	}
-	if let (Some(from), Some(to)) = (&from, &to) {
-		match (chrono::DateTime::parse_from_rfc3339(from), chrono::DateTime::parse_from_rfc3339(to)) {
-			(Ok(start), Ok(end)) if end < start => problems.push(("to", "not before from")),
-			(Ok(start), Ok(end)) if end - start > Duration::days(LEFTS_DAYS_MAX) => problems.push(("to", "at most 35 days after from")),
-			(Ok(_), Ok(_)) => {}
-			(Err(_), _) | (_, Err(_)) => problems.push(("from", "once, an RFC 3339 instant in UTC")),
+	if let (Some((_, start)), Some((_, end))) = (&from, &to) {
+		if end < start {
+			problems.push(("to", "not before from"));
+		} else if *end - *start > Duration::days(LEFTS_DAYS_MAX) {
+			problems.push(("to", "at most 35 days after from"));
 		}
 	}
 	match (from, to) {
-		(Some(from), Some(to)) if problems.is_empty() => Ok((from, to, affordances)),
+		(Some((from, _)), Some((to, _))) if problems.is_empty() => Ok((from, to, affordances)),
 		_ => Err(FileHostError::unprocessable_entity(problems)),
 	}
 }
+
+const _: () = assert!(LEFTS_ASKED_MAX == 16 && LEFTS_DAYS_MAX == 35, "the refusals say 16 and 35");
 
 /// `GET /app-events/lefts?from=&to=&affordance=…`: the caller's own `left`
 /// engagement events of the affordances asked, with `at` in `[from, to]`
@@ -344,6 +355,11 @@ mod tests {
 			let path = String::from("/app-events/") + event["id"].as_str().unwrap();
 			assert_eq!(call(&app, Method::PUT, &path, Some(&phone), &event).await.0, StatusCode::OK);
 		}
+		// Seconds without milliseconds: kept as the phone sent it, read back in
+		// the stored form, as `at` is.
+		let mut terse = left("l7", "2026-12-03T00:00:00.000Z", "topik", "routine-lens", "apk", "read");
+		terse["startedAt"] = json!("2026-12-02T23:59:00Z");
+		assert_eq!(call(&app, Method::PUT, "/app-events/l7", Some(&phone), &terse).await.0, StatusCode::OK);
 		let theirs = left("l9", "2026-12-01T10:00:00.000Z", "topik", "routine-lens", "apk", "read");
 		assert_eq!(call(&app, Method::PUT, "/app-events/l9", Some(&other), &theirs).await.0, StatusCode::OK);
 
@@ -359,12 +375,15 @@ mod tests {
 					"startedAt": "2026-12-01T09:59:00.000Z", "place": "read" },
 				{ "pipeline": "topik", "affordance": "routine-lens", "surface": "apk", "at": "2026-12-02T10:00:00.000Z",
 					"startedAt": "2026-12-02T09:59:00.000Z", "place": "quiz", "next": "routine-lens.read" },
-			]})
+				{ "pipeline": "topik", "affordance": "routine-lens", "surface": "apk", "at": "2026-12-03T00:00:00.000Z",
+					"startedAt": "2026-12-02T23:59:00.000Z", "place": "read" },
+			]}),
+			"`to` is in the window, its own instant included"
 		);
 		assert_eq!(call(&app, Method::GET, path, None, &Value::Null).await.0, StatusCode::UNAUTHORIZED);
 	}
 
-	/// Each refused bound or affordance is a `422` naming it; nothing is read.
+	/// Each refused bound or affordance is a `422` naming it, once.
 	#[tokio::test]
 	async fn a_window_or_affordance_out_of_shape_is_refused_by_name() {
 		let state = state().await;
@@ -378,7 +397,8 @@ mod tests {
 		for (path, field) in [
 			(String::from("/app-events/lefts?to=2026-12-01T00:00:00.000Z") + one, "from"),
 			(window("2026-12-01", "2026-12-02T00:00:00.000Z") + one, "from"),
-			(window("2026-12-01T00:00:00+01:00", "2026-12-02T00:00:00.000Z") + one, "from"),
+			(window("2026-12-01T00:00:00%2B01:00", "2026-12-02T00:00:00.000Z") + one, "from"),
+			(ok.clone() + "&to=2026-11-02T00:00:00.000Z" + one, "to"),
 			(window("2026-12-02T00:00:00.000Z", "2026-12-01T00:00:00.000Z") + one, "to"),
 			(window("2026-11-01T00:00:00.000Z", "2026-12-06T00:00:00.001Z") + one, "to"),
 			(ok.clone() + "&from=2026-11-02T00:00:00.000Z" + one, "from"),
@@ -390,8 +410,29 @@ mod tests {
 		] {
 			let (status, answer) = call(&app, Method::GET, &path, Some(&phone), &Value::Null).await;
 			assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{path}: {answer}");
-			assert!(answer.to_string().contains(field), "{path} names {field}: {answer}");
+			let details = answer["error"]["details"].as_object().unwrap();
+			let named: Vec<&String> = details.keys().collect();
+			assert_eq!(named, [field], "{path}: {answer}");
+			assert_eq!(details[field].as_array().unwrap().len(), 1, "one reason: {answer}");
 		}
+		assert_eq!(
+			call(&app, Method::GET, &(ok.clone() + &one.repeat(17)), Some(&phone), &Value::Null).await.0,
+			StatusCode::UNPROCESSABLE_ENTITY,
+			"17 parameters, the same one each time"
+		);
+		assert_eq!(
+			call(
+				&app,
+				Method::GET,
+				&(window("2026-12-01T00:00:00.000Z", "2026-12-01T00:00:00.000Z") + one),
+				Some(&phone),
+				&Value::Null
+			)
+			.await
+			.0,
+			StatusCode::OK,
+			"an instant's window"
+		);
 		assert_eq!(
 			call(&app, Method::GET, &(ok.clone() + one), Some(&phone), &Value::Null).await.0,
 			StatusCode::OK,
