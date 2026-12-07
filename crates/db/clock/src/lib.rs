@@ -30,6 +30,8 @@
 //! - **Per subject, and only per subject.** Every query takes the subject.
 //! - **Never logged.** A record's notes and labels are the owner's own words.
 
+pub mod heard;
+
 use chrono::{DateTime, SecondsFormat, Utc};
 use serde::Deserialize;
 use serde_json::{Map, Value};
