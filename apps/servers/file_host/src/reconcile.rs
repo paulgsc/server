@@ -210,6 +210,12 @@ pub(crate) struct Done {
 	/// is reconciled again and counted afresh; between, `Done` holds the
 	/// count, so a pass that skips the game still reports them (#1348).
 	games: HashMap<String, (State, usize)>,
+	/// How many bites do not read, of each game due but carried past
+	/// [`BATCH`] and not in [`Done::games`]: read once per process, when it
+	/// is first carried, so a restart's first pass counts every game's
+	/// unreadable bites, not only the reconciled ones' (#1370). Let go once
+	/// the game is reconciled or no longer listed.
+	carried: HashMap<String, usize>,
 	/// Which games need a match: the watermarks and the pending set (#1370,
 	/// R2).
 	listing: listing::Listing,
@@ -312,31 +318,46 @@ pub(crate) async fn pass(db: &SqlitePool, done: &mut Done, now: DateTime<Utc>) -
 				}
 				continue;
 			}
-			let state = State {
-				bites: bite_match::bite_state(&mut conn, &game).await?,
-				log: game_feed_repo::newest_play_row(&mut conn, &game).await?,
-			};
 			match done.games.get(&game) {
 				// R3: reconciled already at this state. A game with a bite
 				// that does not read stays pending: that bite has no match
 				// row, so it still needs one, and its game is looked at each
 				// pass, as before #1370, so it stays counted.
-				Some((held, unreadable)) if *held == state => {
-					if *unreadable == 0 {
+				Some((held, unreadable)) => {
+					let state = state_of(&mut conn, &game).await?;
+					if *held != state {
+						due.push((game, Some(state)));
+					} else if *unreadable == 0 {
 						done.listing.settle(&game);
 					}
 				}
-				_ => due.push((game, state)),
+				// Never reconciled since the start: due, whatever its state,
+				// which is read only if this pass reconciles it.
+				None => due.push((game, None)),
+			}
+		}
+		// R1 (#1353): at most BATCH games a pass, oldest first (ESPN's event
+		// ids rise with the schedule); the rest stay pending, so are due at
+		// the next tick.
+		due.sort_by(|(a, _), (b, _)| a.cmp(b));
+		let carried = due.split_off(BATCH.min(due.len()));
+		passed.carried = carried.len();
+		for (game, held) in carried {
+			if held.is_none() && !done.carried.contains_key(&game) {
+				let unreadable = bite_match::bites_of_game(&mut conn, &game).await?.unreadable;
+				done.carried.insert(game, unreadable);
 			}
 		}
 	}
-	// R1 (#1353): at most BATCH games a pass, oldest first (ESPN's event ids
-	// rise with the schedule); the rest stay pending, so are due at the next
-	// tick.
-	due.sort_by(|(a, _), (b, _)| a.cmp(b));
-	passed.carried = due.len().saturating_sub(BATCH);
-	due.truncate(BATCH);
-	for (game, state) in due {
+	for (game, held) in due {
+		// The state before the reconcile reads the bites, so a bite said
+		// between the two is a change the next pass sees.
+		let state = if let Some(state) = held {
+			state
+		} else {
+			let mut conn = db.acquire().await?;
+			state_of(&mut conn, &game).await?
+		};
 		let Ok(reconciled) = reconcile(db, &game, now).await else {
 			passed.failed += 1;
 			continue;
@@ -348,14 +369,25 @@ pub(crate) async fn pass(db: &SqlitePool, done: &mut Done, now: DateTime<Utc>) -
 		if reconciled.unreadable == 0 {
 			done.listing.settle(&game);
 		}
+		done.carried.remove(&game);
 		done.games.insert(game, (state, reconciled.unreadable));
 	}
 	// A game no longer listed is looked at by no pass, so what `Done` held of
 	// it is let go: its unreadable bites were deleted, or it would still be
 	// pending (it has a bite with no match row). So the sum is of now.
 	done.games.retain(|game, _| listed.contains(game));
-	passed.unreadable = done.games.values().map(|(_, unreadable)| unreadable).sum();
+	done.carried.retain(|game, _| listed.contains(game));
+	passed.unreadable = done.games.values().map(|(_, unreadable)| unreadable).sum::<usize>() + done.carried.values().sum::<usize>();
 	Ok(passed)
+}
+
+/// `game`'s [`State`] now: per-bite work, so read only for a game the pass
+/// reconciles or one [`Done`] holds a state of to compare (R3).
+async fn state_of(conn: &mut sqlx::SqliteConnection, game: &str) -> Result<State, VoiceError> {
+	Ok(State {
+		bites: bite_match::bite_state(conn, game).await?,
+		log: game_feed_repo::newest_play_row(conn, game).await?,
+	})
 }
 
 /// The games that need a match, as far as the listing knows: every pending
@@ -368,7 +400,8 @@ pub(crate) async fn pass(db: &SqlitePool, done: &mut Done, now: DateTime<Utc>) -
 /// `game_feed_play` rows by `row_id`, whose games are each probed by their
 /// own bites for one that needs a match. In a fresh worker's first pass, or
 /// once the bite at the mark is gone, every game bite is read by the rule
-/// instead ([`listing::Phase::Fresh`]). Every row read is counted in [`Pass::listing_reads`].
+/// instead ([`listing::Phase::Fresh`]). Every row read is counted in
+/// [`Pass::listing_reads`].
 async fn list(conn: &mut sqlx::SqliteConnection, listing: &mut listing::Listing, passed: &mut Pass) -> Result<Vec<String>, VoiceError> {
 	let plan = plan(conn, listing).await?;
 	let read = read(conn, listing, &plan, passed).await?;
@@ -1010,6 +1043,12 @@ mod tests {
 		keep(&db, Fetched::Scoreboard, &board(), at("2026-10-22T23:00:00Z")).await;
 		// Home saw the game live, then never kept its final.
 		keep(&db, Fetched::Summary(GAME), &live_through(&play), t + TimeDelta::seconds(5)).await;
+		// More settled bites than a page of BATCH ahead of the waiting ones,
+		// so a restart that walked them in pages would not reach those in its
+		// first pass (#1370).
+		for n in 0..=BATCH {
+			settled_bite(&db, "401873500", &["settled-", &n.to_string()].concat(), t).await;
+		}
 		bite(&db, "live", Some("in.third-long"), "just-happened", t + TimeDelta::seconds(30), Some(0)).await;
 		// A game the feed never fetched: one it does not follow, or a wrong ref.
 		bite_on(&db, "401873999", "elsewhere", Some("in.third-long"), "just-happened", t, Some(0)).await;
@@ -1375,6 +1414,41 @@ mod tests {
 			"the rest, a tick later, read again from nothing but the pending set: {second:?}"
 		);
 		assert_eq!(pass(&db, &mut done, end + TimeDelta::minutes(20)).await.unwrap().games, 0);
+	}
+
+	/// #1370: a restart's first pass counts the unreadable bites of every
+	/// due game, though R1 leaves some games for later passes.
+	#[tokio::test]
+	async fn a_restarts_first_pass_counts_a_carried_games_unreadable_bite() {
+		let db = pool().await;
+		let plays = plays();
+		let t = wall(&third_long(&plays));
+		let end = wall(plays.last().unwrap()) + TimeDelta::minutes(5);
+		let games: Vec<String> = (0..BATCH + 3).map(|n| (401_870_000 + n).to_string()).collect();
+		for game in &games {
+			keep(&db, Fetched::Summary(game), FINAL, end).await;
+			bite_on(&db, game, &["bite-", game].concat(), Some("in.third-long"), "just-happened", t, Some(0)).await;
+		}
+		// The newest game, past the batch, holds a bite that does not read.
+		let last = games.last().unwrap();
+		bite_on(&db, last, "drifted", Some("in.third-long"), "just-happened", t, Some(0)).await;
+		let mut conn = db.acquire().await.unwrap();
+		sqlx::query("PRAGMA ignore_check_constraints = ON").execute(&mut *conn).await.unwrap();
+		sqlx::query("DROP TRIGGER game_bite_is_append_only").execute(&mut *conn).await.unwrap();
+		sqlx::query("UPDATE game_bite SET mode = 'loud' WHERE note_id = 'drifted'")
+			.execute(&mut *conn)
+			.await
+			.unwrap();
+		drop(conn);
+
+		let mut done = Done::default();
+		let first = pass(&db, &mut done, end).await.unwrap();
+		assert_eq!((first.games, first.carried, first.unreadable), (BATCH, 3, 1), "counted while carried: {first:?}");
+		assert!(!done.games.contains_key(last));
+		let second = pass(&db, &mut done, end + TimeDelta::minutes(10)).await.unwrap();
+		assert_eq!((second.games, second.unreadable), (3, 1), "counted once reconciled, not twice: {second:?}");
+		assert!(done.carried.is_empty());
+		assert_eq!(pass(&db, &mut done, end + TimeDelta::minutes(20)).await.unwrap().unreadable, 1);
 	}
 
 	/// #1353, R2: an unmatched bite's match records the log row it was made

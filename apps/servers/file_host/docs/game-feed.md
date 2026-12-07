@@ -438,11 +438,11 @@ which reads bites and writes `bite_match`, is a separate worker (call C160,
       engine-version test is needed only there: the version changes only
       with a new build, so only across a restart. Every game that read
       finds is pending at once, so a restart delays nothing past its first
-      pass: the `no_final` and `never_fetched` levels are whole in it. R1
-      still bounds what a pass reconciles, so games past `BATCH` are
-      reconciled over the passes after, as before; a game's `unreadable`
-      bites are counted again once it is reconciled, so after a restart
-      that level is whole once the carried games are reconciled.
+      pass: every level is whole in it. R1 still bounds what a pass
+      reconciles, so games past `BATCH` are reconciled over the passes
+      after, as before; until then the bites that do not read of each such
+      game are read once per process and counted (`Done::carried`), so the
+      `unreadable` level is whole in the first pass too.
     - **Watermarks.** Each pass first takes the newest `game_bite` rowid,
       `bite_mapping.mapping_id` and `game_feed_play.row_id`, then reads the
       rows past the last pass's marks and at or below its own, each a range
@@ -466,8 +466,11 @@ which reads bites and writes `bite_match`, is a separate worker (call C160,
       a bite that does not read stays pending (that bite never gets a match
       row), and its count stays in `Done` while it does (#1348).
     - **Cost.** After the first pass, a pass in which nothing changed and
-      no pending game waits on its final reads no bite
-      (`Pass::listing_reads`).
+      no pending game waits on its final reads no bite to list
+      (`Pass::listing_reads`). The per-bite `State` read (R3) is made only
+      for a game the pass reconciles, at most `BATCH`, and for one already
+      reconciled whose state is compared; a game carried past `BATCH` costs
+      its unreadable count once per process, not a read each pass.
   - **R3: no per-game work for a game whose state has not changed.** The
     worker's `Done` holds each reconciled game's `reconcile::State` (its
     bites, mappings and play log); a game is reconciled again only when that
