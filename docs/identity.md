@@ -2962,9 +2962,11 @@ the way `CLAUDE.md`'s "Drift is loud" asks.
     trigger (invariant 12), and rolling back the migration that creates it
     fails once it holds a row. It is written only by `PUT
     /clock/records/:id` and read only by `GET /clock/records`, each for the
-    subject's own records; it is filed for no mailbox, and nothing else reads
-    it. Home keeps only what the phone's own rule (`isClockRecord`) would read
-    back, kind by kind. The notes and labels are the owner's own words, so
+    subject's own records, and only from a paired phone (Clock is the APK's;
+    a browser's session is `403`); it is filed for no mailbox, and nothing
+    else reads it. Home holds each record to the shape the phone's own rule
+    (`isClockRecord`) gives its kind; the vocabularies inside stay the
+    phone's (C1753). The notes and labels are the owner's own words, so
     none reaches a log line: the handlers record only `otel.kind`
     (invariant 6).
     *Enforced by* `clock_repo`'s `a_record_is_stored_once_and_never_replaced`

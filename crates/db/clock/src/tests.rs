@@ -94,12 +94,16 @@ fn the_record_is_kept_as_canonical_json_whatever_order_it_came_in() {
 fn what_the_phone_would_refuse_to_read_back_is_refused_by_field() {
 	let skip = |body: Value| record("s1", "skip", 0, body);
 	let fine = json!({ "hour": 1140, "practice": "topik", "why": "w" });
-	assert_eq!(fields(&record("s1", "nap", 0, fine.clone())), ["record"], "an unknown kind");
+	assert_eq!(fields(&record("s1", "nap", 0, fine.clone())), ["record"], "an unknown kind of record");
 	let mut extra = skip(fine.clone());
 	extra["note"] = json!("x");
 	assert_eq!(fields(&extra), ["record"], "a field the record does not have");
 	assert_eq!(fields(&record("", "skip", 0, fine.clone())), ["id"]);
 	assert_eq!(fields(&record(&"x".repeat(65), "skip", 0, fine.clone())), ["id"]);
+	assert!(
+		parse(&"é".repeat(64), record(&"é".repeat(64), "skip", 0, fine.clone()).to_string().as_bytes()).is_ok(),
+		"64 characters, not bytes"
+	);
 	assert_eq!(
 		parse("other", skip(fine.clone()).to_string().as_bytes()).unwrap_err(),
 		[("id", "must be the id the path names")]
@@ -107,15 +111,19 @@ fn what_the_phone_would_refuse_to_read_back_is_refused_by_field() {
 	let mut far = skip(fine.clone());
 	far["day"] = json!(9_007_199_254_740_992_i64);
 	assert_eq!(fields(&far), ["day"]);
-	let mut when = skip(fine.clone());
-	when["recordedAt"] = json!("2026-12-07T09:00:00+01:00");
-	assert_eq!(fields(&when), ["recordedAt"]);
-	assert_eq!(
-		fields(&skip(json!({ "hour": 1140, "practice": "chess", "why": "w" }))),
-		["body"],
-		"a practice Clock does not plan"
-	);
+	for when in ["2026-12-07T09:00:00+01:00", "2026-12-07T09:00:00Z", "2026-12-07T09:00:00.0000Z", "2026-12-07 09:00:00.000Z"] {
+		let mut at = skip(fine.clone());
+		at["recordedAt"] = json!(when);
+		assert_eq!(fields(&at), ["recordedAt"], "only toISOString()'s form: {when}");
+	}
 	assert_eq!(fields(&skip(json!({ "hour": 1.5, "practice": "topik", "why": "w" }))), ["body"], "a minute is whole");
+	assert_eq!(fields(&skip(json!({ "hour": 1140, "practice": 7, "why": "w" }))), ["body"], "a word is a string");
+	assert_eq!(
+		fields(&skip(json!({ "hour": 1140, "practice": "p".repeat(65), "why": "w" }))),
+		["body"],
+		"a word is at most 64"
+	);
+
 	let check_in = |body: Value| record("c1", "check-in", 0, body);
 	let said = json!({ "from": 10, "kind": "rest", "via": "tap", "recordedAt": 10, "seq": 0 });
 	assert!(parse("c1", check_in(said.clone()).to_string().as_bytes()).is_ok());
@@ -123,16 +131,36 @@ fn what_the_phone_would_refuse_to_read_back_is_refused_by_field() {
 		("until", json!(null)),
 		("note", json!(null)),
 		("until", json!(10)),
-		("kind", json!("napping")),
-		("via", json!("mind")),
+		("kind", json!(3)),
+		("via", json!(null)),
+		("practice", json!("topik")),
 	] {
 		let mut body = said.clone();
 		body[key] = value;
 		assert_eq!(fields(&check_in(body)), ["body"], "{key}");
 	}
+	let practised = json!({ "from": 10, "kind": "practice", "practice": "chess", "via": "voice", "recordedAt": 10, "seq": 1 });
+	assert!(
+		parse("c1", check_in(practised.clone()).to_string().as_bytes()).is_ok(),
+		"a practice the phone adds is home's too"
+	);
+	let mut unnamed = practised;
+	unnamed.as_object_mut().unwrap().remove("practice");
+	assert_eq!(fields(&check_in(unnamed)), ["body"], "a practice check-in names its practice");
+
 	assert_eq!(fields(&record("w1", "shift", 0, json!({ "off": false }))), ["body"], "off is only ever true");
+	assert_eq!(
+		fields(&record("w1", "shift", 0, json!({ "off": true, "note": "x" }))),
+		["body"],
+		"a day off is exactly {{ off: true }}"
+	);
 	assert_eq!(fields(&record("w1", "shift", 0, json!({ "from": 9, "until": 9, "source": "corrected" }))), ["body"]);
-	assert_eq!(fields(&record("d1", "dropped", 0, json!({ "from": 1, "until": 2, "predictor": "hunch" }))), ["body"]);
+	assert!(parse("w1", record("w1", "shift", 0, json!({ "from": 9, "until": 10, "source": "photo" })).to_string().as_bytes()).is_ok());
+	assert!(parse(
+		"d1",
+		record("d1", "dropped", 0, json!({ "from": 1, "until": 2, "predictor": "hunch" })).to_string().as_bytes()
+	)
+	.is_ok());
 	assert_eq!(
 		fields(&record("e1", "event", 0, json!({ "from": 1, "until": 2, "kind": "appointment", "note": "n" }))),
 		["body"],
@@ -149,7 +177,10 @@ fn what_the_phone_would_refuse_to_read_back_is_refused_by_field() {
 	assert_eq!(fields(&record("p1", "plan", 0, empty_run)), ["body.cells"]);
 	let mut cell = plan_body();
 	cell["cells"][0][1] = json!({ "k": "hunch", "kind": "sleep", "label": "S" });
-	assert_eq!(fields(&record("p1", "plan", 0, cell)), ["body"]);
+	assert_eq!(fields(&record("p1", "plan", 0, cell)), ["body"], "a cell's k selects its shape: a closed set");
+	let mut run = plan_body();
+	run["cells"][0] = json!([72]);
+	assert_eq!(fields(&record("p1", "plan", 0, run)), ["body"], "a run is [count, cell]");
 	let big = record(
 		"e1",
 		"event",

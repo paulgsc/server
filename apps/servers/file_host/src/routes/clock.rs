@@ -15,9 +15,9 @@
 //!
 //! No route rewrites or deletes a record: rows leave only with the account.
 //!
-//! **Trust model:** a subject route, as `routes::routine`: a request without
-//! a session is `401`, and a write from an untrusted origin `403`. Each
-//! subject reads and writes only its own. See `handlers::clock` and
+//! **Trust model:** a paired phone's only, as `routes::games`: Clock lives in
+//! the APK. A request without a session is `401`, a browser's session `403`.
+//! Each subject reads and writes only its own. See `handlers::clock` and
 //! docs/identity.md invariant 42.
 
 use crate::auth::AuthContext;

@@ -6,7 +6,7 @@
 //! line: each handler records only `otel.kind` (docs/identity.md invariant
 //! 42).
 
-use crate::subject::SubjectId;
+use crate::subject::Paired;
 use crate::FileHostError;
 use axum::{
 	body::Bytes,
@@ -59,15 +59,15 @@ fn refusal(err: clock_repo::ClockError) -> FileHostError {
 /// Kept in `clock_record` once; the same record again changes nothing.
 ///
 /// # Errors
-/// 401 without a session, 403 from an untrusted origin, 422 naming each
-/// refused field, 409 for a different record under a held id, and 500 for a
+/// 401 without a session, 403 for a browser's (a paired phone's only) or
+/// from an untrusted origin, 422 naming each refused field, 409 for a different record under a held id, and 500 for a
 /// storage failure.
 #[axum::debug_handler(state = crate::AppState)]
 #[instrument(name = "clock_record_put", skip_all, fields(otel.kind = "server"))]
-pub(crate) async fn put_record(subject: SubjectId, State(db): State<SqlitePool>, Path(id): Path<String>, body: Bytes) -> Result<Json<Written>, FileHostError> {
+pub(crate) async fn put_record(paired: Paired, State(db): State<SqlitePool>, Path(id): Path<String>, body: Bytes) -> Result<Json<Written>, FileHostError> {
 	let now = Utc::now().to_rfc3339_opts(SecondsFormat::Millis, true);
 	let mut tx = db.begin_with("BEGIN IMMEDIATE").await?;
-	let (change, record) = clock_repo::put_record(&mut tx, subject.as_str(), &id, &body, &now).await.map_err(refusal)?;
+	let (change, record) = clock_repo::put_record(&mut tx, paired.subject.as_str(), &id, &body, &now).await.map_err(refusal)?;
 	tx.commit().await?;
 	let record = serde_json::from_str(&record.canonical)?;
 	Ok(Json(Written { record, change: change.as_str() }))
@@ -85,18 +85,18 @@ fn day(text: Option<&str>, field: &'static str) -> Result<i64, (&'static str, &'
 /// `from` to `until` (exclusive), at most `clock_repo::MAX_RANGE_DAYS`.
 ///
 /// # Errors
-/// 401 without a session, 422 naming a refused bound, and 500 for a storage
+/// 401 without a session, 403 for a browser's, 422 naming a refused bound, and 500 for a storage
 /// failure.
 #[axum::debug_handler(state = crate::AppState)]
 #[instrument(name = "clock_records_get", skip_all, fields(otel.kind = "server"))]
-pub(crate) async fn get_records(subject: SubjectId, State(db): State<SqlitePool>, Query(range): Query<Range>) -> Result<Json<Read>, FileHostError> {
+pub(crate) async fn get_records(paired: Paired, State(db): State<SqlitePool>, Query(range): Query<Range>) -> Result<Json<Read>, FileHostError> {
 	let bounds = (day(range.from.as_deref(), "from"), day(range.until.as_deref(), "until"));
 	let (from, until) = match bounds {
 		(Ok(from), Ok(until)) => (from, until),
 		(from, until) => return Err(FileHostError::unprocessable_entity([from.err(), until.err()].into_iter().flatten())),
 	};
 	let mut conn = db.acquire().await?;
-	let records = clock_repo::records(&mut conn, subject.as_str(), from, until).await.map_err(refusal)?;
+	let records = clock_repo::records(&mut conn, paired.subject.as_str(), from, until).await.map_err(refusal)?;
 	Ok(Json(Read { records }))
 }
 
@@ -109,7 +109,7 @@ mod tests {
 	use axum::{
 		body::Body,
 		extract::FromRef,
-		http::{header::AUTHORIZATION, header::CONTENT_TYPE, Method, Request, StatusCode},
+		http::{header::AUTHORIZATION, header::CONTENT_TYPE, header::COOKIE, Method, Request, StatusCode},
 		Router,
 	};
 	use serde_json::{json, Value};
@@ -235,12 +235,19 @@ mod tests {
 		);
 	}
 
-	/// No session is `401`; each subject writes and reads only its own, the
-	/// same id included.
+	/// No session is `401`, a browser's `403` (Clock is the APK's); each
+	/// subject writes and reads only its own, the same id included.
 	#[tokio::test]
 	async fn each_subject_reads_and_writes_only_its_own() {
 		let state = state().await;
 		let (a, b) = (session(&state, A).await, session(&state, B).await);
+		let cookie = SessionToken::mint();
+		let now = now();
+		assert!(state.auth.repository().create_session(&cookie.hash(Carrier::Cookie), A, now + 3_600, now).await.unwrap());
+		let browser = cookie.set_cookie(3_600).to_str().unwrap().split(';').next().unwrap().to_owned();
+		let app: Router = crate::routes::clock::clock().into_table_router().with_state(state.clone());
+		let request = Request::builder().uri("/clock/records?from=0&until=1").header(COOKIE, browser).body(Body::empty()).unwrap();
+		assert_eq!(app.oneshot(request).await.unwrap().status(), StatusCode::FORBIDDEN, "a paired phone's only");
 		assert_eq!(
 			call(&state, Method::PUT, &put_path("s1"), None, Some(skip("s1", 0, "w").to_string())).await.0,
 			StatusCode::UNAUTHORIZED

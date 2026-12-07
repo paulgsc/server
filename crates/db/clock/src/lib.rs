@@ -7,12 +7,17 @@
 //!   record under a held id is refused ([`ClockError::Rewritten`]), never
 //!   stored. No row is updated (a trigger aborts an `UPDATE`) and nothing here
 //!   deletes. Account deletion is the one delete.
-//! - **The phone's rule, held here too.** A write passes [`parse`]: the
-//!   record's own fields, then its body by its [`Kind`], each a closed type
-//!   with the vocabularies the phone's `isClockRecord`
-//!   (paulgsc/some-ui `apps/www/src/lib/clock/record.ts`) checks. Home keeps
-//!   nothing the phone would refuse to read back. A body may carry fields the
-//!   phone does not check, as the phone's rule allows; they are kept.
+//! - **The phone's shape, held here too.** A write passes [`parse`]: the
+//!   record's own fields (exactly these), then its body by its [`Kind`], the
+//!   closed set that selects the body's shape. Each shape is a closed type,
+//!   checked as the phone's `isClockRecord` (paulgsc/some-ui
+//!   `apps/www/src/lib/clock/record.ts`) checks it: field types, safe-integer
+//!   minutes, spans that end after they start, a plan's runs making one day.
+//!   The vocabularies inside (what the owner was doing, a practice, a
+//!   predictor) stay the phone's, which grow with its registry: home checks
+//!   each is a word ([`Word`]), not which one (C1753). A body may carry
+//!   fields the phone does not check, as the phone's rule allows; they are
+//!   kept.
 //! - **Kept exactly as sent.** The record is stored as canonical JSON (keys
 //!   sorted, no space), what the phone sends, and nothing in it is
 //!   normalised: a read answers it unchanged, and "the same record" is the
@@ -23,7 +28,7 @@
 //! - **Per subject, and only per subject.** Every query takes the subject.
 //! - **Never logged.** A record's notes and labels are the owner's own words.
 
-use chrono::DateTime;
+use chrono::{DateTime, SecondsFormat, Utc};
 use serde::Deserialize;
 use serde_json::{Map, Value};
 use sqlx::SqliteConnection;
@@ -43,6 +48,9 @@ pub const MAX_RANGE_DAYS: i64 = 62;
 
 /// The cells of one day's plan: a day of five-minute steps.
 pub const STEPS: i64 = 288;
+
+/// The most UTF-16 units of one vocabulary word ([`Word`]).
+pub const MAX_WORD_UNITS: usize = 64;
 
 /// The largest integer the phone's `Number.isSafeInteger` takes.
 const SAFE: i64 = 9_007_199_254_740_991;
@@ -136,91 +144,42 @@ impl Kind {
 	}
 }
 
-/// What the owner can say they were doing (the phone's `Kind`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
-#[serde(rename_all = "lowercase")]
-enum Doing {
-	Sleep,
-	Work,
-	Drive,
-	Leisure,
-	Rest,
-	Appointment,
-	Practice,
-	Other,
-	Unknown,
-}
+/// One word of a vocabulary the phone keeps (what the owner was doing, a
+/// practice, a predictor, how a check-in was said, where a shift or a fact
+/// came from, an event's kind): a string of at most [`MAX_WORD_UNITS`]
+/// UTF-16 units. The sets themselves are the phone's, which grow with its
+/// registry (C1753): home checks the shape, not the word.
+#[derive(Deserialize)]
+#[serde(try_from = "String")]
+struct Word;
 
-/// The practice Clock plans (the phone's `PracticeId`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
-#[serde(rename_all = "kebab-case")]
-enum Practice {
-	Topik,
-	RustRounds,
-	Interview,
-}
+impl TryFrom<String> for Word {
+	type Error = &'static str;
 
-/// Which predictor made a guess (the phone's `PredictorId`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
-#[serde(rename_all = "camelCase")]
-enum Predictor {
-	Sleep,
-	WindDown,
-	Around,
-	Shows,
-}
-
-/// How a check-in was said.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
-#[serde(rename_all = "lowercase")]
-enum Via {
-	Tap,
-	Text,
-	Voice,
-}
-
-/// Where a shift came from.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
-#[serde(rename_all = "lowercase")]
-enum ShiftSource {
-	Timesheet,
-	Corrected,
-}
-
-/// An event's kind.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
-#[serde(rename_all = "lowercase")]
-enum EventKind {
-	Appointment,
-	Errand,
-}
-
-/// Where a fact cell came from.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
-#[serde(rename_all = "lowercase")]
-enum FactSource {
-	Timesheet,
-	Corrected,
-	Shift,
-	Schedule,
-	Event,
+	fn try_from(word: String) -> Result<Self, Self::Error> {
+		if word.encode_utf16().count() <= MAX_WORD_UNITS {
+			Ok(Self)
+		} else {
+			Err("a vocabulary word is at most 64 characters")
+		}
+	}
 }
 
 /// A check-in's body. `until`, `practice` and `note` may be absent, never
-/// `null` ([`absent_or_set`]).
+/// `null` ([`absent_or_set`]); `practice` is there exactly when `kind` is
+/// `practice`.
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct CheckIn {
 	from: i64,
 	until: Option<i64>,
-	#[serde(rename = "kind")]
-	_doing: Doing,
+	kind: String,
 	#[serde(rename = "practice")]
-	_practice: Option<Practice>,
+	_practice: Option<Word>,
 	#[serde(rename = "note")]
 	_note: Option<String>,
 	#[serde(rename = "via")]
-	_via: Via,
+	_via: Word,
 	recorded_at: i64,
 	seq: i64,
 }
@@ -229,7 +188,7 @@ struct CheckIn {
 struct Skip {
 	hour: i64,
 	#[serde(rename = "practice")]
-	_practice: Practice,
+	_practice: Word,
 	#[serde(rename = "why")]
 	_why: String,
 }
@@ -239,7 +198,7 @@ struct Worked {
 	from: i64,
 	until: i64,
 	#[serde(rename = "source")]
-	_source: ShiftSource,
+	_source: Word,
 }
 
 #[derive(Deserialize)]
@@ -249,7 +208,7 @@ struct Event {
 	from: i64,
 	until: i64,
 	#[serde(rename = "kind")]
-	_kind: EventKind,
+	_kind: Word,
 	#[serde(rename = "note")]
 	_note: String,
 }
@@ -259,32 +218,33 @@ struct Dropped {
 	from: i64,
 	until: i64,
 	#[serde(rename = "predictor")]
-	_predictor: Predictor,
+	_predictor: Word,
 }
 
-/// One five-minute step of a plan: `null`, or one of these by its `k`.
+/// One five-minute step of a plan: `null`, or one of these by its `k`, the
+/// field that selects its shape.
 #[derive(Deserialize)]
 #[serde(tag = "k", rename_all = "lowercase")]
 enum Cell {
 	Fact {
 		#[serde(rename = "kind")]
-		_doing: Doing,
+		_doing: Word,
 		#[serde(rename = "label")]
 		_label: String,
 		#[serde(rename = "source")]
-		_source: FactSource,
+		_source: Word,
 	},
 	Guess {
 		#[serde(rename = "kind")]
-		_doing: Doing,
+		_doing: Word,
 		#[serde(rename = "label")]
 		_label: String,
 		#[serde(rename = "predictor")]
-		_predictor: Predictor,
+		_predictor: Word,
 	},
 	Planned {
 		#[serde(rename = "practice")]
-		_practice: Practice,
+		_practice: Word,
 	},
 }
 
@@ -330,9 +290,11 @@ fn is_id(text: &str) -> bool {
 	!text.is_empty() && text.encode_utf16().count() <= MAX_ID_UNITS
 }
 
-/// An instant as the phone's `toISOString()` writes it: RFC 3339, in UTC.
+/// An instant exactly as the phone's `toISOString()` writes it:
+/// `YYYY-MM-DDTHH:MM:SS.sssZ`, which is also what makes text order time
+/// order.
 fn is_instant(text: &str) -> bool {
-	text.ends_with('Z') && DateTime::parse_from_rfc3339(text).is_ok()
+	DateTime::parse_from_rfc3339(text).is_ok_and(|at| at.with_timezone(&Utc).to_rfc3339_opts(SecondsFormat::Millis, true) == text)
 }
 
 /// What a `serde_json` failure was, as a `422`'s reason: never its text,
@@ -362,14 +324,21 @@ fn body_is(kind: Kind, body: &Map<String, Value>) -> Result<(), Problem> {
 	let ok = match kind {
 		Kind::CheckIn => {
 			let it: CheckIn = serde_json::from_value(value).map_err(|err| ("body", shape(&err, NOT)))?;
-			absent_or_set(body, &["until", "practice", "note"]) && safe(it.from) && it.until.is_none_or(|until| span(it.from, until)) && safe(it.recorded_at) && safe(it.seq)
+			absent_or_set(body, &["until", "practice", "note"])
+				&& it.kind.encode_utf16().count() <= MAX_WORD_UNITS
+				&& (it.kind == "practice") == body.contains_key("practice")
+				&& safe(it.from)
+				&& it.until.is_none_or(|until| span(it.from, until))
+				&& safe(it.recorded_at)
+				&& safe(it.seq)
 		}
 		Kind::Skip => {
 			let it: Skip = serde_json::from_value(value).map_err(|err| ("body", shape(&err, NOT)))?;
 			safe(it.hour)
 		}
 		Kind::Shift => {
-			if body.get("off") == Some(&Value::Bool(true)) {
+			// A day off is exactly `{ off: true }`.
+			if body.len() == 1 && body.get("off") == Some(&Value::Bool(true)) {
 				true
 			} else {
 				let it: Worked = serde_json::from_value(value).map_err(|err| ("body", shape(&err, NOT)))?;
@@ -425,7 +394,7 @@ pub fn parse(id: &str, body: &[u8]) -> Result<Record, Vec<Problem>> {
 		problems.push(("day", "must be a Clock day: a safe integer"));
 	}
 	if !is_instant(&wire.recorded_at) {
-		problems.push(("recordedAt", "must be an RFC 3339 instant in UTC, ending `Z`"));
+		problems.push(("recordedAt", "must be an instant as toISOString() writes it: YYYY-MM-DDTHH:MM:SS.sssZ"));
 	}
 	if let Err(problem) = body_is(wire.kind, &wire.body) {
 		problems.push(problem);
