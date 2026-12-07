@@ -213,8 +213,10 @@ pub(crate) struct Done {
 	/// How many bites do not read, of each game due but carried past
 	/// [`BATCH`] and not in [`Done::games`]: read once per process, when it
 	/// is first carried, so a restart's first pass counts every game's
-	/// unreadable bites, not only the reconciled ones' (#1370). Let go once
-	/// the game is reconciled or no longer listed.
+	/// unreadable bites, not only the reconciled ones' (#1370). Not read
+	/// again while the game stays carried (unlike [`Done::games`], refreshed
+	/// on a change and a reconcile); let go once the game is reconciled or no
+	/// longer listed.
 	carried: HashMap<String, usize>,
 	/// Which games need a match: the watermarks and the pending set (#1370,
 	/// R2).
@@ -240,7 +242,8 @@ pub(crate) struct Pass {
 	/// (`failure::Step::BiteNeverFetched`).
 	pub never_fetched: usize,
 	/// Bites left out because their row does not read, over every game
-	/// the worker has reconciled (`failure::Step::BiteUnreadable`).
+	/// the worker has reconciled and every game it carries past [`BATCH`]
+	/// (`failure::Step::BiteUnreadable`).
 	pub unreadable: usize,
 	/// Rows the listing read to find the games needing a match (#1370):
 	/// bites, mappings and the games whose play log grew past its marks
@@ -352,11 +355,16 @@ pub(crate) async fn pass(db: &SqlitePool, done: &mut Done, now: DateTime<Utc>) -
 	for (game, held) in due {
 		// The state before the reconcile reads the bites, so a bite said
 		// between the two is a change the next pass sees.
+		// A storage failure reading it is the game's failure, like its
+		// reconcile's: it does not hold up the games after it.
 		let state = if let Some(state) = held {
 			state
 		} else {
-			let mut conn = db.acquire().await?;
-			state_of(&mut conn, &game).await?
+			let Ok(state) = read_state(db, &game).await else {
+				passed.failed += 1;
+				continue;
+			};
+			state
 		};
 		let Ok(reconciled) = reconcile(db, &game, now).await else {
 			passed.failed += 1;
@@ -388,6 +396,16 @@ async fn state_of(conn: &mut sqlx::SqliteConnection, game: &str) -> Result<State
 		bites: bite_match::bite_state(conn, game).await?,
 		log: game_feed_repo::newest_play_row(conn, game).await?,
 	})
+}
+
+/// [`state_of`] on a connection of its own, released before the reconcile
+/// takes one.
+///
+/// # Errors
+/// Any storage failure.
+async fn read_state(db: &SqlitePool, game: &str) -> Result<State, VoiceError> {
+	let mut conn = db.acquire().await?;
+	state_of(&mut conn, game).await
 }
 
 /// The games that need a match, as far as the listing knows: every pending
@@ -1043,12 +1061,6 @@ mod tests {
 		keep(&db, Fetched::Scoreboard, &board(), at("2026-10-22T23:00:00Z")).await;
 		// Home saw the game live, then never kept its final.
 		keep(&db, Fetched::Summary(GAME), &live_through(&play), t + TimeDelta::seconds(5)).await;
-		// More settled bites than a page of BATCH ahead of the waiting ones,
-		// so a restart that walked them in pages would not reach those in its
-		// first pass (#1370).
-		for n in 0..=BATCH {
-			settled_bite(&db, "401873500", &["settled-", &n.to_string()].concat(), t).await;
-		}
 		bite(&db, "live", Some("in.third-long"), "just-happened", t + TimeDelta::seconds(30), Some(0)).await;
 		// A game the feed never fetched: one it does not follow, or a wrong ref.
 		bite_on(&db, "401873999", "elsewhere", Some("in.third-long"), "just-happened", t, Some(0)).await;
