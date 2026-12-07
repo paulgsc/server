@@ -679,6 +679,15 @@ fn readings((minutes, said): (Clock, Said), sleep: bool, start: bool) -> Vec<Clo
 		// "quarter to twelve" 11:45 and 23:45.
 		Said::Bare(_) => vec![minutes % HALF_DAY, minutes % HALF_DAY + HALF_DAY],
 	};
+	// Midnight as any other span's end is the day's end, a bare twelve's
+	// too ("worked from 4 till 12").
+	if !sleep && !start {
+		for at in &mut all {
+			if *at == 0 {
+				*at = DAY;
+			}
+		}
+	}
 	if sleep && start {
 		let evening: Vec<Clock> = all.iter().filter(|at| **at >= 18 * HOUR).map(|at| at - DAY).collect();
 		all.extend(evening);
@@ -707,11 +716,7 @@ fn placed(kind: SpanKind, from: Option<(Clock, Said)>, until: Option<(Clock, Sai
 		(None, Some(end)) => (None, Some(one(readings(end, sleep, false).into_iter())?)),
 		(None, None) => (None, None),
 	};
-	match (from, until) {
-		(_, Some(until)) if until > DAY => None,
-		(Some(from), _) if from < -DAY => None,
-		pair => Some(pair),
-	}
+	Some((from, until))
 }
 
 /// The only item of `items`, or none when there are none or several.

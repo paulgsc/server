@@ -302,6 +302,11 @@ fn a_span_is_placed_only_where_exactly_one_pair_of_readings_fits() {
 	assert_eq!(rows("slept from eleven till half six"), [span(SpanKind::Sleep, Some(-60), Some(390))]);
 	assert_eq!(rows("slept from 1 till 7"), [span(SpanKind::Sleep, Some(60), Some(420))]);
 	assert_eq!(rows("drove from 6:30pm to 7"), [span(SpanKind::Drive, Some(1110), Some(1140))]);
+	assert_eq!(
+		rows("watched tv from 9pm till 12"),
+		[span(SpanKind::Leisure, Some(1260), Some(1440))],
+		"a bare twelve as an end may be midnight"
+	);
 	for said in [
 		"Drove from 6:30 to 7",
 		"Worked from 6 to 10",
@@ -315,6 +320,10 @@ fn a_span_is_placed_only_where_exactly_one_pair_of_readings_fits() {
 		"Went to bed at ten to ten",
 		"Did 25 hours of TOPIK",
 		"Slept at 3",
+		"Worked from 4 till 12",
+		"Watched TV from 9 till 12",
+		"Watched tv from 11 till 12",
+		"Studied from 8 to 12",
 	] {
 		assert_eq!(super::read(said, Some(600)).rows, [], "{said}");
 	}
