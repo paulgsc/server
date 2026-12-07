@@ -260,6 +260,11 @@ fn spawn(state: &AppState, context: GameFeedContext) {
 					let now = chrono::Utc::now();
 					crate::metrics::game_feed::record_pass(result.as_ref().ok(), schedule.followed(now, &teams));
 					crate::metrics::game_feed::record_watch(schedule.watch(now, &teams, context.cadence), teams.len());
+					// A final ESPN served short of its plays (#1350), held open
+					// while the feed reads it again; a pass that failed leaves it.
+					if result.is_ok() {
+						crate::failure::open(crate::failure::Step::GameFeedShortFinal, schedule.short_finals());
+					}
 					// What the pass kept is the phone's offer to make
 					// again, now rather than at its next tick (GWB4).
 					if result.as_ref().is_ok_and(|done| !done.fetched.is_empty()) {
