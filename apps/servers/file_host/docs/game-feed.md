@@ -290,7 +290,7 @@ which reads bites and writes `bite_match`, is a separate worker (call C160,
 - **When.** Always started, as the feed is; with the feed paused no new game
   goes final at home, so a pass finds little. Every `reconcile::TICK` (10 minutes) it reads
   the newest scoreboard kept, and reconciles each game whose newest summary
-  is final, unless it already did with the same bites and mappings
+  is final, unless it already did with as many bites and mappings
   (`bite_match::bite_state`); a bite matched under an older `ENGINE_VERSION`
   brings its game back once. A bite said after the final is matched at the
   next tick. The worker is `reconcile::reconcile`'s only caller outside tests.

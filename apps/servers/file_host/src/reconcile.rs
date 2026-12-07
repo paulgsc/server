@@ -112,8 +112,8 @@ pub(crate) fn start(state: &AppState) {
 	});
 }
 
-/// Each game the worker reconciled since it started, with its bite count
-/// then.
+/// Each game the worker reconciled since it started, with its
+/// [`bite_match::bite_state`] then.
 #[derive(Debug, Clone, Default)]
 pub(crate) struct Done(HashMap<String, i64>);
 
@@ -193,7 +193,8 @@ fn started_at_home(bite: &GameBite) -> Option<DateTime<Utc>> {
 /// `bite_match` row for each bite whose match is new or changed.
 ///
 /// The worker's pass is its only caller outside tests: after the game is
-/// final, and again when its bites or their mappings change.
+/// final, again when its bites or their mappings change, and after a
+/// restart.
 ///
 /// # Errors
 /// Any storage failure. A pass that fails part way has added the rows it
@@ -210,8 +211,9 @@ pub(crate) async fn reconcile(db: &SqlitePool, game: &str, now: DateTime<Utc>) -
 	for bite in &bites {
 		let matched = match_one(&mut conn, game, bite, &log, now).await?;
 		done.matched += usize::from(matches!(matched.method, Method::Nearest | Method::Next));
-		// Read the newest and add in one write transaction, so reading the
-		// newest match and adding the new one are never interleaved.
+		// `add_match` checks the newest match, then inserts: IMMEDIATE takes
+		// the write lock before the check, so no other writer lands between
+		// them and the upgrade cannot fail as busy.
 		let mut tx = sqlx::Connection::begin_with(&mut *conn, "BEGIN IMMEDIATE").await?;
 		let added = bite_match::add_match(&mut tx, &bite.subject, &bite.note_id, &matched, &stamp).await?;
 		tx.commit().await?;
