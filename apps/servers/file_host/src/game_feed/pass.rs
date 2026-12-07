@@ -20,7 +20,9 @@
 //!   no response at all stores nothing and is logged by kind.
 //! - **Backs off.** A 429, any other non-200, an unreadable body or no
 //!   response pushes that target out exponentially from its own cadence, to
-//!   at most [`Cadence::backoff_cap`]; its next good response resets it.
+//!   at most [`Cadence::backoff_cap`] (a season: from the scoreboard's
+//!   cadence to at most [`Cadence::refresh`]); its next good response resets
+//!   it.
 //! - **No network in tests.** Fetching is the [`Fetch`] port.
 
 use crate::settings::Teams;
@@ -357,6 +359,16 @@ impl Schedule {
 		self.chosen(teams).filter(|track| track.followed(now)).count()
 	}
 
+	/// Whether a season fetch now could hold up a chosen game: one followed or
+	/// within `margin` of its kickoff, to at most [`POST_GRACE`] after it. A
+	/// game with no kickoff, or one stuck past that (a summary that never
+	/// reads final, #534), never holds the seasons up for good.
+	fn holds_seasons(&self, now: DateTime<Utc>, teams: &Teams, margin: Span) -> bool {
+		self
+			.chosen(teams)
+			.any(|track| track.near(now, margin) && track.kickoff.is_some_and(|kickoff| now - kickoff < POST_GRACE))
+	}
+
 	fn chosen<'a>(&'a self, teams: &'a Teams) -> impl Iterator<Item = &'a Track> + 'a {
 		self.games.values().filter(move |track| track.chosen(teams))
 	}
@@ -517,9 +529,10 @@ pub async fn run_once<F: Fetch>(
 /// about daily, and a team ESPN refuses (a name it does not know) then costs
 /// a refusal a day, not one every [`Cadence::backoff_cap`].
 ///
-/// It never holds up a game: while a chosen game is followed no season is
-/// fetched, and at most one is fetched a pass, so a start or a new choice
-/// of many teams spreads them over as many wakes. Only the teams named are
+/// It never holds up a game: from [`Cadence::margin`] before a chosen
+/// kickoff, and while the game is followed, to at most [`POST_GRACE`] after
+/// it, no season is fetched; and at most one is fetched a pass, so a start
+/// or a new choice of many teams spreads them over as many wakes. Only the teams named are
 /// fetched, so a setting that names none fetches no season.
 async fn seasons<F: Fetch>(
 	db: &SqlitePool,
@@ -552,7 +565,7 @@ async fn seasons<F: Fetch>(
 		};
 		schedule.seasons.insert(team.to_owned(), Target { next_at, failures: 0 });
 	}
-	if schedule.followed(now, teams) > 0 {
+	if schedule.holds_seasons(now, teams, span(cadence.margin)) {
 		return Ok(());
 	}
 	let Some(team) = schedule
@@ -1075,14 +1088,21 @@ mod tests {
 		// Backed off from the scoreboard's cadence, doubled: 1,200 s.
 		let early = start + Span::seconds(1_199);
 		assert_eq!(season_for(&db, &fetch, &mut schedule, early, &sf).await, Pass::default());
-		// A 200 that is not SF's season is no season: kept, and backed off.
+		// A 200 that is not SF's season is no season: kept, never served, and
+		// backed off, now doubled to 2,400 s.
 		let retry = start + Span::seconds(1_200);
 		fetch.answer(&season_url, 200, b"{}");
 		assert_eq!(season_for(&db, &fetch, &mut schedule, retry, &sf).await.fetched, ["not_asked"]);
 		let mut conn = db.acquire().await.unwrap();
+		let kept: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM game_feed_response WHERE kind = 'schedule'")
+			.fetch_one(&mut *conn)
+			.await
+			.unwrap();
+		assert_eq!(kept, 2, "the refusal and the stray answer are both kept");
 		assert_eq!(game_feed_repo::schedule(&mut conn, "SF", &stamp(retry)).await.unwrap(), None, "never served");
 		drop(conn);
 		let again = retry + Span::seconds(2_400);
+		assert_eq!(season_for(&db, &fetch, &mut schedule, again - Span::seconds(1), &sf).await, Pass::default());
 		fetch.answer(&season_url, 200, SF_SEASON);
 		assert_eq!(season_for(&db, &fetch, &mut schedule, again, &sf).await.fetched, ["schedule"]);
 		assert_eq!(schedule.seasons.get("SF").map(|target| (target.next_at, target.failures)), Some((again + Span::days(1), 0)));
@@ -1117,7 +1137,7 @@ mod tests {
 	}
 
 	#[tokio::test]
-	async fn seasons_wait_out_a_followed_game_and_come_one_a_pass() {
+	async fn seasons_wait_out_a_near_game_and_come_one_a_pass() {
 		let db = pool().await;
 		let fetch = Canned::default();
 		let board_url = nfl_feed::scoreboard_url();
@@ -1128,15 +1148,24 @@ mod tests {
 			page["team"]["abbreviation"] = serde_json::json!("LAR");
 			page.to_string().into_bytes()
 		};
-		let mut schedule = Schedule::new(kickoff);
+		// Half an hour before SF's kickoff: the scoreboard, no season.
+		let before = kickoff - Span::minutes(30);
+		let mut schedule = Schedule::new(before);
+		fetch.answer(&board_url, 200, &board(&[(GAME, &stamp(kickoff), "pre", "SF", "SEA")]));
+		assert_eq!(
+			season_for(&db, &fetch, &mut schedule, before, &chosen).await.fetched,
+			["scoreboard"],
+			"no season an hour before a chosen kickoff"
+		);
 		fetch.answer(&board_url, 200, &board(&[(GAME, &stamp(kickoff), "pre", "SF", "SEA")]));
 		fetch.answer(&nfl_feed::summary_url(GAME), 200, PRE);
 		assert_eq!(
 			season_for(&db, &fetch, &mut schedule, kickoff, &chosen).await.fetched,
 			["scoreboard", "summary"],
-			"no season while SF's game is followed"
+			"nor while it is followed"
 		);
-		// The game reads final: the seasons come, one a pass, oldest due first.
+		// The game reads final: the seasons come, one a pass. Both are due
+		// since the same start; the tie goes to the first team named.
 		let over = kickoff + Span::seconds(15);
 		fetch.answer(&nfl_feed::summary_url(GAME), 200, &final_of_game());
 		fetch.answer(&nfl_feed::schedule_url("LAR"), 200, &lar_season);
@@ -1144,7 +1173,24 @@ mod tests {
 		fetch.answer(&nfl_feed::schedule_url("SF"), 200, SF_SEASON);
 		assert_eq!(season_for(&db, &fetch, &mut schedule, over + Span::seconds(5), &chosen).await.fetched, ["schedule"]);
 		assert_eq!(season_for(&db, &fetch, &mut schedule, over + Span::seconds(10), &chosen).await, Pass::default());
-		assert_eq!(fetch.asked()[3..], [nfl_feed::schedule_url("LAR"), nfl_feed::schedule_url("SF")]);
+		assert_eq!(fetch.asked()[4..], [nfl_feed::schedule_url("LAR"), nfl_feed::schedule_url("SF")]);
+	}
+
+	/// A chosen game still live eight hours after its kickoff (its summary
+	/// never reads final, #534) is still fetched, but no longer holds the
+	/// seasons up.
+	#[tokio::test]
+	async fn a_game_stuck_past_its_grace_does_not_hold_the_seasons_for_good() {
+		let db = pool().await;
+		let fetch = Canned::default();
+		let now = at(TUESDAY);
+		let sf = teams(&["SF"]);
+		let mut schedule = Schedule::new(now);
+		fetch.answer(&nfl_feed::scoreboard_url(), 200, &board(&[(GAME, &stamp(now - POST_GRACE), "in", "SF", "SEA")]));
+		fetch.answer(&nfl_feed::summary_url(GAME), 200, &live_of_game(5));
+		fetch.answer(&nfl_feed::schedule_url("SF"), 200, SF_SEASON);
+		assert_eq!(season_for(&db, &fetch, &mut schedule, now, &sf).await.fetched, ["scoreboard", "summary", "schedule"]);
+		assert_eq!(schedule.followed(now, &sf), 1, "the game is still followed");
 	}
 
 	/// A start on a Tuesday with no game in the week.

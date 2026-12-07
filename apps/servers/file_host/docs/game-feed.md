@@ -90,9 +90,12 @@ when its season was last kept):
   id, kickoff and teams, and whether ESPN's kickoff is set or a placeholder
   (`timeValid`). None while the setting names no team (every game): there is
   no team's season to keep.
-  - **It never holds up a game.** No season is fetched while a chosen game is
-    followed, and at most one a pass, so a start or a new choice of many teams
-    spreads them over as many wakes.
+  - **It never holds up a game.** No season is fetched from an hour
+    (`CADENCE.margin`) before a chosen kickoff, nor while the game is followed,
+    to at most `pass::POST_GRACE` (8 h) after its kickoff, so a game stuck
+    unfinal (#534) never holds the seasons for good; and at most one is
+    fetched a pass, so a start or a new choice of many teams spreads them over
+    as many wakes.
   - **A failure backs off to a day,** from the scoreboard's cadence doubling to
     at most the refresh, not the backoff cap: a team ESPN does not know (a
     typo; ESPN answers 400) costs one refusal a day. A 200 that names another
@@ -101,7 +104,10 @@ when its season was last kept):
   - **Kept like any answer** (GF1), as a `game_feed_response` of kind
     `schedule` with no `game_id`, found again by its URL
     (`game_feed_repo::schedule`); it adds no play.
-  - **Served** to a paired phone: each chosen team's newest, from
+  - **Served** to a paired phone: each chosen team's newest season that reads
+    (a stray 200 among its newest 8, `game_feed_repo::SCHEDULE_LOOKBACK`, is
+    passed over, so one bad answer never hides a good season; the restart
+    count above reads the same), from
     `GET /api/v1/games/schedule`, which, like the moment log, does not read the
     switch: paused, it serves what was last kept, and `fetchedAt` says how old.
     Clock (paulgsc/some-ui#3703) places each game ahead of its week from it.
@@ -109,8 +115,8 @@ when its season was last kept):
     January's playoff games appear there is not yet seen (paulgsc/server#1357).
 - **Backoff.** A 429, any other non-200, a body that does not read, or no
   answer pushes that one target out by its own cadence doubled per failure in
-  a row, to at most `game_feed::CADENCE.backoff_cap` (900). Its next good
-  answer resets it.
+  a row, to at most `game_feed::CADENCE.backoff_cap` (900), or for a season
+  `CADENCE.refresh` (above). Its next good answer resets it.
 
 GW6 asks that a play show up within a minute, 8 times in 10, while a game of
 the week is live. The worker's own share is at most one cadence plus one wake,
@@ -209,6 +215,10 @@ moves without a sops edit or a restart, as Rust Rounds' recording did
   (`operation_errors_total{operation="game_feed", error_type="setting"}`),
   rather than fetch on a guess. A stored value the namespace no longer parses
   is such a failure, never read as the default.
+- **A kept season whose `fetched_at` does not read** (it is `stamp`'s, so
+  only a store that no longer holds what it wrote) is said at `ERROR` and
+  counted (`operation_errors_total{operation="game_feed",
+  error_type="fetched_at"}`), and that team's season is fetched again.
 
 `game_feed_enabled` is the switch as the last pass read it: 1 following, 0
 paused, on the GAME FEED dashboard. A paused pass follows no game

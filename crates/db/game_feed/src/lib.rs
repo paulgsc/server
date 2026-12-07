@@ -347,29 +347,37 @@ pub struct KeptSchedule {
 	pub schedule: Schedule,
 }
 
-/// The newest schedule kept for `team` with a 200 and fetched by `as_of`,
-/// read by [`read`]'s rule.
+/// How many of a team's newest 200s [`schedule`] looks through.
+///
+/// A stray answer is passed over for a good season among at most this many;
+/// past it, home has had nothing but stray answers for a week of daily reads
+/// and says so by serving none.
+pub const SCHEDULE_LOOKBACK: i64 = 8;
+
+/// The newest schedule kept for `team` with a 200 and fetched by `as_of`
+/// that reads by [`read`]'s rule, among its newest [`SCHEDULE_LOOKBACK`].
 ///
 /// Found by its URL (`nfl_feed::schedule_url`), the one place a `schedule`
-/// row names its team, through `game_feed_response_schedule_by_url`. `None`
-/// when none was kept, or the newest does not read: a body that does not
-/// read is not passed over for an older one, which would be a season home
-/// already knows is out of date.
+/// row names its team, through `game_feed_response_schedule_by_url`. A 200
+/// that does not read (`not_asked`: another team's, or none's, or no game)
+/// says nothing of the season, so the last one that did still stands. `None`
+/// when none of them reads.
 ///
 /// # Errors
 /// Any `sqlx` failure.
 pub async fn schedule(conn: &mut SqliteConnection, team: &str, as_of: &str) -> Result<Option<KeptSchedule>, sqlx::Error> {
 	let url = nfl_feed::schedule_url(team);
-	let row = sqlx::query!(
+	let rows = sqlx::query!(
 		"SELECT r.fetched_at, b.body FROM game_feed_response r JOIN game_feed_body b ON b.sha256 = r.sha256
 		 WHERE r.kind = 'schedule' AND r.url = ?1 AND r.status = 200 AND r.fetched_at <= ?2
-		 ORDER BY r.response_id DESC LIMIT 1",
+		 ORDER BY r.response_id DESC LIMIT ?3",
 		url,
-		as_of
+		as_of,
+		SCHEDULE_LOOKBACK
 	)
-	.fetch_optional(&mut *conn)
+	.fetch_all(&mut *conn)
 	.await?;
-	Ok(row.and_then(|row| match read(Fetched::Schedule(team), 200, &row.body) {
+	Ok(rows.into_iter().find_map(|row| match read(Fetched::Schedule(team), 200, &row.body) {
 		Read::Schedule(schedule) => Some(KeptSchedule {
 			fetched_at: row.fetched_at,
 			schedule,
@@ -716,13 +724,21 @@ mod tests {
 		assert!(replay(&mut conn).await.unwrap().is_empty());
 		drop(conn);
 
+		// A stray 200 after a good season leaves the good one standing.
 		keep_one(&pool, &season("SF", &sf, b"<html>busy</html>", "2026-12-09T10:00:00.000Z", 200)).await;
+		keep_one(&pool, &season("SF", &sf, br#"{"team":{"abbreviation":"SF"},"events":[]}"#, "2026-12-09T11:00:00.000Z", 200)).await;
 		let mut conn = pool.acquire().await.unwrap();
-		assert_eq!(
-			schedule(&mut conn, "SF", "2026-12-10T00:00:00.000Z").await.unwrap(),
-			None,
-			"a newest season that does not read is not passed over for an older one"
-		);
+		let standing = schedule(&mut conn, "SF", "2026-12-10T00:00:00.000Z").await.unwrap().unwrap();
+		assert_eq!(standing.fetched_at, "2026-12-07T10:00:00.000Z", "stray answers are passed over");
+		drop(conn);
+		// But only the newest few: past them, none is served.
+		let strays = ["00", "01", "02", "03", "04", "05", "06", "07"].map(|hour| ["2026-12-10T", hour, ":00:00.000Z"].concat());
+		assert_eq!(i64::try_from(strays.len()).unwrap(), SCHEDULE_LOOKBACK);
+		for at in &strays {
+			keep_one(&pool, &season("SF", &sf, b"{}", at, 200)).await;
+		}
+		let mut conn = pool.acquire().await.unwrap();
+		assert_eq!(schedule(&mut conn, "SF", "2026-12-11T00:00:00.000Z").await.unwrap(), None);
 	}
 
 	/// `20261207000100` widened `kind` by rebuilding `game_feed_response`.

@@ -81,13 +81,13 @@ pub(crate) struct Seasons {
 	/// One per team `settings::GameTeams` names that home kept a season of,
 	/// in the setting's order. Empty when it names none (every game): no
 	/// team's season is fetched then.
-	pub teams: Vec<Season>,
+	pub teams: Vec<TeamSeason>,
 }
 
 /// One team's season, as the newest schedule home kept of it says.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub(crate) struct Season {
+pub(crate) struct TeamSeason {
 	/// As the setting names it, and the scoreboard spells it (`SF`).
 	pub team: String,
 	/// When home fetched this schedule (ISO-8601 UTC): about once a day while
@@ -158,7 +158,7 @@ pub(crate) async fn seasons(db: &SqlitePool, teams: &crate::settings::Teams, now
 		let Some(kept) = game_feed_repo::schedule(&mut conn, team, &as_of).await? else {
 			continue;
 		};
-		seasons.push(Season {
+		seasons.push(TeamSeason {
 			team: team.to_owned(),
 			fetched_at: kept.fetched_at,
 			season: kept.schedule.season,

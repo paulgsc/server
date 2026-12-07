@@ -52,7 +52,8 @@
 //! - **Logs and metrics carry counts and kinds,** never a URL, a body or a
 //!   play's text.
 //! - **It backs off** on a 429, any other refusal, an unreadable body or no
-//!   answer, exponentially and to at most 15 minutes.
+//!   answer, exponentially and to at most 15 minutes; a team's season, which
+//!   is wanted about daily, to at most a day.
 //!
 //! **Always started; the operator pauses it.** Whether home follows the
 //! games is a lever, `settings::GameFeed` (on by default), set from the web
