@@ -377,7 +377,9 @@ pub fn offered_said(game: &Game, log: &[Entry], at: DateTime<Utc>, scenario: Sce
 /// - [`Said::After`]: the nearest play the scenario's rule accepts at or
 ///   before `at`, at most `window` before.
 /// - Before: the snap to come is the first play from scrimmage that home
-///   had not seen by `offered` and that no flag wiped out, its time
+///   had not seen by `offered` and that no flag wiped out (a play home saw
+///   only in a backfill, after an outage, counts as seen when it would have
+///   been had home been up: C1843, SE2's one exception), its time
 ///   within `window` either side of `at` (the broadcast runs behind, so it
 ///   can have happened before the owner started). [`Said::BeforeTheSnap`]:
 ///   that snap, if the rule accepts it, else none. [`Said::BeforeTheDrive`]:

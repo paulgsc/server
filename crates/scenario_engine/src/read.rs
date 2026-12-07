@@ -3,7 +3,7 @@
 //! nowhere else.
 
 use crate::Game;
-use chrono::{DateTime, Utc};
+use chrono::{DateTime, TimeDelta, Utc};
 use game_scenarios::Kind;
 use nfl_feed::{log::Entry, summary::Play, GameState};
 use std::collections::HashMap;
@@ -15,6 +15,34 @@ pub(crate) struct Seen<'a> {
 	pub(crate) first: DateTime<Utc>,
 	/// When it happened: ESPN's wallclock, or else when home first saw it.
 	pub(crate) at: DateTime<Utc>,
+}
+
+/// How long after ESPN's own time for a play home first sees it when it is
+/// up: ESPN's delay in serving it and one live poll (every 15 s). A play home
+/// first saw more than [`BACKFILL`] after ESPN's time came in a backfill:
+/// home was down when it happened.
+const SEEN_LIVE: TimeDelta = TimeDelta::seconds(20);
+
+/// How late after ESPN's own time home may first see a play and still have
+/// seen it live (C1843, paulgsc/server#1349). Policy: well past
+/// [`SEEN_LIVE`], so a slow poll is not a backfill.
+const BACKFILL: TimeDelta = TimeDelta::minutes(2);
+
+impl Seen<'_> {
+	/// When home would have first seen the play had it been up: when it did,
+	/// or, for a play it saw only in a backfill, ESPN's time for it plus
+	/// [`SEEN_LIVE`] (C1843, paulgsc/server#1349).
+	///
+	/// Only the matcher reads it, to find the snap an offer was about across
+	/// an outage. Everything that says what the phone could have shown reads
+	/// [`Seen::first`], as SE2 says: the phone was shown nothing new then.
+	pub(crate) fn sighted(&self) -> DateTime<Utc> {
+		if self.first - self.at > BACKFILL {
+			self.at + SEEN_LIVE
+		} else {
+			self.first
+		}
+	}
 }
 
 /// The game's plays as of `now`, in ESPN's order, with what the engine

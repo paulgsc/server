@@ -663,7 +663,9 @@ pub(crate) fn its_play(
 	let to_come = || {
 		(0..plays.len()).find(|i| {
 			let play = plays[*i].play;
-			plays[*i].first > offered && read::is_snap(play) && !read::wiped_out(play)
+			// Where home would have seen it had it been up (C1843): a snap it
+			// saw only in a backfill is placed at ESPN's time, not the outage's end.
+			plays[*i].sighted() > offered && read::is_snap(play) && !read::wiped_out(play)
 		})
 	};
 	match said {
@@ -678,7 +680,7 @@ pub(crate) fn its_play(
 				(b, a) => b.or(a),
 			}
 		}
-		Said::BeforeTheKickoff => so_far.opening_kickoff().filter(|i| plays[*i].first > offered && accepted.contains(i)),
+		Said::BeforeTheKickoff => so_far.opening_kickoff().filter(|i| plays[*i].sighted() > offered && accepted.contains(i)),
 		Said::BeforeTheSnap => {
 			let next = to_come().filter(|i| (at - plays[*i].at).abs() <= window)?;
 			accepted.contains(&next).then_some(next)

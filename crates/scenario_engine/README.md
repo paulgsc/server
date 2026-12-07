@@ -252,6 +252,15 @@ keeps says which the phone showed.
   seen by `now`; "just happened" counts from when home first saw a play. So
   the whole log replayed at a bite's time gives the offer the phone could
   have shown then (GWB7). Tested: `the_whole_log_at_a_time_offers_what_the_log_held_then`.
+  **One exception, the matcher's** (C1843, paulgsc/server#1349): to find
+  the snap an offer was about (`its_play`'s snap to come and opening
+  kickoff), a play home first saw more than two minutes after ESPN's time
+  for it (a backfill: home was down when it happened) counts as seen when
+  home would have seen it had it been up, ESPN's time plus 20 s
+  (`read::Seen::sighted`). Nothing that says what the phone was shown
+  reads it, `could_be` included: a said-first proposal across an outage is
+  refused, so the bite stays unmapped, never mislabelled. Tested:
+  `a_bite_on_the_snap_to_come_across_an_outage_is_about_that_snap`.
 - **SE3: one rule per moment.** Whether a scenario is offered is decided only
   by the rule for its catalog `Moment`, in `src/rules.rs`; a scenario added
   to the catalog with an existing moment is offered by that moment's rule.
