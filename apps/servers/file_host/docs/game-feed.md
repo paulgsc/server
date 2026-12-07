@@ -353,8 +353,13 @@ which reads bites and writes `bite_match`, is a separate worker (call C160,
   the phone's clock is taken as exact and the window is not widened for it
   (C1844, #1355). One that so misses its play's window is counted once, as
   `failures_total{process="bite-matched",step="unmeasured_clock"}` (which
-  `HomeFailures` tells), when its `unmatched` row is added: its offset is
-  never measured later, so nothing would clear a level. `scenario_engine::plays_that_were` gives every play the
+  `HomeFailures` tells), when its verdict is new: its offset is never
+  measured later, so nothing would clear a level. A row added only because
+  the log grew past the last one (R2's `log_row`) is the same miss and is not
+  counted again; an engine bump counts it again. The row does not store why
+  it was unmatched, so a miss whose previous row was `unmatched` for another
+  reason under the same scenario and engine goes uncounted; that gap is
+  accepted, since only a scenario added without an engine bump reaches it. `scenario_engine::plays_that_were` gives every play the
   bite's scenario's rule says was one (the rule "just happened" uses, SE3,
   replayed over the whole log), and the match depends on when the bite was
   said (#3040, BM5; `scenario_engine`'s README, "Which play a bite is
@@ -401,7 +406,8 @@ which reads bites and writes `bite_match`, is a separate worker (call C160,
   since it last did (`reconcile::State`): bites by how many and the newest,
   so one deleted and another said between passes is a change. A bite whose
   newest match is `unmatched` brings its game back, whatever the week, once
-  the game's play log grew after that match: plays home kept later (a fuller
+  the game's play log grew past the row that match was made against (R2):
+  plays home kept later (a fuller
   final, #1350) may hold its play.
 - **Reconciler invariants** (#1353, agreed by the coordinator under the
   owner's standing word, 2026-12-07). Check a change to the reconciler

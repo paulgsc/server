@@ -317,7 +317,7 @@ pub(crate) async fn pass(db: &SqlitePool, done: &mut Done, now: DateTime<Utc>) -
 /// measured the phone's clock is taken as exact, and the window is not
 /// widened for it (C1844, #1355): a wider one would match more bites to the
 /// wrong play. One that so misses its play's window is counted once, when
-/// its `unmatched` row is added (`failure::Step::BiteUnmeasuredClock`).
+/// that verdict is new (`failure::Step::BiteUnmeasuredClock`).
 fn started_at_home(bite: &GameBite) -> Option<DateTime<Utc>> {
 	let phone = DateTime::parse_from_rfc3339(&bite.bite.started).ok()?.with_timezone(&Utc);
 	Some(phone + TimeDelta::milliseconds(bite.bite.offset.unwrap_or(0)))
@@ -1033,6 +1033,48 @@ mod tests {
 		})
 		.unwrap();
 		assert_eq!((grown.added, grown.unmeasured), (1, 0), "a newer row, the same miss: {grown:?}");
+		assert_eq!(matched(&db, "slow").await.0, Method::Unmatched, "still a miss, not a match");
+		assert_eq!(held::seen(&snapshotter).counted(Step::BiteUnmeasuredClock), None);
+	}
+
+	/// The same, for a miss recorded before #1353: its row has no `log_row`,
+	/// so the first pass after the deploy adds one with it, the same miss,
+	/// and does not count it again.
+	#[tokio::test(flavor = "multi_thread")]
+	async fn an_unmeasured_miss_recorded_before_log_rows_is_not_counted_again() {
+		let db = pool().await;
+		let plays = plays();
+		let play = third_long(&plays);
+		kept_game(&db, &play).await;
+		let t = wall(&play);
+		bite(
+			&db,
+			"slow",
+			Some("in.third-long"),
+			"just-happened",
+			t + TimeDelta::seconds(30) - TimeDelta::minutes(3),
+			None,
+		)
+		.await;
+		let end = wall(plays.last().unwrap()) + TimeDelta::minutes(5);
+		assert_eq!(reconcile(&db, GAME, end).await.unwrap().unmeasured, 1);
+		// The row as a build before #1353 wrote it: the same miss, no log_row.
+		sqlx::query(
+			"INSERT INTO bite_match (subject_id, note_id, scenario_id, play_id, method, gap_seconds, engine_version, matched_at, log_row)
+			 SELECT subject_id, note_id, scenario_id, play_id, method, gap_seconds, engine_version, matched_at, NULL
+			 FROM bite_match WHERE note_id = 'slow' ORDER BY match_id DESC LIMIT 1",
+		)
+		.execute(&db)
+		.await
+		.unwrap();
+		let recorder = DebuggingRecorder::new();
+		let snapshotter = recorder.snapshotter();
+		let after = metrics::with_local_recorder(&recorder, || {
+			tokio::task::block_in_place(|| tokio::runtime::Handle::current().block_on(reconcile(&db, GAME, end + TimeDelta::minutes(10))))
+		})
+		.unwrap();
+		assert_eq!((after.added, after.unmeasured), (1, 0), "the row gains its log_row, the same miss: {after:?}");
+		assert_eq!(matched(&db, "slow").await.0, Method::Unmatched);
 		assert_eq!(held::seen(&snapshotter).counted(Step::BiteUnmeasuredClock), None);
 	}
 
