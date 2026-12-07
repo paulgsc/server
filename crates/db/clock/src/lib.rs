@@ -271,14 +271,30 @@ struct Wire {
 }
 
 /// A record checked: what is stored.
+///
+/// Only [`parse`] makes one, so whatever [`put_record`] stores passed it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Record {
-	pub id: String,
-	pub kind: Kind,
-	pub day: i64,
-	pub recorded_at: String,
+	id: String,
+	kind: Kind,
+	day: i64,
+	recorded_at: String,
 	/// The whole record as canonical JSON: what is stored and answered.
-	pub canonical: String,
+	canonical: String,
+}
+
+impl Record {
+	/// What it records.
+	#[must_use]
+	pub const fn kind(&self) -> Kind {
+		self.kind
+	}
+
+	/// The whole record as canonical JSON: what is stored and answered.
+	#[must_use]
+	pub fn canonical(&self) -> &str {
+		&self.canonical
+	}
 }
 
 /// Whether `n` is an integer the phone's `Number.isSafeInteger` takes.

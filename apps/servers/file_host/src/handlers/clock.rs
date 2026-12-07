@@ -22,7 +22,7 @@ use tracing::instrument;
 /// `PUT /clock/records/:id`
 #[derive(Debug, Serialize)]
 pub(crate) struct Written {
-	/// The record as home holds it, exactly as sent: the phone counts it as
+	/// The record as home holds it, the one the phone sent: the phone counts it as
 	/// home's once this is what it sent.
 	pub record: Value,
 	/// `added` or `unchanged` (`clock_repo::Change`).
@@ -72,7 +72,7 @@ pub(crate) async fn put_record(paired: Paired, State(db): State<SqlitePool>, Pat
 	let mut tx = db.begin_with("BEGIN IMMEDIATE").await?;
 	let (change, record) = clock_repo::put_record(&mut tx, paired.subject.as_str(), record, &now).await.map_err(refusal)?;
 	tx.commit().await?;
-	let record = serde_json::from_str(&record.canonical)?;
+	let record = serde_json::from_str(record.canonical())?;
 	Ok(Json(Written { record, change: change.as_str() }))
 }
 
@@ -192,7 +192,7 @@ mod tests {
 	}
 
 	/// A record PUT once is `added`, again `unchanged`, each answer the record
-	/// exactly as sent; a different one under the id is `409`, one the phone
+	/// canonically as sent; a different one under the id is `409`, one the phone
 	/// would refuse `422`; a range reads them back as stored.
 	#[tokio::test]
 	async fn a_record_is_kept_once_echoed_as_sent_and_read_back_by_day() {

@@ -9,8 +9,9 @@ back by a range of days.
 The phone's own rule for a record (`apps/www/src/lib/clock/record.ts`,
 `isClockRecord`) is held here too, kind by kind, as closed types: home keeps
 nothing the phone would refuse to read back. The record is stored as
-canonical JSON, exactly as sent, so the answer echoes it unchanged and "the
-same record" is the same text.
+canonical JSON, nothing in it normalised, so the answer is the record the
+phone sent (which it compares canonically), and "the same record" is the same
+canonical text, whatever order its keys came in.
 
 The rules are in `src/lib.rs` and in
 `migrations/20261207000200_create_clock_record.up.sql`. The one caller is

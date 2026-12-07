@@ -25,8 +25,8 @@
 --                  epoch Monday, negative before it. What a range read reads.
 --   recorded_at -- when it was recorded, the instant as the phone sent it.
 --   body        -- the whole record, `{ id, kind, day, recordedAt, body }`,
---                  as canonical JSON (keys sorted, no space), exactly as
---                  sent: what a read answers and what decides "the same
+--                  as canonical JSON (keys sorted, no space), nothing in it
+--                  normalised: what a read answers and what decides "the same
 --                  record". Its notes and labels are the owner's own words,
 --                  so it never reaches a log line. At most 64 KiB.
 --   written_at  -- ISO-8601 UTC, when it reached home.

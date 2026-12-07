@@ -73,8 +73,8 @@ fn fields(value: &Value) -> Vec<&'static str> {
 fn every_kind_the_phone_keeps_is_taken_and_kept_as_sent() {
 	for value in one_of_each() {
 		let parsed = parse(value["id"].as_str().unwrap(), value.to_string().as_bytes()).unwrap();
-		assert_eq!(parsed.canonical, value.to_string(), "kept exactly as sent: {value}");
-		assert_eq!(parsed.kind.as_str(), value["kind"].as_str().unwrap());
+		assert_eq!(parsed.canonical(), value.to_string(), "kept as sent: {value}");
+		assert_eq!(parsed.kind().as_str(), value["kind"].as_str().unwrap());
 	}
 }
 
@@ -83,12 +83,12 @@ fn the_record_is_kept_as_canonical_json_whatever_order_it_came_in() {
 	let sent = br#"{ "recordedAt": "2026-12-07T09:00:00.000Z", "body": { "why": "Too tired", "practice": "topik", "hour": 1140 }, "day": 0, "kind": "skip", "id": "s1" }"#;
 	let parsed = parse("s1", sent).unwrap();
 	assert_eq!(
-		parsed.canonical,
+		parsed.canonical(),
 		r#"{"body":{"hour":1140,"practice":"topik","why":"Too tired"},"day":0,"id":"s1","kind":"skip","recordedAt":"2026-12-07T09:00:00.000Z"}"#
 	);
 	// A field the phone's rule does not check is kept, as the phone keeps it.
 	let extra = record("s2", "skip", 0, json!({ "hour": 1140, "practice": "topik", "why": "w", "tag": [1] }));
-	assert_eq!(parse("s2", extra.to_string().as_bytes()).unwrap().canonical, extra.to_string());
+	assert_eq!(parse("s2", extra.to_string().as_bytes()).unwrap().canonical(), extra.to_string());
 }
 
 #[test]
@@ -277,7 +277,7 @@ async fn the_migration_round_trips_and_refuses_to_drop_a_record() {
 	MIGRATOR.run(&pool).await.unwrap();
 	put(&pool, A, &one_of_each()[0]).await.unwrap();
 	let refused = MIGRATOR.undo(&pool, PREVIOUS_MIGRATION).await.unwrap_err();
-	assert!(refused.to_string().contains("CHECK constraint failed"), "the emptiness check refuses it: {refused}");
+	assert!(refused.to_string().contains("CHECK constraint failed: n = 0"), "the emptiness check refuses it: {refused}");
 	assert_eq!(tables().fetch_one(&pool).await.unwrap(), 1);
 }
 
