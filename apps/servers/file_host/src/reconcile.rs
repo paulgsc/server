@@ -418,7 +418,12 @@ pub(crate) async fn pass(db: &SqlitePool, done: &mut Done, now: DateTime<Utc>) -
 	}
 	// The day bites (GWB22) take the slots the games left of BATCH (R1).
 	let used = passed.games + passed.failed;
-	place::place_days(db, &mut done.days, now, BATCH.saturating_sub(used), &mut passed).await?;
+	// A storage failure among them fails their half alone: the games' levels
+	// below are still set, and the day bites are looked at again next pass.
+	if place::place_days(db, &mut done.days, now, BATCH.saturating_sub(used), &mut passed).await.is_err() {
+		passed.failed += 1;
+		warn!(error = "storage", "bite reconciler: placing day bites failed, tried again next pass");
+	}
 	// A game no longer listed is looked at by no pass, so what `Done` held of
 	// it is let go: its unreadable bites were deleted, or it would still be
 	// pending (it has a bite with no match row). So the sum is of now.
@@ -1720,14 +1725,9 @@ mod tests {
 		keep(&db, Fetched::Summary(other), FINAL, end + TimeDelta::minutes(55)).await;
 		let grown = pass(&db, &mut done, end + TimeDelta::minutes(60)).await.unwrap();
 		assert_eq!((grown.games, grown.added, grown.listing_reads), (1, 1, 2), "{grown:?}");
-		let mut conn = db.acquire().await.unwrap();
-		let newest_row = game_feed_repo::newest_play_row(&mut conn, other).await.unwrap();
-		assert_eq!(
-			newest_match(&mut conn, SUBJECT, "new").await.unwrap().unwrap().log_row,
-			newest_row,
-			"made against the grown log"
-		);
-		drop(conn);
+		// No board lists the game, so its teams and kickoff come from its
+		// summary (`game_at`): matched against the grown log.
+		assert_eq!(matched(&db, "new").await.0, Method::Nearest, "its play is in the grown log");
 		assert_eq!(pass(&db, &mut done, end + TimeDelta::minutes(70)).await.unwrap(), Pass::default(), "settled again");
 	}
 
@@ -2194,7 +2194,13 @@ mod tests {
 		let t = during(&db, "late").await;
 		let passed = pass(&db, &mut Done::default(), t + POST_GRACE + TimeDelta::minutes(1)).await.unwrap();
 		assert_eq!(passed.placed, 1, "{passed:?}");
-		assert_eq!(newest(&db, "late").await.unwrap().placed_in.as_deref(), Some(GAME));
+		let held = newest(&db, "late").await.unwrap();
+		let play = third_long(&plays);
+		assert_eq!(
+			(held.placed_in.as_deref(), held.method, held.play.as_deref()),
+			(Some(GAME), Method::Nearest, Some(play.id.as_str())),
+			"matched though no board at its time lists the game"
+		);
 	}
 
 	/// Round 3's M2 and S2: boards that do not read are passed over, the

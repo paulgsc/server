@@ -35,7 +35,7 @@ use chrono::{DateTime, SecondsFormat, TimeDelta, Utc};
 use nfl_feed::scoreboard::{Calendar, Scoreboard, Week, OFF_SEASON};
 use scenario_engine::ENGINE_VERSION;
 use sqlx::{SqliteConnection, SqlitePool};
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use tracing::warn;
 use voice_repo::{
 	bite_match::{self, BiteKey, DayBites, GameBite, Match, Method, Reason},
@@ -73,9 +73,10 @@ pub(crate) struct Days {
 	/// The boards read of each week a waiting bite needs, and its games'
 	/// ends.
 	weeks: HashMap<Week, Seen>,
-	/// How many day bites due do not read (#1348): set by the whole read,
-	/// added to by a watermark read, so each pass reports them all.
-	unreadable: usize,
+	/// The day bites due whose row does not read (#1348): set by the whole
+	/// read, added to by a watermark read, and read again by key each pass,
+	/// so one deleted, or read since, leaves.
+	unreadable: BTreeSet<BiteKey>,
 }
 
 /// A day bite due, and what it waits under once a pass looked at it.
@@ -106,7 +107,7 @@ impl Days {
 			pending.insert(key, Waiting { bite, unplaced, held });
 		}
 		self.pending = pending;
-		self.unreadable = read.unreadable;
+		self.unreadable = read.unreadable_keys.into_iter().collect();
 	}
 
 	/// A day bite a watermark read found due: added, or refreshed (a new
@@ -116,7 +117,17 @@ impl Days {
 			let key = (bite.subject.clone(), bite.note_id.clone());
 			self.pending.insert(key, Waiting { bite, unplaced, held: None });
 		}
-		self.unreadable += read.unreadable;
+		self.unreadable.extend(read.unreadable_keys);
+	}
+
+	/// Read each day bite held as unreadable again by its key: one gone, or
+	/// no longer due, leaves; one that reads now is due like any other.
+	async fn recheck_unreadable(&mut self, conn: &mut SqliteConnection) -> Result<(), VoiceError> {
+		for key in std::mem::take(&mut self.unreadable) {
+			let read = bite_match::day_bite_due(conn, &key, i64::from(ENGINE_VERSION)).await?;
+			self.add(read);
+		}
+		Ok(())
 	}
 
 	/// How many day bites are due.
@@ -126,7 +137,28 @@ impl Days {
 	}
 }
 
-/// The league calendars home has read, one per season, and how far back the
+/// The most scoreboards one pass reads to place day bites: every walk below
+/// (the calendars', each week's) takes from it, and a walk it cuts short
+/// resumes where it stopped next pass. A bite whose reads were cut short is
+/// left for the next pass, counted in `Pass::days_carried`, never decided
+/// or counted overdue on half a reading (R1). Policy, not env.
+pub(crate) const READS: usize = 200;
+
+/// What a pass may still read ([`READS`]).
+#[derive(Debug)]
+struct Budget(usize);
+
+impl Budget {
+	/// Take one read, if any is left.
+	fn take(&mut self) -> bool {
+		self.0.checked_sub(1).is_some_and(|left| {
+			self.0 = left;
+			true
+		})
+	}
+}
+
+/// The league calendars home has read, one per season, and how far the
 /// walks for them have read.
 #[derive(Debug, Clone, Default)]
 struct Calendars {
@@ -135,6 +167,9 @@ struct Calendars {
 	/// The newest board the walk from the newest has looked at: a later pass
 	/// reads only boards past it.
 	top: Option<Position>,
+	/// Whether the walk from the newest ran to its end this pass, or found
+	/// a calendar; false when [`READS`] cut it short.
+	whole: bool,
 	/// How far the walk for an older season has read down, and whether it
 	/// reached the first board home kept.
 	older: Option<Position>,
@@ -166,16 +201,29 @@ impl Calendars {
 	/// Read the boards kept since the last pass, newest first, to the first
 	/// whose calendar reads: the newest calendar wins (a calendar ESPN edits
 	/// mid-season is read from its next board). Each board is read once per
-	/// process: a walk stops at the newest one an earlier pass looked at.
-	async fn refresh(&mut self, conn: &mut SqliteConnection) -> Result<(), VoiceError> {
+	/// process: a walk stops at the newest one an earlier pass looked at. One
+	/// cut short by `budget` moves on all the same, so boards past the cut
+	/// are passed over for good: only a run of [`READS`] boards with no
+	/// calendar that reads does that, and while none is held the day bites
+	/// wait, `never_fetched` once overdue.
+	async fn refresh(&mut self, conn: &mut SqliteConnection, budget: &mut Budget) -> Result<(), VoiceError> {
 		let mut cursor: Position = (NEWEST.to_owned(), i64::MAX);
 		let mut first = None;
 		let after = self.top.clone().unwrap_or_else(|| (OLDEST.to_owned(), i64::MIN));
-		while let Some(kept) = game_feed_repo::board_before(conn, &cursor.0, cursor.1, &after.0, after.1).await? {
+		self.whole = false;
+		loop {
+			if !budget.take() {
+				break;
+			}
+			let Some(kept) = game_feed_repo::board_before(conn, &cursor.0, cursor.1, &after.0, after.1).await? else {
+				self.whole = true;
+				break;
+			};
 			let at: Position = (kept.fetched_at, kept.id);
 			first.get_or_insert_with(|| at.clone());
 			if let Some(calendar) = kept.board.and_then(|board| board.calendar) {
 				self.hold(calendar);
+				self.whole = true;
 				break;
 			}
 			cursor = at;
@@ -188,13 +236,18 @@ impl Calendars {
 
 	/// Read back from the oldest calendar held for an older season's: the
 	/// newest readable board before that calendar starts whose calendar
-	/// starts earlier. Each board is read once per process.
-	async fn older(&mut self, conn: &mut SqliteConnection) -> Result<(), VoiceError> {
+	/// starts earlier. Each board is read once per process; a walk `budget`
+	/// cuts short resumes there next pass.
+	async fn older(&mut self, conn: &mut SqliteConnection, budget: &mut Budget) -> Result<(), VoiceError> {
 		let Some(oldest) = self.held.first().and_then(Calendar::start) else {
 			return Ok(());
 		};
 		let mut cursor = self.older.clone().unwrap_or_else(|| (stamp(oldest), i64::MIN));
-		while let Some(kept) = game_feed_repo::board_before(conn, &cursor.0, cursor.1, OLDEST, i64::MIN).await? {
+		while budget.take() {
+			let Some(kept) = game_feed_repo::board_before(conn, &cursor.0, cursor.1, OLDEST, i64::MIN).await? else {
+				self.older_done = true;
+				break;
+			};
 			cursor = (kept.fetched_at, kept.id);
 			if let Some(calendar) = kept
 				.board
@@ -207,19 +260,21 @@ impl Calendars {
 			}
 		}
 		self.older = Some(cursor);
-		self.older_done = true;
 		Ok(())
 	}
 
-	/// Where `at` falls, or `None` when it is before every calendar held and
-	/// an older one may yet be read.
+	/// Where `at` falls, or `None` when it cannot be said this pass: before
+	/// every calendar held while an older one may yet be read, or with none
+	/// held while the walk for one was cut short.
 	fn lookup(&self, at: DateTime<Utc>) -> Option<Lookup> {
 		let (Some(first), Some(last)) = (self.held.first(), self.held.last()) else {
-			return Some(Lookup::Unknown);
+			return self.whole.then_some(Lookup::Unknown);
 		};
+		// Newest first: where two seasons' spans meet, the newer wins.
 		if let Some(calendar) = self
 			.held
 			.iter()
+			.rev()
 			.find(|calendar| calendar.start().is_some_and(|start| start <= at) && calendar.end().is_some_and(|end| at < end))
 		{
 			return Some(match calendar.week_of(at) {
@@ -238,7 +293,7 @@ impl Calendars {
 
 	/// The week before `week` in its calendar, if it has one.
 	fn before(&self, week: &Week) -> Option<Week> {
-		self.held.iter().find_map(|calendar| calendar.before(week).copied())
+		self.held.iter().rev().find_map(|calendar| calendar.before(week).copied())
 	}
 }
 
@@ -246,38 +301,61 @@ impl Calendars {
 /// within its fetch window, and its games' ends.
 #[derive(Debug, Clone, Default)]
 struct Seen {
-	/// The newest board in the window an earlier pass looked at.
+	/// The window's boards read so far are those from `floor` to `top`, one
+	/// run: newer ones are read up from `top`, older ones down from `floor`.
 	top: Option<Position>,
-	/// The newest readable board of the week.
-	board: Option<Scoreboard>,
+	floor: Option<Position>,
+	/// Whether the walk down reached the window's start.
+	bottom: bool,
+	/// The newest readable board of the week read, and where it sits.
+	board: Option<(Position, Scoreboard)>,
 	/// Each game holding a whole final: its last play plus [`WINDOW`], or
 	/// `None` when no wallclock reads. A whole final is not taken back.
 	ends: HashMap<String, Option<DateTime<Utc>>>,
 }
 
 impl Seen {
-	/// Read the boards kept in `week`'s fetch window (its span widened by
-	/// [`ROLL`] either side) since the last pass, newest first, to the first
-	/// of `week` that reads. One seek of `game_feed_response_scoreboard_by_time`
-	/// each; a board that does not read, or is of another week, is passed
-	/// over, and each is read once per process.
-	async fn refresh(&mut self, conn: &mut SqliteConnection, week: &Week) -> Result<(), VoiceError> {
-		let after = self.top.clone().unwrap_or_else(|| (stamp(week.start - ROLL), i64::MIN));
-		let mut cursor: Position = (stamp(week.end + ROLL), i64::MAX);
-		let mut first = None;
-		while let Some(kept) = game_feed_repo::board_before(conn, &cursor.0, cursor.1, &after.0, after.1).await? {
-			let at: Position = (kept.fetched_at, kept.id);
-			first.get_or_insert_with(|| at.clone());
-			if let Some(board) = kept.board.filter(|board| week.is_of(board)) {
-				self.board = Some(board);
-				break;
+	/// Read the boards of `week`'s fetch window (its span widened by
+	/// [`ROLL`] either side) not read yet: those kept since, oldest first,
+	/// then, while no board of the week is held, those below what was read,
+	/// newest first, to the first of the week that reads. One seek of
+	/// `game_feed_response_scoreboard_by_time` each; a board that does not
+	/// read, or is of another week, is passed over, and each is read once
+	/// per process. Returns whether the reading is whole: a board of the
+	/// week held, or none in the window; false when `budget` cut it short.
+	async fn refresh(&mut self, conn: &mut SqliteConnection, week: &Week, budget: &mut Budget) -> Result<bool, VoiceError> {
+		let start = stamp(week.start - ROLL);
+		let end = stamp(week.end + ROLL);
+		while let Some(top) = self.top.clone() {
+			if !budget.take() {
+				return Ok(self.board.is_some());
 			}
-			cursor = at;
+			let Some(kept) = game_feed_repo::board_after(conn, &top.0, top.1, &end).await? else {
+				break;
+			};
+			let at: Position = (kept.fetched_at, kept.id);
+			self.top = Some(at.clone());
+			if let Some(board) = kept.board.filter(|board| week.is_of(board)) {
+				self.board = Some((at, board));
+			}
 		}
-		if first.is_some() {
-			self.top = first;
+		while self.board.is_none() && !self.bottom {
+			if !budget.take() {
+				return Ok(false);
+			}
+			let floor = self.floor.clone().unwrap_or_else(|| (end.clone(), i64::MAX));
+			let Some(kept) = game_feed_repo::board_before(conn, &floor.0, floor.1, &start, i64::MIN).await? else {
+				self.bottom = true;
+				break;
+			};
+			let at: Position = (kept.fetched_at, kept.id);
+			self.top.get_or_insert_with(|| at.clone());
+			self.floor = Some(at.clone());
+			if let Some(board) = kept.board.filter(|board| week.is_of(board)) {
+				self.board = Some((at, board));
+			}
 		}
-		Ok(())
+		Ok(true)
 	}
 }
 
@@ -303,6 +381,17 @@ struct Candidate {
 	stands: Stands,
 }
 
+/// Whether a readable board of a bite's week is held.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum BoardOf {
+	Held,
+	/// None yet, and ESPN has not had [`ROLL`] past the week's start to roll
+	/// its board to it: not overdue.
+	NotYet,
+	/// None, though it has: overdue past `OVERDUE`, as `never_fetched`.
+	Missing,
+}
+
 /// Everything a day bite's decision reads: a pass that finds it unchanged
 /// does nothing for the bite. Coarse: never a response id, so a board kept
 /// every ten minutes that says the same changes nothing.
@@ -310,7 +399,7 @@ struct Candidate {
 struct Basis {
 	lookup: Lookup,
 	/// Whether a readable board of its week is held.
-	board: bool,
+	board: BoardOf,
 	/// Whether now is past its instant plus `POST_GRACE`.
 	ready: bool,
 	/// Whether the `game-teams` setting read this pass.
@@ -334,9 +423,10 @@ enum Decision {
 }
 
 /// Whether the scoreboard says `status` is of a game called off: `post` and
-/// not completed, postponed or cancelled.
+/// not completed, postponed or cancelled. A `completed` that does not read
+/// says nothing, and the game stays a candidate.
 fn called_off(status: &nfl_feed::Status) -> bool {
-	status.state == Some(nfl_feed::GameState::Post) && status.completed != Some(true)
+	status.state == Some(nfl_feed::GameState::Post) && status.completed == Some(false)
 }
 
 /// The decision `basis` gives a bite said at `at`, with the `game-teams`
@@ -348,9 +438,12 @@ fn decide(basis: &Basis, teams: Option<&Teams>) -> Decision {
 			Lookup::Week(_) | Lookup::Unknown => Decision::Waits(Some(false)),
 		};
 	};
-	if !basis.board {
-		// A week home never kept a readable board of, or not yet.
-		return Decision::Waits(Some(false));
+	match basis.board {
+		BoardOf::Held => {}
+		// ESPN may not have rolled to it yet.
+		BoardOf::NotYet => return Decision::Waits(None),
+		// A week home never kept a readable board of.
+		BoardOf::Missing => return Decision::Waits(Some(false)),
 	}
 	if basis.games.iter().any(|game| game.stands == Stands::NoKickoff) {
 		return Decision::Waits(Some(false));
@@ -410,6 +503,11 @@ struct Looking<'a> {
 	conn: &'a mut SqliteConnection,
 	weeks: &'a mut HashMap<Week, Seen>,
 	open: HashMap<String, bool>,
+	/// The boards this pass may still read ([`READS`]).
+	budget: Budget,
+	/// Each week brought up to date this pass, and whether its reading is
+	/// whole.
+	read: HashMap<Week, bool>,
 }
 
 impl Looking<'_> {
@@ -441,36 +539,53 @@ impl Looking<'_> {
 		Ok(Stands::Open { fetched })
 	}
 
-	/// A bite said at `at`'s basis but for `ready` and `teams_read`, which
+	/// A bite said at `at`'s basis as of `now` but for `teams_read`, which
 	/// the caller sets: its week by the calendars (an older season's read
 	/// when it is before every one held), and that week's and the week
-	/// before's boards brought up to date once a pass (`needed`).
-	async fn basis(&mut self, calendars: &mut Calendars, needed: &mut HashSet<Week>, at: DateTime<Utc>) -> Result<Basis, VoiceError> {
-		let lookup = if let Some(lookup) = calendars.lookup(at) {
-			lookup
-		} else {
-			calendars.older(self.conn).await?;
-			calendars.lookup(at).unwrap_or(Lookup::Unknown)
+	/// before's boards brought up to date once a pass. `None` when [`READS`]
+	/// cut a reading it needs short: the bite is looked at next pass.
+	async fn basis(&mut self, calendars: &mut Calendars, at: DateTime<Utc>, now: DateTime<Utc>) -> Result<Option<Basis>, VoiceError> {
+		let lookup = match calendars.lookup(at) {
+			Some(lookup) => lookup,
+			None if calendars.held.is_empty() => return Ok(None),
+			None => {
+				calendars.older(self.conn, &mut self.budget).await?;
+				let Some(lookup) = calendars.lookup(at) else { return Ok(None) };
+				lookup
+			}
 		};
 		let (board, games) = if let Lookup::Week(week) = lookup {
 			let before = calendars.before(&week);
 			for of in std::iter::once(week).chain(before) {
-				if needed.insert(of) {
-					self.weeks.entry(of).or_default().refresh(self.conn, &of).await?;
+				let whole = if let Some(whole) = self.read.get(&of) {
+					*whole
+				} else {
+					let whole = self.weeks.entry(of).or_default().refresh(self.conn, &of, &mut self.budget).await?;
+					self.read.insert(of, whole);
+					whole
+				};
+				if !whole {
+					return Ok(None);
 				}
 			}
-			let board = self.weeks.get(&week).is_some_and(|seen| seen.board.is_some());
+			let board = if self.weeks.get(&week).is_some_and(|seen| seen.board.is_some()) {
+				BoardOf::Held
+			} else if now >= week.start + ROLL {
+				BoardOf::Missing
+			} else {
+				BoardOf::NotYet
+			};
 			(board, self.candidates(at, week, before).await?)
 		} else {
-			(false, Vec::new())
+			(BoardOf::Missing, Vec::new())
 		};
-		Ok(Basis {
+		Ok(Some(Basis {
 			lookup,
 			board,
-			ready: false,
+			ready: now >= at + POST_GRACE,
 			teams_read: false,
 			games,
-		})
+		}))
 	}
 
 	/// The candidates of a bite said at `at` in `week`, `before` the week
@@ -485,7 +600,7 @@ impl Looking<'_> {
 				.weeks
 				.get(&of)
 				.and_then(|seen| seen.board.as_ref())
-				.map(|board| board.games.clone())
+				.map(|(_, board)| board.games.clone())
 				.unwrap_or_default();
 			for game in games {
 				if !listed.insert(game.id.clone()) || called_off(&game.status) {
@@ -523,8 +638,7 @@ impl Looking<'_> {
 /// failure on one bite's row is counted in [`Pass::failed`] and holds up no
 /// other.
 pub(crate) async fn place_days(db: &SqlitePool, days: &mut Days, now: DateTime<Utc>, budget: usize, passed: &mut Pass) -> Result<(), VoiceError> {
-	passed.unreadable += days.unreadable;
-	if days.pending.is_empty() {
+	if days.pending.is_empty() && days.unreadable.is_empty() {
 		days.weeks.clear();
 		return Ok(());
 	}
@@ -539,14 +653,18 @@ pub(crate) async fn place_days(db: &SqlitePool, days: &mut Days, now: DateTime<U
 		None
 	};
 	let mut conn = db.acquire().await?;
-	days.calendars.refresh(&mut conn).await?;
+	let mut reads = Budget(READS);
+	days.calendars.refresh(&mut conn, &mut reads).await?;
+	days.recheck_unreadable(&mut conn).await?;
+	passed.unreadable += days.unreadable.len();
 	let mut decided = Vec::new();
 	let mut gone = Vec::new();
-	let mut needed = HashSet::new();
 	let mut looking = Looking {
 		conn: &mut conn,
 		weeks: &mut days.weeks,
 		open: HashMap::new(),
+		budget: reads,
+		read: HashMap::new(),
 	};
 	for (key, waiting) in &mut days.pending {
 		if let Some(reason) = waiting.unplaced {
@@ -559,8 +677,10 @@ pub(crate) async fn place_days(db: &SqlitePool, days: &mut Days, now: DateTime<U
 			passed.unreadable += 1;
 			continue;
 		};
-		let mut basis = looking.basis(&mut days.calendars, &mut needed, at).await?;
-		basis.ready = now >= at + POST_GRACE;
+		let Some(mut basis) = looking.basis(&mut days.calendars, at, now).await? else {
+			passed.days_carried += 1;
+			continue;
+		};
 		basis.teams_read = teams.is_some();
 		let (overdue, held) = if let Some((_, overdue)) = waiting.held.as_ref().filter(|(held, _)| *held == basis) {
 			(*overdue, true)
@@ -586,6 +706,7 @@ pub(crate) async fn place_days(db: &SqlitePool, days: &mut Days, now: DateTime<U
 			waiting.held = Some((basis, overdue));
 		}
 	}
+	let needed: HashSet<Week> = looking.read.into_keys().collect();
 	for key in gone {
 		days.pending.remove(&key);
 	}
@@ -679,7 +800,7 @@ async fn settle(conn: &mut SqliteConnection, key: &BiteKey, decision: Decision, 
 
 #[cfg(test)]
 mod tests {
-	use super::{decide, Basis, Candidate, Decision, Lookup, Stands};
+	use super::{decide, Basis, BoardOf, Candidate, Decision, Lookup, Stands};
 	use crate::settings::Teams;
 	use chrono::{DateTime, Utc};
 	use nfl_feed::scoreboard::Week;
@@ -711,7 +832,7 @@ mod tests {
 	fn basis(games: Vec<Candidate>) -> Basis {
 		Basis {
 			lookup: Lookup::Week(week()),
-			board: true,
+			board: BoardOf::Held,
 			ready: true,
 			teams_read: true,
 			games,
@@ -764,9 +885,26 @@ mod tests {
 		assert_eq!(decide(&open(false), None), Decision::Waits(Some(false)), "never_fetched past OVERDUE");
 		assert_eq!(decide(&basis(vec![game("1", "GB", Stands::NoKickoff)]), None), Decision::Waits(Some(false)));
 		assert_eq!(
-			decide(&Basis { board: false, ..basis(vec![]) }, None),
+			decide(
+				&Basis {
+					board: BoardOf::Missing,
+					..basis(vec![])
+				},
+				None
+			),
 			Decision::Waits(Some(false)),
 			"a week home never saw"
+		);
+		assert_eq!(
+			decide(
+				&Basis {
+					board: BoardOf::NotYet,
+					..basis(vec![])
+				},
+				None
+			),
+			Decision::Waits(None),
+			"not overdue before ESPN can have rolled"
 		);
 		assert_eq!(
 			decide(

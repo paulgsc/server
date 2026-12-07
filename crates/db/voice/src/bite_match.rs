@@ -175,6 +175,8 @@ pub struct DayBites {
 	pub read: Vec<(GameBite, Option<Reason>)>,
 	/// The ones whose row does not read ([`Bites::unreadable`]).
 	pub unreadable: usize,
+	/// Their keys, so the reconciler can read each again.
+	pub unreadable_keys: Vec<BiteKey>,
 }
 
 /// The rows of a day read, which name `read_bites!`'s columns and
@@ -186,8 +188,14 @@ macro_rules! day_bites {
 			.iter()
 			.filter_map(|row| Some(((row.subject_id.clone(), row.note_id.clone()), Reason::named(row.unplaced.as_deref()?)?)))
 			.collect();
+		let all: Vec<BiteKey> = rows.iter().map(|row| (row.subject_id.clone(), row.note_id.clone())).collect();
 		let bites = read_bites!(rows);
+		let unreadable_keys = all
+			.into_iter()
+			.filter(|key| !bites.read.iter().any(|bite| bite.subject == key.0 && bite.note_id == key.1))
+			.collect();
 		DayBites {
+			unreadable_keys,
 			read: bites
 				.read
 				.into_iter()

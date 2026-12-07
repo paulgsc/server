@@ -538,8 +538,8 @@ C1845, C1846) each found the guess wrong at a week's edge.
   past ESPN's roll (2020's BAL–PIT), whose new kickoff the week before's
   board gives. A candidate kicked off by t, less than
   `game_feed::pass::POST_GRACE` (8 h) before it, and is not called off
-  (`post`, not completed) by the board listing it. A game whose kickoff
-  does not read holds the bite.
+  (`post`, with `completed` false) by the board listing it. A game whose
+  kickoff does not read holds the bite.
 - **When it decides:** once now ≥ t + `POST_GRACE`, a readable board of W
   is held, and every candidate holds a whole final (`whole_final`). A
   game's end is its last play's wallclock plus `reconcile::WINDOW`, so it
@@ -551,7 +551,9 @@ C1845, C1846) each found the guess wrong at a week's edge.
   `POST_GRACE` after t.
 - **Final until an engine bump.** The decision is a `bite_match` row:
   placed, `placed_in` its game and matched there exactly as that game's
-  bites are; unplaced, `unmatched` (or `no-scenario` for a bite said first
+  bites are (`game_at`: when no board kept by its time lists the game, as
+  for one postponed past the roll, its teams and kickoff come from its
+  summary); unplaced, `unmatched` (or `no-scenario` for a bite said first
   that nothing mapped) with its `reason`. A later setting, board or final
   changes nothing. A mapping only renames an unplaced bite, its reason
   kept; a placed one is a bite of its game, so a mapping, or its game's log
@@ -567,10 +569,18 @@ C1845, C1846) each found the guess wrong at a week's edge.
   The reads that make a basis are per week, not per bite: each board in a
   window is read once per process (a later pass reads only the boards kept
   since), a whole final's end once, and an open candidate's final once a
-  pass.
+  pass. Every walk over boards, the calendars' included, takes from one
+  budget of `place::READS` (200) boards a pass and resumes where it stopped;
+  a bite whose reading was cut short is left for the next pass
+  (`days_carried`), never decided or counted on half of it. Once overdue, a
+  waiting bite is read again by its key each pass, so one deleted while it
+  waited is let go rather than counted for good, as a game waiting on its
+  final reads its bites each pass; one deleted while not overdue is let go
+  at the next restart.
 - **Counted while it waits** (#1347): past `reconcile::OVERDUE` (a day), as
   `bite-matched/never_fetched` when it waits on a calendar or a week home
-  never kept a readable board of, a kickoff that does not read, or games
+  never kept a readable board of (once `ROLL` past the week's start, so a
+  late roll is not an alarm), a kickoff that does not read, or games
   home never fetched; `no_final` when it waits on a game home fetched. The
   grace and an unread `game-teams` are never counted (the feed says an
   unread setting itself). A day bite whose row does not read is

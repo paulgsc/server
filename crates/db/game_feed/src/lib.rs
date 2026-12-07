@@ -276,7 +276,7 @@ async fn newest_summary(conn: &mut SqliteConnection, game: &str, as_of: &str) ->
 
 /// The latest time a `fetched_at` can be: every kept response is at or
 /// before it.
-const ANY_TIME: &str = "9999";
+pub const ANY_TIME: &str = "9999";
 
 /// The fewest plays a final summary holds to be taken as the whole game.
 ///
@@ -430,6 +430,35 @@ pub async fn board_before(conn: &mut SqliteConnection, at: &str, id: i64, after:
 		id,
 		after,
 		after_id
+	)
+	.fetch_optional(&mut *conn)
+	.await?;
+	Ok(row.map(|row| KeptBoard {
+		board: board(&row.body),
+		fetched_at: row.fetched_at,
+		id: row.id,
+	}))
+}
+
+/// The scoreboard kept with a 200 just after `(after, after_id)` in fetch
+/// order.
+///
+/// It is fetched at or before `upto`: one seek of
+/// `game_feed_response_scoreboard_by_time`, the walk [`board_before`] makes
+/// the other way (GWB22). `None` once none is left.
+///
+/// # Errors
+/// Any `sqlx` failure.
+pub async fn board_after(conn: &mut SqliteConnection, after: &str, after_id: i64, upto: &str) -> Result<Option<KeptBoard>, sqlx::Error> {
+	let row = sqlx::query!(
+		r#"SELECT r.response_id AS "id!: i64", r.fetched_at, b.body
+		   FROM game_feed_response r JOIN game_feed_body b ON b.sha256 = r.sha256
+		   WHERE r.kind = 'scoreboard' AND r.status = 200 AND r.fetched_at >= ?1 AND r.fetched_at <= ?3
+		     AND (r.fetched_at > ?1 OR r.response_id > ?2)
+		   ORDER BY r.fetched_at, r.response_id LIMIT 1"#,
+		after,
+		after_id,
+		upto
 	)
 	.fetch_optional(&mut *conn)
 	.await?;
