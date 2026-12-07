@@ -69,9 +69,22 @@ recover included) and any special-teams touchdown (a kick, punt or
 blocked-kick return) is a big play whatever its yards: big at least, and
 bigger if its yards earn it (the owner, 2026-11-21, C967). A turnover on
 downs is not one (the owner, C967 closed), nor is a field goal kicked,
-made or missed (a blocked one run back is its kick return). Everything else is big by its yards alone (D8). A blocked punt the
+made or missed: the kick stays out, and one run back is its kick return,
+a missed one too (the owner, C1840). Everything else is big by its yards alone (D8). A blocked punt the
 other side runs back is its punt return, a blocked field goal its kick
-return (#3334); the kickers' own recovery gains nothing.
+return (#3334), big from 20 yards as a blocked punt's is: a blocked kick
+has no ordinary return for the kickoff's 40-yard bar (the owner, C1842).
+The kickers' own recovery of their blocked kick gains nothing.
+
+A kick is read against the kickers, since ESPN gives them the ball
+(#1092): the returners' muff or fumble after the kick that the kickers
+have at the end (the last "recovered by") is a turnover, the returners'
+fumble lost, its return the kickers' and its unit their special teams',
+both sides of it (the owner, C1841); a ball the returners kept, or a
+blocked kick the other side ran back, is none. A turnover is read as the
+play stood, like every other reading (#1093). ESPN's scoring-summary
+texts ("50 Yd pass from …", "76 Yd Return of Blocked Field Goal (… Kick)")
+give their yards, kind and distance, and carry their try (#1089).
 
 A play is read as it stood. After a review that reversed it, only ESPN's
 ruling after "REVERSED." counts, so a return touchdown taken back is not

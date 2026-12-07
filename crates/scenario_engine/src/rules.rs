@@ -12,7 +12,7 @@ use crate::{
 };
 use chrono::{DateTime, FixedOffset, Offset, TimeDelta, Utc};
 use game_scenarios::{Kind, Moment, Phase as When, Scenario, Size, Unit};
-use nfl_feed::GameState;
+use nfl_feed::{summary::Play, GameState};
 use std::cmp::Reverse;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -297,15 +297,21 @@ impl<'s> Cx<'s> {
 	fn big_play(&self, i: usize) -> Option<BigPlay> {
 		let play = self.so_far.plays[i].play;
 		let gained = read::gain_by(play);
+		// A blocked kick's return is big from 20, as a blocked punt's is: it
+		// has no ordinary return for the kickoff's 40-yard bar (C1842).
+		let size_of = |kind: Kind, yards: i64| {
+			let least = if read::is_blocked_kick_return(play) { Size::Big } else { kind.least() };
+			Size::of_yards(yards).filter(|size| *size >= least)
+		};
 		// Any turnover or special-teams touchdown is big whatever its yards
 		// (C967); its own yards may make it bigger. Anything else is big by
 		// its yards alone (D8).
 		let (kind, yards, theirs, size) = if let Some((kind, theirs)) = read::always_big(play) {
 			let yards = gained.filter(|(k, ..)| *k == kind).map_or(0, |(_, yards, _)| yards);
-			(kind, yards, theirs, kind.size(yards).unwrap_or(Size::Big))
+			(kind, yards, theirs, size_of(kind, yards).unwrap_or(Size::Big))
 		} else {
 			let (kind, yards, theirs) = gained?;
-			(kind, yards, theirs, kind.size(yards)?)
+			(kind, yards, theirs, size_of(kind, yards)?)
 		};
 		let team = play.possession.as_deref()?;
 		let by = if theirs { team } else { self.so_far.other(team)? };
@@ -408,27 +414,47 @@ impl<'s> Cx<'s> {
 			Moment::Try => of(Unit::Coaching, self.scorer(i).or(offense)),
 			Moment::Kick => of(Unit::SpecialTeams, self.scorer(i).or(offense)),
 			Moment::OnsideKick | Moment::Kickoff => of(Unit::SpecialTeams, offense),
-			Moment::BigPlay => self.big_play(i).and_then(|big| self.gained(big.kind, &big.by)),
+			Moment::BigPlay => self.big_play(i).and_then(|big| self.gained(play, big.kind, &big.by)),
 			Moment::LeadChange => {
 				let scorer = self.scorer(i)?;
 				match read::gain_by(play) {
-					// A return for the score: the returners'.
-					Some((kind, _, false)) => self.gained(kind, scorer),
+					// A return for the score: the returners', or the kickers'
+					// off the returners' muff.
+					Some((kind, _, theirs)) if !theirs || read::lost_by_the_returners(play) => self.gained(play, kind, scorer),
 					_ => self.by_the_ball(Some(scorer)),
 				}
 			}
-			Moment::Turnover | Moment::Penalty | Moment::Sack | Moment::Injury | Moment::ThirdAndLong | Moment::Snap | Moment::RedZone | Moment::OpeningDrive => {
-				self.by_the_ball(offense)
-			}
+			// The team that lost it: on a kick, the returners (#1092).
+			Moment::Turnover => self.by_the_ball(self.lost_it(play)),
+			Moment::Penalty | Moment::Sack | Moment::Injury | Moment::ThirdAndLong | Moment::Snap | Moment::RedZone | Moment::OpeningDrive => self.by_the_ball(offense),
 			Moment::TwoMinute | Moment::Halftime | Moment::Pregame | Moment::Final | Moment::Watching => None,
 		}
 	}
 
-	/// Whose unit a gain of `kind` by `by` was: a kick or punt return is the
-	/// returners' special teams, a pass or run goes by the ball, and an
-	/// interception or fumble return is the defense's (as the owner says it:
-	/// ours, or our offense's when the other side returned it).
-	fn gained(&self, kind: Kind, by: &str) -> Option<(Unit, Option<String>)> {
+	/// The team that lost the ball on `play`: the team ESPN gave it, or, on a
+	/// kick the returners muffed, the returners (#1092).
+	fn lost_it<'p>(&'p self, play: &'p Play) -> Option<&'p str> {
+		let holder = play.possession.as_deref()?;
+		if read::lost_by_the_returners(play) {
+			self.so_far.other(holder)
+		} else {
+			Some(holder)
+		}
+	}
+
+	/// Whose unit a gain of `kind` by `by` on `play` was: a kick or punt
+	/// return is the returners' special teams, a pass or run goes by the
+	/// ball, and an interception or fumble return is the defense's (as the
+	/// owner says it: ours, or our offense's when the other side returned
+	/// it). The kickers' ball off the returners' muff is special teams', both
+	/// sides of it (C1841): the coverage team's, or ours that muffed it.
+	fn gained(&self, play: &Play, kind: Kind, by: &str) -> Option<(Unit, Option<String>)> {
+		if kind == Kind::FumbleReturn && read::lost_by_the_returners(play) {
+			return Some(match self.us {
+				Some(us) if us != by => (Unit::SpecialTeams, Some(us.to_owned())),
+				_ => (Unit::SpecialTeams, Some(by.to_owned())),
+			});
+		}
 		match kind {
 			Kind::KickReturn | Kind::PuntReturn => Some((Unit::SpecialTeams, Some(by.to_owned()))),
 			Kind::Pass | Kind::Run => self.by_the_ball(Some(by)),
@@ -496,7 +522,7 @@ impl<'s> Cx<'s> {
 					Turnover::Fumble => "lost a fumble",
 					Turnover::OnDowns => "turned it over on downs",
 				};
-				Some((100, words::turned_over(offense?, how)))
+				Some((100, words::turned_over(self.lost_it(play)?, how)))
 			}
 			Moment::LeadChange => {
 				let us = self.us?;
