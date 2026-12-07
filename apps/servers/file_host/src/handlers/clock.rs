@@ -235,6 +235,18 @@ mod tests {
 			StatusCode::OK
 		);
 
+		// A tune (CLK11): kept like any record; one that moves nothing is a
+		// `422` naming `to`.
+		let tune = json!({ "id": "t1", "kind": "tune", "day": 9, "recordedAt": "2026-12-07T09:00:00.000Z", "body": { "bias": 15, "decision": "accepted", "from": 450, "param": "sleep.workdayMinutes", "policy": 3, "predictor": "sleep", "to": 465, "weeks": 3 } });
+		let (status, answer) = call(&state, Method::PUT, &put_path("t1"), Some(&phone), Some(tune.to_string())).await;
+		assert_eq!((status, answer), (StatusCode::OK, json!({ "record": tune, "change": "added" })));
+		let mut still = tune.clone();
+		still["id"] = json!("t2");
+		still["body"]["to"] = json!(450);
+		let (status, answer) = call(&state, Method::PUT, &put_path("t2"), Some(&phone), Some(still.to_string())).await;
+		assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+		assert!(answer.to_string().contains("\"body.to\""), "the refusal names to: {answer}");
+
 		let (status, answer) = call(&state, Method::GET, "/clock/records?from=3&until=5", Some(&phone), None).await;
 		assert_eq!(status, StatusCode::OK);
 		assert_eq!(answer, json!({ "records": [sent, spaced] }));
