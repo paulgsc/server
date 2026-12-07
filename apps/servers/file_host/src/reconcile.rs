@@ -354,6 +354,7 @@ pub(crate) async fn reconcile(db: &SqlitePool, game: &str, now: DateTime<Utc>) -
 		// the write lock before the check, so no other writer lands between
 		// them and the upgrade cannot fail as busy.
 		let mut tx = sqlx::Connection::begin_with(&mut *conn, "BEGIN IMMEDIATE").await?;
+		let before = bite_match::newest_match(&mut tx, &bite.subject, &bite.note_id).await?;
 		let added = bite_match::add_match(&mut tx, &bite.subject, &bite.note_id, &matched, &stamp).await?;
 		tx.commit().await?;
 		done.added += usize::from(added);
@@ -998,6 +999,41 @@ mod tests {
 		assert_eq!(held::seen(&snapshotter).counted(Step::BiteUnmeasuredClock), Some(1));
 		let again = reconcile(&db, GAME, end).await.unwrap();
 		assert_eq!((again.added, again.unmeasured), (0, 0), "counted once, not each pass");
+	}
+
+	/// #1355 with #1353's R2: an unmeasured miss whose game's log grows gets a
+	/// row with the newer `log_row`, but it is the same miss, so it is not
+	/// counted again.
+	#[tokio::test(flavor = "multi_thread")]
+	async fn an_unmeasured_miss_is_not_counted_again_when_its_log_grows() {
+		let db = pool().await;
+		let plays = plays();
+		let play = third_long(&plays);
+		kept_game(&db, &play).await;
+		let t = wall(&play);
+		bite(
+			&db,
+			"slow",
+			Some("in.third-long"),
+			"just-happened",
+			t + TimeDelta::seconds(30) - TimeDelta::minutes(3),
+			None,
+		)
+		.await;
+		let end = wall(plays.last().unwrap()) + TimeDelta::minutes(5);
+		assert_eq!(reconcile(&db, GAME, end).await.unwrap().unmeasured, 1);
+		// ESPN revises a play: the log grows past the miss's row.
+		let mut revised: Value = serde_json::from_slice(FINAL).unwrap();
+		revised["drives"]["previous"][0]["plays"][0]["text"] = json!("A revised play.");
+		keep(&db, Fetched::Summary(GAME), revised.to_string().as_bytes(), end + TimeDelta::minutes(30)).await;
+		let recorder = DebuggingRecorder::new();
+		let snapshotter = recorder.snapshotter();
+		let grown = metrics::with_local_recorder(&recorder, || {
+			tokio::task::block_in_place(|| tokio::runtime::Handle::current().block_on(reconcile(&db, GAME, end + TimeDelta::minutes(40))))
+		})
+		.unwrap();
+		assert_eq!((grown.added, grown.unmeasured), (1, 0), "a newer row, the same miss: {grown:?}");
+		assert_eq!(held::seen(&snapshotter).counted(Step::BiteUnmeasuredClock), None);
 	}
 
 	/// #1348: a bite that does not read is left out, its game's other bites
