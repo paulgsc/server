@@ -120,32 +120,55 @@ pub async fn unmatched_before(conn: &mut SqliteConnection, game: &str, before: &
 	Ok(rows.len())
 }
 
-/// What a finished game's reconcile depends on that can change.
+/// What a finished game's reconcile depends on that can change, of its bites.
 ///
-/// It is how many bites were said about `game` plus how many mappings they
-/// have. The reconciler's worker compares it to see whether a game needs
-/// another pass.
+/// Its bites and their mappings, by how many and the newest of each, so one
+/// bite deleted and another added between two passes still reads as a change
+/// (a count alone did not, paulgsc/server#1351).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct BiteState {
+	pub bites: i64,
+	/// The newest bite's `game_bite` rowid: a new bite is always newer.
+	pub newest_bite: Option<i64>,
+	pub mappings: i64,
+	pub newest_mapping: Option<i64>,
+}
+
+/// [`BiteState`] of `game`'s bites now.
 ///
 /// # Errors
 /// Any `sqlx` failure.
-pub async fn bite_state(conn: &mut SqliteConnection, game: &str) -> Result<i64, sqlx::Error> {
-	sqlx::query_scalar!(
-		r#"SELECT COUNT(*) + COALESCE(SUM((SELECT COUNT(*) FROM bite_mapping m WHERE m.subject_id = b.subject_id AND m.note_id = b.note_id)), 0)
-		          AS "n!: i64"
+pub async fn bite_state(conn: &mut SqliteConnection, game: &str) -> Result<BiteState, sqlx::Error> {
+	let row = sqlx::query!(
+		r#"SELECT COUNT(*) AS "bites!: i64", MAX(b.rowid) AS "newest_bite?: i64",
+		          COALESCE(SUM((SELECT COUNT(*) FROM bite_mapping m WHERE m.subject_id = b.subject_id AND m.note_id = b.note_id)), 0)
+		            AS "mappings!: i64",
+		          MAX((SELECT MAX(m.mapping_id) FROM bite_mapping m WHERE m.subject_id = b.subject_id AND m.note_id = b.note_id))
+		            AS "newest_mapping?: i64"
 		   FROM voice_note n JOIN game_bite b ON b.subject_id = n.subject_id AND b.note_id = n.note_id
 		   WHERE n.of_kind = 'game' AND n.of_ref = ?1"#,
 		game
 	)
 	.fetch_one(&mut *conn)
-	.await
+	.await?;
+	Ok(BiteState {
+		bites: row.bites,
+		newest_bite: row.newest_bite,
+		mappings: row.mappings,
+		newest_mapping: row.newest_mapping,
+	})
 }
 
 /// The games with a bite no pass has matched since it was said or last mapped.
 ///
 /// Whichever week they were in: a bite that reached home late, a game that
 /// left the newest scoreboard before it was reconciled, a mapping added
-/// after, or a bite whose newest match was made under an engine older than
-/// `engine_version` (so a rule change re-matches every bite once, #3040).
+/// after, a bite whose newest match was made under an engine older than
+/// `engine_version` (so a rule change re-matches every bite once, #3040), or
+/// a bite whose newest match is `unmatched` and whose game's play log grew
+/// since it was made (paulgsc/server#1351): plays that came later may hold
+/// its play. One still unmatched after that is listed again each pass, as a
+/// mapping that changed nothing is, and the worker's `Done` holds it off.
 ///
 /// # Errors
 /// Any `sqlx` failure.
@@ -157,7 +180,11 @@ pub async fn games_with_bites_to_match(conn: &mut SqliteConnection, engine_versi
 		          OR (SELECT MAX(p.mapped_at) FROM bite_mapping p WHERE p.subject_id = b.subject_id AND p.note_id = b.note_id)
 		             >= (SELECT MAX(m.matched_at) FROM bite_match m WHERE m.subject_id = b.subject_id AND m.note_id = b.note_id)
 		          OR (SELECT m.engine_version FROM bite_match m WHERE m.subject_id = b.subject_id AND m.note_id = b.note_id
-		              ORDER BY m.match_id DESC LIMIT 1) < ?1)
+		              ORDER BY m.match_id DESC LIMIT 1) < ?1
+		          OR EXISTS (SELECT 1 FROM bite_match m
+		                     WHERE m.match_id = (SELECT MAX(l.match_id) FROM bite_match l WHERE l.subject_id = b.subject_id AND l.note_id = b.note_id)
+		                       AND m.method = 'unmatched'
+		                       AND (SELECT p.seen_at FROM game_feed_play p WHERE p.game_id = n.of_ref ORDER BY p.row_id DESC LIMIT 1) > m.matched_at))
 		   ORDER BY n.of_ref"#,
 		engine_version
 	)
