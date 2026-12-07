@@ -1,10 +1,10 @@
 -- Two indexes for placing a bite said with no game known (paulgsc/some-ui#3721,
--- GWB22, call C1845). Indexes only: no row and no table changes, and every
+-- GWB22, call C1846). Indexes only: no row and no table changes, and every
 -- trigger stands (docs/schema.md).
 --
 -- `game_feed_response_scoreboard_by_time`: the scoreboard kept by a past
--- instant, and the first after it (`game_feed_repo::week`,
--- `scoreboards_around`). Ordered by `response_id` alone, that read walked
+-- instant, the first after it, and the newest (`game_feed_repo::week`,
+-- `board_before`, `board_after`). Ordered by `response_id` alone, that read walked
 -- back over every response kept since the instant, summaries included; by
 -- this index it is one seek. A later rebuild of `game_feed_response` must
 -- recreate it, as it does `game_feed_response_by_game`.

@@ -364,7 +364,7 @@ steps! {
 	/// Open: 1 while bites said with no game known (GWB22) are due and the
 	/// `game-teams` setting does not read, so the reconciler places none
 	/// that had several games in play (the one case that reads it); 0 once
-	/// it reads. Held, not said each pass (C1845).
+	/// it reads. Held, not said each pass (C1846).
 	BiteTeamsUnreadable => BiteMatched, "teams_unreadable", open;
 	/// A bite said without the live connection (no `clock_offset_ms`, so its
 	/// time is the phone's own) that missed its play's window: counted once,

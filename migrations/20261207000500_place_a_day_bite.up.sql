@@ -13,9 +13,10 @@
 --                NULL on every other row. An unplaced bite is `unmatched`
 --                (or `no-scenario`, for a bite said first that nothing
 --                mapped, since `unmatched` names a scenario) with a reason.
---                Home decides only once every game that could have been in
---                play holds its whole final (call C1845), so the decision is
---                final: only an engine bump places the bite again.
+--                Home decides only once the bite's scoreboard week is over
+--                and every game that could have been in play holds its whole
+--                final (call C1846), so the decision is final: only an
+--                engine bump places the bite again.
 --
 -- Additive: SQLite adds each column with its CHECK in place, so no rebuild,
 -- and `bite_match_is_append_only` and `bite_match_leaves_with_account` stand

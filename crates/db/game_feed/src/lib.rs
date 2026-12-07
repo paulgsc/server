@@ -334,24 +334,6 @@ pub async fn wallclocks(conn: &mut SqliteConnection, game: &str) -> Result<Vec<S
 	.await
 }
 
-/// The newest summary response kept for `game`, whatever ESPN answered: an
-/// indexed read of `game_feed_response_by_game`.
-///
-/// Whether home holds a game's whole final changes only when such a row is
-/// added, so the reconciler keeps a waiting day bite keyed by these and
-/// reads nothing more while none changed (GWB22, C1845).
-///
-/// # Errors
-/// Any `sqlx` failure.
-pub async fn newest_summary_id(conn: &mut SqliteConnection, game: &str) -> Result<Option<i64>, sqlx::Error> {
-	sqlx::query_scalar!(
-		r#"SELECT MAX(response_id) AS "id?: i64" FROM game_feed_response WHERE game_id = ?1 AND kind = 'summary'"#,
-		game
-	)
-	.fetch_one(&mut *conn)
-	.await
-}
-
 /// Whether home ever fetched a summary of `game`, whatever ESPN answered.
 ///
 /// The reconciler names a game home never fetched apart from one fetched but
@@ -428,68 +410,65 @@ fn board(body: &[u8]) -> Option<Scoreboard> {
 	}
 }
 
-/// The scoreboards around `at`: the newest kept with a 200 and fetched by
-/// it, and the first fetched after it, by their response ids.
-///
-/// The first is the week as home saw it then; the second says the week a
-/// scoreboard asleep for most of a day rolled to late, and how a game it
-/// lists stood after `at` (GWB22, C1845). Both are one read of
-/// `game_feed_response_scoreboard_by_time`, whatever the table holds.
-///
-/// # Errors
-/// Any `sqlx` failure.
-pub async fn scoreboards_around(conn: &mut SqliteConnection, at: &str) -> Result<(Option<i64>, Option<i64>), sqlx::Error> {
-	let before = sqlx::query_scalar!(
-		r#"SELECT response_id AS "id!: i64" FROM game_feed_response
-		   WHERE kind = 'scoreboard' AND status = 200 AND fetched_at <= ?1
-		   ORDER BY fetched_at DESC, response_id DESC LIMIT 1"#,
-		at
-	)
-	.fetch_optional(&mut *conn)
-	.await?;
-	let after = sqlx::query_scalar!(
-		r#"SELECT response_id AS "id!: i64" FROM game_feed_response
-		   WHERE kind = 'scoreboard' AND status = 200 AND fetched_at > ?1
-		   ORDER BY fetched_at, response_id LIMIT 1"#,
-		at
-	)
-	.fetch_optional(&mut *conn)
-	.await?;
-	Ok((before, after))
+/// A scoreboard kept with a 200: its response id, when it was fetched, and
+/// the board, `None` when its body does not read by [`read`]'s rule.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct KeptBoard {
+	pub id: i64,
+	/// ISO-8601 UTC, the response's `fetched_at`.
+	pub fetched_at: String,
+	pub board: Option<Scoreboard>,
 }
 
-/// The newest scoreboard kept with a 200, by its response id.
+/// The scoreboard kept with a 200 just before `(at, id)` in fetch order.
 ///
-/// One seek of `game_feed_response_scoreboard_by_time`. How each game it lists stands
-/// now, which the reconciler reads a day bite's candidates by (GWB22,
-/// C1845).
-///
-/// # Errors
-/// Any `sqlx` failure.
-pub async fn newest_scoreboard_id(conn: &mut SqliteConnection) -> Result<Option<i64>, sqlx::Error> {
-	sqlx::query_scalar!(
-		r#"SELECT response_id AS "id!: i64" FROM game_feed_response
-		   WHERE kind = 'scoreboard' AND status = 200
-		   ORDER BY fetched_at DESC, response_id DESC LIMIT 1"#
-	)
-	.fetch_optional(&mut *conn)
-	.await
-}
-
-/// The scoreboard kept as response `id`, read by [`read`]'s rule; `None`
-/// when it is no scoreboard kept with a 200, or its body does not read.
+/// Fetched before `at`, or at `at` with a smaller response id. One seek of
+/// `game_feed_response_scoreboard_by_time`; a caller walking back passes
+/// the one it got.
 ///
 /// # Errors
 /// Any `sqlx` failure.
-pub async fn scoreboard(conn: &mut SqliteConnection, id: i64) -> Result<Option<Scoreboard>, sqlx::Error> {
-	let body = sqlx::query_scalar!(
-		"SELECT b.body FROM game_feed_response r JOIN game_feed_body b ON b.sha256 = r.sha256
-		 WHERE r.response_id = ?1 AND r.kind = 'scoreboard' AND r.status = 200",
+pub async fn board_before(conn: &mut SqliteConnection, at: &str, id: i64) -> Result<Option<KeptBoard>, sqlx::Error> {
+	let row = sqlx::query!(
+		r#"SELECT r.response_id AS "id!: i64", r.fetched_at, b.body
+		   FROM game_feed_response r JOIN game_feed_body b ON b.sha256 = r.sha256
+		   WHERE r.kind = 'scoreboard' AND r.status = 200 AND (r.fetched_at, r.response_id) < (?1, ?2)
+		   ORDER BY r.fetched_at DESC, r.response_id DESC LIMIT 1"#,
+		at,
 		id
 	)
 	.fetch_optional(&mut *conn)
 	.await?;
-	Ok(body.and_then(|body| board(&body)))
+	Ok(row.map(|row| KeptBoard {
+		id: row.id,
+		fetched_at: row.fetched_at,
+		board: board(&row.body),
+	}))
+}
+
+/// The scoreboard kept with a 200 just after `(at, id)` in fetch order.
+///
+/// Fetched after `at`, or at `at` with a larger response id. One seek of
+/// `game_feed_response_scoreboard_by_time`.
+///
+/// # Errors
+/// Any `sqlx` failure.
+pub async fn board_after(conn: &mut SqliteConnection, at: &str, id: i64) -> Result<Option<KeptBoard>, sqlx::Error> {
+	let row = sqlx::query!(
+		r#"SELECT r.response_id AS "id!: i64", r.fetched_at, b.body
+		   FROM game_feed_response r JOIN game_feed_body b ON b.sha256 = r.sha256
+		   WHERE r.kind = 'scoreboard' AND r.status = 200 AND (r.fetched_at, r.response_id) > (?1, ?2)
+		   ORDER BY r.fetched_at, r.response_id LIMIT 1"#,
+		at,
+		id
+	)
+	.fetch_optional(&mut *conn)
+	.await?;
+	Ok(row.map(|row| KeptBoard {
+		id: row.id,
+		fetched_at: row.fetched_at,
+		board: board(&row.body),
+	}))
 }
 
 /// A team's season as home last kept it: the schedule and when it was

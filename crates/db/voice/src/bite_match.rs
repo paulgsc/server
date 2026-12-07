@@ -95,7 +95,7 @@ macro_rules! read_bites {
 ///
 /// Its bites are those said about it (ESPN's event id, the note's `ref`, by
 /// `voice_note_by_ref`) and the bites said with no game known that home
-/// placed in it (GWB22, C1845): those whose newest match, made under
+/// placed in it (GWB22, C1846): those whose newest match, made under
 /// `engine_version`, has `placed_in` the game (by
 /// `bite_match_by_placed_game`). A day bite placed under an older engine is
 /// placed again first, never matched here.
@@ -137,8 +137,9 @@ pub async fn bites_of_game(conn: &mut SqliteConnection, game: &str, engine_versi
 /// are due to be placed, oldest note first; the ones whose row does not read
 /// are counted ([`Bites::unreadable`]).
 ///
-/// Placing is final (call C1845): home places a bite only once every game
-/// that could have been in play when it was said holds its whole final. So
+/// Placing is final (call C1846): home places a bite only once its
+/// scoreboard week is over and every game of it that could have been in
+/// play when it was said holds its whole final (or is called off). So
 /// one is due only when no match of it was made under `engine_version`
 /// (none yet, or an older engine's: placing is part of the matching rule,
 /// so a bump places every day bite again), or, unplaced, when the scenario
@@ -371,7 +372,7 @@ pub struct Match {
 	/// row, and a game is listed again only once its log passes it. For a
 	/// day bite placed in a game (GWB22), its game's, as for any of that
 	/// game's bites; `None` for one home could not place, whose decision is
-	/// final (C1845).
+	/// final (C1846).
 	pub log_row: Option<i64>,
 	/// For a bite said with no game known (a `day:` ref, GWB22) that home
 	/// placed, the game it placed it in, which the match is in; `None` for
@@ -761,7 +762,7 @@ mod tests {
 		day_bites_to_place(conn, engine).await.unwrap().read.into_iter().map(|bite| bite.note_id).collect()
 	}
 
-	/// GWB22, C1845: a bite said with no game known is never listed as a
+	/// GWB22, C1846: a bite said with no game known is never listed as a
 	/// game by its day. Unplaced, the decision is final: no play anywhere
 	/// lists it again, only an engine bump. Placed, it is a bite of its game,
 	/// read and listed under that game by the game's rules, until a bump.
