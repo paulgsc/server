@@ -305,6 +305,18 @@ pub async fn holds_final(conn: &mut SqliteConnection, game: &str) -> Result<bool
 	Ok(newest_summary(conn, game, ANY_TIME).await?.is_some_and(|summary| whole_final(&summary)))
 }
 
+/// The newest row of `game`'s play log, if it has one: it grows with every
+/// play home first sees and every revision, so the reconciler reads a game
+/// again once it changes (paulgsc/server#1351).
+///
+/// # Errors
+/// Any `sqlx` failure.
+pub async fn newest_play_row(conn: &mut SqliteConnection, game: &str) -> Result<Option<i64>, sqlx::Error> {
+	sqlx::query_scalar!(r#"SELECT MAX(row_id) AS "row?: i64" FROM game_feed_play WHERE game_id = ?1"#, game)
+		.fetch_one(&mut *conn)
+		.await
+}
+
 /// Whether home ever fetched a summary of `game`, whatever ESPN answered.
 ///
 /// The reconciler names a game home never fetched apart from one fetched but
