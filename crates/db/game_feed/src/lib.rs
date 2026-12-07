@@ -317,18 +317,6 @@ pub async fn newest_play_row(conn: &mut SqliteConnection, game: &str) -> Result<
 		.await
 }
 
-/// The newest row of the whole play log, if it has one.
-///
-/// One read of its key. The reconciler marks a bite said with no game known that it could
-/// not place with it, and places it again only once the log passes it
-/// (paulgsc/some-ui#3721, GWB22).
-///
-/// # Errors
-/// Any `sqlx` failure.
-pub async fn newest_row(conn: &mut SqliteConnection) -> Result<Option<i64>, sqlx::Error> {
-	sqlx::query_scalar!(r#"SELECT MAX(row_id) AS "row?: i64" FROM game_feed_play"#).fetch_one(&mut *conn).await
-}
-
 /// ESPN's wallclock of each play version kept for `game` that has one.
 ///
 /// Oldest row first, read by `game_feed_play_by_game`, a few hundred rows
@@ -343,6 +331,24 @@ pub async fn wallclocks(conn: &mut SqliteConnection, game: &str) -> Result<Vec<S
 		game
 	)
 	.fetch_all(&mut *conn)
+	.await
+}
+
+/// The newest summary response kept for `game`, whatever ESPN answered: an
+/// indexed read of `game_feed_response_by_game`.
+///
+/// Whether home holds a game's whole final changes only when such a row is
+/// added, so the reconciler keeps a waiting day bite keyed by these and
+/// reads nothing more while none changed (GWB22, C1845).
+///
+/// # Errors
+/// Any `sqlx` failure.
+pub async fn newest_summary_id(conn: &mut SqliteConnection, game: &str) -> Result<Option<i64>, sqlx::Error> {
+	sqlx::query_scalar!(
+		r#"SELECT MAX(response_id) AS "id?: i64" FROM game_feed_response WHERE game_id = ?1 AND kind = 'summary'"#,
+		game
+	)
+	.fetch_one(&mut *conn)
 	.await
 }
 
@@ -396,7 +402,9 @@ pub async fn summary(conn: &mut SqliteConnection, game: &str, as_of: &str) -> Re
 ///
 /// `as_of` is in `fetched_at`'s spelling; the body is read by [`read`]'s
 /// rule: the games home follows, which GWB4 offers the phone. `None` when none
-/// was kept, or its body does not read.
+/// was kept, or its body does not read. Newest by `fetched_at`, read by
+/// `game_feed_response_scoreboard_by_time`, so an `as_of` in the past costs
+/// one index read, not a walk back over every response since.
 ///
 /// # Errors
 /// Any `sqlx` failure.
@@ -404,15 +412,66 @@ pub async fn week(conn: &mut SqliteConnection, as_of: &str) -> Result<Option<Sco
 	let body = sqlx::query_scalar!(
 		"SELECT b.body FROM game_feed_response r JOIN game_feed_body b ON b.sha256 = r.sha256
 		 WHERE r.kind = 'scoreboard' AND r.status = 200 AND r.fetched_at <= ?1
-		 ORDER BY r.response_id DESC LIMIT 1",
+		 ORDER BY r.fetched_at DESC, r.response_id DESC LIMIT 1",
 		as_of
 	)
 	.fetch_optional(&mut *conn)
 	.await?;
-	Ok(body.and_then(|body| match read(Fetched::Scoreboard, 200, &body) {
+	Ok(body.and_then(|body| board(&body)))
+}
+
+/// A scoreboard body read by [`read`]'s rule, or `None` when it does not.
+fn board(body: &[u8]) -> Option<Scoreboard> {
+	match read(Fetched::Scoreboard, 200, body) {
 		Read::Scoreboard(board) => Some(board),
 		_ => None,
-	}))
+	}
+}
+
+/// The scoreboards around `at`: the newest kept with a 200 and fetched by
+/// it, and the first fetched after it, by their response ids.
+///
+/// The first is the week as home saw it then; the second says the week a
+/// scoreboard asleep for most of a day rolled to late, and how a game it
+/// lists stood after `at` (GWB22, C1845). Both are one read of
+/// `game_feed_response_scoreboard_by_time`, whatever the table holds.
+///
+/// # Errors
+/// Any `sqlx` failure.
+pub async fn scoreboards_around(conn: &mut SqliteConnection, at: &str) -> Result<(Option<i64>, Option<i64>), sqlx::Error> {
+	let before = sqlx::query_scalar!(
+		r#"SELECT response_id AS "id!: i64" FROM game_feed_response
+		   WHERE kind = 'scoreboard' AND status = 200 AND fetched_at <= ?1
+		   ORDER BY fetched_at DESC, response_id DESC LIMIT 1"#,
+		at
+	)
+	.fetch_optional(&mut *conn)
+	.await?;
+	let after = sqlx::query_scalar!(
+		r#"SELECT response_id AS "id!: i64" FROM game_feed_response
+		   WHERE kind = 'scoreboard' AND status = 200 AND fetched_at > ?1
+		   ORDER BY fetched_at, response_id LIMIT 1"#,
+		at
+	)
+	.fetch_optional(&mut *conn)
+	.await?;
+	Ok((before, after))
+}
+
+/// The scoreboard kept as response `id`, read by [`read`]'s rule; `None`
+/// when it is no scoreboard kept with a 200, or its body does not read.
+///
+/// # Errors
+/// Any `sqlx` failure.
+pub async fn scoreboard(conn: &mut SqliteConnection, id: i64) -> Result<Option<Scoreboard>, sqlx::Error> {
+	let body = sqlx::query_scalar!(
+		"SELECT b.body FROM game_feed_response r JOIN game_feed_body b ON b.sha256 = r.sha256
+		 WHERE r.response_id = ?1 AND r.kind = 'scoreboard' AND r.status = 200",
+		id
+	)
+	.fetch_optional(&mut *conn)
+	.await?;
+	Ok(body.and_then(|body| board(&body)))
 }
 
 /// A team's season as home last kept it: the schedule and when it was

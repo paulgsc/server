@@ -486,8 +486,10 @@ async fn chosen(conn: &mut SqliteConnection, subject: &str, ask: &Ask) -> Result
 		          heard.heard_at AS "heard_at?: String", heard.duration_ms AS "duration_ms?: i64",
 		          moved.to_station AS "to_station?: String", moved.moved_at AS "moved_at?: String", moved.seq AS "seq?: i64",
 		          answer.idea_id AS "idea?: String", answer.question AS "question?: String",
-		          (SELECT m.placed_in FROM bite_match AS m WHERE m.subject_id = note.subject_id AND m.note_id = note.note_id
-		           ORDER BY m.match_id DESC LIMIT 1) AS "placed_in?: String",
+		          CASE WHEN note.of_kind = 'game' THEN
+		            (SELECT m.placed_in FROM bite_match AS m WHERE m.subject_id = note.subject_id AND m.note_id = note.note_id
+		             ORDER BY m.match_id DESC LIMIT 1)
+		          END AS "placed_in?: String",
 		          gone.deleted_at AS "let_go_at?: String", gone.went AS "went?: String", gone.stayed AS "stayed?: String",
 		          EXISTS (SELECT 1 FROM studio_take_on_drive AS drive WHERE drive.subject_id = note.subject_id AND drive.note_id = note.note_id) AS "on_drive!: bool"
 		   FROM voice_note AS note

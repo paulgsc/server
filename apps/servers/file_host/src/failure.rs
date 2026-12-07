@@ -361,6 +361,10 @@ steps! {
 	/// so one whose every bite is matched may leave the level while its
 	/// reconcile would still fail; it has nothing left to match.
 	BiteGameFailed => BiteMatched, "game_failed", open;
+	/// Open: 1 while bites said with no game known (GWB22) are due and the
+	/// `game-teams` setting does not read, so the reconciler places none of
+	/// them; 0 once it reads. Held, not said each pass (C1845).
+	BiteTeamsUnreadable => BiteMatched, "teams_unreadable", open;
 	/// A bite said without the live connection (no `clock_offset_ms`, so its
 	/// time is the phone's own) that missed its play's window: counted once,
 	/// when that verdict is new, since its offset is never measured later

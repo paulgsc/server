@@ -2565,10 +2565,10 @@ mod tests {
 	}
 
 	/// GWB22 (paulgsc/some-ui#3721): a bite said with no game known reaches
-	/// home with its day and its time zone; a time zone on a bite said with
+	/// home with its day and its UTC offset; a UTC offset on a bite said with
 	/// the game's id is a 422 naming `tz`, and so is a day that is no date.
 	#[tokio::test]
-	async fn a_day_bite_reaches_home_with_its_time_zone() {
+	async fn a_day_bite_reaches_home_with_its_utc_offset() {
 		const FIELDS: &str = "&at=2026-12-07T20:41:09Z&scenario=in.third-long&how=just-happened&strip=&watching=1\
 			&started=2026-12-07T20:41:07.250Z&mode=standard&catalog=2";
 		let state = state().await;
@@ -2583,7 +2583,7 @@ mod tests {
 		assert_eq!(
 			put(&app, &no_tz, Some(&phone), "audio/mp4", TAKE).await.0,
 			StatusCode::OK,
-			"a day bite may say no time zone"
+			"a day bite may say no UTC offset"
 		);
 		for (bad, field) in [
 			("/voice-notes/d3?of=game&ref=401772981&tz=60", "tz"),

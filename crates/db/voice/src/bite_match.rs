@@ -18,6 +18,11 @@ pub struct GameBite {
 	pub bite: Bite,
 	/// The scenario of the bite's newest `bite_mapping`, if any.
 	pub mapped: Option<String>,
+	/// For a bite said with no game known (GWB22), its `ref`,
+	/// `day:YYYY-MM-DD`; `None` for a bite said with its game's id. Read
+	/// among a game's bites ([`bites_of_game`]), it is one home placed in
+	/// that game, and a match made there records the game as `placed_in`.
+	pub day: Option<String>,
 }
 
 impl GameBite {
@@ -78,29 +83,50 @@ macro_rules! read_bites {
 					tz: row.tz_minutes,
 				},
 				mapped: row.mapped,
+				day: crate::day_of(&row.of_ref).map(|_| row.of_ref),
 			});
 		}
 		bites
 	}};
 }
 
-/// Every bite said about `game` (ESPN's event id, the note's `ref`), oldest
-/// note first, but the ones that do not read, which are counted
-/// ([`Bites::unreadable`]).
+/// Every bite of `game`, oldest note first, but the ones that do not read,
+/// which are counted ([`Bites::unreadable`]).
+///
+/// Its bites are those said about it (ESPN's event id, the note's `ref`, by
+/// `voice_note_by_ref`) and the bites said with no game known that home
+/// placed in it (GWB22, C1845): those whose newest match, made under
+/// `engine_version`, has `placed_in` the game (by
+/// `bite_match_by_placed_game`). A day bite placed under an older engine is
+/// placed again first, never matched here.
 ///
 /// # Errors
 /// [`VoiceError::Storage`] for any `sqlx` failure.
-pub async fn bites_of_game(conn: &mut SqliteConnection, game: &str) -> Result<Bites, VoiceError> {
+pub async fn bites_of_game(conn: &mut SqliteConnection, game: &str, engine_version: i64) -> Result<Bites, VoiceError> {
 	let rows = sqlx::query!(
-		r#"SELECT b.subject_id AS "subject_id!", b.note_id AS "note_id!", b.scenario_id, b.how, b.offer_seq, b.live_strip,
-		          b.context_line, b.watching, b.started_at, b.clock_offset_ms, b.mode, b.catalog_version, b.unit, b.unit_side,
-		          b.tz_minutes,
+		r#"SELECT b.subject_id AS "subject_id!: String", b.note_id AS "note_id!: String", n.of_ref AS "of_ref!: String",
+		          n.recorded_at AS "recorded_at!: String", b.scenario_id AS "scenario_id?: String", b.how AS "how!: String",
+		          b.offer_seq AS "offer_seq?: i64", b.live_strip AS "live_strip!: String", b.context_line AS "context_line?: String",
+		          b.watching AS "watching!: i64", b.started_at AS "started_at!: String", b.clock_offset_ms AS "clock_offset_ms?: i64",
+		          b.mode AS "mode!: String", b.catalog_version AS "catalog_version!: i64", b.unit AS "unit?: String",
+		          b.unit_side AS "unit_side?: String", b.tz_minutes AS "tz_minutes?: i64",
 		          (SELECT m.scenario_id FROM bite_mapping m WHERE m.subject_id = b.subject_id AND m.note_id = b.note_id
 		           ORDER BY m.mapping_id DESC LIMIT 1) AS "mapped?: String"
 		   FROM voice_note n JOIN game_bite b ON b.subject_id = n.subject_id AND b.note_id = n.note_id
 		   WHERE n.of_kind = 'game' AND n.of_ref = ?1
-		   ORDER BY n.recorded_at, n.subject_id, n.note_id"#,
-		game
+		   UNION ALL
+		   SELECT b.subject_id, b.note_id, n.of_ref, n.recorded_at, b.scenario_id, b.how, b.offer_seq, b.live_strip, b.context_line,
+		          b.watching, b.started_at, b.clock_offset_ms, b.mode, b.catalog_version, b.unit, b.unit_side, b.tz_minutes,
+		          (SELECT m.scenario_id FROM bite_mapping m WHERE m.subject_id = b.subject_id AND m.note_id = b.note_id
+		           ORDER BY m.mapping_id DESC LIMIT 1)
+		   FROM bite_match pm
+		   JOIN game_bite b ON b.subject_id = pm.subject_id AND b.note_id = pm.note_id
+		   JOIN voice_note n ON n.subject_id = b.subject_id AND n.note_id = b.note_id
+		   WHERE pm.placed_in = ?1 AND pm.engine_version = ?2
+		     AND pm.match_id = (SELECT MAX(l.match_id) FROM bite_match l WHERE l.subject_id = pm.subject_id AND l.note_id = pm.note_id)
+		   ORDER BY 4, 1, 2"#,
+		game,
+		engine_version
 	)
 	.fetch_all(&mut *conn)
 	.await?;
@@ -111,19 +137,16 @@ pub async fn bites_of_game(conn: &mut SqliteConnection, game: &str) -> Result<Bi
 /// are due to be placed, oldest note first; the ones whose row does not read
 /// are counted ([`Bites::unreadable`]).
 ///
-/// One is due when no match of it was made under `engine_version` (none
-/// yet, or an older engine's: placing is part of the matching rule, so a
-/// bump places every day bite again), when a mapping is newer than its
-/// match, or by its newest match's marker (docs/game-feed.md, R2), never by
-/// a clock:
-///
-/// - **Unplaced** (`reason` set): once the whole play log's newest row
-///   passes its `log_row`, the newest row of that log when it was found
-///   unplaced. A game whose plays came since may have been in play then.
-///   `MAX(row_id)` of `game_feed_play` is one read of its key.
-/// - **Placed and `unmatched`**: once its placed game's log passes its
-///   `log_row`, as a game's bite is ([`games_with_bites_to_match`]), by
-///   `game_feed_play_by_game`.
+/// Placing is final (call C1845): home places a bite only once every game
+/// that could have been in play when it was said holds its whole final. So
+/// one is due only when no match of it was made under `engine_version`
+/// (none yet, or an older engine's: placing is part of the matching rule,
+/// so a bump places every day bite again), or, unplaced, when a mapping is
+/// newer than its match (the row names the scenario). Once placed it is a
+/// bite of its game ([`bites_of_game`], [`games_with_bites_to_match`]), never
+/// listed here again short of a bump. A bite waiting on a final has no row,
+/// so it stays listed; the reconciler holds what it waited on and does no
+/// more for it until that changes.
 ///
 /// The day refs are read as one range of `voice_note_by_ref`. Like the
 /// games' listing, it walks those bites once a pass (#1370).
@@ -132,24 +155,23 @@ pub async fn bites_of_game(conn: &mut SqliteConnection, game: &str) -> Result<Bi
 /// [`VoiceError::Storage`] for any `sqlx` failure.
 pub async fn day_bites_to_place(conn: &mut SqliteConnection, engine_version: i64) -> Result<Bites, VoiceError> {
 	let rows = sqlx::query!(
-		r#"SELECT b.subject_id AS "subject_id!", b.note_id AS "note_id!", b.scenario_id, b.how, b.offer_seq, b.live_strip,
-		          b.context_line, b.watching, b.started_at, b.clock_offset_ms, b.mode, b.catalog_version, b.unit, b.unit_side,
-		          b.tz_minutes,
+		r#"SELECT b.subject_id AS "subject_id!: String", b.note_id AS "note_id!: String", n.of_ref AS "of_ref!: String",
+		          b.scenario_id AS "scenario_id?: String", b.how AS "how!: String",
+		          b.offer_seq AS "offer_seq?: i64", b.live_strip AS "live_strip!: String", b.context_line AS "context_line?: String",
+		          b.watching AS "watching!: i64", b.started_at AS "started_at!: String", b.clock_offset_ms AS "clock_offset_ms?: i64",
+		          b.mode AS "mode!: String", b.catalog_version AS "catalog_version!: i64", b.unit AS "unit?: String",
+		          b.unit_side AS "unit_side?: String", b.tz_minutes AS "tz_minutes?: i64",
 		          (SELECT m.scenario_id FROM bite_mapping m WHERE m.subject_id = b.subject_id AND m.note_id = b.note_id
 		           ORDER BY m.mapping_id DESC LIMIT 1) AS "mapped?: String"
 		   FROM voice_note n JOIN game_bite b ON b.subject_id = n.subject_id AND b.note_id = n.note_id
 		   WHERE n.of_kind = 'game' AND n.of_ref >= 'day:' AND n.of_ref < 'day;'
 		     AND (NOT EXISTS (SELECT 1 FROM bite_match m WHERE m.subject_id = b.subject_id AND m.note_id = b.note_id)
-		          OR (SELECT MAX(p.mapped_at) FROM bite_mapping p WHERE p.subject_id = b.subject_id AND p.note_id = b.note_id)
-		             >= (SELECT MAX(m.matched_at) FROM bite_match m WHERE m.subject_id = b.subject_id AND m.note_id = b.note_id)
 		          OR EXISTS (SELECT 1 FROM bite_match m
 		                     WHERE m.match_id = (SELECT MAX(l.match_id) FROM bite_match l WHERE l.subject_id = b.subject_id AND l.note_id = b.note_id)
 		                       AND (m.engine_version < ?1
 		                            OR (m.reason IS NOT NULL
-		                                AND (SELECT MAX(p.row_id) FROM game_feed_play p) > COALESCE(m.log_row, -1))
-		                            OR (m.method = 'unmatched' AND m.placed_in IS NOT NULL
-		                                AND (SELECT MAX(p.row_id) FROM game_feed_play p WHERE p.game_id = m.placed_in)
-		                                    > COALESCE(m.log_row, -1)))))
+		                                AND (SELECT MAX(p.mapped_at) FROM bite_mapping p WHERE p.subject_id = b.subject_id AND p.note_id = b.note_id)
+		                                    >= m.matched_at))))
 		   ORDER BY n.recorded_at, n.subject_id, n.note_id"#,
 		engine_version
 	)
@@ -198,20 +220,31 @@ pub struct BiteState {
 	pub newest_mapping: Option<i64>,
 }
 
-/// [`BiteState`] of `game`'s bites now.
+/// [`BiteState`] of `game`'s bites now: those [`bites_of_game`] reads,
+/// the day bites placed in it under `engine_version` included.
 ///
 /// # Errors
 /// Any `sqlx` failure.
-pub async fn bite_state(conn: &mut SqliteConnection, game: &str) -> Result<BiteState, sqlx::Error> {
+pub async fn bite_state(conn: &mut SqliteConnection, game: &str, engine_version: i64) -> Result<BiteState, sqlx::Error> {
 	let row = sqlx::query!(
-		r#"SELECT COUNT(*) AS "bites!: i64", MAX(b.rowid) AS "newest_bite?: i64",
-		          COALESCE(SUM((SELECT COUNT(*) FROM bite_mapping m WHERE m.subject_id = b.subject_id AND m.note_id = b.note_id)), 0)
+		r#"WITH its AS (
+		     SELECT b.rowid AS bite_row, b.subject_id AS subject_id, b.note_id AS note_id
+		     FROM voice_note n JOIN game_bite b ON b.subject_id = n.subject_id AND b.note_id = n.note_id
+		     WHERE n.of_kind = 'game' AND n.of_ref = ?1
+		     UNION ALL
+		     SELECT b.rowid, b.subject_id, b.note_id
+		     FROM bite_match pm JOIN game_bite b ON b.subject_id = pm.subject_id AND b.note_id = pm.note_id
+		     WHERE pm.placed_in = ?1 AND pm.engine_version = ?2
+		       AND pm.match_id = (SELECT MAX(l.match_id) FROM bite_match l WHERE l.subject_id = pm.subject_id AND l.note_id = pm.note_id)
+		   )
+		   SELECT COUNT(*) AS "bites!: i64", MAX(its.bite_row) AS "newest_bite?: i64",
+		          COALESCE(SUM((SELECT COUNT(*) FROM bite_mapping m WHERE m.subject_id = its.subject_id AND m.note_id = its.note_id)), 0)
 		            AS "mappings!: i64",
-		          MAX((SELECT MAX(m.mapping_id) FROM bite_mapping m WHERE m.subject_id = b.subject_id AND m.note_id = b.note_id))
+		          MAX((SELECT MAX(m.mapping_id) FROM bite_mapping m WHERE m.subject_id = its.subject_id AND m.note_id = its.note_id))
 		            AS "newest_mapping?: i64"
-		   FROM voice_note n JOIN game_bite b ON b.subject_id = n.subject_id AND b.note_id = n.note_id
-		   WHERE n.of_kind = 'game' AND n.of_ref = ?1"#,
-		game
+		   FROM its"#,
+		game,
+		engine_version
 	)
 	.fetch_one(&mut *conn)
 	.await?;
@@ -235,9 +268,12 @@ pub async fn bite_state(conn: &mut SqliteConnection, game: &str) -> Result<BiteS
 /// new row, so a bite still unmatched is not listed again until the log
 /// grows again.
 ///
-/// Never a bite said with no game known (a `day:` ref, GWB22): its `ref` is
-/// no game's id, so it is placed by [`day_bites_to_place`]'s listing and
-/// matched there, never listed here as a game no feed holds.
+/// A bite said with no game known (a `day:` ref, GWB22) is never listed by
+/// its `ref`, which names no game: until placed it is
+/// [`day_bites_to_place`]'s. Once placed under `engine_version` it is a bite
+/// of its game, listed under that game by the same rules (a newer mapping,
+/// or `unmatched` and its game's log past its row), read by
+/// `bite_match_by_placed_game`.
 ///
 /// # Errors
 /// Any `sqlx` failure.
@@ -254,7 +290,14 @@ pub async fn games_with_bites_to_match(conn: &mut SqliteConnection, engine_versi
 		                     WHERE m.match_id = (SELECT MAX(l.match_id) FROM bite_match l WHERE l.subject_id = b.subject_id AND l.note_id = b.note_id)
 		                       AND m.method = 'unmatched'
 		                       AND (SELECT MAX(p.row_id) FROM game_feed_play p WHERE p.game_id = n.of_ref) > COALESCE(m.log_row, -1)))
-		   ORDER BY n.of_ref"#,
+		   UNION
+		   SELECT pm.placed_in FROM bite_match pm
+		   WHERE pm.placed_in IS NOT NULL AND pm.engine_version >= ?1
+		     AND pm.match_id = (SELECT MAX(l.match_id) FROM bite_match l WHERE l.subject_id = pm.subject_id AND l.note_id = pm.note_id)
+		     AND ((SELECT MAX(p.mapped_at) FROM bite_mapping p WHERE p.subject_id = pm.subject_id AND p.note_id = pm.note_id) >= pm.matched_at
+		          OR (pm.method = 'unmatched'
+		              AND (SELECT MAX(p.row_id) FROM game_feed_play p WHERE p.game_id = pm.placed_in) > COALESCE(pm.log_row, -1)))
+		   ORDER BY 1"#,
 		engine_version
 	)
 	.fetch_all(&mut *conn)
@@ -466,7 +509,7 @@ pub async fn add_mapping(conn: &mut SqliteConnection, subject: &str, note_id: &s
 
 #[cfg(test)]
 mod tests {
-	use super::{add_mapping, add_match, bites_of_game, day_bites_to_place, games_with_bites_to_match, newest_match, Mapping, Match, Method, Reason};
+	use super::{add_mapping, add_match, bite_state, bites_of_game, day_bites_to_place, games_with_bites_to_match, newest_match, Mapping, Match, Method, Reason};
 	use crate::{How, Mode};
 	use sqlx::{sqlite::SqlitePoolOptions, SqlitePool};
 
@@ -545,7 +588,7 @@ mod tests {
 		let mut conn = pool.acquire().await.unwrap();
 		add_mapping(&mut conn, "a", "n2", &mapping("in.sack"), NOW).await.unwrap();
 		add_mapping(&mut conn, "a", "n2", &mapping("in.turnover"), NOW).await.unwrap();
-		let bites = bites_of_game(&mut conn, "401").await.unwrap().read;
+		let bites = bites_of_game(&mut conn, "401", 2).await.unwrap().read;
 		assert_eq!(bites.iter().map(|b| b.note_id.as_str()).collect::<Vec<_>>(), ["n1", "n2"]);
 		assert_eq!(bites[0].scenario(), Some("in.third-long"));
 		assert_eq!(bites[1].bite.scenario, None, "the bite is never rewritten");
@@ -572,7 +615,7 @@ mod tests {
 			.execute(&mut *conn)
 			.await
 			.unwrap();
-		let bites = bites_of_game(&mut conn, "401").await.unwrap();
+		let bites = bites_of_game(&mut conn, "401", 2).await.unwrap();
 		assert_eq!(bites.read.iter().map(|b| b.note_id.as_str()).collect::<Vec<_>>(), ["n1"]);
 		assert_eq!(bites.unreadable, 2);
 	}
@@ -714,12 +757,12 @@ mod tests {
 		day_bites_to_place(conn, engine).await.unwrap().read.into_iter().map(|bite| bite.note_id).collect()
 	}
 
-	/// GWB22: a bite said with no game known is never listed as a game, and
-	/// is due to be placed by its markers, never by a clock: unplaced, until
-	/// any game's log passes its row; placed and unmatched, until its game's
-	/// log does; and once more under a newer engine.
+	/// GWB22, C1845: a bite said with no game known is never listed as a
+	/// game by its day. Unplaced, the decision is final: no play anywhere
+	/// lists it again, only an engine bump. Placed, it is a bite of its game,
+	/// read and listed under that game by the game's rules, until a bump.
 	#[tokio::test]
-	async fn a_day_bite_is_listed_by_its_markers_never_as_a_game() {
+	async fn a_day_bite_is_due_until_placed_and_then_a_bite_of_its_game() {
 		let pool = pool().await;
 		bite(&pool, "a", "day", "day:2026-12-07", Some("in.third-long"), "offered").await;
 		bite(&pool, "a", "game", "401", Some("in.sack"), "just-happened").await;
@@ -739,43 +782,48 @@ mod tests {
 		};
 		add_match(&mut conn, "a", "day", &unplaced, NOW).await.unwrap();
 		assert_eq!(newest_match(&mut conn, "a", "day").await.unwrap().as_ref(), Some(&unplaced));
-		assert!(due(&mut conn, 2).await.is_empty(), "unplaced, and the log has not grown");
 		drop(conn);
 		play(&pool, "402").await;
 		let mut conn = pool.acquire().await.unwrap();
-		assert_eq!(due(&mut conn, 2).await, ["day"], "any game's play may have been in play then");
-		let marked = Match {
-			log_row: Some(1),
-			reason: Some(Reason::SeveralInPlay),
-			..unplaced.clone()
-		};
-		add_match(&mut conn, "a", "day", &marked, NOW).await.unwrap();
-		assert!(due(&mut conn, 2).await.is_empty(), "marked with the log's newest row");
+		assert!(due(&mut conn, 2).await.is_empty(), "unplaced is final: a play anywhere lists nothing");
+		assert_eq!(due(&mut conn, 3).await, ["day"], "an engine bump places it again");
 
 		let placed = Match {
-			placed_in: Some("401".to_owned()),
+			placed_in: Some("402".to_owned()),
 			reason: None,
-			log_row: None,
 			..unplaced.clone()
 		};
 		add_match(&mut conn, "a", "day", &placed, NOW).await.unwrap();
-		assert!(due(&mut conn, 2).await.is_empty(), "placed: its game holds no play yet");
-		drop(conn);
-		play(&pool, "402").await;
-		let mut conn = pool.acquire().await.unwrap();
-		assert!(due(&mut conn, 2).await.is_empty(), "another game's log grew, not its own");
-		drop(conn);
-		play(&pool, "401").await;
-		let mut conn = pool.acquire().await.unwrap();
-		assert_eq!(due(&mut conn, 2).await, ["day"], "its game's log grew past the row");
+		assert!(due(&mut conn, 2).await.is_empty(), "placed: no longer the day listing's");
+		let of_game = bites_of_game(&mut conn, "402", 2).await.unwrap().read;
+		assert_eq!(
+			of_game.iter().map(|b| (b.note_id.as_str(), b.day.as_deref())).collect::<Vec<_>>(),
+			[("day", Some("day:2026-12-07"))],
+			"a bite of the game it was placed in"
+		);
+		assert_eq!(bite_state(&mut conn, "402", 2).await.unwrap().bites, 1);
+		assert_eq!(
+			games_with_bites_to_match(&mut conn, 2).await.unwrap(),
+			["401", "402"],
+			"unmatched, and its game's log is past its row"
+		);
 		let caught_up = Match {
-			log_row: Some(3),
+			log_row: Some(1),
 			..placed.clone()
 		};
 		add_match(&mut conn, "a", "day", &caught_up, NOW).await.unwrap();
-		assert!(due(&mut conn, 2).await.is_empty());
-		assert_eq!(due(&mut conn, 3).await, ["day"], "an engine bump places it again");
-		assert_eq!(games_with_bites_to_match(&mut conn, 3).await.unwrap(), ["401"], "and is still no game");
+		assert_eq!(games_with_bites_to_match(&mut conn, 2).await.unwrap(), ["401"]);
+		drop(conn);
+		play(&pool, "403").await;
+		let mut conn = pool.acquire().await.unwrap();
+		assert_eq!(games_with_bites_to_match(&mut conn, 2).await.unwrap(), ["401"], "another game's log grew, not its own");
+		drop(conn);
+		play(&pool, "402").await;
+		let mut conn = pool.acquire().await.unwrap();
+		assert_eq!(games_with_bites_to_match(&mut conn, 2).await.unwrap(), ["401", "402"], "its game's log grew past the row");
+
+		assert!(bites_of_game(&mut conn, "402", 3).await.unwrap().read.is_empty(), "placed under an older engine");
+		assert_eq!(due(&mut conn, 3).await, ["day"], "and so placed again first");
 	}
 
 	#[tokio::test]

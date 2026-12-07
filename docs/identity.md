@@ -1293,8 +1293,11 @@ nowhere is marked as such and belongs to review.
     said with no game known (paulgsc/some-ui#3721, GWB22), whose audio is
     kept as every note's is. Such a day bite may also keep the phone's UTC
     offset when it was said (`game_bite.tz_minutes`), a hint home never
-    places it by; `bite_match.placed_in` then names the game home placed it
-    in, public game data. What the bite was said about and what the screen showed is
+    places it by. A UTC offset says roughly where in the world the phone
+    was (a band of longitude, about a time zone's width), so it is coarse
+    location, kept only as the phone said it and never logged;
+    `bite_match.placed_in` then names the game home placed it in, public
+    game data. What the bite was said about and what the screen showed is
     `game_bite`'s row beside it, keyed as the note is (the game is the
     note's `ref`, held there only) and written in the same transaction as
     the note and its audio: in short, the scenario and how it came to be
@@ -3037,8 +3040,8 @@ the way `CLAUDE.md`'s "Drift is loud" asks.
   video's shot) and when it was recorded. A game bite also keeps which game, what it was said about, what
   the screen showed (the live score strip and a context line), whether the
   owner was watching, and when they started saying it; one said before the
-  phone knew the game keeps the day instead, and may keep the phone's time
-  zone then. A voice
+  phone knew the game keeps the day instead, and may keep the phone's UTC
+  offset then, which says roughly where in the world it was. A voice
   identifies its speaker, and what the owner says in a note is theirs: their
   study, the jobs they weigh, what they want next. What home heard in each
   (its transcript, every attempt, every model) is kept beside it for good

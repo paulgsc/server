@@ -745,7 +745,7 @@ fn describe_bite(said: SaidBite<'_>, day: bool, problems: &mut Vec<Problem>) -> 
 	let tz = said.tz.and_then(|tz| {
 		let parsed = whole(tz, true, MAX_TZ_MINUTES);
 		if !day {
-			problems.push(("tz", "only a bite said with no game known (a day: ref) says its time zone"));
+			problems.push(("tz", "only a bite said with no game known (a day: ref) says its UTC offset"));
 			return None;
 		}
 		if parsed.is_none() {
@@ -1702,7 +1702,7 @@ mod tests {
 	/// or `day:YYYY-MM-DD` with a real date, and only a day bite says `tz`,
 	/// which it may leave out.
 	#[test]
-	fn a_bite_said_with_no_game_known_names_a_real_day_and_may_say_its_time_zone() {
+	fn a_bite_said_with_no_game_known_names_a_real_day_and_may_say_its_utc_offset() {
 		let on = |of_ref: &'static str, tz: Option<&'static str>| Said {
 			of_ref: Some(of_ref),
 			..said_game(SaidBite { tz, ..said_bite() })
@@ -1710,7 +1710,7 @@ mod tests {
 		let day = describe("b1", on("day:2026-12-07", Some("-300")), b"take").unwrap();
 		assert_eq!((day.of_ref.as_str(), day.bite.as_ref().unwrap().tz), ("day:2026-12-07", Some(-300)));
 		let no_tz = describe("b1", on("day:2026-12-07", None), b"take").unwrap();
-		assert_eq!(no_tz.bite.as_ref().unwrap().tz, None, "a day bite may leave its time zone out");
+		assert_eq!(no_tz.bite.as_ref().unwrap().tz, None, "a day bite may leave its UTC offset out");
 		for edge in ["840", "-840", "0"] {
 			assert!(describe("b1", on("day:2024-02-29", Some(edge)), b"take").is_ok(), "{edge}");
 		}
@@ -1734,17 +1734,17 @@ mod tests {
 		assert_eq!(
 			fields(describe("b1", on("401772981", Some("60")), b"take").unwrap_err()),
 			["tz"],
-			"a bite said with the game's id says no time zone"
+			"a bite said with the game's id says no UTC offset"
 		);
 		let wire = serde_json::to_value(&no_tz).unwrap();
 		assert!(wire["bite"].get("tz").is_none(), "absent from the wire when not said");
 		assert_eq!(serde_json::to_value(&day).unwrap()["bite"]["tz"], -300);
 	}
 
-	/// GWB22: a day bite's time zone is kept with it, and a replay must say
+	/// GWB22: a day bite's UTC offset is kept with it, and a replay must say
 	/// the same one.
 	#[tokio::test]
-	async fn a_day_bites_time_zone_is_kept_and_part_of_a_replay() {
+	async fn a_day_bites_utc_offset_is_kept_and_part_of_a_replay() {
 		let pool = pool().await;
 		let said = |tz| Said {
 			of_ref: Some("day:2026-12-07"),
