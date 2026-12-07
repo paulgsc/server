@@ -530,6 +530,7 @@ mod tests {
 			.create_session(&cookie.hash(Carrier::Cookie), "subject-a", now + 3_600, now)
 			.await
 			.unwrap());
+		let db_for_body = db.clone();
 		let app: Router = crate::routes::games::games().into_table_router().with_state(TestState { pool: db, auth });
 		let status = |path: &str, header: Option<(axum::http::HeaderName, String)>| {
 			let app = app.clone();
@@ -550,6 +551,13 @@ mod tests {
 		let schedule = "/games/schedule";
 		assert_eq!(status(schedule, None).await, StatusCode::UNAUTHORIZED);
 		assert_eq!(status(schedule, Some(browser)).await, StatusCode::FORBIDDEN);
-		assert_eq!(status(schedule, Some(phone)).await, StatusCode::OK);
+		assert_eq!(status(schedule, Some(phone.clone())).await, StatusCode::OK);
+		// The game-teams setting at its default names no team (every game):
+		// the route answers no season, though one is kept.
+		keep_season(&db_for_body, "SF", SF_SEASON, "2026-12-07T10:00:00.000Z").await;
+		let request = Request::builder().uri(schedule).header(phone.0, phone.1).body(Body::empty()).unwrap();
+		let body = app.clone().oneshot(request).await.unwrap().into_body();
+		let body: Value = serde_json::from_slice(&axum::body::to_bytes(body, usize::MAX).await.unwrap()).unwrap();
+		assert_eq!(body, json!({ "teams": [] }));
 	}
 }
