@@ -943,13 +943,14 @@ mod tests {
 		assert_eq!(pass(&db, &mut done, later).await.unwrap().unreadable, 0, "gone, and let go");
 	}
 
-	/// The summary ESPN served once `upto` had happened, marked final: a final
-	/// short of the game's end, as a body that read partly would leave.
-	fn short_final(upto: &Play) -> Vec<u8> {
-		let mut page: Value = serde_json::from_slice(&live_through(upto)).unwrap();
-		let competition = &mut page["header"]["competitions"][0];
-		competition["status"]["type"]["state"] = json!("post");
-		competition["status"]["type"]["completed"] = json!(true);
+	/// The game's final summary without `missing`: a final that reads as whole
+	/// (more than `MIN_FINAL_PLAYS`, #1350) but lacks one play, as a body ESPN
+	/// served before it had that play would.
+	fn short_final(missing: &Play) -> Vec<u8> {
+		let mut page: Value = serde_json::from_slice(FINAL).unwrap();
+		for drive in page["drives"]["previous"].as_array_mut().unwrap() {
+			drive["plays"].as_array_mut().unwrap().retain(|play| play["id"].as_str() != Some(missing.id.as_str()));
+		}
 		page.to_string().into_bytes()
 	}
 
@@ -961,10 +962,9 @@ mod tests {
 		let db = pool().await;
 		let plays = plays();
 		let play = third_long(&plays);
-		let before = plays.iter().take_while(|p| p.id != play.id).last().unwrap().clone();
 		let t = wall(&play);
 		keep(&db, Fetched::Scoreboard, &board(), at("2026-10-22T23:00:00Z")).await;
-		keep(&db, Fetched::Summary(GAME), &short_final(&before), t + TimeDelta::minutes(1)).await;
+		keep(&db, Fetched::Summary(GAME), &short_final(&play), t + TimeDelta::minutes(1)).await;
 		bite(&db, "waiting", Some("in.third-long"), "just-happened", t + TimeDelta::seconds(30), Some(0)).await;
 		let mut done = Done::default();
 		let first = pass(&db, &mut done, t + TimeDelta::minutes(2)).await.unwrap();
@@ -990,10 +990,9 @@ mod tests {
 		let db = pool().await;
 		let plays = plays();
 		let play = third_long(&plays);
-		let before = plays.iter().take_while(|p| p.id != play.id).last().unwrap().clone();
 		let t = wall(&play);
 		keep(&db, Fetched::Scoreboard, &board(), at("2026-10-22T23:00:00Z")).await;
-		keep(&db, Fetched::Summary(GAME), &short_final(&before), t + TimeDelta::minutes(1)).await;
+		keep(&db, Fetched::Summary(GAME), &short_final(&play), t + TimeDelta::minutes(1)).await;
 		bite(&db, "waiting", Some("in.third-long"), "just-happened", t + TimeDelta::seconds(30), Some(0)).await;
 		let mut done = Done::default();
 		assert_eq!(pass(&db, &mut done, t + TimeDelta::minutes(2)).await.unwrap().added, 1);
