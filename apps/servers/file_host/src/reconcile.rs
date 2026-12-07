@@ -37,7 +37,11 @@
 //! Logs carry counts and kinds only: never a bite's strip, a play's text or
 //! whose bite it was (docs/identity.md).
 
-use crate::{websocket::game_live::offer::game_at, AppState};
+use crate::{
+	failure::{self, Step},
+	websocket::game_live::offer::game_at,
+	AppState,
+};
 use chrono::{DateTime, SecondsFormat, TimeDelta, Utc};
 use game_scenarios::{Scenario, CATALOG_VERSION};
 use scenario_engine::{about_a_play, could_be, its_play, offered_said, on_offer, Said, Watching, ENGINE_VERSION};
@@ -63,6 +67,15 @@ pub(crate) const WINDOW: TimeDelta = TimeDelta::seconds(90);
 /// A bite whose scenario home was no longer offering at its start, but was
 /// this long before, is read as taken on that earlier offer.
 pub(crate) const LAG: TimeDelta = TimeDelta::seconds(5);
+
+/// How long a bite may wait for its game's final before it counts as
+/// overdue (paulgsc/server#1347).
+///
+/// A day from when the owner started saying it: a game runs about 3.5 hours
+/// and the feed keeps its final within minutes, and a bite said before
+/// kickoff (a pregame take on a night game) may precede the final by half a
+/// day. Policy, not a deployment constant.
+pub(crate) const OVERDUE: TimeDelta = TimeDelta::hours(24);
 
 /// What one pass over a game did, in counts.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -102,14 +115,44 @@ pub(crate) fn start(state: &AppState) {
 					info!("bite reconciler cancelled");
 					return;
 				}
-				_ = ticker.tick() => match pass(&db, &mut done, chrono::Utc::now()).await {
-					Ok(Pass { games: 0, failed: 0, .. }) => {}
-					Ok(passed) => info!(games = passed.games, bites = passed.bites, matched = passed.matched, added = passed.added, failed = passed.failed, "bite reconciler pass"),
-					Err(_) => error!(error = "storage", "bite reconciler pass failed"),
-				},
+				_ = ticker.tick() => {
+					let passed = pass(&db, &mut done, chrono::Utc::now()).await;
+					hold_open(&passed);
+					log_pass(&passed);
+				}
 			}
 		}
 	});
+}
+
+/// Sets the bites waiting on a final as the pass found them (#1347): a level,
+/// set afresh by each pass that looked, so one fixed clears itself
+/// (`failure::open`). A pass that failed looked at nothing whole and leaves
+/// them as they stand; [`log_pass`] says it at error.
+fn hold_open(passed: &Result<Pass, VoiceError>) {
+	if let Ok(passed) = passed {
+		failure::open(Step::BiteNoFinal, passed.no_final);
+		failure::open(Step::BiteNeverFetched, passed.never_fetched);
+	}
+}
+
+/// The pass's one log line, when it reconciled a game or one failed. A bite
+/// waiting on a final is the level [`hold_open`] sets, not a line each tick.
+fn log_pass(passed: &Result<Pass, VoiceError>) {
+	match passed {
+		Ok(Pass { games: 0, failed: 0, .. }) => {}
+		Ok(passed) => info!(
+			games = passed.games,
+			bites = passed.bites,
+			matched = passed.matched,
+			added = passed.added,
+			failed = passed.failed,
+			no_final = passed.no_final,
+			never_fetched = passed.never_fetched,
+			"bite reconciler pass"
+		),
+		Err(_) => error!(error = "storage", "bite reconciler pass failed"),
+	}
 }
 
 /// Each game the worker reconciled since it started, with its
@@ -127,6 +170,12 @@ pub(crate) struct Pass {
 	pub added: usize,
 	/// Games whose reconcile failed: tried again next pass.
 	pub failed: usize,
+	/// Bites past [`OVERDUE`] with no match, of a game fetched but not final
+	/// (`failure::Step::BiteNoFinal`).
+	pub no_final: usize,
+	/// Bites past [`OVERDUE`] with no match, of a game never fetched
+	/// (`failure::Step::BiteNeverFetched`).
+	pub never_fetched: usize,
 }
 
 /// One worker pass.
@@ -143,22 +192,37 @@ pub(crate) struct Pass {
 /// A game whose reconcile fails is counted in [`Pass::failed`] and tried
 /// again next pass; it does not hold up the games after it.
 ///
+/// A game with a bite to match that holds no final is skipped, and its bites
+/// past [`OVERDUE`] are counted by why (#1347): [`Pass::no_final`] when home
+/// fetched the game, [`Pass::never_fetched`] when it never did.
+///
 /// # Errors
 /// A storage failure while choosing the games.
 pub(crate) async fn pass(db: &SqlitePool, done: &mut Done, now: DateTime<Utc>) -> Result<Pass, VoiceError> {
 	let as_of = now.to_rfc3339_opts(SecondsFormat::Millis, true);
+	let overdue_before = (now - OVERDUE).to_rfc3339_opts(SecondsFormat::Millis, true);
 	let mut due = Vec::new();
+	let mut passed = Pass::default();
 	{
 		let mut conn = db.acquire().await?;
 		let week = game_feed_repo::week(&mut conn, &as_of).await?.unwrap_or_default();
 		let mut games: Vec<String> = week.games.into_iter().map(|game| game.id).collect();
-		for game in bite_match::games_with_bites_to_match(&mut conn, i64::from(ENGINE_VERSION)).await? {
-			if !games.contains(&game) {
-				games.push(game);
+		let to_match = bite_match::games_with_bites_to_match(&mut conn, i64::from(ENGINE_VERSION)).await?;
+		for game in &to_match {
+			if !games.contains(game) {
+				games.push(game.clone());
 			}
 		}
 		for game in games {
 			if !game_feed_repo::holds_final(&mut conn, &game).await? {
+				if to_match.contains(&game) {
+					let waiting = bite_match::unmatched_before(&mut conn, &game, &overdue_before).await?;
+					if game_feed_repo::fetched_summary(&mut conn, &game).await? {
+						passed.no_final += waiting;
+					} else {
+						passed.never_fetched += waiting;
+					}
+				}
 				continue;
 			}
 			let state = bite_match::bite_state(&mut conn, &game).await?;
@@ -167,7 +231,6 @@ pub(crate) async fn pass(db: &SqlitePool, done: &mut Done, now: DateTime<Utc>) -
 			}
 		}
 	}
-	let mut passed = Pass::default();
 	for (game, state) in due {
 		let Ok(reconciled) = reconcile(db, &game, now).await else {
 			passed.failed += 1;
@@ -364,13 +427,16 @@ pub(crate) async fn propose(db: &SqlitePool, game: &str, subject: &str, note_id:
 
 #[cfg(test)]
 mod tests {
-	use super::{pass, propose, reconcile, Done, Pass, Proposal, Reconciled};
+	use super::{hold_open, pass, propose, reconcile, Done, Pass, Proposal, Reconciled, OVERDUE};
+	use crate::failure::{self, held, Step};
 	use chrono::{DateTime, SecondsFormat, TimeDelta, Utc};
 	use game_feed_repo::{Fetched, Response};
+	use metrics_util::debugging::DebuggingRecorder;
 	use nfl_feed::summary::Play;
 	use serde_json::{json, Value};
 	use sqlx::{sqlite::SqlitePoolOptions, SqlitePool};
 	use voice_repo::bite_match::{newest_match, Method};
+	use voice_repo::VoiceError;
 
 	static MIGRATOR: sqlx::migrate::Migrator = sqlx::migrate!("../../../migrations");
 	const FINAL: &[u8] = include_bytes!("../../../../crates/nfl_feed/testdata/summary-401873010-final.json");
@@ -462,13 +528,18 @@ mod tests {
 	/// A bite said `how` about `scenario`, started at `started` on the phone's
 	/// clock, with home's clock `offset_ms` ahead of it.
 	async fn bite(db: &SqlitePool, note: &str, scenario: Option<&str>, how: &str, started: DateTime<Utc>, offset_ms: Option<i64>) {
+		bite_on(db, GAME, note, scenario, how, started, offset_ms).await;
+	}
+
+	/// [`bite`], on `game`.
+	async fn bite_on(db: &SqlitePool, game: &str, note: &str, scenario: Option<&str>, how: &str, started: DateTime<Utc>, offset_ms: Option<i64>) {
 		sqlx::query(
 			"INSERT INTO voice_note (subject_id, note_id, of_kind, of_ref, recorded_at, content_type, size, sha256, stored_at)
 			 VALUES (?1, ?2, 'game', ?3, ?2, 'audio/webm', 1, 's', 'now')",
 		)
 		.bind(SUBJECT)
 		.bind(note)
-		.bind(GAME)
+		.bind(game)
 		.execute(db)
 		.await
 		.unwrap();
@@ -661,7 +732,8 @@ mod tests {
 				bites: 1,
 				matched: 1,
 				added: 1,
-				failed: 0
+				failed: 0,
+				..Pass::default()
 			}
 		);
 		assert_eq!(pass(&db, &mut done, end + TimeDelta::minutes(10)).await.unwrap(), Pass::default(), "nothing new");
@@ -675,11 +747,82 @@ mod tests {
 				bites: 2,
 				matched: 1,
 				added: 1,
-				failed: 0
+				failed: 0,
+				..Pass::default()
 			},
 			"only the new bite adds a row"
 		);
 		assert_eq!(matched(&db, "after").await, (Method::NotAPlay, None, None));
+	}
+
+	/// #1347: a bite whose game home holds no final is skipped every pass, so
+	/// once it has waited past `OVERDUE` it is counted, by why.
+	#[tokio::test]
+	async fn a_bite_waiting_on_a_final_that_never_came_is_counted_by_why() {
+		let db = pool().await;
+		let plays = plays();
+		let play = third_long(&plays);
+		let t = wall(&play);
+		keep(&db, Fetched::Scoreboard, &board(), at("2026-10-22T23:00:00Z")).await;
+		// Home saw the game live, then never kept its final.
+		keep(&db, Fetched::Summary(GAME), &live_through(&play), t + TimeDelta::seconds(5)).await;
+		bite(&db, "live", Some("in.third-long"), "just-happened", t + TimeDelta::seconds(30), Some(0)).await;
+		// A game the feed never fetched: one it does not follow, or a wrong ref.
+		bite_on(&db, "401873999", "elsewhere", Some("in.third-long"), "just-happened", t, Some(0)).await;
+
+		let mut done = Done::default();
+		let soon = pass(&db, &mut done, t + OVERDUE).await.unwrap();
+		assert_eq!((soon.no_final, soon.never_fetched, soon.games), (0, 0, 0), "not yet overdue: {soon:?}");
+
+		let late = pass(&db, &mut done, t + OVERDUE + TimeDelta::minutes(1)).await.unwrap();
+		assert_eq!((late.no_final, late.never_fetched, late.games), (1, 1, 0), "{late:?}");
+		assert_eq!(
+			pass(&db, &mut done, t + OVERDUE + TimeDelta::minutes(11)).await.unwrap(),
+			late,
+			"a level, met again each pass"
+		);
+
+		// The final arrives: its bite is matched and no longer counted.
+		keep(&db, Fetched::Summary(GAME), FINAL, t + OVERDUE + TimeDelta::minutes(15)).await;
+		let after = pass(&db, &mut done, t + OVERDUE + TimeDelta::minutes(20)).await.unwrap();
+		assert_eq!((after.no_final, after.never_fetched, after.games, after.added), (0, 1, 1, 1), "{after:?}");
+	}
+
+	/// #1347: each count reaches its own step, a failed pass leaves both,
+	/// and a pass with none clears them.
+	#[test]
+	fn the_waiting_bites_are_held_open_by_why() {
+		let recorder = DebuggingRecorder::new();
+		let snapshotter = recorder.snapshotter();
+		metrics::with_local_recorder(&recorder, || {
+			hold_open(&Ok(Pass {
+				no_final: 2,
+				never_fetched: 3,
+				..Pass::default()
+			}));
+		});
+		let seen = held::seen(&snapshotter);
+		assert_eq!((seen.open(Step::BiteNoFinal), seen.open(Step::BiteNeverFetched)), (Some(2.0), Some(3.0)));
+
+		metrics::with_local_recorder(&recorder, || {
+			failure::open(Step::BiteNoFinal, 2);
+			failure::open(Step::BiteNeverFetched, 3);
+			hold_open(&Err(VoiceError::Unreadable));
+		});
+		let seen = held::seen(&snapshotter);
+		assert_eq!(
+			(seen.open(Step::BiteNoFinal), seen.open(Step::BiteNeverFetched)),
+			(Some(2.0), Some(3.0)),
+			"a failed pass leaves them"
+		);
+
+		metrics::with_local_recorder(&recorder, || {
+			failure::open(Step::BiteNoFinal, 2);
+			failure::open(Step::BiteNeverFetched, 3);
+			hold_open(&Ok(Pass::default()));
+		});
+		let seen = held::seen(&snapshotter);
+		assert_eq!((seen.open(Step::BiteNoFinal), seen.open(Step::BiteNeverFetched)), (Some(0.0), Some(0.0)));
 	}
 
 	#[tokio::test]

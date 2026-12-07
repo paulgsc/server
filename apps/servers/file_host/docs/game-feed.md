@@ -357,6 +357,21 @@ which reads bites and writes `bite_match`, is a separate worker (call C160,
   Sundays). Otherwise the bite is kept and marked: `unmatched`, `not-a-play`
   (pregame, the two-minute drill, halftime, the final, the owner's own) or
   `no-scenario` (said first, not mapped).
+- **A bite waiting on a final that never came** (#1347). A game with a bite
+  to match that holds no final is skipped every pass, so its bites would
+  wait without a row and without a word. Each pass counts its bites with no
+  match said more than `reconcile::OVERDUE` (a day) before, by why, as
+  `failures_open{process="bite-matched"}`, which `HomeFailuresOpen` tells the
+  owner: `no_final` when home fetched the game but kept no final (in
+  practice a game a team chose, seen live, whose end home missed, say down
+  past the week's rollover, or that ESPN never called final);
+  `never_fetched` when home never fetched it (a `ref` no game has, a game
+  home missed from start to end, or one no team chose, which the feed
+  fetches only once it is completed, whose end home missed or that never
+  completed). The reconciler cannot ask the feed to
+  fetch one: the feed reads no person's data (GF4), so it cannot know which
+  games have bites. Once a final is kept, the bites are matched at the next
+  tick and the count clears.
 - **A said-first proposal** (`reconcile::propose`, for the shot writer,
   GWB9) is a `bite_mapping` row only if the scenario is in home's set and
   `scenario_engine::could_be` at the bite's time holds it; a refused one adds

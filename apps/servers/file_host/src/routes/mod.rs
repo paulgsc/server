@@ -4,6 +4,7 @@ pub mod app_events;
 pub mod auth;
 pub mod cards_essays;
 pub mod clips;
+pub mod clock;
 pub mod compat;
 pub mod conversations;
 pub mod cors;
