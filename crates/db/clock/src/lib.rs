@@ -12,7 +12,8 @@
 //!   closed set that selects the body's shape. Each shape is a closed type,
 //!   checked as the phone's `isClockRecord` (paulgsc/some-ui
 //!   `apps/www/src/lib/clock/record.ts`) checks it: field types, safe-integer
-//!   minutes, spans that end after they start, a plan's runs making one day.
+//!   minutes, spans that end after they start, a plan's runs making one day,
+//!   a tune moving its parameter (`to` is not `from`).
 //!   The vocabularies inside (what the owner was doing, a practice, a
 //!   predictor) stay the phone's, which grow with its registry: home checks
 //!   each is a word ([`Word`]), not which one (C1753). A body may carry
@@ -128,6 +129,10 @@ pub enum Kind {
 	/// A guess a correction contradicted.
 	Dropped,
 	Plan,
+	/// The owner's answer to a proposed move of one predictor's parameter
+	/// (CLK11, paulgsc/some-ui#3714): the phone measures and proposes; home
+	/// only keeps the decision.
+	Tune,
 }
 
 impl Kind {
@@ -141,6 +146,7 @@ impl Kind {
 			Self::Event => "event",
 			Self::Dropped => "dropped",
 			Self::Plan => "plan",
+			Self::Tune => "tune",
 		}
 	}
 }
@@ -257,6 +263,36 @@ struct Plan {
 	policy: i64,
 	/// Runs of equal cells: `[count, cell]`.
 	cells: Vec<(i64, Option<Cell>)>,
+}
+
+/// The weeks a predictor's bias must have held for a move to be proposed,
+/// and the most a decision may name: ten years of them.
+const TUNE_WEEKS: std::ops::RangeInclusive<i64> = 3..=520;
+
+/// What the owner said to a proposed move: a closed set.
+#[derive(Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum Decision {
+	Accepted,
+	Declined,
+}
+
+/// A tune's body: which predictor's parameter moved `from` one value `to`
+/// another under policy version `policy`, after a bias of `bias` held for
+/// `weeks` weeks, and whether the owner took it. No free text.
+#[derive(Deserialize)]
+struct Tune {
+	#[serde(rename = "predictor")]
+	_predictor: Word,
+	#[serde(rename = "param")]
+	_param: Word,
+	from: i64,
+	to: i64,
+	policy: i64,
+	weeks: i64,
+	bias: i64,
+	#[serde(rename = "decision")]
+	_decision: Decision,
 }
 
 /// The record's own fields, as the phone sends them: exactly these.
@@ -385,6 +421,16 @@ fn body_is(kind: Kind, body: &Map<String, Value>) -> Result<(), Problem> {
 				return Err(("body.cells", "each run is [count, cell] with count 1 to 288"));
 			} else if it.cells.iter().map(|(count, _)| *count).sum::<i64>() != STEPS {
 				return Err(("body.cells", "must make one day: 288 cells in all"));
+			} else {
+				true
+			}
+		}
+		Kind::Tune => {
+			let it: Tune = serde_json::from_value(value).map_err(|err| ("body", shape(&err, NOT)))?;
+			if !(safe(it.from) && safe(it.to) && safe(it.bias) && safe(it.policy) && it.policy >= 1 && TUNE_WEEKS.contains(&it.weeks)) {
+				false
+			} else if it.from == it.to {
+				return Err(("body.to", "must differ from from: a tune moves its parameter"));
 			} else {
 				true
 			}

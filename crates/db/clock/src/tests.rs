@@ -4,6 +4,8 @@ use sqlx::{sqlite::SqlitePoolOptions, SqlitePool};
 
 static MIGRATOR: sqlx::migrate::Migrator = sqlx::migrate!("../../../migrations");
 const PREVIOUS_MIGRATION: i64 = 20_261_207_000_100;
+/// The migration before `20261207000600_add_tune_to_clock_record`.
+const BEFORE_TUNE: i64 = 20_261_207_000_500;
 const NOW: &str = "2026-12-07T09:00:01.000Z";
 const AT: &str = "2026-12-07T09:00:00.000Z";
 const A: &str = "subject-a";
@@ -301,4 +303,177 @@ async fn the_record_leaves_with_the_account() {
 	sqlx::query("DELETE FROM account WHERE subject_id = ?1").bind(A).execute(&pool).await.unwrap();
 	let left: Vec<String> = sqlx::query_scalar("SELECT subject_id FROM clock_record").fetch_all(&pool).await.unwrap();
 	assert_eq!(left, [B], "A's records went with A's account, B's stayed");
+}
+
+/// A decision to move sleep's workday minutes from 450 to 465, as the phone
+/// sends one.
+fn tune(id: &str, decision: &str) -> Value {
+	record(
+		id,
+		"tune",
+		0,
+		json!({ "predictor": "sleep", "param": "sleep.workdayMinutes", "from": 450, "to": 465, "policy": 3, "weeks": 3, "bias": 15, "decision": decision }),
+	)
+}
+
+#[test]
+fn a_tune_is_taken_and_kept_as_sent() {
+	for decision in ["accepted", "declined"] {
+		let value = tune("t1", decision);
+		let parsed = parse("t1", value.to_string().as_bytes()).unwrap();
+		assert_eq!(parsed.canonical(), value.to_string());
+		assert_eq!(parsed.kind().as_str(), "tune");
+	}
+	let mut extra = tune("t1", "accepted");
+	extra["body"]["seen"] = json!([1]);
+	assert!(parse("t1", extra.to_string().as_bytes()).is_ok(), "a field the phone does not check is kept");
+	for (key, value) in [("weeks", json!(520)), ("bias", json!(-15)), ("from", json!(-1)), ("policy", json!(1))] {
+		let mut edge = tune("t1", "accepted");
+		edge["body"][key] = value;
+		assert!(parse("t1", edge.to_string().as_bytes()).is_ok(), "{key}");
+	}
+}
+
+#[test]
+fn a_tune_the_phone_would_refuse_is_refused() {
+	let mut still = tune("t1", "accepted");
+	still["body"]["to"] = json!(450);
+	assert_eq!(
+		parse("t1", still.to_string().as_bytes()).unwrap_err(),
+		[("body.to", "must differ from from: a tune moves its parameter")],
+		"a move that moves nothing names to"
+	);
+	for (key, value) in [
+		("weeks", json!(2)),
+		("weeks", json!(521)),
+		("weeks", json!(3.5)),
+		("policy", json!(0)),
+		("from", json!(9_007_199_254_740_992_i64)),
+		("bias", json!(1.5)),
+		("decision", json!("maybe")),
+		("decision", json!(null)),
+		("predictor", json!(7)),
+		("param", json!("p".repeat(65))),
+		("to", json!("465")),
+	] {
+		let mut body = tune("t1", "accepted");
+		body["body"][key] = value;
+		assert_eq!(fields(&body), ["body"], "{key}");
+	}
+	for key in ["predictor", "param", "from", "to", "policy", "weeks", "bias", "decision"] {
+		let mut body = tune("t1", "accepted");
+		body["body"].as_object_mut().unwrap().remove(key);
+		assert_eq!(fields(&body), ["body"], "a tune has its {key}");
+	}
+}
+
+#[tokio::test]
+async fn a_tune_is_stored_once_and_never_replaced() {
+	let pool = pool().await;
+	assert_eq!(put(&pool, A, &tune("t1", "accepted")).await.unwrap(), Change::Added);
+	assert_eq!(put(&pool, A, &tune("t1", "accepted")).await.unwrap(), Change::Unchanged);
+	assert!(
+		matches!(put(&pool, A, &tune("t1", "declined")).await, Err(ClockError::Rewritten)),
+		"a different decision under a held id"
+	);
+	let mut conn = pool.acquire().await.unwrap();
+	assert_eq!(records(&mut conn, A, 0, 1).await.unwrap(), [tune("t1", "accepted")]);
+	let refused = sqlx::query("INSERT INTO clock_record (subject_id, record_id, kind, day, recorded_at, body, written_at) VALUES ('s', 'n', 'nap', 0, '', '{}', '')")
+		.execute(&mut *conn)
+		.await
+		.unwrap_err();
+	assert!(refused.to_string().contains("CHECK constraint failed"), "the table refuses an unknown kind: {refused}");
+}
+
+type Row = (String, String, String, i64, String, String, String);
+
+async fn rows(pool: &SqlitePool) -> Vec<Row> {
+	sqlx::query_as("SELECT subject_id, record_id, kind, day, recorded_at, body, written_at FROM clock_record ORDER BY subject_id, record_id")
+		.fetch_all(pool)
+		.await
+		.unwrap()
+}
+
+/// The schema objects on `clock_record` and the account trigger, as written.
+async fn schema(pool: &SqlitePool) -> Vec<(String, String)> {
+	sqlx::query_as("SELECT name, sql FROM sqlite_master WHERE tbl_name = 'clock_record' OR name = 'clock_record_leaves_with_account' ORDER BY name")
+		.fetch_all(pool)
+		.await
+		.unwrap()
+}
+
+/// The rebuild keeps every row as it was, the index and both triggers; down
+/// refuses while a tune is held and otherwise rebuilds it back, rows kept.
+#[tokio::test]
+async fn the_rebuild_keeps_every_row_and_both_triggers() {
+	let pool = pool().await;
+	let widened = schema(&pool).await;
+	MIGRATOR.undo(&pool, BEFORE_TUNE).await.unwrap();
+	let before = schema(&pool).await;
+	for subject in [A, B] {
+		sqlx::query("INSERT INTO account (subject_id, user_handle) VALUES (?1, ?2)")
+			.bind(subject)
+			.bind(subject.as_bytes())
+			.execute(&pool)
+			.await
+			.unwrap();
+		for value in one_of_each() {
+			put(&pool, subject, &value).await.unwrap();
+		}
+	}
+	let kept = rows(&pool).await;
+	assert_eq!(kept.len(), 14);
+	MIGRATOR.run(&pool).await.unwrap();
+	assert_eq!(rows(&pool).await, kept, "every row survives, as it was");
+	assert_eq!(schema(&pool).await, widened, "the same objects as a fresh schema");
+	let names: Vec<&str> = widened.iter().map(|(name, _)| name.as_str()).collect();
+	assert_eq!(
+		names,
+		[
+			"clock_record",
+			"clock_record_by_day",
+			"clock_record_is_append_only",
+			"clock_record_leaves_with_account",
+			"sqlite_autoindex_clock_record_1"
+		]
+	);
+	let narrow: Vec<(String, String)> = before.into_iter().filter(|(name, _)| name != "clock_record").collect();
+	let wide: Vec<(String, String)> = widened.iter().filter(|(name, _)| name != "clock_record").cloned().collect();
+	assert_eq!(narrow, wide, "the index and both triggers are recreated word for word");
+
+	let err = sqlx::query("UPDATE clock_record SET body = '{}'").execute(&pool).await.unwrap_err();
+	assert!(err.to_string().contains("append-only"), "the update trigger still fires: {err}");
+	put(&pool, A, &tune("t1", "accepted")).await.unwrap();
+	sqlx::query("DELETE FROM account WHERE subject_id = ?1").bind(A).execute(&pool).await.unwrap();
+	let left: Vec<String> = sqlx::query_scalar("SELECT DISTINCT subject_id FROM clock_record").fetch_all(&pool).await.unwrap();
+	assert_eq!(left, [B], "the account trigger still fires, the tune with the rest");
+
+	put(&pool, B, &tune("t1", "declined")).await.unwrap();
+	let refused = MIGRATOR.undo(&pool, BEFORE_TUNE).await.unwrap_err();
+	assert!(
+		refused.to_string().contains("CHECK constraint failed: n = 0"),
+		"down refuses while a tune is held: {refused}"
+	);
+	assert_eq!(schema(&pool).await, widened, "and leaves the table as it was");
+}
+
+/// Down, with no tune held, narrows the table again and keeps every row.
+#[tokio::test]
+async fn down_without_a_tune_keeps_every_row() {
+	let pool = pool().await;
+	for value in one_of_each() {
+		put(&pool, A, &value).await.unwrap();
+	}
+	let kept = rows(&pool).await;
+	let widened = schema(&pool).await;
+	MIGRATOR.undo(&pool, BEFORE_TUNE).await.unwrap();
+	assert_eq!(rows(&pool).await, kept);
+	let refused = sqlx::query("INSERT INTO clock_record (subject_id, record_id, kind, day, recorded_at, body, written_at) VALUES ('s', 'n', 'tune', 0, '', '{}', '')")
+		.execute(&pool)
+		.await
+		.unwrap_err();
+	assert!(refused.to_string().contains("CHECK constraint failed"), "a tune is refused once undone: {refused}");
+	MIGRATOR.run(&pool).await.unwrap();
+	assert_eq!(rows(&pool).await, kept);
+	assert_eq!(schema(&pool).await, widened);
 }

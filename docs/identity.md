@@ -212,7 +212,7 @@ above the button that deletes (invariant 22):
 | Studio's finished videos, queued to be made | `studio_video_queued` |
 | Korean's word sets and reading records | `korean_entry` |
 | Written reflections | `written_reflection` |
-| Clock's records: what the owner told Clock, the shifts, events and notes they gave it, and the plans it made | `clock_record` |
+| Clock's records: what the owner told Clock, the shifts, events and notes they gave it, the plans it made, and the tunes the owner decided | `clock_record` |
 | Drama prompts | `drama_prompt` |
 | Notes on the feeds' episodes | `episode_note` |
 | Conversation essays' records: topics, points, podcast versions, flags, the green light, emotion notes and preview approvals | `conversation_event` |
@@ -2969,15 +2969,18 @@ the way `CLAUDE.md`'s "Drift is loud" asks.
     `apps/www/src/lib/clock/record.ts`): what the owner said they were doing
     and when (a check-in, with its note in their words), a skipped practice
     and why, a shift as corrected or a day off, an appointment or errand with
-    its note, a guess a correction dropped, and each version of a day's plan.
-    Each is the whole record as canonical JSON, exactly as sent, with the day
+    its note, a guess a correction dropped, each version of a day's plan, and
+    each tune the owner accepted or declined (paulgsc/some-ui#3714, CLK11:
+    which predictor's parameter moved, from and to which whole number, the
+    bias and weeks that proposed it; no free text). Each is the whole record as canonical JSON, exactly as sent, with the day
     it is about and when it reached home. Home is the owner's own store
     (paulgsc/some-ui#2174, decision D1), so it is the record. A record is
     never updated (a trigger aborts an `UPDATE`) or replaced (a different
     record under a held id is a `409`); a correction is a new record. It is
     deleted only with the account, by both the sweep and the migration's
     trigger (invariant 12), and rolling back the migration that creates it
-    fails once it holds a row. It is written only by `PUT
+    fails once it holds a row, as rolling back the one that adds `tune`
+    fails once it holds a tune. It is written only by `PUT
     /clock/records/:id` and read only by `GET /clock/records`, each for the
     subject's own records, and only from a paired phone (Clock is the APK's;
     a browser's session is `403`); it is filed for no mailbox, and nothing
@@ -2991,8 +2994,12 @@ the way `CLAUDE.md`'s "Drift is loud" asks.
     `every_kind_the_phone_keeps_is_taken_and_kept_as_sent`,
     `a_record_the_phone_would_refuse_to_read_back_is_refused_by_field`,
     `a_body_the_phone_would_refuse_to_read_back_is_refused`,
-    `the_migration_round_trips_and_refuses_to_drop_a_record` and
-    `the_record_leaves_with_the_account`; and `handlers::clock`'s
+    `the_migration_round_trips_and_refuses_to_drop_a_record`,
+    `the_record_leaves_with_the_account`, `a_tune_is_taken_and_kept_as_sent`,
+    `a_tune_the_phone_would_refuse_is_refused`,
+    `a_tune_is_stored_once_and_never_replaced`,
+    `the_rebuild_keeps_every_row_and_both_triggers` and
+    `down_without_a_tune_keeps_every_row`; and `handlers::clock`'s
     `a_record_is_kept_once_echoed_as_sent_and_read_back_by_day` and
     `each_subject_reads_and_writes_only_its_own`.
     *Not enforced:* that nothing else writes or reads the table, which
