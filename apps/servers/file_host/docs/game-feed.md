@@ -339,8 +339,10 @@ which reads bites and writes `bite_match`, is a separate worker (call C160,
 - **How.** A bite's time on home's clock is its `started_at` plus its
   `clock_offset_ms`; with none measured (said without the live connection)
   the phone's clock is taken as exact and the window is not widened for it
-  (C1844, #1355). A bite so left `unmatched` is held open as
-  `failures_open{process="bite-matched",step="unmeasured_clock"}`. `scenario_engine::plays_that_were` gives every play the
+  (C1844, #1355). One that so misses its play's window is counted once, as
+  `failures_total{process="bite-matched",step="unmeasured_clock"}` (which
+  `HomeFailures` tells), when its `unmatched` row is added: its offset is
+  never measured later, so nothing would clear a level. `scenario_engine::plays_that_were` gives every play the
   bite's scenario's rule says was one (the rule "just happened" uses, SE3,
   replayed over the whole log), and the match depends on when the bite was
   said (#3040, BM5; `scenario_engine`'s README, "Which play a bite is

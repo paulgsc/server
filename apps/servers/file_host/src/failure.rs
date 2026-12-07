@@ -338,11 +338,12 @@ steps! {
 	/// (`docs/game-feed.md`, GF4), so a bite cannot make it fetch one; this
 	/// count is how the owner hears of them.
 	BiteNeverFetched => BiteMatched, "never_fetched", open;
-	/// Open: bites matched `unmatched` whose phone clock home never measured
-	/// (no `clock_offset_ms`: said without the live connection), so their
-	/// time was the phone's own and may have missed their play's window
-	/// (paulgsc/server#1355). The window is not widened for them (C1844).
-	BiteUnmeasuredClock => BiteMatched, "unmeasured_clock", open;
+	/// A bite said without the live connection (no `clock_offset_ms`, so its
+	/// time is the phone's own) that missed its play's window: counted once,
+	/// when its `unmatched` row is added, since its offset is never measured
+	/// later (paulgsc/server#1355). The window is not widened for it (C1844).
+	/// An engine bump adds its row again, and counts it again.
+	BiteUnmeasuredClock => BiteMatched, "unmeasured_clock";
 }
 
 /// Starts every `failures_total{process, step}` series at 0, once at boot.
