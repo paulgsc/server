@@ -302,7 +302,18 @@ choice of a deploy only the owner starts.
   (unreachable, 5xx) holds the cursor, counted, and is read again. A report
   the mailbox refuses (422) stays queued, counted, for a Worker that takes it. Nothing the relay reads is taken as empty when it cannot be read:
   `state.json`, the outbox and the release applied each stop the step,
-  counted, never written anew from nothing.
+  counted, never written anew from nothing. `state.json` is read strictly
+  everywhere (`Demand::read_state`): a tick that cannot read it fails, ask
+  or none, and an on-demand pass that cannot read it is refused, its marker
+  cleared and the record left as it is, which file_host's
+  `HomeFailuresOpen` (at `read_state`) tells the owner. An outbox or
+  cursor that cannot be written, a report that never reached the outbox,
+  and each report dropped past the outbox's 20 are counted
+  (`report_failed`, `relay_failed`); a report that never reached the
+  outbox is never the last reported, so the same one is queued again, not
+  skipped as a repeat (#1326). The relay's pass counts a release main moved
+  past as `superseded` and one already applied as `already_applied`, each
+  its own `home_deploy_runs{outcome}`.
 - **Its reach.** Whoever holds the token that writes asks can at most have
   home apply main's current release once per ask, the reach `/compat`
   already has: an ask's serial is compared, never followed, and names no

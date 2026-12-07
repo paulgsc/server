@@ -97,6 +97,10 @@ pub struct Counts {
 	/// The relay's pass found main had moved past the release asked for.
 	#[serde(default)]
 	pub superseded: u64,
+	/// The relay's pass found the release asked for already applied (a
+	/// `make home-deploy` got there first).
+	#[serde(default)]
+	pub already_applied: u64,
 	/// Ticks of the deploy relay (`envctl relay`) that could not read the
 	/// mailbox's asks, main's release, or write the marker.
 	#[serde(default)]

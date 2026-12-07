@@ -119,6 +119,7 @@ pub fn record_state(last: &mut Last, recorded: &std::io::Result<Recorded>, marke
 			("no_newer_image", counts.no_newer_image),
 			("deferred", counts.deferred),
 			("superseded", counts.superseded),
+			("already_applied", counts.already_applied),
 		] {
 			metrics::gauge!("home_deploy_runs", "outcome" => outcome).set(as_f64(value));
 		}
@@ -256,6 +257,23 @@ mod tests {
 		let read = gauges(&mut Last::default(), &Ok(recorded), &Ok(None));
 		assert_eq!(value(&read, "home_deploy_relay_failures/check"), Some(2.0), "{read:?}");
 		assert_eq!(value(&read, "home_deploy_relay_failures/report"), Some(1.0));
+	}
+
+	/// The relay's pass for a release already applied and one main moved
+	/// past are exported apart (#1326).
+	#[test]
+	fn already_applied_and_superseded_are_exported_apart() {
+		let recorded = Recorded {
+			counts: Counts {
+				superseded: 2,
+				already_applied: 5,
+				..Counts::default()
+			},
+			..Recorded::default()
+		};
+		let read = gauges(&mut Last::default(), &Ok(recorded), &Ok(None));
+		assert_eq!(value(&read, "home_deploy_runs/superseded"), Some(2.0), "{read:?}");
+		assert_eq!(value(&read, "home_deploy_runs/already_applied"), Some(5.0), "{read:?}");
 	}
 
 	/// HD3 (#1208), invariant 9: each unreadable file is held open, as a
