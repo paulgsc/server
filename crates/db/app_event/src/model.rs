@@ -213,7 +213,8 @@ fn is_id(text: &str) -> bool {
 
 /// A name from the app's code: lowercase letters, digits, `-` and `.`, at
 /// most 64. Room for `jobs.pass` or `blocked-denied`, none for a sentence.
-fn is_name(text: &str) -> bool {
+#[must_use]
+pub fn is_name(text: &str) -> bool {
 	!text.is_empty() && text.len() <= MAX_ID_CHARS && text.bytes().all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || matches!(byte, b'-' | b'.'))
 }
 
