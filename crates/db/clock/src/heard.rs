@@ -28,8 +28,8 @@
 //!
 //! # Known limits
 //!
-//! Precision over recall: an unread clause costs the owner a tap on the
-//! phone, which asks "morning or evening?" for it; a wrong row costs their
+//! Precision over recall: an unread clause costs the owner a moment, as
+//! the phone says "I didn't catch: …" with it; a wrong row costs their
 //! trust in every row.
 //!
 //! - **Reads:** a sleep, work, drive, practice, leisure or rest span whose
