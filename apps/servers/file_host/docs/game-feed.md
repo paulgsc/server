@@ -84,8 +84,8 @@ when its season was last kept):
   the week's finished games again.
 - **A chosen team's season** (`/teams/<team>/schedule`, paulgsc/server#1346,
   CLK8) for each team `settings::GameTeams` names, about once a
-  `game_feed::CADENCE.refresh` (a day), counted from the newest one kept, so a
-  restart does not fetch it again. The scoreboard lists only the current week;
+  `game_feed::CADENCE.refresh` (a day), counted from the newest one kept that
+  reads, so a restart does not fetch it again. The scoreboard lists only the current week;
   this is every game of the team's season, the weeks ahead included, with its
   id, kickoff and teams, and whether ESPN's kickoff is set or a placeholder
   (`timeValid`). None while the setting names no team (every game): there is
@@ -93,7 +93,8 @@ when its season was last kept):
   - **It never holds up a game.** No season is fetched from an hour
     (`CADENCE.margin`) before a chosen kickoff, nor while the game is followed,
     to at most `pass::POST_GRACE` (8 h) after its kickoff, so a game stuck
-    unfinal (#534) never holds the seasons for good; and at most one is
+    unfinal (#534) never holds the seasons for good (a game with no kickoff
+    never holds them); and at most one is
     fetched a pass, so a start or a new choice of many teams spreads them over
     as many wakes.
   - **A failure backs off to a day,** from the scoreboard's cadence doubling to
@@ -105,9 +106,9 @@ when its season was last kept):
     `schedule` with no `game_id`, found again by its URL
     (`game_feed_repo::schedule`); it adds no play.
   - **Served** to a paired phone: each chosen team's newest season that reads
-    (a stray 200 among its newest 8, `game_feed_repo::SCHEDULE_LOOKBACK`, is
-    passed over, so one bad answer never hides a good season; the restart
-    count above reads the same), from
+    (stray 200s are passed over, newest first and one body at a time, so no
+    run of bad answers hides a good season, however old; `fetchedAt` says
+    how old), from
     `GET /api/v1/games/schedule`, which, like the moment log, does not read the
     switch: paused, it serves what was last kept, and `fetchedAt` says how old.
     Clock (paulgsc/some-ui#3703) places each game ahead of its week from it.

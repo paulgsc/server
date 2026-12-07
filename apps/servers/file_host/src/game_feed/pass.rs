@@ -12,7 +12,7 @@
 //!   final; and never again once a final summary is kept.
 //! - **A chosen team's season** (paulgsc/server#1346, CLK8): each team
 //!   `settings::GameTeams` names has its schedule fetched about once a
-//!   [`Cadence::refresh`], counted from the newest one kept, so a restart
+//!   [`Cadence::refresh`], counted from the newest one kept that reads, so a restart
 //!   does not fetch it again. None when the setting names no team (every
 //!   game): there is no team's season to keep.
 //! - **Kept first.** Each response is stored raw, then read, then its plays
@@ -361,8 +361,9 @@ impl Schedule {
 
 	/// Whether a season fetch now could hold up a chosen game: one followed or
 	/// within `margin` of its kickoff, to at most [`POST_GRACE`] after it. A
-	/// game with no kickoff, or one stuck past that (a summary that never
-	/// reads final, #534), never holds the seasons up for good.
+	/// game stuck past that (a summary that never reads final, #534) never
+	/// holds the seasons up for good, and one with no kickoff never holds
+	/// them.
 	fn holds_seasons(&self, now: DateTime<Utc>, teams: &Teams, margin: Span) -> bool {
 		self
 			.chosen(teams)
@@ -1165,7 +1166,8 @@ mod tests {
 			"nor while it is followed"
 		);
 		// The game reads final: the seasons come, one a pass. Both are due
-		// since the same start; the tie goes to the first team named.
+		// since the same start; the tie goes to the first in the setting's
+		// order, which is sorted.
 		let over = kickoff + Span::seconds(15);
 		fetch.answer(&nfl_feed::summary_url(GAME), 200, &final_of_game());
 		fetch.answer(&nfl_feed::schedule_url("LAR"), 200, &lar_season);
@@ -1185,11 +1187,15 @@ mod tests {
 		let fetch = Canned::default();
 		let now = at(TUESDAY);
 		let sf = teams(&["SF"]);
-		let mut schedule = Schedule::new(now);
+		// A second before its grace ends, the live game holds the season.
+		let held = now - Span::seconds(1);
+		let mut schedule = Schedule::new(held);
 		fetch.answer(&nfl_feed::scoreboard_url(), 200, &board(&[(GAME, &stamp(now - POST_GRACE), "in", "SF", "SEA")]));
 		fetch.answer(&nfl_feed::summary_url(GAME), 200, &live_of_game(5));
+		assert_eq!(season_for(&db, &fetch, &mut schedule, held, &sf).await.fetched, ["scoreboard", "summary"]);
+		// At its grace, it no longer does, though it is still followed.
 		fetch.answer(&nfl_feed::schedule_url("SF"), 200, SF_SEASON);
-		assert_eq!(season_for(&db, &fetch, &mut schedule, now, &sf).await.fetched, ["scoreboard", "summary", "schedule"]);
+		assert_eq!(season_for(&db, &fetch, &mut schedule, now, &sf).await.fetched, ["schedule"]);
 		assert_eq!(schedule.followed(now, &sf), 1, "the game is still followed");
 	}
 

@@ -19,9 +19,11 @@
 //! **The seasons** (paulgsc/server#1346, CLK8) are each team's schedule as
 //! the game feed last kept it ([`seasons`]), so a client can place a game
 //! ahead of its week (Clock, paulgsc/some-ui#3703). **Cost:** one read of the
-//! teams setting, then per chosen team one indexed read of its newest
-//! schedule (`game_feed_response_schedule_by_url`) and one parse of it: at
-//! most `settings::MAX_TEAMS`.
+//! teams setting, then per chosen team (at most `settings::MAX_TEAMS`) one
+//! indexed read of its newest schedule
+//! (`game_feed_response_schedule_by_url`) and one parse of it, and one more
+//! of each per stray 200 kept since its newest season that reads
+//! (`game_feed_repo::schedule`).
 //!
 //! **What it holds of the person: nothing.** Only ESPN's public game data
 //! read through the engine; no take. It takes a [`Paired`] phone all the
@@ -84,7 +86,7 @@ pub(crate) struct Seasons {
 	pub teams: Vec<TeamSeason>,
 }
 
-/// One team's season, as the newest schedule home kept of it says.
+/// One team's season, as the newest schedule home kept of it that reads says.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct TeamSeason {
@@ -143,7 +145,7 @@ impl ScheduledGame {
 }
 
 /// The season of each team `teams` names, as home kept it by `now`. A team
-/// with no schedule kept, or whose newest does not read, is left out.
+/// with no schedule kept that reads is left out.
 ///
 /// Like the moment log it does not read the operator's switch: a paused feed
 /// serves the seasons it last kept, and `fetchedAt` says how old each is.
