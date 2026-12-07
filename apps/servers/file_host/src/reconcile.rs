@@ -149,7 +149,12 @@ fn log_pass(passed: &Result<Pass, VoiceError>) {
 		Ok(Pass { games: 0, failed: 0, .. }) => {}
 		Ok(passed) if passed.failed > 0 => warn!(
 			games = passed.games,
+			bites = passed.bites,
+			matched = passed.matched,
+			added = passed.added,
 			failed = passed.failed,
+			no_final = passed.no_final,
+			never_fetched = passed.never_fetched,
 			unreadable = passed.unreadable,
 			"bite reconciler pass: a game's reconcile failed, tried again next pass"
 		),
@@ -222,6 +227,7 @@ pub(crate) async fn pass(db: &SqlitePool, done: &mut Done, now: DateTime<Utc>) -
 	let as_of = now.to_rfc3339_opts(SecondsFormat::Millis, true);
 	let overdue_before = (now - OVERDUE).to_rfc3339_opts(SecondsFormat::Millis, true);
 	let mut due = Vec::new();
+	let mut listed = Vec::new();
 	let mut passed = Pass::default();
 	{
 		let mut conn = db.acquire().await?;
@@ -233,6 +239,7 @@ pub(crate) async fn pass(db: &SqlitePool, done: &mut Done, now: DateTime<Utc>) -
 				games.push(game.clone());
 			}
 		}
+		listed.clone_from(&games);
 		for game in games {
 			if !game_feed_repo::holds_final(&mut conn, &game).await? {
 				if to_match.contains(&game) {
@@ -262,6 +269,10 @@ pub(crate) async fn pass(db: &SqlitePool, done: &mut Done, now: DateTime<Utc>) -
 		passed.added += reconciled.added;
 		done.0.insert(game, (state, reconciled.unreadable));
 	}
+	// A game no longer listed is looked at by no pass, so what `Done` held of
+	// it is let go: its unreadable bites were deleted, or it would still be
+	// listed (it has a bite with no match row). So the sum is of now.
+	done.0.retain(|game, _| listed.contains(game));
 	passed.unreadable = done.0.values().map(|(_, unreadable)| unreadable).sum();
 	Ok(passed)
 }
@@ -392,7 +403,8 @@ pub(crate) enum Proposal {
 	/// The bite was not said first, or the owner picked its scenario after
 	/// speaking: only a bite left for later is mapped.
 	NotLeftForLater,
-	/// No bite of that game has that id.
+	/// No bite of that game with that id reads: none has it, or its row does
+	/// not read back (#1348; the reconciler counts that one as `unreadable`).
 	NoSuchBite,
 }
 
@@ -886,6 +898,37 @@ mod tests {
 		assert_eq!(matched(&db, "good").await.0, Method::Nearest);
 		let again = pass(&db, &mut done, end + TimeDelta::minutes(10)).await.unwrap();
 		assert_eq!((again.games, again.unreadable), (0, 1), "skipped, still counted: {again:?}");
+	}
+
+	/// #1348, a fresh review: an unreadable bite deleted once its game left
+	/// the week is no longer counted, though no pass looks at the game again.
+	#[tokio::test]
+	async fn an_unreadable_bite_deleted_after_the_week_moved_on_is_let_go() {
+		let db = pool().await;
+		let plays = plays();
+		let play = third_long(&plays);
+		kept_game(&db, &play).await;
+		bite(&db, "drifted", Some("in.third-long"), "just-happened", wall(&play), Some(0)).await;
+		let mut conn = db.acquire().await.unwrap();
+		sqlx::query("PRAGMA ignore_check_constraints = ON").execute(&mut *conn).await.unwrap();
+		sqlx::query("DROP TRIGGER game_bite_is_append_only").execute(&mut *conn).await.unwrap();
+		sqlx::query("UPDATE game_bite SET how = 'shouted' WHERE note_id = 'drifted'")
+			.execute(&mut *conn)
+			.await
+			.unwrap();
+		drop(conn);
+		let end = wall(plays.last().unwrap()) + TimeDelta::minutes(5);
+		let mut done = Done::default();
+		assert_eq!(pass(&db, &mut done, end).await.unwrap().unreadable, 1);
+
+		let next_week = json!({ "season": { "year": 2026, "type": 2 }, "week": { "number": 9 }, "events": [] }).to_string();
+		keep(&db, Fetched::Scoreboard, next_week.as_bytes(), end + TimeDelta::days(3)).await;
+		let later = end + TimeDelta::days(3) + TimeDelta::minutes(1);
+		assert_eq!(pass(&db, &mut done, later).await.unwrap().unreadable, 1, "still listed by its unmatched bite");
+
+		sqlx::query("DELETE FROM game_bite WHERE note_id = 'drifted'").execute(&db).await.unwrap();
+		sqlx::query("DELETE FROM voice_note WHERE note_id = 'drifted'").execute(&db).await.unwrap();
+		assert_eq!(pass(&db, &mut done, later).await.unwrap().unreadable, 0, "gone, and let go");
 	}
 
 	#[tokio::test]

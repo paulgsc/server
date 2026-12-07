@@ -347,7 +347,10 @@ steps! {
 	BiteUnreadable => BiteMatched, "unreadable", open;
 	/// Open: final games whose reconcile failed this pass (a storage error
 	/// part way): tried again next pass, so a level while it keeps failing,
-	/// its bites unmatched meanwhile (paulgsc/server#1348, #1187).
+	/// its bites unmatched meanwhile (paulgsc/server#1348, #1187). A game is
+	/// looked at only while it is in the newest week or has a bite to match,
+	/// so one whose every bite is matched may leave the level while its
+	/// reconcile would still fail; it has nothing left to match.
 	BiteGameFailed => BiteMatched, "game_failed", open;
 }
 

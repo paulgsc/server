@@ -319,6 +319,7 @@ pub async fn add_mapping(conn: &mut SqliteConnection, subject: &str, note_id: &s
 #[cfg(test)]
 mod tests {
 	use super::{add_mapping, add_match, bites_of_game, newest_match, Mapping, Match, Method};
+	use crate::{How, Mode};
 	use sqlx::{sqlite::SqlitePoolOptions, SqlitePool};
 
 	static MIGRATOR: sqlx::migrate::Migrator = sqlx::migrate!("../../../migrations");
@@ -425,41 +426,30 @@ mod tests {
 		assert_eq!(bites.unreadable, 2);
 	}
 
-	/// #1348: every name the table's CHECKs allow reads, so no bite home
-	/// takes can become unreadable by the names drifting apart.
+	/// The names `column`'s CHECK allows, read from the table as the
+	/// migrations left it: `CHECK (<column> IN ('a', 'b', ...))`.
+	fn allowed(table_sql: &str, column: &str) -> Vec<String> {
+		let start = ["CHECK (", column, " IN ("].concat();
+		let from = table_sql.find(&start).unwrap() + start.len();
+		let to = from + table_sql[from..].find(')').unwrap();
+		table_sql[from..to].split(',').map(|name| name.trim().trim_matches('\'').to_owned()).collect()
+	}
+
+	/// #1348: the names the table's CHECKs allow are exactly the names this
+	/// build reads, so a bite home takes cannot become unreadable by a
+	/// migration and the code drifting apart. Read from the live schema, so a
+	/// migration that widens a CHECK fails here until the build reads it.
 	#[tokio::test]
-	async fn every_name_the_table_allows_reads() {
+	async fn the_table_allows_exactly_the_names_the_build_reads() {
 		let pool = pool().await;
-		let hows = ["offered", "just-happened", "said-first", "every-scenario"];
-		let modes = ["light", "standard", "full"];
-		let units = ["offense", "defense", "special-teams", "coaching"];
-		for (i, how) in hows.iter().enumerate() {
-			bite(&pool, "a", &format!("h{i}"), "401", Some("in.sack"), how).await;
-		}
-		let mut conn = pool.acquire().await.unwrap();
-		sqlx::query("DROP TRIGGER game_bite_is_append_only").execute(&mut *conn).await.unwrap();
-		for (i, mode) in modes.iter().enumerate() {
-			sqlx::query("UPDATE game_bite SET mode = ?1 WHERE note_id = ?2")
-				.bind(mode)
-				.bind(format!("h{i}"))
-				.execute(&mut *conn)
-				.await
-				.unwrap();
-		}
-		for (i, unit) in units.iter().enumerate() {
-			sqlx::query("UPDATE game_bite SET unit = ?1 WHERE note_id = ?2")
-				.bind(unit)
-				.bind(format!("h{i}"))
-				.execute(&mut *conn)
-				.await
-				.unwrap();
-		}
-		let bites = bites_of_game(&mut conn, "401").await.unwrap();
-		assert_eq!((bites.read.len(), bites.unreadable), (hows.len(), 0));
-		let bad = |column: &str, value: &str| ["UPDATE game_bite SET ", column, " = '", value, "' WHERE note_id = 'h0'"].concat();
-		for (column, value) in [("how", "shouted"), ("mode", "loud"), ("unit", "cheerleaders")] {
-			assert!(sqlx::query(&bad(column, value)).execute(&mut *conn).await.is_err(), "the table refuses {column} {value}");
-		}
+		let sql: String = sqlx::query_scalar("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'game_bite'")
+			.fetch_one(&pool)
+			.await
+			.unwrap();
+		let names = |all: &[&str]| all.iter().map(|name| (*name).to_owned()).collect::<Vec<_>>();
+		assert_eq!(allowed(&sql, "how"), names(&How::ALL.map(How::as_str)));
+		assert_eq!(allowed(&sql, "mode"), names(&Mode::ALL.map(Mode::as_str)));
+		assert_eq!(allowed(&sql, "unit"), names(&game_scenarios::Unit::ALL.map(game_scenarios::Unit::as_str)));
 	}
 
 	#[tokio::test]
