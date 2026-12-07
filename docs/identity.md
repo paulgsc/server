@@ -1292,12 +1292,12 @@ nowhere is marked as such and belongs to review.
     (ESPN's event id, as the phone names it), or `day:YYYY-MM-DD` for a bite
     said with no game known (paulgsc/some-ui#3721, GWB22), whose audio is
     kept as every note's is. Such a day bite may also keep the phone's UTC
-    offset when it was said (`game_bite.tz_minutes`), a hint home never
-    places it by. A UTC offset says roughly where in the world the phone
-    was (a band of longitude, about a time zone's width), so it is coarse
-    location, kept only as the phone said it and never logged;
-    `bite_match.placed_in` then names the game home placed it in, public
-    game data. What the bite was said about and what the screen showed is
+    offset when it was said (`game_bite.tz_minutes`), a hint only. A UTC
+    offset says roughly where in the world the phone was (a band of
+    longitude, about a time zone's width), so it is coarse location, kept
+    only as the phone said it and never logged. Placing a day bite in a game
+    is a follow-up (call C1847); `bite_match.placed_in` will then name that
+    game, public game data, and no row carries it until then. What the bite was said about and what the screen showed is
     `game_bite`'s row beside it, keyed as the note is (the game is the
     note's `ref`, held there only) and written in the same transaction as
     the note and its audio: in short, the scenario and how it came to be

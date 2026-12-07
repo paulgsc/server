@@ -557,7 +557,8 @@ async fn chosen(conn: &mut SqliteConnection, subject: &str, ask: &Ask) -> Result
 			(None, None) => Status::Kept,
 		};
 		// A day bite (GWB22) is about the game home placed it in, by its
-		// newest match: `bite_match_by_bite`, one read by key.
+		// newest match: `bite_match_by_bite`, one read by key. None is placed
+		// yet (call C1847), so this reads none.
 		let mut about = about::about(of, &row.of_ref, idea);
 		about::placed(&mut about, row.placed_in);
 		all.push((
@@ -1269,17 +1270,20 @@ mod tests {
 		assert_eq!((heard.takes.len(), heard.matched, heard.by), (1, Some(1), By::Words), "what home heard, in any kind");
 	}
 
-	/// GWB22 (paulgsc/some-ui#3721): a bite said with no game known is about
-	/// the game home placed it in, and listed under it; one home could not
-	/// place says so, and why; both say the day they were said with.
+	/// GWB22 (paulgsc/some-ui#3721), C1847: a bite said with no game known
+	/// is about its day, its label null and its match null, since nothing
+	/// places it yet. The rows placing will write (planted here) already read
+	/// as agreed: one placed is about its game and listed under it, one
+	/// unplaced says so, and why; each says the day it was said with.
 	#[tokio::test]
-	async fn a_day_bite_is_about_the_game_it_was_placed_in_or_says_why_none() {
+	async fn a_day_bite_is_about_its_day_and_the_wire_holds_what_placing_will_write() {
 		use serde_json::json;
 		let pool = pool().await;
 		note(&pool, A, "with-id", "game", "401772", "2026-12-07T01:00:00.000Z").await;
 		note(&pool, A, "placed", "game", "day:2026-12-07", "2026-12-07T01:01:00.000Z").await;
 		note(&pool, A, "unplaced", "game", "day:2026-12-07", "2026-12-07T01:02:00.000Z").await;
-		for id in ["with-id", "placed", "unplaced"] {
+		note(&pool, A, "said", "game", "day:2026-12-07", "2026-12-07T01:03:00.000Z").await;
+		for id in ["with-id", "placed", "unplaced", "said"] {
 			sqlx::query(
 				"INSERT INTO game_bite (subject_id, note_id, scenario_id, how, live_strip, watching, started_at, mode, catalog_version, tz_minutes)
 				 VALUES (?1, ?2, 'in.third-long', 'just-happened', '', 1, '2026-12-07T01:00:00.000Z', 'standard', 2, ?3)",
@@ -1330,6 +1334,18 @@ mod tests {
 			),
 			(&json!("game:401772"), &json!("401772"), &json!(null), &json!("nearest"), &json!(null)),
 			"a bite said with the game's id: as before, placed from no day"
+		);
+		let said = about("said");
+		assert_eq!(
+			(&said["key"], &said["game"], &said["label"], &said["placedFrom"], &said["match"]),
+			(
+				&json!("game:day:2026-12-07"),
+				&json!("day:2026-12-07"),
+				&json!(null),
+				&json!("day:2026-12-07"),
+				&json!(null)
+			),
+			"a day bite as every one reads today: about its day, no row"
 		);
 		let placed = about("placed");
 		assert_eq!(

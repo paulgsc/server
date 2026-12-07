@@ -317,23 +317,6 @@ pub async fn newest_play_row(conn: &mut SqliteConnection, game: &str) -> Result<
 		.await
 }
 
-/// ESPN's wallclock of each play version kept for `game` that has one.
-///
-/// Oldest row first, read by `game_feed_play_by_game`, a few hundred rows
-/// for a whole game. Text as ESPN wrote it; the reconciler reads the latest
-/// as when the game's last kept play happened (GWB22).
-///
-/// # Errors
-/// Any `sqlx` failure.
-pub async fn wallclocks(conn: &mut SqliteConnection, game: &str) -> Result<Vec<String>, sqlx::Error> {
-	sqlx::query_scalar!(
-		r#"SELECT wallclock AS "wallclock!" FROM game_feed_play WHERE game_id = ?1 AND wallclock IS NOT NULL ORDER BY row_id"#,
-		game
-	)
-	.fetch_all(&mut *conn)
-	.await
-}
-
 /// Whether home ever fetched a summary of `game`, whatever ESPN answered.
 ///
 /// The reconciler names a game home never fetched apart from one fetched but
@@ -384,9 +367,7 @@ pub async fn summary(conn: &mut SqliteConnection, game: &str, as_of: &str) -> Re
 ///
 /// `as_of` is in `fetched_at`'s spelling; the body is read by [`read`]'s
 /// rule: the games home follows, which GWB4 offers the phone. `None` when none
-/// was kept, or its body does not read. Newest by `fetched_at`, read by
-/// `game_feed_response_scoreboard_by_time`, so an `as_of` in the past costs
-/// one index read, not a walk back over every response since.
+/// was kept, or its body does not read.
 ///
 /// # Errors
 /// Any `sqlx` failure.
@@ -394,80 +375,14 @@ pub async fn week(conn: &mut SqliteConnection, as_of: &str) -> Result<Option<Sco
 	let body = sqlx::query_scalar!(
 		"SELECT b.body FROM game_feed_response r JOIN game_feed_body b ON b.sha256 = r.sha256
 		 WHERE r.kind = 'scoreboard' AND r.status = 200 AND r.fetched_at <= ?1
-		 ORDER BY r.fetched_at DESC, r.response_id DESC LIMIT 1",
+		 ORDER BY r.response_id DESC LIMIT 1",
 		as_of
 	)
 	.fetch_optional(&mut *conn)
 	.await?;
-	Ok(body.and_then(|body| board(&body)))
-}
-
-/// A scoreboard body read by [`read`]'s rule, or `None` when it does not.
-fn board(body: &[u8]) -> Option<Scoreboard> {
-	match read(Fetched::Scoreboard, 200, body) {
+	Ok(body.and_then(|body| match read(Fetched::Scoreboard, 200, &body) {
 		Read::Scoreboard(board) => Some(board),
 		_ => None,
-	}
-}
-
-/// A scoreboard kept with a 200: its response id, when it was fetched, and
-/// the board, `None` when its body does not read by [`read`]'s rule.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct KeptBoard {
-	pub id: i64,
-	/// ISO-8601 UTC, the response's `fetched_at`.
-	pub fetched_at: String,
-	pub board: Option<Scoreboard>,
-}
-
-/// The scoreboard kept with a 200 just before `(at, id)` in fetch order.
-///
-/// Fetched before `at`, or at `at` with a smaller response id. One seek of
-/// `game_feed_response_scoreboard_by_time`; a caller walking back passes
-/// the one it got.
-///
-/// # Errors
-/// Any `sqlx` failure.
-pub async fn board_before(conn: &mut SqliteConnection, at: &str, id: i64) -> Result<Option<KeptBoard>, sqlx::Error> {
-	let row = sqlx::query!(
-		r#"SELECT r.response_id AS "id!: i64", r.fetched_at, b.body
-		   FROM game_feed_response r JOIN game_feed_body b ON b.sha256 = r.sha256
-		   WHERE r.kind = 'scoreboard' AND r.status = 200 AND (r.fetched_at, r.response_id) < (?1, ?2)
-		   ORDER BY r.fetched_at DESC, r.response_id DESC LIMIT 1"#,
-		at,
-		id
-	)
-	.fetch_optional(&mut *conn)
-	.await?;
-	Ok(row.map(|row| KeptBoard {
-		id: row.id,
-		fetched_at: row.fetched_at,
-		board: board(&row.body),
-	}))
-}
-
-/// The scoreboard kept with a 200 just after `(at, id)` in fetch order.
-///
-/// Fetched after `at`, or at `at` with a larger response id. One seek of
-/// `game_feed_response_scoreboard_by_time`.
-///
-/// # Errors
-/// Any `sqlx` failure.
-pub async fn board_after(conn: &mut SqliteConnection, at: &str, id: i64) -> Result<Option<KeptBoard>, sqlx::Error> {
-	let row = sqlx::query!(
-		r#"SELECT r.response_id AS "id!: i64", r.fetched_at, b.body
-		   FROM game_feed_response r JOIN game_feed_body b ON b.sha256 = r.sha256
-		   WHERE r.kind = 'scoreboard' AND r.status = 200 AND (r.fetched_at, r.response_id) > (?1, ?2)
-		   ORDER BY r.fetched_at, r.response_id LIMIT 1"#,
-		at,
-		id
-	)
-	.fetch_optional(&mut *conn)
-	.await?;
-	Ok(row.map(|row| KeptBoard {
-		id: row.id,
-		fetched_at: row.fetched_at,
-		board: board(&row.body),
 	}))
 }
 

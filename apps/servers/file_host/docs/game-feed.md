@@ -440,145 +440,48 @@ which reads bites and writes `bite_match`, is a separate worker (call C160,
 ## A bite said with no game known (GWB22)
 
 paulgsc/some-ui#3721. The phone can take a bite before it knows the game
-(no live connection, no game picked). Home places such a bite in the game
-that was in play when it was said; from then on it is a bite of that game.
-**Call C1846** (the coordinator, 2026-12-07) settles how: **decide per
-scoreboard week, once, when the week is over.** It moves C1845, which read
-the scoreboards around each bite and keyed each wait on response ids: three
-reviews found that shape deciding on the wrong week (a feed paused across a
-week's roll), re-reading every wait each pass (a scoreboard lands every
-tick), and starving the batch; C1845 itself had moved C1823's server
-reading.
+(no live connection, no game picked). **Call C1847** (the coordinator,
+2026-12-07) ships such a bite **without placing it** in a game, and moves
+C1845 and C1846, which tried to.
 
+- **Why not placed yet.** Placing a bite needs the week it was said in, its
+  start and its end. Four review rounds of placing by the scoreboard
+  snapshots home keeps (C1823, C1845, C1846) each found it guessing at week
+  boundaries: a bite between two weeks read as never seen, a season type's
+  change (week 17 to the Wild Card) read as the next week, a postponed game
+  played after ESPN rolled the scoreboard, a feed paused across a roll.
+  Snapshots say which week ESPN shows when home looked, not when a week
+  begins or ends.
+- **The follow-up** places a day bite by ESPN's league calendar
+  (`leagues[0].calendar` in the scoreboard: each week's start and end),
+  in the game in play when it was said, or none, or several told apart by
+  the followed teams, and from then on matches it as a bite of that game.
+  `bite_match.placed_in` and `bite_match.reason`
+  (`20261207000500_place_a_day_bite`) and the wire below wait for it: no
+  row carries either column yet.
 - **Intake** (`voice_repo::describe`, `PUT /voice-notes/:id?of=game`). A
   game note's `ref` is ESPN's event id (one or more ASCII digits) or
   `day:YYYY-MM-DD` with a real calendar date (`voice_repo::day_of`);
   anything else is a 422 naming `ref`. A day bite may say `tz`, the phone's
   UTC offset in east-positive whole minutes (`-getTimezoneOffset()`), -840
   to 840, kept as `game_bite.tz_minutes`
-  (`20261207000400_add_tz_to_game_bite`); a missing one is accepted. `tz`
-  on any other note, a bite said with a game's id included, is a 422 naming
-  `tz`. The day and the offset are hints kept as said: placement reads
-  neither. An offset is coarse location (docs/identity.md).
-- **The bite's week** (`reconcile::find_week`). The instant is the bite's
-  `started` on home's clock (`started_at_home`). Its week W is the
-  scoreboard week (season, season type, week, as the board says) whose
-  kickoffs bracket the instant: a game of it kicked off by then, and the
-  instant is less than `game_feed::pass::POST_GRACE` (8 h) after its last
-  kickoff. Boards of a week are kept only while ESPN shows it, so the
-  readable board kept just before the instant, or the one just after, is
-  of W whenever home kept one (`game_feed_repo::board_before`,
-  `board_after`, one seek each). **A board that does not read is passed
-  over, never read as an empty week.**
-  - **Between weeks**, the bite is unplaced at once, `no_game_in_play`:
-    when the board before it is of a week not begun by then (ESPN moves on
-    only once a week is over), or when the boards either side are of two
-    weeks one right after the other (the next number, or week 1 of a later
-    season type or season) and the instant falls between them.
-  - **A week home never kept a readable board of** (the boards either side
-    are of weeks further apart, or none was kept after the instant yet)
-    stays waiting, counted overdue past `reconcile::OVERDUE` as
-    `bite-matched/never_fetched`. Nothing is guessed from the weeks around
-    it. A feed paused across a week's roll leaves exactly this.
-- **When it is decided.** Only when **both** hold: a readable board of a
-  later week is kept, so W is over; and every game of W that kicked off by
-  the instant, less than `POST_GRACE` before it, holds a whole final
-  (`game_feed_repo::holds_final`) or is called off (`post` and not
-  completed) by W's newest readable board. A game of W whose kickoff does
-  not read makes the bite wait too, never dropped. W's newest board is
-  found once, when W is over, by halving the time between a board of W and
-  one of a later week (`reconcile::last_of_week`, about 25 seeks of the
-  scoreboard index; weeks follow each other in fetch order), and held, as a
-  week over gets no more boards.
-- **Latency.** ESPN rolls its scoreboard to the next week on the Tuesday or
-  Wednesday after a week's last game, and the feed's scoreboard is read at
-  least daily. So a day bite is placed on the Tuesday or Wednesday after
-  its week, and its `about.match` is null until then. A bite waiting for its
-  week to close is never counted overdue.
-- **Waiting on finals.** Once W is over, a bite waiting on a game's final is
-  counted past `OVERDUE`: `bite-matched/no_final` when home fetched any game
-  it waits on, `never_fetched` when none. No new reason reaches the wire.
-- **The decision**, then, is a pure function of W's games, their finals'
-  ends (last play's wallclock plus `reconcile::WINDOW`, 90 s) and the
-  `game-teams` setting. One game in play: placed in it. None: unplaced,
-  `no_game_in_play`. Several: placed only in the one with a team the
-  setting names, when exactly one has; otherwise unplaced, `several_in_play`
-  (with no team named, every game is followed, so several are always
-  unplaced). Never a guess. It is **final**: an unplaced bite is
-  `unmatched` (or `no-scenario`, for a bite said first that nothing mapped)
-  with `bite_match.reason` and no marker, and only an engine bump places it
-  again. A mapping whose scenario is not its row's lists it once more, and
-  the reconciler only renames the row (scenario and method), the old reason
-  kept, placing nothing; listed by the scenario, not by when, so it stops.
-- **The key** (`reconcile::Key`, held in the worker's `Done`). A waiting
-  bite is held under: its week (once found), the newest week home has a
-  readable board of, whether `game-teams` read, and, once its week is over,
-  how many of that week's games hold a whole final. Never a response id: a
-  scoreboard of the same week kept every ten minutes changes nothing. While
-  the key stands the bite is counted waiting, takes no batch slot, and is
-  not placed afresh (`Pass::placings` counts those that are).
-- **Once placed, it is a bite of its game.** The placing pass matches it as
-  that game's bites are matched (`match_one`) and records
-  `bite_match.placed_in` (`20261207000500_place_a_day_bite`). From then on
-  `bite_match::bites_of_game`, `bite_state` and `games_with_bites_to_match`
-  read it among that game's bites, by `bite_match_by_placed_game`, a partial
-  index on `placed_in` (`20261207000600`), while its newest match was made
-  under the current `ENGINE_VERSION` (all three ask that engine exactly): it
-  is matched again when its game's log grows past an `unmatched` row (R2),
-  when a mapping comes, and whenever its game is reconciled, as any bite of
-  the game is; a match made there keeps `placed_in`.
-- **The `game-teams` snapshot.** The setting is read once by the pass that
-  decides, and a later change places nothing again short of a bump. A
-  setting that does not read is held as `bite-matched/teams_unreadable` (1
-  while day bites are due), not said each pass. Only a bite with several
-  games in play needs it; such a bite waits under a key whose `teams_read`
-  is false, so it takes no slot, and is decided once the setting reads.
-- **Failures.** A storage failure on one day bite is counted in
-  `Pass::failed` (`bite-matched/game_failed`) and holds up no other bite,
-  nor the games. A bite whose `started` does not read is counted
-  `unreadable` and given no row.
-- **`ENGINE_VERSION`.** Placing is part of the matching rule (BM3), so it has
-  no version of its own: a bump places every day bite again, under the
-  setting as that pass reads it. A day bite placed under an older engine is
-  read among no game's bites until it is placed again.
-- **Unmeasured clocks** (#1355). A placed day bite that misses its play's
-  window on an unmeasured clock is counted once, as any bite is
-  (`reconcile::record`); a newer row only because its game's log grew is
-  the same miss. An unplaced bite is no window miss and is never counted.
-- **On the wire** (`voice_repo::about`, `GET /voice-notes/takes`). A day
-  bite's `about.game` is the game it was placed in, else its `ref` as
-  stored (`day:2026-12-07`), and its key follows, so `?about=game:<id>`
-  lists a day bite placed in that game. `about.label` is that game's name,
-  null while unplaced. `about.placedFrom` is the `day:` ref of every day
-  bite, placed or not, and null for a bite said with a game's id.
-  `about.match.method` is `unplaced` when `about.match.reason`
-  (`no_game_in_play` or `several_in_play`) is set; `about.match` is null
-  while a bite waits. `GET /games/:id/moments` is unchanged.
-- **The index.** `game_feed_response_scoreboard_by_time`
-  (`20261207000600`), `(fetched_at, response_id)` where `kind =
-  'scoreboard' AND status = 200`, makes the board just before or after an
-  instant, and the newest, one seek each (plus one per unreadable board
-  passed over). `game_feed_repo::week` reads by it too. A rebuild of
-  `game_feed_response` must recreate it. No other index was needed.
-- **Against R1 to R3, honestly.**
-  - **R1.** A pass works at most `BATCH` day bites (placed, unplaced,
-    renamed, or found waiting afresh), oldest note first; the rest are
-    counted in `Pass::days_carried`. A held key takes no slot. A bite
-    carried past `BATCH`, and every waiting bite in the passes right after a
-    restart (when `Done` holds no key and each is read afresh, `BATCH` a
-    pass), is not counted overdue that pass, so those levels can dip.
-  - **R2.** No clock lists a day bite: no match under the current engine
-    (or, unplaced, a mapping naming another scenario) lists it; once
-    placed, its game's `game_feed_play_by_game` compared with its row does.
-    No read is over all plays or all responses. The day listing walks the
-    day bites once a pass, as the games' listing walks the game bites
-    (#1370), and the games' listing walks `bite_match_by_placed_game`'s
-    rows the same way.
-  - **R3.** A held key costs, per pass and shared by every bite: one read
-    of the newest readable board; and, for each week over with a bite still
-    waiting on its finals, `holds_final` of that week's games not yet final
-    (a final, once held, is not read again). Per bite it costs nothing
-    more. A key changes only when a new week appears, the setting's
-    readability changes, or a game of a week over gains its final; then the
-    bite is placed afresh, its two boards around the instant read (one seek
-    each) and its week's games read once a pass, shared.
+  (`20261207000400_add_tz_to_game_bite`) and part of what a replay must
+  match; a missing one is accepted. `tz` on any other note, a bite said
+  with a game's id included, is a 422 naming `tz`. An offset is coarse
+  location (docs/identity.md).
+- **The reconciler leaves it alone.** `bite_match::games_with_bites_to_match`
+  leaves out `day:` refs, so a day is never read as a game's id: a day
+  bite gets no row, is matched to no play, and is never counted
+  `bite-matched/no_final` or `never_fetched`. A bite said with a game's id
+  is matched as before.
+- **On the wire** (`voice_repo::about`, `GET /voice-notes/takes`), as agreed
+  with the UI session. `about.placedFrom` is the `day:` ref of every day
+  bite, null for a bite said with a game's id. A day bite's `about.game`
+  is its `ref` as stored (`day:2026-12-07`), its key `game:day:2026-12-07`,
+  `about.label` null and `about.match` null, since it has no row. The type
+  already holds what placing will write: `about.match.method` `unplaced`
+  with `about.match.reason` (`no_game_in_play` or `several_in_play`), and
+  a placed day bite read as its game's, under `?about=game:<id>` (the
+  takes read asks each game note's newest match for its `placed_in`, one
+  read by key, which finds none today). `GET /games/:id/moments` is
+  unchanged.
