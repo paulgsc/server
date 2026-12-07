@@ -1,0 +1,304 @@
+use super::{parse, put_record, range, records, Change, ClockError, BODY_CEILING, MAX_RANGE_DAYS};
+use serde_json::{json, Value};
+use sqlx::{sqlite::SqlitePoolOptions, SqlitePool};
+
+static MIGRATOR: sqlx::migrate::Migrator = sqlx::migrate!("../../../migrations");
+const PREVIOUS_MIGRATION: i64 = 20_261_207_000_100;
+const NOW: &str = "2026-12-07T09:00:01.000Z";
+const AT: &str = "2026-12-07T09:00:00.000Z";
+const A: &str = "subject-a";
+const B: &str = "subject-b";
+
+async fn pool() -> SqlitePool {
+	let pool = SqlitePoolOptions::new().max_connections(1).connect("sqlite::memory:").await.unwrap();
+	MIGRATOR.run(&pool).await.unwrap();
+	pool
+}
+
+/// Clock minute `hour:minute` of `day`.
+const fn at(day: i64, hour: i64, minute: i64) -> i64 {
+	day * 1440 + hour * 60 + minute
+}
+
+fn record(id: &str, kind: &str, day: i64, body: Value) -> Value {
+	let mut record = json!({ "id": id, "kind": kind, "day": day, "recordedAt": AT });
+	record["body"] = body;
+	record
+}
+
+/// A plan of one day: sleep to six, a TOPIK hour at seven, then nothing.
+fn plan_body() -> Value {
+	let sleep = json!({ "k": "guess", "kind": "sleep", "label": "Sleep", "predictor": "sleep" });
+	let shift = json!({ "k": "fact", "kind": "work", "label": "Work", "source": "corrected" });
+	json!({ "v": 1, "madeAt": at(0, 6, 0), "policy": 3, "cells": [[72, sleep], [12, null], [12, { "k": "planned", "practice": "topik" }], [96, shift], [96, null]] })
+}
+
+/// One record of each kind, as paulgsc/some-ui's `one-of-each.ts` has them.
+fn one_of_each() -> Vec<Value> {
+	vec![
+		record(
+			"c1",
+			"check-in",
+			0,
+			json!({ "from": at(0, 19, 0), "kind": "practice", "practice": "topik", "via": "tap", "recordedAt": at(0, 19, 0), "seq": 0 }),
+		),
+		record("s1", "skip", 0, json!({ "hour": at(0, 19, 0), "practice": "topik", "why": "Too tired" })),
+		record("w1", "shift", 0, json!({ "from": at(0, 9, 0), "until": at(0, 15, 0), "source": "corrected" })),
+		record("w2", "shift", 1, json!({ "off": true })),
+		record(
+			"e1",
+			"event",
+			0,
+			json!({ "id": "e1", "from": at(0, 14, 0), "until": at(0, 15, 0), "kind": "appointment", "note": "Dentist" }),
+		),
+		record("d1", "dropped", 0, json!({ "from": at(0, 7, 0), "until": at(0, 7, 30), "predictor": "sleep" })),
+		record("p1", "plan", 0, plan_body()),
+	]
+}
+
+async fn put(pool: &SqlitePool, subject: &str, value: &Value) -> Result<Change, ClockError> {
+	let id = value["id"].as_str().unwrap();
+	let record = parse(id, value.to_string().as_bytes()).map_err(ClockError::Invalid)?;
+	put_record(&mut pool.acquire().await.unwrap(), subject, record, NOW).await.map(|(change, _)| change)
+}
+
+fn fields(value: &Value) -> Vec<&'static str> {
+	let id = value["id"].as_str().unwrap_or("x");
+	let mut fields: Vec<&'static str> = parse(id, value.to_string().as_bytes()).unwrap_err().iter().map(|(field, _)| *field).collect();
+	fields.sort_unstable();
+	fields
+}
+
+#[test]
+fn every_kind_the_phone_keeps_is_taken_and_kept_as_sent() {
+	for value in one_of_each() {
+		let parsed = parse(value["id"].as_str().unwrap(), value.to_string().as_bytes()).unwrap();
+		assert_eq!(parsed.canonical(), value.to_string(), "kept as sent: {value}");
+		assert_eq!(parsed.kind().as_str(), value["kind"].as_str().unwrap());
+	}
+}
+
+#[test]
+fn the_record_is_kept_as_canonical_json_whatever_order_it_came_in() {
+	let sent = br#"{ "recordedAt": "2026-12-07T09:00:00.000Z", "body": { "why": "Too tired", "practice": "topik", "hour": 1140 }, "day": 0, "kind": "skip", "id": "s1" }"#;
+	let parsed = parse("s1", sent).unwrap();
+	assert_eq!(
+		parsed.canonical(),
+		r#"{"body":{"hour":1140,"practice":"topik","why":"Too tired"},"day":0,"id":"s1","kind":"skip","recordedAt":"2026-12-07T09:00:00.000Z"}"#
+	);
+	// A field the phone's rule does not check is kept, as the phone keeps it.
+	let extra = record("s2", "skip", 0, json!({ "hour": 1140, "practice": "topik", "why": "w", "tag": [1] }));
+	assert_eq!(parse("s2", extra.to_string().as_bytes()).unwrap().canonical(), extra.to_string());
+}
+
+#[test]
+fn a_record_the_phone_would_refuse_to_read_back_is_refused_by_field() {
+	let skip = |body: Value| record("s1", "skip", 0, body);
+	let fine = json!({ "hour": 1140, "practice": "topik", "why": "w" });
+	assert_eq!(fields(&record("s1", "nap", 0, fine.clone())), ["record"], "an unknown kind of record");
+	let mut extra = skip(fine.clone());
+	extra["note"] = json!("x");
+	assert_eq!(fields(&extra), ["record"], "a field the record does not have");
+	assert_eq!(fields(&record("", "skip", 0, fine.clone())), ["id"]);
+	assert_eq!(fields(&record(&"x".repeat(65), "skip", 0, fine.clone())), ["id"]);
+	assert!(
+		parse(&"é".repeat(64), record(&"é".repeat(64), "skip", 0, fine.clone()).to_string().as_bytes()).is_ok(),
+		"64 characters, not bytes"
+	);
+	assert_eq!(
+		parse("other", skip(fine.clone()).to_string().as_bytes()).unwrap_err(),
+		[("id", "must be the id the path names")]
+	);
+	let mut far = skip(fine.clone());
+	far["day"] = json!(9_007_199_254_740_992_i64);
+	assert_eq!(fields(&far), ["day"]);
+	for when in ["2026-12-07T09:00:00+01:00", "2026-12-07T09:00:00Z", "2026-12-07T09:00:00.0000Z", "2026-12-07 09:00:00.000Z"] {
+		let mut at = skip(fine.clone());
+		at["recordedAt"] = json!(when);
+		assert_eq!(fields(&at), ["recordedAt"], "only toISOString()'s form: {when}");
+	}
+	assert_eq!(fields(&skip(json!({ "hour": 1.5, "practice": "topik", "why": "w" }))), ["body"], "a minute is whole");
+	assert_eq!(fields(&skip(json!({ "hour": 1140, "practice": 7, "why": "w" }))), ["body"], "a word is a string");
+	assert_eq!(
+		fields(&skip(json!({ "hour": 1140, "practice": "p".repeat(65), "why": "w" }))),
+		["body"],
+		"a word is at most 64"
+	);
+}
+
+#[test]
+fn a_body_the_phone_would_refuse_to_read_back_is_refused() {
+	let skip = |body: Value| record("s1", "skip", 0, body);
+	let fine = json!({ "hour": 1140, "practice": "topik", "why": "w" });
+	let check_in = |body: Value| record("c1", "check-in", 0, body);
+	let said = json!({ "from": 10, "kind": "rest", "via": "tap", "recordedAt": 10, "seq": 0 });
+	assert!(parse("c1", check_in(said.clone()).to_string().as_bytes()).is_ok());
+	for (key, value) in [
+		("until", json!(null)),
+		("note", json!(null)),
+		("until", json!(10)),
+		("kind", json!(3)),
+		("via", json!(null)),
+		("practice", json!("topik")),
+	] {
+		let mut body = said.clone();
+		body[key] = value;
+		assert_eq!(fields(&check_in(body)), ["body"], "{key}");
+	}
+	let practised = json!({ "from": 10, "kind": "practice", "practice": "chess", "via": "voice", "recordedAt": 10, "seq": 1 });
+	assert!(
+		parse("c1", check_in(practised.clone()).to_string().as_bytes()).is_ok(),
+		"a practice the phone adds is home's too"
+	);
+	let mut unnamed = practised;
+	unnamed.as_object_mut().unwrap().remove("practice");
+	assert_eq!(fields(&check_in(unnamed)), ["body"], "a practice check-in names its practice");
+
+	assert_eq!(fields(&record("w1", "shift", 0, json!({ "off": false }))), ["body"], "off is only ever true");
+	assert_eq!(
+		fields(&record("w1", "shift", 0, json!({ "off": true, "note": "x" }))),
+		["body"],
+		"a day off is exactly {{ off: true }}"
+	);
+	assert_eq!(fields(&record("w1", "shift", 0, json!({ "from": 9, "until": 9, "source": "corrected" }))), ["body"]);
+	assert!(parse("w1", record("w1", "shift", 0, json!({ "from": 9, "until": 10, "source": "photo" })).to_string().as_bytes()).is_ok());
+	assert!(parse(
+		"d1",
+		record("d1", "dropped", 0, json!({ "from": 1, "until": 2, "predictor": "hunch" })).to_string().as_bytes()
+	)
+	.is_ok());
+	assert_eq!(
+		fields(&record("e1", "event", 0, json!({ "from": 1, "until": 2, "kind": "appointment", "note": "n" }))),
+		["body"],
+		"an event has its id"
+	);
+	let mut short = plan_body();
+	short["cells"][4][0] = json!(95);
+	assert_eq!(
+		parse("p1", record("p1", "plan", 0, short).to_string().as_bytes()).unwrap_err(),
+		[("body.cells", "must make one day: 288 cells in all")]
+	);
+	let mut empty_run = plan_body();
+	empty_run["cells"][1][0] = json!(0);
+	assert_eq!(fields(&record("p1", "plan", 0, empty_run)), ["body.cells"]);
+	let mut cell = plan_body();
+	cell["cells"][0][1] = json!({ "k": "hunch", "kind": "sleep", "label": "S" });
+	assert_eq!(fields(&record("p1", "plan", 0, cell)), ["body"], "a cell's k selects its shape: a closed set");
+	let mut run = plan_body();
+	run["cells"][0] = json!([72]);
+	assert_eq!(fields(&record("p1", "plan", 0, run)), ["body"], "a run is [count, cell]");
+	let big = record(
+		"e1",
+		"event",
+		0,
+		json!({ "id": "e1", "from": 1, "until": 2, "kind": "errand", "note": "n".repeat(BODY_CEILING) }),
+	);
+	assert_eq!(fields(&big), ["body"]);
+	assert_eq!(
+		parse("s1", b"{\"id\":\"s1\",\"id\":\"s1\"}").unwrap_err(),
+		[("record", "is not { id, kind, day, recordedAt, body }")],
+		"a key twice"
+	);
+	assert_eq!(parse("s1", b"<html>").unwrap_err(), [("record", "is not JSON")]);
+	// Arrays in place of objects, which serde alone would read.
+	let array = json!(["s1", "skip", 0, AT, { "hour": 1140, "practice": "topik", "why": "w" }]);
+	assert_eq!(fields(&array), ["record"], "a record is an object");
+	for cell in [json!(["planned", "topik"]), json!(["fact", "work", "x", "shift"])] {
+		let mut plan = plan_body();
+		plan["cells"][2][1] = cell;
+		assert_eq!(fields(&record("p1", "plan", 0, plan)), ["body"], "a cell is null or an object");
+	}
+	let mut leap = skip(fine);
+	leap["recordedAt"] = json!("2026-12-31T23:59:60.000Z");
+	assert_eq!(fields(&leap), ["recordedAt"], "Date.parse refuses a leap second");
+}
+
+#[tokio::test]
+async fn a_record_is_stored_once_and_never_replaced() {
+	let pool = pool().await;
+	for value in one_of_each() {
+		assert_eq!(put(&pool, A, &value).await.unwrap(), Change::Added);
+		assert_eq!(put(&pool, A, &value).await.unwrap(), Change::Unchanged, "a resend writes nothing");
+	}
+	let mut other = one_of_each()[1].clone();
+	other["body"]["why"] = json!("Another reason");
+	assert!(matches!(put(&pool, A, &other).await, Err(ClockError::Rewritten)));
+	assert_eq!(put(&pool, B, &other).await.unwrap(), Change::Added, "the same id is another subject's own");
+	let held: String = sqlx::query_scalar("SELECT body FROM clock_record WHERE subject_id = ?1 AND record_id = 's1'")
+		.bind(A)
+		.fetch_one(&pool)
+		.await
+		.unwrap();
+	assert_eq!(held, one_of_each()[1].to_string());
+	let err = sqlx::query("UPDATE clock_record SET body = '{}'").execute(&pool).await.unwrap_err();
+	assert!(err.to_string().contains("append-only"), "{err}");
+	let rows: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM clock_record").fetch_one(&pool).await.unwrap();
+	assert_eq!(rows, 8);
+	assert!(matches!(put(&pool, A, &record("x", "nap", 0, json!({}))).await, Err(ClockError::Invalid(_))));
+}
+
+#[tokio::test]
+async fn a_range_of_days_reads_in_day_time_and_id_order() {
+	let pool = pool().await;
+	let mut later = record("a0", "skip", 0, json!({ "hour": 1140, "practice": "topik", "why": "w" }));
+	later["recordedAt"] = json!("2026-12-07T10:00:00.000Z");
+	put(&pool, A, &later).await.unwrap();
+	for value in one_of_each().into_iter().rev() {
+		put(&pool, A, &value).await.unwrap();
+	}
+	put(&pool, B, &record("z9", "shift", 0, json!({ "off": true }))).await.unwrap();
+	let mut conn = pool.acquire().await.unwrap();
+	let day0 = records(&mut conn, A, 0, 1).await.unwrap();
+	let ids: Vec<&str> = day0.iter().map(|record| record["id"].as_str().unwrap()).collect();
+	assert_eq!(ids, ["c1", "d1", "e1", "p1", "s1", "w1", "a0"], "the same instant by id, a later one after");
+	assert_eq!(day0[0], one_of_each()[0], "each as stored");
+	let both = records(&mut conn, A, 0, 2).await.unwrap();
+	assert_eq!(both.last().unwrap()["id"], json!("w2"));
+	assert!(records(&mut conn, A, -5, 0).await.unwrap().is_empty(), "days before the epoch read too");
+	assert!(matches!(records(&mut conn, A, 0, 0).await, Err(ClockError::Invalid(_))), "until is exclusive");
+	assert_eq!(range(0, MAX_RANGE_DAYS), Ok((0, MAX_RANGE_DAYS)));
+	assert_eq!(range(0, MAX_RANGE_DAYS + 1), Err(vec![("until", "at most 62 days a read")]));
+	assert_eq!(range(3, 2), Err(vec![("until", "must be after from: it is exclusive")]));
+}
+
+/// Down refuses while the table holds a row, and drops it once empty.
+#[tokio::test]
+async fn the_migration_round_trips_and_refuses_to_drop_a_record() {
+	let pool = pool().await;
+	let tables = || sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'clock_record'");
+	MIGRATOR.undo(&pool, PREVIOUS_MIGRATION).await.unwrap();
+	assert_eq!(tables().fetch_one(&pool).await.unwrap(), 0, "down drops an empty table");
+	MIGRATOR.run(&pool).await.unwrap();
+	assert_eq!(tables().fetch_one(&pool).await.unwrap(), 1, "up recreates it");
+	// Undone while empty, the account trigger went with the table: an
+	// account still deletes.
+	MIGRATOR.undo(&pool, PREVIOUS_MIGRATION).await.unwrap();
+	sqlx::query("INSERT INTO account (subject_id, user_handle) VALUES (?1, x'01')")
+		.bind(A)
+		.execute(&pool)
+		.await
+		.unwrap();
+	sqlx::query("DELETE FROM account WHERE subject_id = ?1").bind(A).execute(&pool).await.unwrap();
+	MIGRATOR.run(&pool).await.unwrap();
+	put(&pool, A, &one_of_each()[0]).await.unwrap();
+	let refused = MIGRATOR.undo(&pool, PREVIOUS_MIGRATION).await.unwrap_err();
+	assert!(refused.to_string().contains("CHECK constraint failed: n = 0"), "the emptiness check refuses it: {refused}");
+	assert_eq!(tables().fetch_one(&pool).await.unwrap(), 1);
+}
+
+#[tokio::test]
+async fn the_record_leaves_with_the_account() {
+	let pool = pool().await;
+	for subject in [A, B] {
+		sqlx::query("INSERT INTO account (subject_id, user_handle) VALUES (?1, ?2)")
+			.bind(subject)
+			.bind(subject.as_bytes())
+			.execute(&pool)
+			.await
+			.unwrap();
+		put(&pool, subject, &one_of_each()[0]).await.unwrap();
+	}
+	sqlx::query("DELETE FROM account WHERE subject_id = ?1").bind(A).execute(&pool).await.unwrap();
+	let left: Vec<String> = sqlx::query_scalar("SELECT subject_id FROM clock_record").fetch_all(&pool).await.unwrap();
+	assert_eq!(left, [B], "A's records went with A's account, B's stayed");
+}

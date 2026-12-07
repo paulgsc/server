@@ -11,6 +11,7 @@ pub(crate) mod app_events;
 pub(crate) mod auth;
 pub(crate) mod cards_essays;
 pub(crate) mod clips;
+pub(crate) mod clock;
 pub(crate) mod compat;
 pub(crate) mod conversations;
 pub(crate) mod db;
