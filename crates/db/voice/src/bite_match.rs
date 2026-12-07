@@ -141,8 +141,11 @@ pub async fn bites_of_game(conn: &mut SqliteConnection, game: &str, engine_versi
 /// that could have been in play when it was said holds its whole final. So
 /// one is due only when no match of it was made under `engine_version`
 /// (none yet, or an older engine's: placing is part of the matching rule,
-/// so a bump places every day bite again), or, unplaced, when a mapping is
-/// newer than its match (the row names the scenario). Once placed it is a
+/// so a bump places every day bite again), or, unplaced, when the scenario
+/// its newest mapping names is not the one its row names: the reconciler
+/// then renames the row, its reason kept, and places nothing. Compared by
+/// the scenario, not by when, so a mapping that lands during a pass lists it
+/// once more at most, never every pass. Once placed it is a
 /// bite of its game ([`bites_of_game`], [`games_with_bites_to_match`]), never
 /// listed here again short of a bump. A bite waiting on a final has no row,
 /// so it stays listed; the reconciler holds what it waited on and does no
@@ -169,9 +172,9 @@ pub async fn day_bites_to_place(conn: &mut SqliteConnection, engine_version: i64
 		          OR EXISTS (SELECT 1 FROM bite_match m
 		                     WHERE m.match_id = (SELECT MAX(l.match_id) FROM bite_match l WHERE l.subject_id = b.subject_id AND l.note_id = b.note_id)
 		                       AND (m.engine_version < ?1
-		                            OR (m.reason IS NOT NULL
-		                                AND (SELECT MAX(p.mapped_at) FROM bite_mapping p WHERE p.subject_id = b.subject_id AND p.note_id = b.note_id)
-		                                    >= m.matched_at))))
+		                            OR (m.reason IS NOT NULL AND b.scenario_id IS NULL
+		                                AND (SELECT p.scenario_id FROM bite_mapping p WHERE p.subject_id = b.subject_id AND p.note_id = b.note_id
+		                                     ORDER BY p.mapping_id DESC LIMIT 1) IS NOT m.scenario_id))))
 		   ORDER BY n.recorded_at, n.subject_id, n.note_id"#,
 		engine_version
 	)
@@ -292,7 +295,7 @@ pub async fn games_with_bites_to_match(conn: &mut SqliteConnection, engine_versi
 		                       AND (SELECT MAX(p.row_id) FROM game_feed_play p WHERE p.game_id = n.of_ref) > COALESCE(m.log_row, -1)))
 		   UNION
 		   SELECT pm.placed_in FROM bite_match pm
-		   WHERE pm.placed_in IS NOT NULL AND pm.engine_version >= ?1
+		   WHERE pm.placed_in IS NOT NULL AND pm.engine_version = ?1
 		     AND pm.match_id = (SELECT MAX(l.match_id) FROM bite_match l WHERE l.subject_id = pm.subject_id AND l.note_id = pm.note_id)
 		     AND ((SELECT MAX(p.mapped_at) FROM bite_mapping p WHERE p.subject_id = pm.subject_id AND p.note_id = pm.note_id) >= pm.matched_at
 		          OR (pm.method = 'unmatched'
@@ -366,8 +369,9 @@ pub struct Match {
 	/// log it was made against; `None` otherwise (paulgsc/server#1353). Part
 	/// of the match, so a log that grew past it makes the next match a new
 	/// row, and a game is listed again only once its log passes it. For a
-	/// day bite home could not place (`reason` set), the newest row of the
-	/// whole play log then: it is placed again only once that log passes it.
+	/// day bite placed in a game (GWB22), its game's, as for any of that
+	/// game's bites; `None` for one home could not place, whose decision is
+	/// final (C1845).
 	pub log_row: Option<i64>,
 	/// For a bite said with no game known (a `day:` ref, GWB22) that home
 	/// placed, the game it placed it in, which the match is in; `None` for

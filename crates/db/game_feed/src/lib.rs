@@ -458,6 +458,24 @@ pub async fn scoreboards_around(conn: &mut SqliteConnection, at: &str) -> Result
 	Ok((before, after))
 }
 
+/// The newest scoreboard kept with a 200, by its response id.
+///
+/// One seek of `game_feed_response_scoreboard_by_time`. How each game it lists stands
+/// now, which the reconciler reads a day bite's candidates by (GWB22,
+/// C1845).
+///
+/// # Errors
+/// Any `sqlx` failure.
+pub async fn newest_scoreboard_id(conn: &mut SqliteConnection) -> Result<Option<i64>, sqlx::Error> {
+	sqlx::query_scalar!(
+		r#"SELECT response_id AS "id!: i64" FROM game_feed_response
+		   WHERE kind = 'scoreboard' AND status = 200
+		   ORDER BY fetched_at DESC, response_id DESC LIMIT 1"#
+	)
+	.fetch_optional(&mut *conn)
+	.await
+}
+
 /// The scoreboard kept as response `id`, read by [`read`]'s rule; `None`
 /// when it is no scoreboard kept with a 200, or its body does not read.
 ///
