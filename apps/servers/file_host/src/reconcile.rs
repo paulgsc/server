@@ -98,10 +98,9 @@ pub(crate) struct Reconciled {
 /// The most games one pass reconciles (#1353, R1): policy, not a
 /// deployment constant. A pass's work is this many games' logs and bites;
 /// an engine bump over every game with a bite finishes across passes, a
-/// tick apart, the oldest first. After a restart it is also the most bites
-/// one pass's backlog page reads (#1370, `listing::Phase::Backlog`): the
-/// pass's one bound, not a cap of the listing's own.
-pub(crate) const BATCH: u16 = 20;
+/// tick apart, the oldest first. The games a restart's whole listing finds
+/// past it stay pending and are reconciled over the passes after (#1370).
+pub(crate) const BATCH: usize = 20;
 
 /// How often the worker looks for games gone final. A bite is matched
 /// within this of its game's final, or of reaching home after it.
@@ -192,7 +191,7 @@ fn log_pass(passed: &Result<Pass, VoiceError>) {
 
 /// What a finished game's reconcile depends on that can change: its bites
 /// and mappings, and its play log (#1351).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct State {
 	bites: bite_match::BiteState,
 	/// Its newest play-log row: more plays may hold an unmatched bite's play.
@@ -200,7 +199,8 @@ pub(crate) struct State {
 }
 
 /// What the worker holds between passes, in memory only: lost on a restart
-/// by design, and rebuilt by the listing's backlog walk (#1370).
+/// by design, and rebuilt by the listing's one whole read in a fresh
+/// worker's first pass (#1370).
 #[derive(Debug, Clone, Default)]
 pub(crate) struct Done {
 	/// Each game the worker reconciled since it started, with its [`State`]
@@ -210,8 +210,8 @@ pub(crate) struct Done {
 	/// is reconciled again and counted afresh; between, `Done` holds the
 	/// count, so a pass that skips the game still reports them (#1348).
 	games: HashMap<String, (State, usize)>,
-	/// Which games need a match: the watermarks, the backlog and the pending
-	/// set (#1370, R2).
+	/// Which games need a match: the watermarks and the pending set (#1370,
+	/// R2).
 	listing: listing::Listing,
 }
 
@@ -237,9 +237,10 @@ pub(crate) struct Pass {
 	/// the worker has reconciled (`failure::Step::BiteUnreadable`).
 	pub unreadable: usize,
 	/// Rows the listing read to find the games needing a match (#1370):
-	/// bites, mappings and play-log games past its marks, a backlog page's
-	/// bites, and the bites of the pending games it probed. None in a pass
-	/// after the backlog, when nothing changed and nothing is pending.
+	/// bites, mappings and the games whose play log grew past its marks
+	/// (one row per game, not per play), every game bite in a fresh
+	/// worker's first pass, and the bites of the games it probed. None in a
+	/// later pass in which nothing changed and nothing waits on a final.
 	pub listing_reads: usize,
 }
 
@@ -250,8 +251,9 @@ pub(crate) struct Pass {
 /// reached home late, a game that left the newest scoreboard first, a
 /// mapping added after, a match made under an older `ENGINE_VERSION`, redone
 /// once per bump, or an `unmatched` match its game's log grew past). Those
-/// are found by [`list`]: past watermarks, by a backlog walk after a restart,
-/// and kept pending until reconciled (#1370, R2). Each whose newest summary
+/// are found by [`list`]: by one read over every bite in a fresh worker's
+/// first pass, past watermarks after, and kept pending until reconciled
+/// (#1370, R2). Each whose newest summary
 /// says it is final is reconciled, unless it already was with the same
 /// [`State`] (its bites, their mappings and its play log). A restart
 /// reconciles again, which adds nothing unchanged.
@@ -332,8 +334,8 @@ pub(crate) async fn pass(db: &SqlitePool, done: &mut Done, now: DateTime<Utc>) -
 	// rise with the schedule); the rest stay pending, so are due at the next
 	// tick.
 	due.sort_by(|(a, _), (b, _)| a.cmp(b));
-	passed.carried = due.len().saturating_sub(usize::from(BATCH));
-	due.truncate(usize::from(BATCH));
+	passed.carried = due.len().saturating_sub(BATCH);
+	due.truncate(BATCH);
 	for (game, state) in due {
 		let Ok(reconciled) = reconcile(db, &game, now).await else {
 			passed.failed += 1;
@@ -364,9 +366,9 @@ pub(crate) async fn pass(db: &SqlitePool, done: &mut Done, now: DateTime<Utc>) -
 /// are primary-key range reads: new `game_bite` rows by rowid (a new bite
 /// has no match), new `bite_mapping` rows by `mapping_id`, and new
 /// `game_feed_play` rows by `row_id`, whose games are each probed by their
-/// own bites for an `unmatched` match the log has grown past. A backlog page
-/// of at most [`BATCH`] bites is read while [`listing::Phase::Backlog`]
-/// lasts. Every row read is counted in [`Pass::listing_reads`].
+/// own bites for one that needs a match. In a fresh worker's first pass, or
+/// once the bite at the mark is gone, every game bite is read by the rule
+/// instead ([`listing::Phase::Fresh`]). Every row read is counted in [`Pass::listing_reads`].
 async fn list(conn: &mut sqlx::SqliteConnection, listing: &mut listing::Listing, passed: &mut Pass) -> Result<Vec<String>, VoiceError> {
 	let plan = plan(conn, listing).await?;
 	let read = read(conn, listing, &plan, passed).await?;
@@ -402,17 +404,16 @@ async fn read(conn: &mut sqlx::SqliteConnection, listing: &listing::Listing, pla
 			if listing.is_pending(&game) || read.deltas.contains(&game) {
 				continue;
 			}
-			let probe = bite_match::unmatched_behind_log(conn, &game).await?;
+			let probe = bite_match::needs_match(conn, &game, i64::from(ENGINE_VERSION)).await?;
 			passed.listing_reads += probe.read;
 			if probe.needs {
 				read.deltas.push(game);
 			}
 		}
-	}
-	if let Some(span) = plan.backlog {
-		let page = bite_match::backlog_page(conn, span.cursor, span.end, i64::from(BATCH), i64::from(ENGINE_VERSION)).await?;
-		passed.listing_reads += page.listed.read;
-		read.page = Some(page);
+	} else {
+		let whole = bite_match::games_to_match(conn, i64::from(ENGINE_VERSION)).await?;
+		passed.listing_reads += whole.read;
+		read.whole = Some(whole);
 	}
 	Ok(read)
 }
@@ -672,7 +673,7 @@ mod tests {
 	}
 
 	/// What a pass did, but the listing's reads, which tests of what it
-	/// reconciled leave aside (a fresh `Done` reads the backlog, #1370).
+	/// reconciled leave aside (a fresh `Done` reads every bite, #1370).
 	fn work(passed: Pass) -> Pass {
 		Pass { listing_reads: 0, ..passed }
 	}
@@ -1024,6 +1025,10 @@ mod tests {
 			late,
 			"a level, met again each pass"
 		);
+		// #1370: a restart's first pass counts them as fully, so the level
+		// never clears on a restart.
+		let restarted = pass(&db, &mut Done::default(), t + OVERDUE + TimeDelta::minutes(11)).await.unwrap();
+		assert_eq!((restarted.no_final, restarted.never_fetched), (1, 1), "{restarted:?}");
 
 		// The final arrives: its bite is matched and no longer counted.
 		keep(&db, Fetched::Summary(GAME), FINAL, t + OVERDUE + TimeDelta::minutes(15)).await;
@@ -1350,21 +1355,19 @@ mod tests {
 		let plays = plays();
 		let t = wall(&third_long(&plays));
 		let end = wall(plays.last().unwrap()) + TimeDelta::minutes(5);
-		let batch = usize::from(BATCH);
-		let games: Vec<String> = (0..batch + 3).map(|n| (401_870_000 + n).to_string()).collect();
-		// The worker running before the bites, so they reach it as deltas,
-		// all in one pass (#1370): the backlog's page would list only BATCH.
-		let mut done = Done::default();
-		assert_eq!(pass(&db, &mut done, end).await.unwrap(), Pass::default());
+		let games: Vec<String> = (0..BATCH + 3).map(|n| (401_870_000 + n).to_string()).collect();
 		for game in &games {
 			keep(&db, Fetched::Summary(game), FINAL, end).await;
 			bite_on(&db, game, &["bite-", game].concat(), Some("in.third-long"), "just-happened", t, Some(0)).await;
 		}
+		// A fresh worker: its first pass lists every game (#1370), and R1
+		// still bounds what it reconciles.
+		let mut done = Done::default();
 		let first = pass(&db, &mut done, end).await.unwrap();
-		assert_eq!((first.games, first.carried), (batch, 3), "{first:?}");
+		assert_eq!((first.games, first.carried), (BATCH, 3), "{first:?}");
 		let carried: Vec<&String> = games.iter().filter(|game| !done.games.contains_key(*game)).collect();
-		assert_eq!(carried, games[batch..].iter().collect::<Vec<_>>(), "the newest ids wait, oldest first");
-		assert!(done.listing.is_pending(&games[batch]), "carried, still pending");
+		assert_eq!(carried, games[BATCH..].iter().collect::<Vec<_>>(), "the newest ids wait, oldest first");
+		assert!(done.listing.is_pending(&games[BATCH]), "carried, still pending");
 		let second = pass(&db, &mut done, end + TimeDelta::minutes(10)).await.unwrap();
 		assert_eq!(
 			(second.games, second.carried, second.listing_reads),
@@ -1388,7 +1391,7 @@ mod tests {
 		bite(&db, "far", Some("in.third-long"), "just-happened", wall(&play) + TimeDelta::minutes(30), Some(0)).await;
 		let listed = |db: SqlitePool| async move {
 			let mut conn = db.acquire().await.unwrap();
-			bite_match::unmatched_behind_log(&mut conn, GAME).await.unwrap().needs
+			bite_match::needs_match(&mut conn, GAME, i64::from(scenario_engine::ENGINE_VERSION)).await.unwrap().needs
 		};
 		reconcile(&db, GAME, end).await.unwrap();
 		assert_eq!(matched(&db, "far").await.0, Method::Unmatched);
@@ -1473,7 +1476,7 @@ mod tests {
 		let mut conn = db.acquire().await.unwrap();
 		assert_eq!(newest_match(&mut conn, SUBJECT, "day").await.unwrap(), None, "no row");
 		drop(conn);
-		assert!(!done.listing.is_pending("day:2026-10-22"), "the backlog never listed it");
+		assert!(!done.listing.is_pending("day:2026-10-22"), "the whole read never listed it");
 		// One said after the marks, read as a delta: never listed either.
 		bite_on(&db, "day:2026-10-23", "day-2", Some("in.third-long"), "just-happened", t, Some(0)).await;
 		let delta = pass(&db, &mut done, t + OVERDUE + TimeDelta::hours(2)).await.unwrap();
@@ -1504,22 +1507,8 @@ mod tests {
 		keep(db, Fetched::Scoreboard, next_week.as_bytes(), end).await;
 	}
 
-	/// The passes from a fresh `Done` until its backlog is walked, each
-	/// read bounded by `BATCH` bites.
-	async fn walk_backlog(db: &SqlitePool, done: &mut Done, now: DateTime<Utc>) -> Vec<Pass> {
-		let mut passes = Vec::new();
-		loop {
-			let this = pass(db, done, now).await.unwrap();
-			passes.push(this);
-			if matches!(done.listing.phase(), Phase::Steady { .. }) {
-				return passes;
-			}
-			assert!(passes.len() < 100, "the backlog ends");
-		}
-	}
-
-	/// #1370: many settled bites cost a pass no listing work once the
-	/// restart's backlog is walked; each change since is read by itself, in
+	/// #1370: many settled bites cost a pass no listing work once a fresh
+	/// worker's first pass has read them all; each change since is read by itself, in
 	/// rows of its own: a new bite, a new mapping, a log grown past an
 	/// `unmatched` bite's row. Each lists its game, though no week holds it.
 	#[tokio::test]
@@ -1535,9 +1524,16 @@ mod tests {
 			settled_bite(&db, GAME, &["settled-", &n.to_string()].concat(), t).await;
 		}
 		let mut done = Done::default();
-		let backlog = walk_backlog(&db, &mut done, end).await;
-		assert_eq!(backlog.len(), 200 / usize::from(BATCH), "in pages of BATCH bites");
-		assert!(backlog.iter().all(|p| p.listing_reads <= usize::from(BATCH) && p.games == 0), "{backlog:?}");
+		let first = pass(&db, &mut done, end).await.unwrap();
+		assert_eq!(
+			first,
+			Pass {
+				listing_reads: 200,
+				..Pass::default()
+			},
+			"every bite, once"
+		);
+		assert!(matches!(done.listing.phase(), Phase::Steady { .. }));
 		let steady = pass(&db, &mut done, end + TimeDelta::minutes(10)).await.unwrap();
 		assert_eq!(steady, Pass::default(), "200 settled bites, no listing work");
 
@@ -1584,10 +1580,10 @@ mod tests {
 		assert_eq!(pass(&db, &mut done, end + TimeDelta::minutes(70)).await.unwrap(), Pass::default(), "settled again");
 	}
 
-	/// #1370: after a restart the backlog walks every bite, a page of BATCH
-	/// a pass, and lists a bite matched under an older engine wherever it is.
+	/// #1370: a fresh worker's first pass reads every bite, and lists one
+	/// matched under an older engine wherever it is.
 	#[tokio::test]
-	async fn the_restart_backlog_walks_in_pages_and_finds_an_older_engines_bite() {
+	async fn the_first_pass_reads_every_bite_and_finds_an_older_engines_bite() {
 		let db = pool().await;
 		let plays = plays();
 		let play = third_long(&plays);
@@ -1595,7 +1591,6 @@ mod tests {
 		let end = wall(plays.last().unwrap()) + TimeDelta::minutes(5);
 		kept_game(&db, &play).await;
 		week_moved_on(&db, end).await;
-		// A first page of settled bites of another game, then the old one.
 		for n in 0..BATCH {
 			settled_bite(&db, "401873011", &["settled-", &n.to_string()].concat(), t).await;
 		}
@@ -1612,13 +1607,76 @@ mod tests {
 
 		let mut done = Done::default();
 		let first = pass(&db, &mut done, end).await.unwrap();
-		assert_eq!((first.games, first.listing_reads), (0, usize::from(BATCH)), "the first page: {first:?}");
-		assert!(matches!(done.listing.phase(), Phase::Backlog { cursor, .. } if *cursor == i64::from(BATCH)));
-		let second = pass(&db, &mut done, end).await.unwrap();
-		assert_eq!((second.games, second.added, second.listing_reads), (1, 1, 1), "the old one, on the next: {second:?}");
-		assert!(matches!(done.listing.phase(), Phase::Steady { .. }));
+		assert_eq!((first.games, first.added, first.listing_reads), (1, 1, BATCH + 1), "{first:?}");
+		assert!(matches!(done.listing.phase(), Phase::Steady { .. }), "steady after one pass");
 		assert_eq!(matched(&db, "old").await, (Method::Nearest, Some(play.id.clone()), Some(30)));
 		assert_eq!(pass(&db, &mut done, end).await.unwrap(), Pass::default());
+	}
+
+	/// #1370: a pending game that holds no final leaves the pending set once
+	/// no bite of it needs a match: here, its one bite deleted.
+	#[tokio::test]
+	async fn a_game_waiting_on_its_final_whose_bites_are_gone_leaves_pending() {
+		let db = pool().await;
+		let t = at("2026-10-23T01:00:00Z");
+		bite_on(&db, "401873999", "elsewhere", Some("in.third-long"), "just-happened", t, Some(0)).await;
+		let mut done = Done::default();
+		pass(&db, &mut done, t + TimeDelta::minutes(10)).await.unwrap();
+		assert!(done.listing.is_pending("401873999"), "no final: waits, pending");
+		pass(&db, &mut done, t + TimeDelta::minutes(20)).await.unwrap();
+		assert!(done.listing.is_pending("401873999"), "still");
+		sqlx::query("DELETE FROM game_bite WHERE note_id = 'elsewhere'").execute(&db).await.unwrap();
+		sqlx::query("DELETE FROM voice_note WHERE note_id = 'elsewhere'").execute(&db).await.unwrap();
+		let gone = pass(&db, &mut done, t + TimeDelta::minutes(30)).await.unwrap();
+		assert!(!done.listing.is_pending("401873999"), "needs nothing: {gone:?}");
+	}
+
+	/// #1370, S1: `game_bite` gives a deleted newest bite's rowid to the next
+	/// one, so within one game a bite deleted and another subject's said can
+	/// hold the same rowid and leave the count as it was. The newest bite's
+	/// key tells them apart, so the game is reconciled again.
+	#[tokio::test]
+	async fn a_bite_taking_a_deleted_bites_rowid_in_its_game_is_a_change() {
+		let db = pool().await;
+		let plays = plays();
+		let play = third_long(&plays);
+		kept_game(&db, &play).await;
+		let t = wall(&play) + TimeDelta::seconds(30);
+		bite(&db, "first", Some("in.third-long"), "just-happened", t, Some(0)).await;
+		bite(&db, "second", Some("in.third-long"), "just-happened", t, Some(0)).await;
+		let end = wall(plays.last().unwrap()) + TimeDelta::minutes(5);
+		let mut done = Done::default();
+		assert_eq!(pass(&db, &mut done, end).await.unwrap().added, 2);
+		let rowid = |subject: &'static str, note: &'static str| {
+			sqlx::query_scalar::<_, i64>("SELECT rowid FROM game_bite WHERE subject_id = ?1 AND note_id = ?2")
+				.bind(subject)
+				.bind(note)
+				.fetch_one(&db)
+		};
+		let was = rowid(SUBJECT, "second").await.unwrap();
+		sqlx::query("DELETE FROM game_bite WHERE note_id = 'second'").execute(&db).await.unwrap();
+		sqlx::query("DELETE FROM voice_note WHERE note_id = 'second'").execute(&db).await.unwrap();
+		sqlx::query(
+			"INSERT INTO voice_note (subject_id, note_id, of_kind, of_ref, recorded_at, content_type, size, sha256, stored_at)
+			 VALUES ('t', 'third', 'game', ?1, 'third', 'audio/webm', 1, 's', 'now')",
+		)
+		.bind(GAME)
+		.execute(&db)
+		.await
+		.unwrap();
+		sqlx::query(
+			"INSERT INTO game_bite (subject_id, note_id, scenario_id, how, live_strip, watching, started_at, clock_offset_ms, mode, catalog_version)
+			 VALUES ('t', 'third', 'in.third-long', 'just-happened', '', 1, ?1, 0, 'standard', 1)",
+		)
+		.bind(t.to_rfc3339_opts(SecondsFormat::Millis, true))
+		.execute(&db)
+		.await
+		.unwrap();
+		assert_eq!(rowid("t", "third").await.unwrap(), was, "the rowid given again, in the same game");
+		let again = pass(&db, &mut done, end + TimeDelta::minutes(10)).await.unwrap();
+		assert_eq!((again.games, again.added), (1, 1), "{again:?}");
+		let mut conn = db.acquire().await.unwrap();
+		assert_eq!(newest_match(&mut conn, "t", "third").await.unwrap().unwrap().method, Method::Nearest);
 	}
 
 	/// #1370: a game whose reconcile fails stays pending, though nothing
@@ -1684,7 +1742,7 @@ mod tests {
 
 	/// #1370: `game_bite` has no `AUTOINCREMENT`, so once its newest bite is
 	/// deleted the next bite takes its rowid. The listing sees the bite at
-	/// its mark gone and walks the backlog again, so the new bite is listed.
+	/// its mark gone and reads every bite again, so the new bite is listed.
 	#[tokio::test]
 	async fn a_bite_given_a_deleted_bites_rowid_is_still_listed() {
 		let db = pool().await;
@@ -1697,7 +1755,8 @@ mod tests {
 		settled_bite(&db, "401873011", "kept", t).await;
 		settled_bite(&db, "401873011", "leaving", t).await;
 		let mut done = Done::default();
-		assert_eq!(walk_backlog(&db, &mut done, end).await.len(), 1);
+		pass(&db, &mut done, end).await.unwrap();
+		assert!(matches!(done.listing.phase(), Phase::Steady { .. }));
 		let rowid = |note: &'static str| sqlx::query_scalar::<_, i64>("SELECT rowid FROM game_bite WHERE note_id = ?1").bind(note).fetch_one(&db);
 		let was = rowid("leaving").await.unwrap();
 		// Its account deleted, say.
