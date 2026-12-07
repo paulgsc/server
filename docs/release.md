@@ -306,10 +306,12 @@ choice of a deploy only the owner starts.
   everywhere (`Demand::read_state`): a tick that cannot read it fails, ask
   or none, and an on-demand pass that cannot read it is refused, its marker
   cleared and the record left as it is, which file_host's
-  `HomeFailuresOpen` (at `read_state`) tells the owner. An outbox or
+  `HomeFailuresOpen` (at `read_state`) tells the owner. So a garbled
+  record never heals by itself: no deploy runs until someone repairs it. An outbox or
   cursor that cannot be written, a report that never reached the outbox,
   and each report dropped past the outbox's 20 are counted
-  (`report_failed`, `relay_failed`); a report that never reached the
+  (`report_failed`, `relay_failed`), except by `make home-deploy`, which
+  knows no `state.json` and says it to the owner running it; a report that never reached the
   outbox is never the last reported, so the same one is queued again, not
   skipped as a repeat (#1326). The relay's pass counts a release main moved
   past as `superseded` and one already applied as `already_applied`, each

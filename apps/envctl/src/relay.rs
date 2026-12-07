@@ -866,8 +866,10 @@ pub(crate) fn record(host: &RealHost, code: u8, skipped: bool, tried: Option<(u6
 		}
 	}
 	if let Err(err) = host.set_last_reported(report.serial, report.outcome) {
-		// Costs only the check for a repeat: the next report is queued.
+		// The next same report is queued again, under another of the
+		// release's 99 names: counted, never a quiet repeat (#1326).
 		println!("deploy: the last report could not be recorded: {err}");
+		count("report_failed");
 	}
 	println!(
 		"deploy: release {}'s outcome ({}) is queued for the mailbox (`envctl relay` posts it)",
@@ -1240,6 +1242,20 @@ mod tests {
 		std::fs::write(state.join("relay.json"), "not json").unwrap();
 		let host = RealHost::new(dir.clone(), &state, "home", None, Vec::new()).unwrap();
 		record(&host, deploy::EXIT_DEPLOYED, false, Some(tried(205)), 0, &mut |what| panic!("{what}"));
+		assert_eq!(host.last_reported().unwrap(), Some((205, "ready".to_owned())));
+		std::fs::remove_dir_all(&dir).unwrap();
+	}
+
+	/// #1326: writing `last` keeps a cursor the record already holds.
+	#[test]
+	fn a_report_keeps_the_relays_cursor() {
+		let dir = std::env::temp_dir().join(format!("envctl-relay-keep-{}", std::process::id()));
+		let state = dir.join("state");
+		std::fs::create_dir_all(&state).unwrap();
+		let host = RealHost::new(dir.clone(), &state, "home", None, Vec::new()).unwrap();
+		host.set_relay_cursor(9).unwrap();
+		record(&host, deploy::EXIT_DEPLOYED, false, Some(tried(205)), 0, &mut |what| panic!("{what}"));
+		assert_eq!(host.relay_cursor().unwrap(), 9);
 		assert_eq!(host.last_reported().unwrap(), Some((205, "ready".to_owned())));
 		std::fs::remove_dir_all(&dir).unwrap();
 	}

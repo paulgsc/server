@@ -660,13 +660,12 @@ groups:
         # deploy's own totals), so increase() over the hour sees each one;
         # resolved an hour after the last. While file_host can't read the
         # record it holds the totals as last read (HD3, #1208, C1511), so the
-        # deploy that writes the record anew (from nothing) reads as a reset
+        # repair that replaces it (envctl refuses every deploy over it and
+        # never writes it anew from nothing, #1326) reads as a reset
         # increase() sees, however long it was unreadable. Not when the held
         # total is exactly 1 (1 then 1), or when file_host restarted while
         # it was unreadable more than an hour before. HomeFailuresOpen tells
-        # the record only after about 2 hours unreadable, never that run.
-        # The root is envctl rewriting a record it can't read from nothing
-        # (#1224).
+        # the record only after about 2 hours unreadable (#1224).
         expr: sum(increase(home_deploy_runs{outcome=~"rolled_back|failed"}[1h])) > 0
         labels:
           objective: HD2
@@ -697,10 +696,11 @@ groups:
           says: "A client needed a newer server in the last hour, but home could not write the deploy request (/compat answered cannot_request), so no deploy will run: file-host-server's log names what failed."
       - alert: DeployRelayFailing
         # HD2: the deploy relay (`envctl relay`, a 15-minute timer; RELAY,
-        # #787) could not read the coordinator's asks from the mailbox, read
-        # main's release or write the marker (`check`), or could not post
-        # what a deploy did (`report`; it stays for the next tick), or could
-        # not start at all. Each failure is counted in state.json, once per
+        # #787) could not read the coordinator's asks from the mailbox, its
+        # cursor, main's release or the release applied, or write the marker
+        # or its cursor (`check`), or a deploy's report did not reach the
+        # mailbox (`report`: not put, not queued, or dropped from a full
+        # outbox; #1326), or it could not start at all. Each failure is counted in state.json, once per
         # step per tick, never absorbed. Three failures in an hour, so one blip
         # of the mailbox is not a page; a tick that fails both steps (the
         # mailbox down with a report waiting) counts two, so two such ticks
