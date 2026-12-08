@@ -811,14 +811,14 @@ fn module_path(file: &Path, name: &str) -> PathBuf {
 	dir.join(name)
 }
 
-/// The statements in `sql` that insert rows: (`INSERT`, table), an
-/// `INSERT OR <x> INTO` included.
+/// The statements in `sql` that write rows: (`INSERT`, table), an
+/// `INSERT OR <x> INTO` and a bare `REPLACE INTO` included.
 fn insert_sites(sql: &str) -> Vec<(&'static str, String)> {
 	let words: Vec<&str> = sql.split(|c: char| !is_ident(c)).filter(|word| !word.is_empty()).collect();
 	let upper: Vec<String> = words.iter().map(|word| word.to_ascii_uppercase()).collect();
 	let word = |i: usize| upper.get(i).map_or("", String::as_str);
 	(0..words.len())
-		.filter(|i| word(*i) == "INSERT")
+		.filter(|i| word(*i) == "INSERT" || (word(*i) == "REPLACE" && (*i == 0 || word(i - 1) != "OR")))
 		.filter_map(|i| {
 			let into = if word(i + 1) == "OR" { i + 3 } else { i + 1 };
 			(word(into) == "INTO")
@@ -914,8 +914,10 @@ fn no_production_sql_rewrites_an_append_only_table() {
 /// `voice_note`'s kinds are held by the type, not a CHECK (the owner's
 /// "last rebuild then no more", C1893): its one production writer is
 /// `voice_repo::put_note`, which writes `Of::as_str` of a note `describe`
-/// made. Any other `INSERT` into it, which could write a kind the type does
-/// not hold, fails here until it is that writer.
+/// made. Any other `INSERT` or `REPLACE` literal into it, which could write a
+/// kind the type does not hold, fails here until it is that writer. *It does
+/// not see* SQL built at run time or read from a file, as the rewrite scan
+/// does not.
 #[test]
 fn voice_note_has_one_production_writer_which_holds_its_kinds() {
 	let repo = Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../../.."));
@@ -923,9 +925,9 @@ fn voice_note_has_one_production_writer_which_holds_its_kinds() {
 	let found = production_sites(repo, &roots, &BTreeSet::from(["voice_note"]), insert_sites);
 	let at: Vec<&str> = found.iter().map(|(file, _, _, _)| file.as_str()).collect();
 	assert_eq!(at, ["crates/db/voice/src/lib.rs"], "{found:#?}");
-	// The scan reads the source: it sees the inserts into voice_note_audio too.
-	assert!(!production_sites(repo, &roots, &BTreeSet::from(["voice_note_audio"]), insert_sites).is_empty());
 	assert_eq!(insert_sites("INSERT OR IGNORE INTO voice_note (a) VALUES (?)"), [("INSERT", String::from("voice_note"))]);
+	assert_eq!(insert_sites("REPLACE INTO voice_note (a) VALUES (?)"), [("INSERT", String::from("voice_note"))]);
+	assert_eq!(insert_sites("INSERT OR REPLACE INTO voice_note (a) VALUES (?)"), [("INSERT", String::from("voice_note"))]);
 	assert_eq!(insert_sites("SELECT 1 FROM voice_note"), []);
 }
 

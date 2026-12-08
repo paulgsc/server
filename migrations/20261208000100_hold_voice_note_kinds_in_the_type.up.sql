@@ -5,8 +5,8 @@
 -- `add_hunch`). This one drops that CHECK instead: from now on the kinds a
 -- note may be said for are held by the type, `voice_repo::Of` (`kinds!`), and
 -- its one writer, `voice_repo::put_note`, which `file_host`'s lifecycle test
--- holds to be the only production INSERT into the table (docs/schema.md,
--- invariant 2's note). A new kind is a code change
+-- holds to be the only production INSERT or REPLACE literal into the table
+-- (docs/schema.md, invariant 2's note). A new kind is a code change
 -- with no migration; the first is `day` (paulgsc/some-ui#3712, CLK9).
 --
 -- It is rebuilt as 20261127000200_add_hunch_to_voice_note rebuilt it (the

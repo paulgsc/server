@@ -1299,6 +1299,8 @@ mod tests {
 	const BEFORE_HUNCH: i64 = 20_261_127_000_100;
 	/// The migration before `voice_note`'s last rebuild (C1893).
 	const BEFORE_TYPE_HOLDS_KINDS: i64 = 20_261_207_000_800;
+	/// The last migration before it to touch `voice_note`: the precedent.
+	const HUNCH: i64 = 20_261_127_000_200;
 	/// The migration before `interview` was a note's kind.
 	const BEFORE_INTERVIEW: i64 = 20_261_113_000_500;
 	const NOW: &str = "2026-10-25T03:00:00.000Z";
@@ -2570,8 +2572,9 @@ mod tests {
 	}
 
 	/// Every kind a note is said for, by the name the phone sends and home
-	/// stores (the type holds the set, C1893); and the kinds whose audio home gives back, listed by hand
-	/// so a kind added later stays home until it is listed (IW1,
+	/// stores (the type holds the set, C1893); and the kinds whose audio home
+	/// gives back, listed by hand so a kind added later stays home until it
+	/// is listed (IW1,
 	/// paulgsc/some-ui#2932, adds `interview` to both; KP4,
 	/// paulgsc/server#1261, adds `hunch` to both).
 	#[test]
@@ -2736,10 +2739,7 @@ mod tests {
 		// What 20261127000200 and every migration before it made, run on their
 		// own: the precedent the rebuild is held to, not this migration's down.
 		let original = SqlitePoolOptions::new().max_connections(1).connect("sqlite::memory:").await.unwrap();
-		for migration in MIGRATOR
-			.iter()
-			.filter(|migration| migration.version <= 20_261_127_000_200 && migration.migration_type.is_up_migration())
-		{
+		for migration in MIGRATOR.iter().filter(|migration| migration.version <= HUNCH && migration.migration_type.is_up_migration()) {
 			sqlx::raw_sql(&migration.sql).execute(&original).await.unwrap();
 		}
 		let original = note_schema(&original).await;

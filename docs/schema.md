@@ -58,10 +58,11 @@ link and a let-go receipt are still written for an episode rendered before (`fee
    a new `CHECK` value goes on costing such a rebuild: for `voice_note`, the owner ruled "last
    rebuild then no more" (2026-12-08, C1893), so
    `20261208000100_hold_voice_note_kinds_in_the_type` dropped its `of_kind` CHECK, and the kinds
-   a note may be said for are held by the type, `voice_repo::Of` (`kinds!`), the only writer's
-   (`file_host`'s `voice_note_has_one_production_writer_which_holds_its_kinds` holds
-   `voice_repo::put_note` to being its only production `INSERT`). A new kind is a code change
-   with no migration. #512 stays open for every other table's lists. This invariant holds either way. *It does
+   a note may be said for are held by the type, `voice_repo::Of` (`kinds!`), and its one writer,
+   `voice_repo::put_note`: `file_host`'s `voice_note_has_one_production_writer_which_holds_its_kinds`
+   fails on any other production `INSERT` or `REPLACE` literal into the table (it does not see SQL
+   built at run time, as invariant 3's scan does not). A new kind is a code change with no
+   migration. #512 stays open for every other table's lists. This invariant holds either way. *It does
    not cover* what deletes a trigger allows: most append-only tables let their rows go with the
    account, by design.
 3. **No production SQL rewrites an append-only table, except at a listed discard site.**
