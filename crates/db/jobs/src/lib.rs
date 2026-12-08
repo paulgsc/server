@@ -103,20 +103,47 @@ fn read_body(body: &str) -> Result<Event, JobsError> {
 	serde_json::from_str(body).map_err(|_| JobsError::Unreadable)
 }
 
-/// Stores `body` as event `id` for `subject`, as of `now`, and answers what
-/// it did with the event as it now stands.
+/// Who writes an event: what it may say of where it came from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Writer {
+	/// The phone (`file_host`'s `handlers::jobs` and `handlers::sync`): any
+	/// event, but never one that says where it came from.
+	Phone,
+	/// `file_host`'s mailbox poller: an `outcome` the owner's Jobs routine
+	/// read in their mail, saying so, and nothing else (docs/identity.md
+	/// invariant 16).
+	Mail,
+}
+
+impl Writer {
+	/// Whether `event` is one this writer may write.
+	fn may_write(self, event: &Event) -> bool {
+		let from_mail = matches!(event, Event::Outcome { source: Some(Source::Mail), .. });
+		match self {
+			Self::Phone => !matches!(event, Event::Outcome { source: Some(_), .. }),
+			Self::Mail => from_mail,
+		}
+	}
+}
+
+/// Stores `body` as event `id` for `subject`, as of `now`, from `writer`,
+/// and answers what it did with the event as it now stands.
 ///
 /// Run it in a `BEGIN IMMEDIATE` transaction, so the read that decides and
 /// the write see one snapshot.
 ///
 /// # Errors
-/// [`JobsError::Invalid`] naming every problem [`parse_event`] finds,
+/// [`JobsError::Invalid`] naming every problem [`parse_event`] finds, or
+/// `source` when `writer` may not write the event ([`Writer`]),
 /// [`JobsError::Rewritten`] when `id` already holds a different event, and
 /// [`JobsError::Storage`] for any `sqlx` failure. A refusal is decided before
 /// anything is written, so a caller that goes on after one (a batch,
 /// `file_host`'s `handlers::sync`) keeps nothing of it.
-pub async fn put_event(conn: &mut SqliteConnection, subject: &str, id: &str, body: &[u8], now: &str) -> Result<(Change, Event), JobsError> {
+pub async fn put_event(conn: &mut SqliteConnection, writer: Writer, subject: &str, id: &str, body: &[u8], now: &str) -> Result<(Change, Event), JobsError> {
 	let event = parse_event(id, body).map_err(JobsError::Invalid)?;
+	if !writer.may_write(&event) {
+		return Err(JobsError::Invalid(vec![("source", "is said only of an outcome the Jobs routine read in mail, by home")]));
+	}
 	let standing = sqlx::query_scalar!("SELECT body FROM jobs_event WHERE subject_id = ?1 AND event_id = ?2", subject, id)
 		.fetch_optional(&mut *conn)
 		.await?;
@@ -208,7 +235,7 @@ pub async fn applied_to(conn: &mut SqliteConnection, subject: &str, fingerprint:
 
 #[cfg(test)]
 mod tests {
-	use super::{put_event, record, Change, JobsError};
+	use super::{put_event, record, Change, JobsError, Writer};
 	use serde_json::{json, Value};
 	use sqlx::{sqlite::SqlitePoolOptions, SqlitePool};
 
@@ -233,7 +260,7 @@ mod tests {
 
 	async fn put(pool: &SqlitePool, subject: &str, value: &Value) -> Result<Change, JobsError> {
 		let id = value["id"].as_str().unwrap();
-		put_event(&mut pool.acquire().await.unwrap(), subject, id, value.to_string().as_bytes(), NOW)
+		put_event(&mut pool.acquire().await.unwrap(), Writer::Phone, subject, id, value.to_string().as_bytes(), NOW)
 			.await
 			.map(|(change, _)| change)
 	}
@@ -303,6 +330,26 @@ mod tests {
 			record(&mut pool.acquire().await.unwrap(), B).await.unwrap().events.is_empty(),
 			"another subject's record is empty"
 		);
+	}
+
+	/// Only home's mailbox poller says an outcome came from mail, and it says
+	/// nothing else (docs/identity.md invariant 16).
+	#[tokio::test]
+	async fn only_the_mail_writer_says_an_outcome_came_from_mail() {
+		let pool = pool().await;
+		let mail = json!({
+			"id": "mail-1", "at": "2026-12-08T14:00:00Z", "type": "outcome", "fingerprint": "a|b|c",
+			"event": "rejected", "on": "2026-12-08", "note": "", "source": "mail"
+		});
+		let body = mail.to_string();
+		let mut conn = pool.acquire().await.unwrap();
+		let phone = put_event(&mut conn, Writer::Phone, A, "mail-1", body.as_bytes(), NOW).await;
+		assert!(matches!(phone, Err(JobsError::Invalid(problems)) if problems.iter().any(|(field, _)| *field == "source")));
+		let taken = taken("e1", "2026-10-18T22:10:00.000Z").to_string();
+		assert!(matches!(put_event(&mut conn, Writer::Mail, A, "e1", taken.as_bytes(), NOW).await, Err(JobsError::Invalid(_))));
+		assert_eq!(put_event(&mut conn, Writer::Mail, A, "mail-1", body.as_bytes(), NOW).await.unwrap().0, Change::Added);
+		drop(conn);
+		assert_eq!(rows(&pool).await, 1);
 	}
 
 	#[tokio::test]

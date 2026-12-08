@@ -638,7 +638,9 @@ nowhere is marked as such and belongs to review.
     of the six subject-scoped places that store something the learner wrote
     rather than something the server observed (the aph and Jobs records, the
     LeetType session log, the Korean record and Studio's log, invariants 15,
-    16, 18, 25 and 26, are the others): items
+    16, 18, 25 and 26, are the others; the Jobs record also holds what the
+    owner's own Jobs routine read in their mail of an application, marked
+    so, invariant 16): items
     they generated and chose to keep (`PUT /shelf/:activity/:key`,
     docs/study-nudge.md, "Learner shelf").
     A row is the subject, the activity, the item's key, its content hash, when
@@ -764,8 +766,9 @@ nowhere is marked as such and belongs to review.
     the phone sends it home, is `voice_note_audio`'s (invariant 23). It is
     written only by
     `PUT /jobs/events/:id` and `POST /sync/jobs/batch` (each event as that
-    route), and by the `mailbox` poller (`mailbox::pass`, its `keep_outcome`)
-    for a mail outcome alone, readable only by its own subject, and deleted with
+    route), which refuse an event that says where it came from, and by the
+    `mailbox` poller (`mailbox::pass`, its `keep_outcome`) for a mail
+    outcome alone (`jobs_repo::Writer`), readable only by its own subject, and deleted with
     the account by both the sweep and the migration's trigger (invariant 12).
     The one figure that leaves it in aggregate is Applying's debrief friction
     (`jobs_repo::debrief_frictions`, 1 to 5 only): its count and median over
@@ -776,8 +779,9 @@ nowhere is marked as such and belongs to review.
     or word goes with it.
     *Enforced by* `jobs_repo`'s `the_table_holds_exactly_its_described_columns`,
     `an_event_is_stored_once_and_never_replaced`,
-    `the_record_leaves_with_the_account` and
-    `an_outcome_from_mail_says_so_and_no_other_source_is_one`,
+    `the_record_leaves_with_the_account`,
+    `an_outcome_from_mail_says_so_and_no_other_source_is_one` and
+    `only_the_mail_writer_says_an_outcome_came_from_mail`,
     `handlers::jobs`'s `refusals_name_their_fields_and_records_stay_apart`,
     and `mailbox::pass`'s
     `an_outcome_read_in_mail_is_recorded_once_as_the_records_outcome`,

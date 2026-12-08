@@ -95,7 +95,7 @@ pub(crate) async fn get_record(subject: SubjectId, State(db): State<SqlitePool>)
 #[instrument(name = "jobs_event_put", skip_all, fields(otel.kind = "server"))]
 pub(crate) async fn put_event(subject: SubjectId, State(db): State<SqlitePool>, Path(id): Path<String>, body: Bytes) -> Result<Json<EventWritten>, FileHostError> {
 	let mut tx = db.begin_with("BEGIN IMMEDIATE").await?;
-	let (change, event) = jobs_repo::put_event(&mut tx, subject.as_str(), &id, &body, &now()).await.map_err(refusal)?;
+	let (change, event) = jobs_repo::put_event(&mut tx, jobs_repo::Writer::Phone, subject.as_str(), &id, &body, &now()).await.map_err(refusal)?;
 	tx.commit().await?;
 	Ok(Json(EventWritten { change: change.as_str(), event }))
 }

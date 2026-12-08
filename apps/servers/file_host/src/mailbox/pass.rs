@@ -1444,7 +1444,7 @@ async fn keep_outcome(db: &SqlitePool, deletion: &DeletionLock, subject: &str, i
 		tx.rollback().await?;
 		return Ok(Recorded::Refused("no_application"));
 	}
-	match jobs_repo::put_event(&mut tx, subject, &outcome.id, &outcome.body, now).await {
+	match jobs_repo::put_event(&mut tx, jobs_repo::Writer::Mail, subject, &outcome.id, &outcome.body, now).await {
 		Ok(_) => {}
 		Err(jobs_repo::JobsError::Rewritten) => {
 			tx.rollback().await?;
@@ -3269,7 +3269,7 @@ mod tests {
 			"day": "2026-12-01", "pickId": "blu-7f2a", "fingerprint": fingerprint
 		});
 		let mut conn = pool.acquire().await.unwrap();
-		jobs_repo::put_event(&mut conn, OWNER, id, event.to_string().as_bytes(), "2026-12-01T16:00:01.000Z")
+		jobs_repo::put_event(&mut conn, jobs_repo::Writer::Phone, OWNER, id, event.to_string().as_bytes(), "2026-12-01T16:00:01.000Z")
 			.await
 			.unwrap();
 	}
