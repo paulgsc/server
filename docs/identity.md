@@ -770,8 +770,9 @@ nowhere is marked as such and belongs to review.
     written only by
     `PUT /jobs/events/:id` and `POST /sync/jobs/batch` (each event as that
     route), which refuse an event that says where it came from, and by the
-    `mailbox` poller (`mailbox::pass`, its `keep_outcome`) for a mail
-    outcome alone (`jobs_repo::Writer`), readable only by its own subject, and deleted with
+    `mailbox` poller (`mailbox::pass`, its `keep_outcome` and
+    `record_waiting_outcomes`) for a mail outcome alone
+    (`jobs_repo::Writer`), readable only by its own subject, and deleted with
     the account by both the sweep and the migration's trigger (invariant 12).
     The one figure that leaves it in aggregate is Applying's debrief friction
     (`jobs_repo::debrief_frictions`, 1 to 5 only): its count and median over
@@ -954,8 +955,10 @@ nowhere is marked as such and belongs to review.
       read by the poller from the bytes it is keeping, in the transaction
       that keeps it: it is recorded in `jobs_event` as an `outcome` event
       with `"source": "mail"` (invariant 16) when the record holds its
-      application, and otherwise waits, kept, until a later process's first
-      pass finds the application and records it.
+      application. Otherwise it waits, kept, and a later process's first
+      passes read it back from `mailbox_item` once the record holds its
+      application, and record it then (`record_waiting_outcomes`,
+      `ITEMS_PER_PASS` a pass).
     - `mailbox_outgoing`, written only by `PUT /jobs/files/:name`,
       `PUT /routine/opened`, `PUT /routine/reflections/:id`,
       `PUT /routine/prompts/:stamp`, `PUT /feeds/:feed/notes/:id` and the

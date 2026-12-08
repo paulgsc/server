@@ -117,11 +117,10 @@ pub enum Writer {
 
 impl Writer {
 	/// Whether `event` is one this writer may write.
-	fn may_write(self, event: &Event) -> bool {
-		let from_mail = matches!(event, Event::Outcome { source: Some(Source::Mail), .. });
+	const fn may_write(self, event: &Event) -> bool {
 		match self {
 			Self::Phone => !matches!(event, Event::Outcome { source: Some(_), .. }),
-			Self::Mail => from_mail,
+			Self::Mail => matches!(event, Event::Outcome { source: Some(Source::Mail), .. }),
 		}
 	}
 }
@@ -134,16 +133,14 @@ impl Writer {
 ///
 /// # Errors
 /// [`JobsError::Invalid`] naming every problem [`parse_event`] finds, or
-/// `source` when `writer` may not write the event ([`Writer`]),
+/// `source` when `writer` may not write a new event ([`Writer`]; the same
+/// event, held already, is `unchanged` from either),
 /// [`JobsError::Rewritten`] when `id` already holds a different event, and
 /// [`JobsError::Storage`] for any `sqlx` failure. A refusal is decided before
 /// anything is written, so a caller that goes on after one (a batch,
 /// `file_host`'s `handlers::sync`) keeps nothing of it.
 pub async fn put_event(conn: &mut SqliteConnection, writer: Writer, subject: &str, id: &str, body: &[u8], now: &str) -> Result<(Change, Event), JobsError> {
 	let event = parse_event(id, body).map_err(JobsError::Invalid)?;
-	if !writer.may_write(&event) {
-		return Err(JobsError::Invalid(vec![("source", "is said only of an outcome the Jobs routine read in mail, by home")]));
-	}
 	let standing = sqlx::query_scalar!("SELECT body FROM jobs_event WHERE subject_id = ?1 AND event_id = ?2", subject, id)
 		.fetch_optional(&mut *conn)
 		.await?;
@@ -153,6 +150,11 @@ pub async fn put_event(conn: &mut SqliteConnection, writer: Writer, subject: &st
 		} else {
 			Err(JobsError::Rewritten)
 		};
+	}
+	// After the held event: the phone sending back one home recorded from
+	// mail, unchanged, writes nothing and is no refusal.
+	if !writer.may_write(&event) {
+		return Err(JobsError::Invalid(vec![("source", "is said only of an outcome the Jobs routine read in mail, by home")]));
 	}
 	let at = instant(event.at()).ok_or(JobsError::Unreadable)?;
 	let text = serde_json::to_value(&event).map(|json| json.to_string()).map_err(|_| JobsError::Unreadable)?;
@@ -185,6 +187,25 @@ pub async fn record(conn: &mut SqliteConnection, subject: &str) -> Result<Record
 	Ok(Record { events })
 }
 
+/// `subject`'s outcomes from mail (`"source": "mail"`, written by
+/// `file_host`'s mailbox poller alone), in the order [`record`] serves them:
+/// the part of the record the phone did not write, so a phone that holds the
+/// rest reads only these (`GET /jobs?source=mail`, paulgsc/some-ui#3789).
+///
+/// # Errors
+/// [`JobsError::Unreadable`] for a stored body that does not read back, and
+/// [`JobsError::Storage`] for any `sqlx` failure.
+pub async fn from_mail(conn: &mut SqliteConnection, subject: &str) -> Result<Record, JobsError> {
+	let bodies = sqlx::query_scalar!(
+		"SELECT body FROM jobs_event WHERE subject_id = ?1 AND json_extract(body, '$.source') = 'mail' ORDER BY at, rowid",
+		subject
+	)
+	.fetch_all(&mut *conn)
+	.await?;
+	let events = bodies.iter().map(|body| read_body(body)).collect::<Result<Vec<Event>, JobsError>>()?;
+	Ok(Record { events })
+}
+
 /// The friction (1 to 5) of every `debrief` `subject` said between `from`
 /// (included) and `to` (excluded), as `at` is stored, lowest first; a
 /// debrief whose friction went unsaid is not one.
@@ -208,6 +229,20 @@ pub async fn debrief_frictions(conn: &mut SqliteConnection, subject: &str, from:
 		to
 	)
 	.fetch_all(&mut *conn)
+	.await
+}
+
+/// Whether `subject`'s record holds an event under `id`.
+///
+/// # Errors
+/// Any `sqlx` failure.
+pub async fn holds(conn: &mut SqliteConnection, subject: &str, id: &str) -> Result<bool, sqlx::Error> {
+	sqlx::query_scalar!(
+		r#"SELECT EXISTS (SELECT 1 FROM jobs_event WHERE subject_id = ?1 AND event_id = ?2) AS "held!: bool""#,
+		subject,
+		id
+	)
+	.fetch_one(&mut *conn)
 	.await
 }
 
@@ -345,14 +380,24 @@ mod tests {
 		let mut conn = pool.acquire().await.unwrap();
 		let phone = put_event(&mut conn, Writer::Phone, A, "mail-1", body.as_bytes(), NOW).await;
 		assert!(matches!(phone, Err(JobsError::Invalid(problems)) if problems.iter().any(|(field, _)| *field == "source")));
-		let taken = taken("e1", "2026-10-18T22:10:00.000Z").to_string();
+		let held = taken("e1", "2026-10-18T22:10:00.000Z").to_string();
 		assert!(matches!(
-			put_event(&mut conn, Writer::Mail, A, "e1", taken.as_bytes(), NOW).await,
+			put_event(&mut conn, Writer::Mail, A, "e1", held.as_bytes(), NOW).await,
 			Err(JobsError::Invalid(_))
 		));
 		assert_eq!(put_event(&mut conn, Writer::Mail, A, "mail-1", body.as_bytes(), NOW).await.unwrap().0, Change::Added);
+		assert_eq!(
+			put_event(&mut conn, Writer::Phone, A, "mail-1", body.as_bytes(), NOW).await.unwrap().0,
+			Change::Unchanged,
+			"the phone sending back what home recorded writes nothing, and is no refusal"
+		);
+		let second = taken("e2", "2026-10-18T22:10:00.000Z").to_string();
+		put_event(&mut conn, Writer::Phone, A, "e2", second.as_bytes(), NOW).await.unwrap();
+		let ids: Vec<String> = super::from_mail(&mut conn, A).await.unwrap().events.iter().map(|event| event.id().to_owned()).collect();
+		assert_eq!(ids, ["mail-1"], "only what the poller wrote");
+		assert!(super::from_mail(&mut conn, B).await.unwrap().events.is_empty());
 		drop(conn);
-		assert_eq!(rows(&pool).await, 1);
+		assert_eq!(rows(&pool).await, 2);
 	}
 
 	#[tokio::test]

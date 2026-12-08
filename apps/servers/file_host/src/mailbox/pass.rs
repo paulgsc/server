@@ -463,7 +463,9 @@ fn before(now: &str, back: std::time::Duration) -> Option<String> {
 ///
 /// It reads each of [`READS`] after `subject`'s cursor and keeps what checks
 /// out (the first pass of a process then queues the programs of every week
-/// of Rust Rounds home holds, [`queue_held_weeks`]), then hands the mailbox
+/// of Rust Rounds home holds, [`queue_held_weeks`], and records each outcome
+/// read in mail kept before its application reached home, once it has,
+/// [`record_waiting_outcomes`]), then hands the mailbox
 /// what the phone filed and it has not answered, then puts each routine's
 /// index if what it counts moved since `last_index` (making
 /// each of the newest Rust Rounds and interview weeks past its deadline
@@ -732,13 +734,13 @@ async fn queue_held_weeks(db: &SqlitePool, subject: &str, deletion: &DeletionLoc
 	Ok(())
 }
 
-/// The SHA-256 `mailbox_item` holds for `subject`'s (`folder`, `name`), if any.
 /// Records each outcome read in mail that home kept before the owner's
 /// application for it reached home, and whose application has reached it
 /// since (paulgsc/some-ui#3789): the oldest [`ITEMS_PER_PASS`] of them, under
 /// the deletion hold in one `BEGIN IMMEDIATE` transaction, as
 /// [`keep_outcome`] records a new one. `true` when none was left beyond
-/// them, so the process records no more until it restarts.
+/// them (or none of them could be recorded), so the process records no more
+/// until it restarts.
 ///
 /// Each one still waiting is said in an info line, as a count: never a
 /// failure, and never the posting, the company or the outcome.
@@ -749,13 +751,16 @@ async fn record_waiting_outcomes(db: &SqlitePool, subject: &str, deletion: &Dele
 	let waiting = mailbox_repo::waiting_outcomes(&mut tx, subject, i64::from(ITEMS_PER_PASS)).await.map_err(storage)?;
 	let mut recorded = 0;
 	for file in &waiting {
+		// Kept because it read as an outcome then: one a later build no
+		// longer takes is counted, by why alone, and skipped.
 		let Some(outcome) = mail_outcome(&file.name, &file.body) else {
+			Counted::alone(Step::MailboxReadBody, &"outcome: a held outcome read in mail no longer reads as one, and is not recorded");
 			continue;
 		};
 		match jobs_repo::put_event(&mut tx, jobs_repo::Writer::Mail, subject, &outcome.id, &outcome.body, &at).await {
 			Ok(_) => recorded += 1,
 			Err(jobs_repo::JobsError::Storage(err)) => return Err(Failure::Storage(err)),
-			Err(other) => return Err(Failure::Storage(sqlx::Error::Protocol(other.to_string()))),
+			Err(err) => Counted::alone(Step::MailboxReadBody, &format_args!("outcome: a held outcome read in mail is not recorded: {err}")),
 		}
 	}
 	let unrecorded = mailbox_repo::outcomes_unrecorded(&mut tx, subject).await.map_err(storage)?;
@@ -767,9 +772,12 @@ async fn record_waiting_outcomes(db: &SqlitePool, subject: &str, deletion: &Dele
 			"outcomes read in mail recorded once their application reached home, and those still waiting on one"
 		);
 	}
-	Ok(waiting.len() < ITEMS_PER_PASS as usize)
+	// Done when the batch was not full, or recorded nothing: a full batch of
+	// files no build takes any more would otherwise be read every pass.
+	Ok(waiting.len() < ITEMS_PER_PASS as usize || recorded == 0)
 }
 
+/// The SHA-256 `mailbox_item` holds for `subject`'s (`folder`, `name`), if any.
 async fn held_sha256(db: &SqlitePool, subject: &str, folder: &str, name: &str) -> Result<Option<String>, Failure> {
 	let mut conn = db.acquire().await.map_err(Failure::Storage)?;
 	mailbox_repo::held_sha256(&mut conn, subject, folder, name).await.map_err(storage)
@@ -1488,6 +1496,10 @@ async fn keep_outcome(db: &SqlitePool, deletion: &DeletionLock, subject: &str, i
 		return Ok(Recorded::Kept(change));
 	}
 	if !jobs_repo::applied_to(&mut tx, subject, &outcome.fingerprint).await? {
+		if jobs_repo::holds(&mut tx, subject, &outcome.id).await? {
+			tx.rollback().await?;
+			return Ok(Recorded::Refused("rewritten"));
+		}
 		tx.commit().await?;
 		// The folder alone: never the posting, the company or the outcome.
 		tracing::info!(
@@ -3491,6 +3503,16 @@ mod tests {
 		let recorded = outcomes(&pool).await;
 		assert_eq!(recorded.len(), 1);
 		assert!(recorded[0].1.contains("\"screen\""));
+
+		// The same, for one whose application has not reached home: refused,
+		// not kept to wait under an id the record holds otherwise.
+		taken(&pool, "mail-9", "acme|qa|remote").await;
+		let (name, body) = mail_outcome("mail-9", "other|posting|remote", "reply");
+		let third = Fake::default();
+		third.add_outcome(3, &name, &body);
+		let outcome = pass_at(&pool, &third, "2026-12-08T15:30:00.000Z").await.unwrap();
+		assert_eq!((outcome.kept, outcome.refused), (0, vec!["rewritten"]));
+		assert!(held(&pool).await.is_empty());
 	}
 
 	#[tokio::test]

@@ -72,15 +72,32 @@ fn refusal(err: JobsError) -> FileHostError {
 	}
 }
 
-/// `GET /jobs`
+/// What `GET /jobs` may narrow its answer to.
+#[derive(Debug, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct RecordQuery {
+	/// `mail`: only the outcomes home recorded from the owner's mail, the
+	/// part of the record a phone holding the rest lacks
+	/// (paulgsc/some-ui#3789). Absent: the whole record.
+	source: Option<jobs_repo::Source>,
+}
+
+/// `GET /jobs`, or `GET /jobs?source=mail` for the outcomes home recorded
+/// from the owner's mail alone, in the same shape.
 ///
 /// # Errors
-/// 401 without a session, and 500 for a storage failure.
+/// 400 for any other query, 401 without a session, and 500 for a storage
+/// failure.
 #[axum::debug_handler(state = crate::AppState)]
 #[instrument(name = "jobs_record", skip_all, fields(otel.kind = "server"))]
-pub(crate) async fn get_record(subject: SubjectId, State(db): State<SqlitePool>) -> Result<Json<Record>, FileHostError> {
+pub(crate) async fn get_record(subject: SubjectId, State(db): State<SqlitePool>, Query(query): Query<RecordQuery>) -> Result<Json<Record>, FileHostError> {
 	let mut conn = db.acquire().await?;
-	jobs_repo::record(&mut conn, subject.as_str()).await.map(Json).map_err(refusal)
+	match query.source {
+		Some(jobs_repo::Source::Mail) => jobs_repo::from_mail(&mut conn, subject.as_str()).await,
+		None => jobs_repo::record(&mut conn, subject.as_str()).await,
+	}
+	.map(Json)
+	.map_err(refusal)
 }
 
 /// `PUT /jobs/events/:id`, the request body being the event itself.
@@ -601,6 +618,38 @@ mod tests {
 		let record = json!({ "events": [passed("e1")] });
 		assert_eq!(call(&app, Method::GET, "/jobs", Some(&phone), &Value::Null).await, (StatusCode::OK, record.clone()));
 		assert_eq!(call(&app, Method::GET, "/jobs", Some(&browser), &Value::Null).await, (StatusCode::OK, record));
+	}
+
+	/// paulgsc/some-ui#3789: the phone may not say where an event came from,
+	/// and `GET /jobs?source=mail` reads only the outcomes home recorded from
+	/// the owner's mail, in the record's shape; any other query is a 400.
+	#[tokio::test]
+	async fn the_phone_reads_what_home_recorded_from_mail_and_cannot_write_it() {
+		let state = state().await;
+		let phone = session(&state, A, Carrier::Bearer).await;
+		let db = state.pool.clone();
+		let app = app(state);
+		let mail = json!({
+			"id": "mail-1", "at": "2026-12-08T14:00:00Z", "type": "outcome", "fingerprint": "a|b|c",
+			"event": "screen", "on": "2026-12-08", "note": "", "source": "mail"
+		});
+		let (status, answer) = call(&app, Method::PUT, "/jobs/events/mail-1", Some(&phone), &mail).await;
+		assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{answer}");
+		assert!(answer["error"]["details"].get("source").is_some(), "{answer}");
+
+		let mut conn = db.acquire().await.unwrap();
+		jobs_repo::put_event(&mut conn, jobs_repo::Writer::Mail, A, "mail-1", mail.to_string().as_bytes(), "2026-12-08T15:00:00.000Z")
+			.await
+			.unwrap();
+		drop(conn);
+		assert_eq!(call(&app, Method::PUT, "/jobs/events/e1", Some(&phone), &passed("e1")).await.0, StatusCode::OK);
+		assert_eq!(
+			call(&app, Method::GET, "/jobs?source=mail", Some(&phone), &Value::Null).await,
+			(StatusCode::OK, json!({ "events": [mail] }))
+		);
+		assert_eq!(call(&app, Method::GET, "/jobs", Some(&phone), &Value::Null).await.1["events"].as_array().unwrap().len(), 2);
+		assert_eq!(call(&app, Method::GET, "/jobs?source=phone", Some(&phone), &Value::Null).await.0, StatusCode::BAD_REQUEST);
+		assert_eq!(call(&app, Method::GET, "/jobs?after=1", Some(&phone), &Value::Null).await.0, StatusCode::BAD_REQUEST);
 	}
 
 	/// A write that breaks a rule is a 422 naming each field, a different

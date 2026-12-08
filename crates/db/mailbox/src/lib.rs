@@ -1130,14 +1130,20 @@ pub async fn waiting_outcomes(conn: &mut SqliteConnection, subject: &str, limit:
 		     FROM mailbox_item
 		     WHERE subject_id = ?1 AND folder = 'outcome'
 		   )
+		   , read AS (
+		     SELECT name, seq, body,
+		       CASE WHEN json_valid(text) THEN json_extract(text, '$.id') END AS id,
+		       CASE WHEN json_valid(text) THEN json_extract(text, '$.fingerprint') END AS fingerprint
+		     FROM held
+		   )
 		   SELECT name AS "name!: String", body AS "body!: Vec<u8>"
-		   FROM held
-		   WHERE json_valid(text)
+		   FROM read
+		   WHERE id IS NOT NULL
 		     AND NOT EXISTS (SELECT 1 FROM jobs_event
-		       WHERE subject_id = ?1 AND event_id = json_extract(held.text, '$.id'))
+		       WHERE subject_id = ?1 AND event_id = read.id)
 		     AND EXISTS (SELECT 1 FROM jobs_event
 		       WHERE subject_id = ?1 AND json_extract(body, '$.type') = 'taken'
-		         AND json_extract(body, '$.fingerprint') = json_extract(held.text, '$.fingerprint'))
+		         AND json_extract(body, '$.fingerprint') = read.fingerprint)
 		   ORDER BY seq
 		   LIMIT ?2"#,
 		subject,
@@ -1149,7 +1155,8 @@ pub async fn waiting_outcomes(conn: &mut SqliteConnection, subject: &str, limit:
 }
 
 /// How many outcomes `subject` holds in `outcome` that the Jobs record holds
-/// no event under the id of: kept, and waiting on their application.
+/// no event under the id of: kept, and not recorded yet, whether waiting on
+/// their application or on a pass to record them.
 ///
 /// # Errors
 /// Any `sqlx` failure.
@@ -1159,7 +1166,8 @@ pub async fn outcomes_unrecorded(conn: &mut SqliteConnection, subject: &str) -> 
 		   WHERE subject_id = ?1 AND folder = 'outcome'
 		     AND NOT EXISTS (SELECT 1 FROM jobs_event
 		       WHERE jobs_event.subject_id = ?1
-		         AND jobs_event.event_id = json_extract(CAST(mailbox_item.body AS TEXT), '$.id'))"#,
+		         AND jobs_event.event_id = CASE WHEN json_valid(CAST(mailbox_item.body AS TEXT))
+		           THEN json_extract(CAST(mailbox_item.body AS TEXT), '$.id') END)"#,
 		subject
 	)
 	.fetch_one(&mut *conn)
