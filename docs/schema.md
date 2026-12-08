@@ -59,7 +59,8 @@ link and a let-go receipt are still written for an episode rendered before (`fee
    rebuild then no more" (2026-12-08, C1893), so
    `20261208000100_hold_voice_note_kinds_in_the_type` dropped its `of_kind` CHECK, and the kinds
    a note may be said for are held by the type, `voice_repo::Of` (`kinds!`), the only writer's
-   (`voice_repo`'s `voice_notes_hold_only_the_kinds_of_the_type`). A new kind is a code change
+   (`file_host`'s `voice_note_has_one_production_writer_which_holds_its_kinds` holds
+   `voice_repo::put_note` to being its only production `INSERT`). A new kind is a code change
    with no migration. #512 stays open for every other table's lists. This invariant holds either way. *It does
    not cover* what deletes a trigger allows: most append-only tables let their rows go with the
    account, by design.

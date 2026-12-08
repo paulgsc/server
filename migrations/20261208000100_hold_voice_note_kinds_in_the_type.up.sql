@@ -1,14 +1,16 @@
 -- `voice_note`'s last rebuild (paulgsc/server#512, S14; the owner,
 -- 2026-12-08, "last rebuild then no more", C1893). Six rebuilds of this
--- append-only table each widened `of_kind`'s CHECK by one word
--- (`add_game_bite`, `add_studio`, `add_takes`, `add_rust_round`,
--- `add_interview`, `add_hunch`). This one drops that CHECK instead: from now
--- on the kinds a note may be said for are held by the type, `voice_repo::Of`
--- (`kinds!`), the only writer's, and a schema test holds the column to
--- `Of::ALL` (docs/schema.md, invariant 2's note). A new kind is a code change
+-- append-only table each widened `of_kind`'s CHECK (`add_game_bite`,
+-- `add_studio`, `add_takes`, `add_rust_round`, `add_interview`,
+-- `add_hunch`). This one drops that CHECK instead: from now on the kinds a
+-- note may be said for are held by the type, `voice_repo::Of` (`kinds!`), and
+-- its one writer, `voice_repo::put_note`, which `file_host`'s lifecycle test
+-- holds to be the only production INSERT into the table (docs/schema.md,
+-- invariant 2's note). A new kind is a code change
 -- with no migration; the first is `day` (paulgsc/some-ui#3712, CLK9).
 --
--- It is rebuilt as 20261127000200_add_hunch_to_voice_note rebuilt it: a fresh
+-- It is rebuilt as 20261127000200_add_hunch_to_voice_note rebuilt it (the
+-- copy now in rowid order): a fresh
 -- `voice_note_new`, every row copied across unchanged under the same key, the
 -- old table dropped and the new one renamed in. Only the `of_kind` CHECK goes;
 -- every column, the `content_type` and `size` CHECKs, the append-only

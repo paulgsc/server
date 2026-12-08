@@ -2569,8 +2569,8 @@ mod tests {
 		assert_eq!(rows(&pool, "voice_note").await + rows(&pool, "voice_note_audio").await, 0, "still leaves with the account");
 	}
 
-	/// Every kind a note is said for, by the name the phone sends and the
-	/// CHECK holds; and the kinds whose audio home gives back, listed by hand
+	/// Every kind a note is said for, by the name the phone sends and home
+	/// stores (the type holds the set, C1893); and the kinds whose audio home gives back, listed by hand
 	/// so a kind added later stays home until it is listed (IW1,
 	/// paulgsc/some-ui#2932, adds `interview` to both; KP4,
 	/// paulgsc/server#1261, adds `hunch` to both).
@@ -2733,9 +2733,20 @@ mod tests {
 		let after = note_schema(&pool).await;
 		MIGRATOR.undo(&pool, BEFORE_TYPE_HOLDS_KINDS).await.unwrap();
 		let before = note_schema(&pool).await;
+		// What 20261127000200 and every migration before it made, run on their
+		// own: the precedent the rebuild is held to, not this migration's down.
+		let original = SqlitePoolOptions::new().max_connections(1).connect("sqlite::memory:").await.unwrap();
+		for migration in MIGRATOR
+			.iter()
+			.filter(|migration| migration.version <= 20_261_127_000_200 && migration.migration_type.is_up_migration())
+		{
+			sqlx::raw_sql(&migration.sql).execute(&original).await.unwrap();
+		}
+		let original = note_schema(&original).await;
+		assert_eq!(before, original, "down restores what the earlier migrations made");
 		let check = " CHECK (of_kind IN ('reflection', 'jobs', 'scene', 'game', 'studio', 'soundbite', 'lens', 'leetype', 'rust-round', 'interview', 'hunch'))";
-		let unchecked: Vec<(String, String)> = before.iter().map(|(name, sql)| (name.clone(), sql.replacen(check, "", 1))).collect();
-		assert_ne!(unchecked, before, "the earlier table had the CHECK");
+		let unchecked: Vec<(String, String)> = original.iter().map(|(name, sql)| (name.clone(), sql.replacen(check, "", 1))).collect();
+		assert_ne!(unchecked, original, "the earlier table had the CHECK");
 		assert_eq!(after, unchecked, "the same table, columns, CHECKs, triggers and indexes, less only of_kind's CHECK");
 
 		sqlx::query("INSERT INTO account (subject_id, user_handle) VALUES (?1, ?2)")
@@ -2770,18 +2781,44 @@ mod tests {
 		assert_eq!(put(&pool, A, &day, b"said").await.unwrap(), Change::Added, "a day note is stored now");
 		let refused = sqlx::query("UPDATE voice_note SET of_ref = 'x'").execute(&pool).await;
 		assert!(refused.unwrap_err().to_string().contains("append-only"), "still append-only");
-		assert!(MIGRATOR.undo(&pool, BEFORE_TYPE_HOLDS_KINDS).await.is_err(), "a held day note refuses the rollback");
+		let refused = MIGRATOR.undo(&pool, BEFORE_TYPE_HOLDS_KINDS).await.unwrap_err();
+		assert!(refused.to_string().contains("CHECK constraint failed"), "a held day note refuses the rollback: {refused}");
 		assert_eq!(rows(&pool, "voice_note").await, 4, "and nothing went");
 		assert_eq!(note_schema(&pool).await, after, "the table is as it was");
-		sqlx::query("DELETE FROM account WHERE subject_id = ?1").bind(A).execute(&pool).await.unwrap();
+		// With the day note gone (with its account), down keeps every other
+		// note and restores the CHECK exactly.
+		sqlx::query("INSERT INTO account (subject_id, user_handle) VALUES (?1, ?2)")
+			.bind(B)
+			.bind(B.as_bytes())
+			.execute(&pool)
+			.await
+			.unwrap();
+		let day_left = sqlx::query("DELETE FROM account WHERE subject_id = ?1").bind(A).execute(&pool).await.unwrap();
+		assert_eq!(day_left.rows_affected(), 1);
 		assert_eq!(rows(&pool, "voice_note").await, 0, "still leaves with the account");
+		for (id, of) in [("k1", "reflection"), ("k2", "hunch")] {
+			sqlx::query(
+				"INSERT INTO voice_note (subject_id, note_id, of_kind, of_ref, recorded_at, content_type, size, sha256, stored_at)
+				 VALUES (?1, ?2, ?3, 'r', 'then', 'audio/webm', 1, 'abc', 'now')",
+			)
+			.bind(B)
+			.bind(id)
+			.bind(of)
+			.execute(&pool)
+			.await
+			.unwrap();
+		}
+		let kept = held().fetch_all(&pool).await.unwrap();
 		MIGRATOR.undo(&pool, BEFORE_TYPE_HOLDS_KINDS).await.unwrap();
-		assert_eq!(note_schema(&pool).await, before, "with no day note held, down restores the CHECK exactly");
+		assert_eq!(held().fetch_all(&pool).await.unwrap(), kept, "down keeps every note");
+		assert_eq!(note_schema(&pool).await, original, "with no day note held, down restores the CHECK exactly");
 	}
 
-	/// With no `of_kind` CHECK (C1893), the type holds the set: every kind
-	/// home stores is one of `Of::ALL`, and the only writer writes
-	/// `Of::as_str`. A row of any other kind would be found here.
+	/// With no `of_kind` CHECK (C1893), the type and its one writer hold the
+	/// set: a note of every kind written goes in through `describe` and
+	/// `put_note`, under its `Of::as_str`, and the table lists no kinds.
+	/// That `put_note` is the only production writer is `file_host`'s
+	/// `voice_note_has_one_production_writer_which_holds_its_kinds`.
 	#[tokio::test]
 	async fn voice_notes_hold_only_the_kinds_of_the_type() {
 		let pool = pool().await;
