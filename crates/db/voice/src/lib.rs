@@ -1297,6 +1297,8 @@ mod tests {
 	/// The migration before `hunch` was a note's kind
 	/// (`20261127000200_add_hunch_to_voice_note`).
 	const BEFORE_HUNCH: i64 = 20_261_127_000_100;
+	/// The migration before `voice_note`'s last rebuild (C1893).
+	const BEFORE_TYPE_HOLDS_KINDS: i64 = 20_261_207_000_800;
 	/// The migration before `interview` was a note's kind.
 	const BEFORE_INTERVIEW: i64 = 20_261_113_000_500;
 	const NOW: &str = "2026-10-25T03:00:00.000Z";
@@ -2704,6 +2706,110 @@ mod tests {
 
 		sqlx::query("DELETE FROM account WHERE subject_id = ?1").bind(A).execute(&pool).await.unwrap();
 		assert_eq!(rows(&pool, "voice_note").await, 0, "still leaves with the account");
+	}
+
+	/// `voice_note` and everything named on it, as `sqlite_master` writes them,
+	/// the renamed table's quoted name read unquoted.
+	async fn note_schema(pool: &SqlitePool) -> Vec<(String, String)> {
+		let objects: Vec<(String, String)> =
+			sqlx::query_as("SELECT name, sql FROM sqlite_master WHERE tbl_name = 'voice_note' OR name = 'voice_note_leaves_with_account' ORDER BY name")
+				.fetch_all(pool)
+				.await
+				.unwrap();
+		objects
+			.into_iter()
+			.map(|(name, sql)| (name, sql.replacen("CREATE TABLE \"voice_note\" (", "CREATE TABLE voice_note (", 1)))
+			.collect()
+	}
+
+	/// The last rebuild (C1893): every row kept, both triggers and both
+	/// indexes word for word, and the table the earlier migrations made less
+	/// only its `of_kind` CHECK; its down refuses while a `day` note is held
+	/// (C1873's rule) and otherwise restores that table exactly.
+	#[tokio::test]
+	async fn the_last_rebuild_drops_only_the_kind_check_and_keeps_every_note() {
+		let pool = SqlitePoolOptions::new().max_connections(1).connect("sqlite::memory:").await.unwrap();
+		MIGRATOR.run(&pool).await.unwrap();
+		let after = note_schema(&pool).await;
+		MIGRATOR.undo(&pool, BEFORE_TYPE_HOLDS_KINDS).await.unwrap();
+		let before = note_schema(&pool).await;
+		let check = " CHECK (of_kind IN ('reflection', 'jobs', 'scene', 'game', 'studio', 'soundbite', 'lens', 'leetype', 'rust-round', 'interview', 'hunch'))";
+		let unchecked: Vec<(String, String)> = before.iter().map(|(name, sql)| (name.clone(), sql.replacen(check, "", 1))).collect();
+		assert_ne!(unchecked, before, "the earlier table had the CHECK");
+		assert_eq!(after, unchecked, "the same table, columns, CHECKs, triggers and indexes, less only of_kind's CHECK");
+
+		sqlx::query("INSERT INTO account (subject_id, user_handle) VALUES (?1, ?2)")
+			.bind(A)
+			.bind(A.as_bytes())
+			.execute(&pool)
+			.await
+			.unwrap();
+		for (id, of) in [("n1", "reflection"), ("n2", "hunch"), ("n3", "game")] {
+			sqlx::query(
+				"INSERT INTO voice_note (subject_id, note_id, of_kind, of_ref, recorded_at, content_type, size, sha256, stored_at)
+				 VALUES (?1, ?2, ?3, 'r', 'then', 'audio/webm', 1, 'abc', 'now')",
+			)
+			.bind(A)
+			.bind(id)
+			.bind(of)
+			.execute(&pool)
+			.await
+			.unwrap();
+		}
+		let held = || {
+			sqlx::query_as::<_, (String, String, String, String, String, String, i64, String, String)>(
+				"SELECT subject_id, note_id, of_kind, of_ref, recorded_at, content_type, size, sha256, stored_at FROM voice_note ORDER BY note_id",
+			)
+		};
+		let kept = held().fetch_all(&pool).await.unwrap();
+		MIGRATOR.run(&pool).await.unwrap();
+		assert_eq!(held().fetch_all(&pool).await.unwrap(), kept, "every row, as it was");
+		assert_eq!(note_schema(&pool).await, after);
+
+		let day = describe("d1", said_take("day", "2026-12-07"), b"said").unwrap();
+		assert_eq!(put(&pool, A, &day, b"said").await.unwrap(), Change::Added, "a day note is stored now");
+		let refused = sqlx::query("UPDATE voice_note SET of_ref = 'x'").execute(&pool).await;
+		assert!(refused.unwrap_err().to_string().contains("append-only"), "still append-only");
+		assert!(MIGRATOR.undo(&pool, BEFORE_TYPE_HOLDS_KINDS).await.is_err(), "a held day note refuses the rollback");
+		assert_eq!(rows(&pool, "voice_note").await, 4, "and nothing went");
+		assert_eq!(note_schema(&pool).await, after, "the table is as it was");
+		sqlx::query("DELETE FROM account WHERE subject_id = ?1").bind(A).execute(&pool).await.unwrap();
+		assert_eq!(rows(&pool, "voice_note").await, 0, "still leaves with the account");
+		MIGRATOR.undo(&pool, BEFORE_TYPE_HOLDS_KINDS).await.unwrap();
+		assert_eq!(note_schema(&pool).await, before, "with no day note held, down restores the CHECK exactly");
+	}
+
+	/// With no `of_kind` CHECK (C1893), the type holds the set: every kind
+	/// home stores is one of `Of::ALL`, and the only writer writes
+	/// `Of::as_str`. A row of any other kind would be found here.
+	#[tokio::test]
+	async fn voice_notes_hold_only_the_kinds_of_the_type() {
+		let pool = pool().await;
+		for (id, of, of_ref) in [
+			("t1", "reflection", "session-7f2a"),
+			("t2", "hunch", "h-1"),
+			("t3", "day", "2026-12-07"),
+			("t4", "lens", "line-3"),
+		] {
+			let note = describe(id, said_take(of, of_ref), b"said").unwrap();
+			put(&pool, A, &note, b"said").await.unwrap();
+		}
+		let held: Vec<String> = sqlx::query_scalar("SELECT DISTINCT of_kind FROM voice_note ORDER BY of_kind")
+			.fetch_all(&pool)
+			.await
+			.unwrap();
+		assert_eq!(held, ["day", "hunch", "lens", "reflection"]);
+		assert!(held.iter().all(|kind| Of::named(kind).is_some()), "every kind held is the type's: {held:?}");
+		assert!(
+			Of::ALL.iter().all(|of| Of::named(of.as_str()) == Some(*of)),
+			"and every kind of the type has its stored name"
+		);
+		let sql: String = sqlx::query_scalar("SELECT sql FROM sqlite_master WHERE name = 'voice_note'")
+			.fetch_one(&pool)
+			.await
+			.unwrap();
+		assert!(!sql.contains("of_kind IN"), "no CHECK lists the kinds: {sql}");
+		assert!(sql.contains("content_type IN"), "the other CHECKs stay");
 	}
 
 	/// KP4 (paulgsc/server#1261): a spoken hunch names the hunch its lookup

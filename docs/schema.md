@@ -55,7 +55,12 @@ link and a let-go receipt are still written for an episode rendered before (`fee
    trigger fails, and so does a table with one that is classified as anything else. So a table
    rebuild that forgets to recreate the trigger fails here, whatever that table's own crate tests
    (`a_table_rebuilt_without_its_trigger_fails_the_lifecycle_check`). S14 (#512) decides whether
-   a new `CHECK` value goes on costing such a rebuild. This invariant holds either way. *It does
+   a new `CHECK` value goes on costing such a rebuild: for `voice_note`, the owner ruled "last
+   rebuild then no more" (2026-12-08, C1893), so
+   `20261208000100_hold_voice_note_kinds_in_the_type` dropped its `of_kind` CHECK, and the kinds
+   a note may be said for are held by the type, `voice_repo::Of` (`kinds!`), the only writer's
+   (`voice_repo`'s `voice_notes_hold_only_the_kinds_of_the_type`). A new kind is a code change
+   with no migration. #512 stays open for every other table's lists. This invariant holds either way. *It does
    not cover* what deletes a trigger allows: most append-only tables let their rows go with the
    account, by design.
 3. **No production SQL rewrites an append-only table, except at a listed discard site.**

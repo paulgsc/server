@@ -1404,7 +1404,7 @@ mod tests {
 
 	/// `GET /voice-notes/:id/day` answers only a paired phone, only for its
 	/// own note of kind `day`, and refuses a `now` that is no minute of the
-	/// day. (A day note's own states wait on the `of_kind` rebuild, #512.)
+	/// day. (A day note's own states: `a_day_note_is_read_into_clock_rows_once_heard`.)
 	#[tokio::test]
 	async fn the_day_read_is_a_paired_phones_and_a_day_notes_only() {
 		let state = state().await;
@@ -1979,6 +1979,69 @@ mod tests {
 		assert_eq!(
 			get(&app, "/voice-notes/n1/heard", Some(&other)).await.1,
 			json!({ "heard": { "text": "", "language": null, "model": SMALL, "heardAt": "2026-10-25T17:00:00.000Z" }, "verdict": null })
+		);
+	}
+
+	/// CLK9 (paulgsc/some-ui#3712): a day note reads `waiting` until home
+	/// hears it, then the spec's own sentence as its two rows; a note whose
+	/// newest verdict is not `heard` (here `nothing_said`) reads `unheard`
+	/// with that verdict and its reasons.
+	#[tokio::test]
+	async fn a_day_note_is_read_into_clock_rows_once_heard() {
+		const SMALL: &str = "ggml-small-q5_1.bin";
+		let state = state().await;
+		let pool = state.pool.clone();
+		let phone = session(&state, A, Carrier::Bearer).await;
+		let app = app(state);
+		for id in ["d1", "d2"] {
+			let path = String::from("/voice-notes/") + id + "?of=day&ref=2026-12-07&at=2026-12-07T21:30:00-08:00";
+			assert_eq!(put(&app, &path, Some(&phone), "audio/webm", TAKE).await.0, StatusCode::OK);
+		}
+		assert_eq!(get(&app, "/voice-notes/d1/day", Some(&phone)).await, (StatusCode::OK, json!({ "state": "waiting" })));
+
+		hear(
+			&pool,
+			A,
+			"d1",
+			SMALL,
+			said("Slept till half six. Work ran eight to four thirty", "en"),
+			"2026-12-08T05:31:00.000Z",
+		)
+		.await;
+		assert_eq!(
+			get(&app, "/voice-notes/d1/day?now=1290", Some(&phone)).await,
+			(
+				StatusCode::OK,
+				json!({
+					"state": "heard",
+					"rows": [
+						{ "id": "1", "words": "Slept till half six", "row": "span", "kind": "sleep", "until": 390 },
+						{ "id": "2", "words": "Work ran eight to four thirty", "row": "shift", "from": 480, "until": 990 },
+					],
+					"unread": [],
+				})
+			)
+		);
+
+		hear(&pool, A, "d2", SMALL, voice_repo::transcript::Outcome::Silent, "2026-12-08T05:32:00.000Z").await;
+		let silent = voice_repo::verdict::Verdict {
+			kind: voice_repo::verdict::Kind::NothingSaid,
+			reasons: Vec::new(),
+			rule: String::from("heard-1"),
+			signals: None,
+		};
+		let judged = voice_repo::verdict::Judged {
+			subject: A,
+			note_id: "d2",
+			model: SMALL,
+			attempt: 1,
+		};
+		voice_repo::verdict::keep(&mut pool.acquire().await.unwrap(), judged, &silent, "2026-12-08T05:32:00.000Z")
+			.await
+			.unwrap();
+		assert_eq!(
+			get(&app, "/voice-notes/d2/day", Some(&phone)).await,
+			(StatusCode::OK, json!({ "state": "unheard", "verdict": "nothing_said", "reasons": [] }))
 		);
 	}
 
