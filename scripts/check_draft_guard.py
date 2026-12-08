@@ -14,7 +14,9 @@ For every `.github/workflows/*.y(a)ml` with a `pull_request` or
    A trigger with no `types` gets GitHub's default (opened, synchronize,
    reopened), which lacks it, so `types` must be written out.
 2. **Every job a draft could run carries the guard**,
-   `github.event.pull_request.draft != true`, in its one-line `if:`. That is
+   `github.event.pull_request.draft != true`, first in its one-line `if:`,
+   alone or as `guard && (…)`: a `||` outside those parentheses could run it
+   on a draft anyway. That is
    every job with no `needs` (the first ones to run), and every job whose `if:`
    calls a status function (`always()`, `failure()`, `cancelled()`,
    `success()`), since that runs it even when what it needs skipped. Any other
@@ -45,6 +47,27 @@ GUARD = "github.event.pull_request.draft != true"
 STATUS_FUNCTION = re.compile(r"\b(always|failure|cancelled|success)\(\)")
 
 
+def guarded(condition: str) -> bool:
+	"""Whether `condition` is false on every draft: the guard alone, or the guard `&&` the rest, where the
+	rest has no `||` outside one pair of parentheses around all of it. `guard || x` or `guard && a || b`
+	(which reads `(guard && a) || b`) could still run on a draft."""
+	if condition == GUARD:
+		return True
+	if not condition.startswith(f"{GUARD} && "):
+		return False
+	rest = condition[len(f"{GUARD} && ") :].strip()
+	if "||" not in rest:
+		return True
+	if not rest.startswith("("):
+		return False
+	depth = 0
+	for index, char in enumerate(rest):
+		depth += {"(": 1, ")": -1}.get(char, 0)
+		if depth == 0:
+			return index == len(rest) - 1
+	return False
+
+
 def problems(path: str, text: str) -> list[str]:
 	"""Why `text` (the workflow at `path`) would run on a draft or not on ready_for_review; [] if it would not."""
 	try:
@@ -64,13 +87,14 @@ def problems(path: str, text: str) -> list[str]:
 		if job == TELL_JOB:
 			continue
 		condition = re.sub(r"^\$\{\{\s*(.*?)\s*\}\}$", r"\1", job_key(text, job, "if") or "")
-		if job_key(text, job, "needs") and not STATUS_FUNCTION.search(condition):
+		needs = job_key(text, job, "needs") not in (None, "[]")
+		if needs and not STATUS_FUNCTION.search(condition):
 			continue
 		if condition.startswith((">", "|")):
 			found.append(f"{path}: job `{job}`'s `if:` is a block scalar; write it on one line so this check can read it")
-		elif GUARD not in condition:
-			why = "calls a status function, so it runs even when what it needs skipped" if job_key(text, job, "needs") else "needs no other job, so it runs first"
-			found.append(f"{path}: job `{job}` {why}: add `{GUARD}` to its `if:` so a draft skips it")
+		elif not guarded(condition):
+			why = "calls a status function, so it runs even when what it needs skipped" if needs else "needs no other job, so it runs first"
+			found.append(f"{path}: job `{job}` {why}: start its `if:` with `{GUARD}`, alone or `&& (…)`, so a draft skips it")
 	return found
 
 
@@ -83,6 +107,12 @@ def self_test() -> int:
 		("guard inside ${{ }} and combined", ".github/workflows/x.yml", head + f"  a:\n    if: ${{{{ {GUARD} && github.actor != 'x' }}}}\n    runs-on: ubuntu-latest\n", 0),
 		("no pull_request trigger", ".github/workflows/x.yml", "on:\n  push:\n    branches: [main]\njobs:\n  a:\n    runs-on: ubuntu-latest\n", 0),
 		("gate.yml's job needs no guard", OPENER, head + "  gate:\n    runs-on: ubuntu-latest\n", 0),
+		("guard || other", ".github/workflows/x.yml", head + f"  a:\n    if: {GUARD} || always()\n    runs-on: ubuntu-latest\n", 1),
+		("other || guard", ".github/workflows/x.yml", head + f"  a:\n    if: github.actor == 'x' || {GUARD}\n    runs-on: ubuntu-latest\n", 1),
+		("guard && a || b", ".github/workflows/x.yml", head + f"  a:\n    if: {GUARD} && a == 'x' || b == 'y'\n    runs-on: ubuntu-latest\n", 1),
+		("guard && (a || b)", ".github/workflows/x.yml", head + f"  a:\n    if: {GUARD} && (a == 'x' || b == 'y')\n    runs-on: ubuntu-latest\n", 0),
+		("guard && (a) || (b)", ".github/workflows/x.yml", head + f"  a:\n    if: {GUARD} && (a == 'x') || (b == 'y')\n    runs-on: ubuntu-latest\n", 1),
+		("needs: [] is no needs", ".github/workflows/x.yml", head + "  a:\n    needs: []\n    runs-on: ubuntu-latest\n", 1),
 		("unguarded root", ".github/workflows/x.yml", head + "  a:\n    runs-on: ubuntu-latest\n", 1),
 		("status function without guard", ".github/workflows/x.yml", good.replace("if: needs.a.outputs.x == 'true'", "if: always()"), 1),
 		("no types", ".github/workflows/x.yml", good.replace("    types: [opened, synchronize, reopened, ready_for_review]\n", ""), 1),

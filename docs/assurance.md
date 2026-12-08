@@ -164,9 +164,12 @@ pattern is one across both repositories.
   `workflow_dispatch`, `release`) the guard is true, so those runs are unchanged.
 - A draft's runs therefore all pass by skipping, so **the gate fails a draft outright**
   (`pr_gate.py`'s `DRAFT`), whatever its runs say, as some-ui's CI Gate does: a draft can never
-  merge on a skip. `gate.yml`'s job is the one job that runs on a draft, to write that failure. On
-  `ready_for_review`, `PR gate (open)` turns the gate pending, and the new runs, the latest per
-  workflow, are the ones judged.
+  merge on a skip. `gate.yml`'s job is the one pull-request job that runs on a draft, to write that
+  failure; `gate-verdict.yml` still runs a short verdict as each skipped run finishes, and CodeQL's
+  default setup (configured in Settings, not a file here) still analyses a draft, which no guard
+  here can stop. On `ready_for_review`, `PR gate (open)` turns the gate pending, and the new runs,
+  the latest per workflow, are the ones judged. `converted_to_draft` (in `gate.yml`'s `types`
+  only) fails a gate that was green when its pull request goes back to draft.
 - `scripts/check_draft_guard.py` (stdlib, with `--self-test`; `lint.yml`'s `Draft guard`) fails a
   pull-request workflow without `ready_for_review` or with an unguarded job a draft could start. It
   reads workflows through `pr_gate.py`'s own reader, so the two agree on a workflow's shape.

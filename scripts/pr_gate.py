@@ -273,6 +273,10 @@ def read_filters(lines: list[str], start: int, column: int, event: str) -> Trigg
 		name, value = key.group(1), uncomment(key.group(2))
 		if name not in FILTERS:
 			continue
+		if value and name == "types" and not value.startswith("["):
+			# GitHub takes a single activity type as a scalar.
+			values[FILTERS[name]] = (scalar(value),)
+			continue
 		if value:
 			values[FILTERS[name]] = tuple(flow_list(value, f"{event}.{name}"))
 			continue
@@ -1087,6 +1091,7 @@ def self_test() -> int:
 	same("bare event", read_trigger("on:\n  push:\n    branches: [main]\n  pull_request:\n    branches: [main]\n"), Trigger(branches=("main",)))
 	same("scalar", read_trigger("on: pull_request\njobs:\n"), Trigger())
 	same("block types", read_trigger("on:\n  pull_request:\n    types:\n      - opened\n      - ready_for_review\n").types, ("opened", "ready_for_review"))
+	same("scalar types", read_trigger("on:\n  pull_request:\n    types: opened\n").types, ("opened",))
 	same("draft fails the gate", draft_problem({"draft": True}), [DRAFT])
 	same("ready is judged by its runs", draft_problem({"draft": False}), [])
 	same("list", read_trigger("on: [push, pull_request]\n"), Trigger())

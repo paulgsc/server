@@ -30,12 +30,13 @@
 # Drafts: every other pull-request workflow skips its jobs on a draft, so the
 # gate fails a draft outright (pr_gate.py's DRAFT), never reading those skips
 # as a pass. `ready_for_review` starts every workflow again for the same head,
-# and this job judges those runs (docs/assurance.md, "Drafts").
+# and this job judges those runs; `converted_to_draft` fails a green gate again
+# (docs/assurance.md, "Drafts").
 name: PR gate
 
 on:
   pull_request:
-    types: [opened, synchronize, reopened, labeled, unlabeled, ready_for_review]
+    types: [opened, synchronize, reopened, labeled, unlabeled, ready_for_review, converted_to_draft]
     branches:
       - main
 
