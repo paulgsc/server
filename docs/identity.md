@@ -1283,7 +1283,8 @@ nowhere is marked as such and belongs to review.
     `voice_note` describes each voice note the phone sends home
     (paulgsc/server#460): what it was said for (`reflection`, `jobs`,
     `scene`, `game`, `studio`, `soundbite`, `lens`, `leetype`,
-    `rust-round`, `interview` or `hunch`) and which one, when the phone recorded it and when it reached
+    `rust-round`, `interview`, `hunch` or `day`; since C1893 the kinds are
+    held by the type, `voice_repo::Of`, and no CHECK lists them) and which one, when the phone recorded it and when it reached
     home, its container (`audio/webm`, `audio/ogg` or `audio/mp4`), its size
     and SHA-256. `voice_note_audio` holds its bytes as the phone sent them,
     written in the same transaction. **A game bite is a voice note** (owner,
@@ -1913,7 +1914,7 @@ nowhere is marked as such and belongs to review.
     output is discarded, and the worker logs only each attempt's kind, whether
     it was heard verbatim (so of an interview take), how long it took, how
     long its audio and speech are, and how many detections and runs it made,
-    as it ends, and how many attempts of each kind a pass kept (TR3). The text leaves home in five ways only. One is a transcript
+    as it ends, and how many attempts of each kind a pass kept (TR3). The text leaves home in six ways only. One is a transcript
     filed for the Jobs mailbox (invariant 19), for the routines to read, and since
     paulgsc/server#577 that file carries that model's words too, each with
     its time, how sure the model was and its language (`words`). Another,
@@ -1935,7 +1936,13 @@ nowhere is marked as such and belongs to review.
     hearing, every kind's since TAKES20 (above). The fifth, since MY-DATA
     (paulgsc/some-ui#2473, 2026-11-13), is `GET /voice-notes/kept?of=`: the first words of that
     same reading, about 80 characters of each listed note of any kind, with
-    its `duration_ms`, to the caller's own paired phone (above). The words
+    its `duration_ms`, to the caller's own paired phone (above). The sixth,
+    since CLK9 (paulgsc/some-ui#3712), is `GET /voice-notes/:id/day`, for a
+    `day` note only: the clauses of that same reading, each beside the
+    Clock row `clock_repo::heard::read` made of it or among those it left
+    unread, to the note's own subject's paired phone only (another
+    subject's note, or one of another kind, is a `404`). Nothing is stored
+    from it, and its span skips every argument. The words
     are readable by no route yet, and the audio leaves home only through
     `GET /voice-notes/:id/audio`, to its own subject's paired phone (above). A probability is not text, so
     it may reach a metric, never a log line.

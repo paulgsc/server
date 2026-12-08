@@ -209,6 +209,12 @@ kinds! {
 	/// hunch no phrase did finds its take by it. Heard in English, never told
 	/// a phrase ([`crate::verdict::expected_language`]).
 	Hunch => "hunch",
+	/// The owner's day said aloud for Clock (paulgsc/some-ui#3712, CLK9):
+	/// what they slept, worked, drove and practised. Its `ref` is the day it
+	/// is about, a bare ISO date ([`date_of`]). Heard in English, and read
+	/// into Clock rows only when the phone asks (`clock_repo::heard`):
+	/// nothing is stored from it but the note and its hearing.
+	Day => "day",
 }
 
 impl Of {
@@ -593,7 +599,15 @@ pub const DAY: &str = "day:";
 /// said, in whatever game was in play then, of any day.
 #[must_use]
 pub fn day_of(of_ref: &str) -> Option<chrono::NaiveDate> {
-	let date = of_ref.strip_prefix(DAY)?.as_bytes();
+	date_of(of_ref.strip_prefix(DAY)?)
+}
+
+/// The real calendar date `text` is, as `YYYY-MM-DD` and nothing else, in
+/// the years 2000 to 2100: a game bite's day ([`day_of`]) and a day note's
+/// `ref` ([`Of::Day`]) alike.
+#[must_use]
+pub fn date_of(text: &str) -> Option<chrono::NaiveDate> {
+	let date = text.as_bytes();
 	let [y1, y2, y3, y4, b'-', m1, m2, b'-', d1, d2] = *date else {
 		return None;
 	};
@@ -604,7 +618,7 @@ pub fn day_of(of_ref: &str) -> Option<chrono::NaiveDate> {
 	// At most four digits each, so no sum overflows.
 	let number = |part: &[u8]| part.iter().fold(0_u32, |n, digit| n * 10 + u32::from(digit - b'0'));
 	let year = digits[..4].iter().fold(0_i32, |n, digit| n * 10 + i32::from(digit - b'0'));
-	// A day a bite could be said on: no NFL season before 2000 or after 2100.
+	// A day a note could be said on: none before 2000 or after 2100.
 	if !(2000..=2100).contains(&year) {
 		return None;
 	}
@@ -799,7 +813,7 @@ pub fn describe(id: &str, said: Said<'_>, body: &[u8]) -> Result<Note, Vec<Probl
 	if of.is_none() {
 		problems.push((
 			"of",
-			"not what a note is said for: reflection, jobs, scene, game, studio, soundbite, lens, leetype, rust-round, interview or hunch",
+			"not what a note is said for: reflection, jobs, scene, game, studio, soundbite, lens, leetype, rust-round, interview, hunch or day",
 		));
 	}
 	let of_ref = said.of_ref.filter(|of_ref| is_name(of_ref, MAX_REF_CHARS));
@@ -820,6 +834,10 @@ pub fn describe(id: &str, said: Said<'_>, body: &[u8]) -> Result<Note, Vec<Probl
 		}
 		(Some(Of::Hunch), Some(of_ref)) if !is_name(of_ref, MAX_ID_CHARS) => {
 			problems.push(("ref", "not the hunch's name: 1 to 64 letters, digits, '-', '_', '.' or ':'"));
+			None
+		}
+		(Some(Of::Day), Some(of_ref)) if date_of(of_ref).is_none() => {
+			problems.push(("ref", "not the day it is about: YYYY-MM-DD"));
 			None
 		}
 		(Some(Of::Game), Some(of_ref)) if !is_game_ref(of_ref) => {
@@ -1105,12 +1123,14 @@ pub async fn put_note(conn: &mut SqliteConnection, subject: &str, note: &Note, b
 ///
 /// - [`Of::Hunch`]: as every other kind, under the same ruling: a spoken
 ///   hunch is a recording home keeps (paulgsc/server#1261, KP4).
+/// - [`Of::Day`]: as every other kind, under the same ruling: a day said
+///   for Clock is a recording home keeps (paulgsc/some-ui#3712, CLK9).
 ///
 /// So every kind is played back, and still only to the note's own subject's
 /// paired phone. The kinds are listed one by one, not taken from every
 /// [`Of`], so a kind added later is not played back until someone lists it
 /// and says why.
-pub const PLAYED_BACK: [Of; 11] = [
+pub const PLAYED_BACK: [Of; 12] = [
 	Of::Reflection,
 	Of::Jobs,
 	Of::Scene,
@@ -1122,6 +1142,7 @@ pub const PLAYED_BACK: [Of; 11] = [
 	Of::RustRound,
 	Of::Interview,
 	Of::Hunch,
+	Of::Day,
 ];
 
 /// What home holds of a note's audio short of its bytes: its container and
@@ -1255,8 +1276,8 @@ async fn held_bite(conn: &mut SqliteConnection, subject: &str, note_id: &str) ->
 #[cfg(test)]
 mod tests {
 	use super::{
-		audio_body, audio_head, describe, is_interview_ref, is_note_id, is_rust_round_ref, put_note, whole, AudioHead, Change, Note, Of, Said, SaidBite, VoiceError,
-		MAX_LINE_CHARS, NOTE_CEILING, PLAYED_BACK,
+		audio_body, audio_head, date_of, day_of, describe, is_game_ref, is_interview_ref, is_note_id, is_rust_round_ref, put_note, whole, AudioHead, Change, Note, Of, Said,
+		SaidBite, VoiceError, MAX_LINE_CHARS, NOTE_CEILING, PLAYED_BACK,
 	};
 	use sqlx::{sqlite::SqlitePoolOptions, SqlitePool};
 
@@ -1276,6 +1297,10 @@ mod tests {
 	/// The migration before `hunch` was a note's kind
 	/// (`20261127000200_add_hunch_to_voice_note`).
 	const BEFORE_HUNCH: i64 = 20_261_127_000_100;
+	/// The migration before `voice_note`'s last rebuild (C1893).
+	const BEFORE_TYPE_HOLDS_KINDS: i64 = 20_261_207_000_800;
+	/// The last migration before it to touch `voice_note`: the precedent.
+	const HUNCH: i64 = 20_261_127_000_200;
 	/// The migration before `interview` was a note's kind.
 	const BEFORE_INTERVIEW: i64 = 20_261_113_000_500;
 	const NOW: &str = "2026-10-25T03:00:00.000Z";
@@ -2546,9 +2571,10 @@ mod tests {
 		assert_eq!(rows(&pool, "voice_note").await + rows(&pool, "voice_note_audio").await, 0, "still leaves with the account");
 	}
 
-	/// Every kind a note is said for, by the name the phone sends and the
-	/// CHECK holds; and the kinds whose audio home gives back, listed by hand
-	/// so a kind added later stays home until it is listed (IW1,
+	/// Every kind a note is said for, by the name the phone sends and home
+	/// stores (the type holds the set, C1893); and the kinds whose audio home
+	/// gives back, listed by hand so a kind added later stays home until it
+	/// is listed (IW1,
 	/// paulgsc/some-ui#2932, adds `interview` to both; KP4,
 	/// paulgsc/server#1261, adds `hunch` to both).
 	#[test]
@@ -2566,7 +2592,8 @@ mod tests {
 				"leetype",
 				"rust-round",
 				"interview",
-				"hunch"
+				"hunch",
+				"day"
 			]
 		);
 		for of in Of::ALL {
@@ -2585,7 +2612,8 @@ mod tests {
 				"leetype",
 				"rust-round",
 				"interview",
-				"hunch"
+				"hunch",
+				"day"
 			]
 		);
 	}
@@ -2683,6 +2711,144 @@ mod tests {
 		assert_eq!(rows(&pool, "voice_note").await, 0, "still leaves with the account");
 	}
 
+	/// `voice_note` and everything named on it, as `sqlite_master` writes them,
+	/// the renamed table's quoted name read unquoted.
+	async fn note_schema(pool: &SqlitePool) -> Vec<(String, String)> {
+		let objects: Vec<(String, String)> =
+			sqlx::query_as("SELECT name, sql FROM sqlite_master WHERE tbl_name = 'voice_note' OR name = 'voice_note_leaves_with_account' ORDER BY name")
+				.fetch_all(pool)
+				.await
+				.unwrap();
+		objects
+			.into_iter()
+			.map(|(name, sql)| (name, sql.replacen("CREATE TABLE \"voice_note\" (", "CREATE TABLE voice_note (", 1)))
+			.collect()
+	}
+
+	/// The last rebuild (C1893): every row kept, both triggers and both
+	/// indexes word for word, and the table the earlier migrations made less
+	/// only its `of_kind` CHECK; its down refuses while a `day` note is held
+	/// (C1873's rule) and otherwise restores that table exactly.
+	#[tokio::test]
+	async fn the_last_rebuild_drops_only_the_kind_check_and_keeps_every_note() {
+		let pool = SqlitePoolOptions::new().max_connections(1).connect("sqlite::memory:").await.unwrap();
+		MIGRATOR.run(&pool).await.unwrap();
+		let after = note_schema(&pool).await;
+		MIGRATOR.undo(&pool, BEFORE_TYPE_HOLDS_KINDS).await.unwrap();
+		let before = note_schema(&pool).await;
+		// What 20261127000200 and every migration before it made, run on their
+		// own: the precedent the rebuild is held to, not this migration's down.
+		let original = SqlitePoolOptions::new().max_connections(1).connect("sqlite::memory:").await.unwrap();
+		for migration in MIGRATOR.iter().filter(|migration| migration.version <= HUNCH && migration.migration_type.is_up_migration()) {
+			sqlx::raw_sql(&migration.sql).execute(&original).await.unwrap();
+		}
+		let original = note_schema(&original).await;
+		assert_eq!(before, original, "down restores what the earlier migrations made");
+		let check = " CHECK (of_kind IN ('reflection', 'jobs', 'scene', 'game', 'studio', 'soundbite', 'lens', 'leetype', 'rust-round', 'interview', 'hunch'))";
+		let unchecked: Vec<(String, String)> = original.iter().map(|(name, sql)| (name.clone(), sql.replacen(check, "", 1))).collect();
+		assert_ne!(unchecked, original, "the earlier table had the CHECK");
+		assert_eq!(after, unchecked, "the same table, columns, CHECKs, triggers and indexes, less only of_kind's CHECK");
+
+		sqlx::query("INSERT INTO account (subject_id, user_handle) VALUES (?1, ?2)")
+			.bind(A)
+			.bind(A.as_bytes())
+			.execute(&pool)
+			.await
+			.unwrap();
+		for (id, of) in [("n1", "reflection"), ("n2", "hunch"), ("n3", "game")] {
+			sqlx::query(
+				"INSERT INTO voice_note (subject_id, note_id, of_kind, of_ref, recorded_at, content_type, size, sha256, stored_at)
+				 VALUES (?1, ?2, ?3, 'r', 'then', 'audio/webm', 1, 'abc', 'now')",
+			)
+			.bind(A)
+			.bind(id)
+			.bind(of)
+			.execute(&pool)
+			.await
+			.unwrap();
+		}
+		let held = || {
+			sqlx::query_as::<_, (String, String, String, String, String, String, i64, String, String)>(
+				"SELECT subject_id, note_id, of_kind, of_ref, recorded_at, content_type, size, sha256, stored_at FROM voice_note ORDER BY note_id",
+			)
+		};
+		let kept = held().fetch_all(&pool).await.unwrap();
+		MIGRATOR.run(&pool).await.unwrap();
+		assert_eq!(held().fetch_all(&pool).await.unwrap(), kept, "every row, as it was");
+		assert_eq!(note_schema(&pool).await, after);
+
+		let day = describe("d1", said_take("day", "2026-12-07"), b"said").unwrap();
+		assert_eq!(put(&pool, A, &day, b"said").await.unwrap(), Change::Added, "a day note is stored now");
+		let refused = sqlx::query("UPDATE voice_note SET of_ref = 'x'").execute(&pool).await;
+		assert!(refused.unwrap_err().to_string().contains("append-only"), "still append-only");
+		let refused = MIGRATOR.undo(&pool, BEFORE_TYPE_HOLDS_KINDS).await.unwrap_err();
+		assert!(refused.to_string().contains("CHECK constraint failed"), "a held day note refuses the rollback: {refused}");
+		assert_eq!(rows(&pool, "voice_note").await, 4, "and nothing went");
+		assert_eq!(note_schema(&pool).await, after, "the table is as it was");
+		// With the day note gone (with its account), down keeps every other
+		// note and restores the CHECK exactly.
+		sqlx::query("INSERT INTO account (subject_id, user_handle) VALUES (?1, ?2)")
+			.bind(B)
+			.bind(B.as_bytes())
+			.execute(&pool)
+			.await
+			.unwrap();
+		let day_left = sqlx::query("DELETE FROM account WHERE subject_id = ?1").bind(A).execute(&pool).await.unwrap();
+		assert_eq!(day_left.rows_affected(), 1);
+		assert_eq!(rows(&pool, "voice_note").await, 0, "still leaves with the account");
+		for (id, of) in [("k1", "reflection"), ("k2", "hunch")] {
+			sqlx::query(
+				"INSERT INTO voice_note (subject_id, note_id, of_kind, of_ref, recorded_at, content_type, size, sha256, stored_at)
+				 VALUES (?1, ?2, ?3, 'r', 'then', 'audio/webm', 1, 'abc', 'now')",
+			)
+			.bind(B)
+			.bind(id)
+			.bind(of)
+			.execute(&pool)
+			.await
+			.unwrap();
+		}
+		let kept = held().fetch_all(&pool).await.unwrap();
+		MIGRATOR.undo(&pool, BEFORE_TYPE_HOLDS_KINDS).await.unwrap();
+		assert_eq!(held().fetch_all(&pool).await.unwrap(), kept, "down keeps every note");
+		assert_eq!(note_schema(&pool).await, original, "with no day note held, down restores the CHECK exactly");
+	}
+
+	/// With no `of_kind` CHECK (C1893), the type and its one writer hold the
+	/// set: a note of every kind written goes in through `describe` and
+	/// `put_note`, under its `Of::as_str`, and the table lists no kinds.
+	/// That `put_note` is the only production writer is `file_host`'s
+	/// `voice_note_has_one_production_writer_which_holds_its_kinds`.
+	#[tokio::test]
+	async fn voice_notes_hold_only_the_kinds_of_the_type() {
+		let pool = pool().await;
+		for (id, of, of_ref) in [
+			("t1", "reflection", "session-7f2a"),
+			("t2", "hunch", "h-1"),
+			("t3", "day", "2026-12-07"),
+			("t4", "lens", "line-3"),
+		] {
+			let note = describe(id, said_take(of, of_ref), b"said").unwrap();
+			put(&pool, A, &note, b"said").await.unwrap();
+		}
+		let held: Vec<String> = sqlx::query_scalar("SELECT DISTINCT of_kind FROM voice_note ORDER BY of_kind")
+			.fetch_all(&pool)
+			.await
+			.unwrap();
+		assert_eq!(held, ["day", "hunch", "lens", "reflection"]);
+		assert!(held.iter().all(|kind| Of::named(kind).is_some()), "every kind held is the type's: {held:?}");
+		assert!(
+			Of::ALL.iter().all(|of| Of::named(of.as_str()) == Some(*of)),
+			"and every kind of the type has its stored name"
+		);
+		let sql: String = sqlx::query_scalar("SELECT sql FROM sqlite_master WHERE name = 'voice_note'")
+			.fetch_one(&pool)
+			.await
+			.unwrap();
+		assert!(!sql.contains("of_kind IN"), "no CHECK lists the kinds: {sql}");
+		assert!(sql.contains("content_type IN"), "the other CHECKs stay");
+	}
+
 	/// KP4 (paulgsc/server#1261): a spoken hunch names the hunch its lookup
 	/// sends, which a hunch no phrase did is kept under, so its `ref` is no
 	/// longer than a hunch's name may be.
@@ -2695,6 +2861,21 @@ mod tests {
 		let refused = describe("h1", said_take("hunch", &"a".repeat(65)), b"said").unwrap_err();
 		assert_eq!(refused.iter().map(|(field, _)| *field).collect::<Vec<_>>(), ["ref"]);
 		assert!(describe("l1", said_take("lens", &"a".repeat(65)), b"said").is_ok(), "the rule is the hunch's alone");
+	}
+
+	/// A day note names its day as a bare date, by the date rule a game
+	/// bite's `day:` ref meets (CLK9), which is unchanged.
+	#[test]
+	fn a_day_note_names_its_day() {
+		let note = describe("d1", said_take("day", "2026-12-07"), b"said").unwrap();
+		assert_eq!((note.of, note.of_ref.as_str()), (Of::Day, "2026-12-07"));
+		for refused in ["2026-13-01", "2026-02-30", "day:2026-12-07", "2026-12-7", "1999-12-31", "2101-01-01"] {
+			let problems = describe("d1", said_take("day", refused), b"said").unwrap_err();
+			assert_eq!(problems, [("ref", "not the day it is about: YYYY-MM-DD")], "{refused}");
+		}
+		assert_eq!(day_of("day:2026-12-07"), date_of("2026-12-07"));
+		assert!(day_of("2026-12-07").is_none(), "a game bite's day keeps its prefix");
+		assert!(is_game_ref("day:2026-12-07") && !is_game_ref("2026-12-07"));
 	}
 
 	/// An interview take is kept as a note like any other, and its audio is
