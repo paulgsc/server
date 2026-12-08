@@ -756,7 +756,7 @@ nowhere is marked as such and belongs to review.
     only against an application the record holds (a `taken` event with its
     fingerprint, `jobs_repo::applied_to`), never matched to another (one
     whose application has not reached home yet is kept and waits for it,
-    recorded on the first pass of a later process,
+    recorded on the first passes of a later process,
     `mailbox::pass::record_waiting_outcomes`); under
     the id the routine gave it, one per message, so a re-read writes nothing;
     with the routine's few words as its note, never the message's text; and
@@ -769,10 +769,12 @@ nowhere is marked as such and belongs to review.
     the phone sends it home, is `voice_note_audio`'s (invariant 23). It is
     written only by
     `PUT /jobs/events/:id` and `POST /sync/jobs/batch` (each event as that
-    route), which refuse an event that says where it came from, and by the
+    route), which refuse a new event that says where it came from (one held
+    already, sent back unchanged, is `unchanged`), and by the
     `mailbox` poller (`mailbox::pass`, its `keep_outcome` and
     `record_waiting_outcomes`) for a mail outcome alone
-    (`jobs_repo::Writer`), readable only by its own subject, and deleted with
+    (`jobs_repo::Writer`), readable only by its own subject (`GET /jobs`,
+    and `GET /jobs?source=mail` for its mail outcomes alone), and deleted with
     the account by both the sweep and the migration's trigger (invariant 12).
     The one figure that leaves it in aggregate is Applying's debrief friction
     (`jobs_repo::debrief_frictions`, 1 to 5 only): its count and median over
@@ -786,11 +788,13 @@ nowhere is marked as such and belongs to review.
     `the_record_leaves_with_the_account`,
     `an_outcome_from_mail_says_so_and_no_other_source_is_one` and
     `only_the_mail_writer_says_an_outcome_came_from_mail`,
-    `handlers::jobs`'s `refusals_name_their_fields_and_records_stay_apart`,
+    `handlers::jobs`'s `refusals_name_their_fields_and_records_stay_apart`
+    and `the_phone_reads_what_home_recorded_from_mail_and_cannot_write_it`,
     and `mailbox::pass`'s
     `an_outcome_read_in_mail_is_recorded_once_as_the_records_outcome`,
     `an_outcome_that_does_not_read_is_refused_and_one_with_no_application_waits_for_it`,
-    `waiting_outcomes_are_recorded_a_batch_a_pass`
+    `waiting_outcomes_are_recorded_a_batch_a_pass`,
+    `the_sweep_skips_a_held_outcome_it_no_longer_takes`
     and `an_outcome_under_an_id_the_record_holds_otherwise_is_refused_as_rewritten`.
 
 17. *Retired (2026-10-31).* It held home's record of what each paired phone
@@ -958,7 +962,8 @@ nowhere is marked as such and belongs to review.
       application. Otherwise it waits, kept, and a later process's first
       passes read it back from `mailbox_item` once the record holds its
       application, and record it then (`record_waiting_outcomes`,
-      `ITEMS_PER_PASS` a pass).
+      `ITEMS_PER_PASS` a pass; a head batch no build takes any more holds
+      back those behind it, latent, paulgsc/server#1414).
     - `mailbox_outgoing`, written only by `PUT /jobs/files/:name`,
       `PUT /routine/opened`, `PUT /routine/reflections/:id`,
       `PUT /routine/prompts/:stamp`, `PUT /feeds/:feed/notes/:id` and the

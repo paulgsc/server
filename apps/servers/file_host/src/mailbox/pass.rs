@@ -739,8 +739,10 @@ async fn queue_held_weeks(db: &SqlitePool, subject: &str, deletion: &DeletionLoc
 /// since (paulgsc/some-ui#3789): the oldest [`ITEMS_PER_PASS`] of them, under
 /// the deletion hold in one `BEGIN IMMEDIATE` transaction, as
 /// [`keep_outcome`] records a new one. `true` when none was left beyond
-/// them (or none of them could be recorded), so the process records no more
-/// until it restarts.
+/// them, or none of them could be recorded, so the process sweeps no more.
+/// A head batch of files no build takes any more is read again by every
+/// later process, and holds back those behind it: latent, as `keep_outcome`
+/// keeps only what [`mail_outcome`] takes (paulgsc/server#1414).
 ///
 /// Each one still waiting is said in an info line, as a count: never a
 /// failure, and never the posting, the company or the outcome.
@@ -3481,6 +3483,35 @@ mod tests {
 		] {
 			assert!(!super::is_sent(sent), "{sent}");
 		}
+	}
+
+	/// A held outcome a later build no longer takes is counted and skipped,
+	/// and the one behind it is still recorded (paulgsc/server#1414).
+	#[tokio::test]
+	async fn the_sweep_skips_a_held_outcome_it_no_longer_takes() {
+		let recorder = metrics_util::debugging::DebuggingRecorder::new();
+		let snapshotter = recorder.snapshotter();
+		let _recorder = metrics::set_default_local_recorder(&recorder);
+		let pool = pool().await;
+		taken(&pool, "e-1", APPLIED).await;
+		let (_, stale) = mail_outcome("mail-1", APPLIED, "screen");
+		let stale = stale.replace("some-ui.job-outcome/1", "some-ui.job-outcome/0");
+		let (name, body) = mail_outcome("mail-2", APPLIED, "reply");
+		for (seq, name, body) in [(1, "outcome-mail-1.json", stale.as_str()), (2, name.as_str(), body.as_str())] {
+			sqlx::query("INSERT INTO mailbox_item (subject_id, folder, name, seq, sha256, size, body, pulled_at) VALUES (?1, 'outcome', ?2, ?3, 's', 0, ?4, 'now')")
+				.bind(OWNER)
+				.bind(name)
+				.bind(seq)
+				.bind(body.as_bytes())
+				.execute(&pool)
+				.await
+				.unwrap();
+		}
+		pass_at(&pool, &Fake::default(), "2026-12-08T15:00:00.000Z").await.unwrap();
+		let recorded = outcomes(&pool).await;
+		assert_eq!(recorded.len(), 1);
+		assert_eq!(recorded[0].0, "mail-2");
+		assert_eq!(failures(&snapshotter), [(String::from("read_body"), 1)]);
 	}
 
 	/// The id the record already holds as another event is refused as
