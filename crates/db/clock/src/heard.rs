@@ -406,35 +406,54 @@ fn time_at(words: &[&str], at: usize) -> Option<(Clock, Said, usize)> {
 		took += 1;
 	}
 	let rest = &words[(at + took + said_meridiem.map_or(0, |(_, taken)| taken)).min(words.len())..];
-	let phrase = if rest.starts_with(&["in", "the", "morning"]) {
-		Some((false, 3))
+	// A phrase names the part of the day the time falls in, not a meridiem
+	// on the hour said: "quarter to twelve in the evening" is 23:45, "quarter
+	// to five at night" 04:45.
+	let phrase: Option<(&[(Clock, Clock)], usize)> = if rest.starts_with(&["in", "the", "morning"]) {
+		Some((MORNING, 3))
 	} else if rest.starts_with(&["this", "morning"]) {
-		Some((false, 2))
-	} else if rest.starts_with(&["in", "the", "afternoon"]) || rest.starts_with(&["in", "the", "evening"]) {
-		Some((true, 3))
-	} else if rest.starts_with(&["this", "afternoon"]) || rest.starts_with(&["this", "evening"]) {
-		Some((true, 2))
+		Some((MORNING, 2))
+	} else if rest.starts_with(&["in", "the", "afternoon"]) {
+		Some((AFTERNOON, 3))
+	} else if rest.starts_with(&["this", "afternoon"]) {
+		Some((AFTERNOON, 2))
+	} else if rest.starts_with(&["in", "the", "evening"]) {
+		Some((EVENING, 3))
+	} else if rest.starts_with(&["this", "evening"]) {
+		Some((EVENING, 2))
 	} else if rest.starts_with(&["at", "night"]) {
-		// Five to eleven at night is the evening; twelve is midnight; one to
-		// four are the small hours.
-		Some(((5..=11).contains(&hour), 2))
+		Some((NIGHT, 2))
 	} else {
 		None
 	};
-	// Placed once: "6pm in the evening" agrees with itself; "6am in the
-	// evening" does not, and is no time.
-	let pm = match (said_meridiem, phrase) {
-		(Some((first, _)), Some((second, _))) if first != second => return None,
-		(Some((pm, _)), _) | (None, Some((pm, _))) => Some(pm),
-		(None, None) => None,
-	};
-	if let Some(pm) = pm {
-		minutes = meridiem(hour, minutes - hour * HOUR, pm)?;
+	if said_meridiem.is_some() || phrase.is_some() {
+		// "am" or "pm" places the hour said, and the minutes to or past it
+		// follow ("quarter to twelve pm" is 11:45); without one, a bare time
+		// has both halves of the day. A phrase keeps the readings in its
+		// part of the day, and the time is read only if one is left.
+		let mut readings = match (said_meridiem, said) {
+			(Some((pm, _)), _) => vec![meridiem(hour, minutes - hour * HOUR, pm)?],
+			(None, Said::Placed) => vec![minutes],
+			(None, Said::Bare(_)) => vec![minutes % HALF_DAY, minutes % HALF_DAY + HALF_DAY],
+		};
+		if let Some((parts, _)) = phrase {
+			readings.retain(|at| parts.iter().any(|(from, until)| from <= at && at < until));
+		}
+		minutes = one(readings.into_iter())?;
 		said = Said::Placed;
 		took += said_meridiem.map_or(0, |(_, taken)| taken) + phrase.map_or(0, |(_, taken)| taken);
 	}
 	Some((minutes, said, took))
 }
+
+/// The parts of the day a phrase names, as minutes after midnight: the
+/// morning from 01:00 to noon, the afternoon from noon to 18:00, the
+/// evening from 17:00 to midnight, the night from 17:00 to 05:00.
+/// Each part is a list of `(from, until)`, `until` exclusive.
+const MORNING: &[(Clock, Clock)] = &[(HOUR, HALF_DAY)];
+const AFTERNOON: &[(Clock, Clock)] = &[(HALF_DAY, 18 * HOUR)];
+const EVENING: &[(Clock, Clock)] = &[(17 * HOUR, DAY)];
+const NIGHT: &[(Clock, Clock)] = &[(17 * HOUR, DAY), (0, 5 * HOUR)];
 
 /// The minute of the day `hour` (one to twelve) names in the morning or,
 /// `pm`, the afternoon, `offset` minutes after it (before it when

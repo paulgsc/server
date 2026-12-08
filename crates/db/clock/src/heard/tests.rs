@@ -413,4 +413,17 @@ fn a_meridiem_places_the_hour_before_the_minutes_to_it() {
 	assert_eq!(super::read("worked from 14 pm", None).rows, [], "a 24-hour hour takes no meridiem");
 	assert_eq!(rows("drove home at 6pm in the evening"), [span(SpanKind::Drive, Some(1080), None)], "placed once");
 	assert_eq!(super::read("drove home at 6am in the evening", None).rows, [], "a contradiction is no time");
+	// A phrase names the part of the day the time falls in (the fresh
+	// review of 785a96c).
+	assert_eq!(rows("drove home at quarter to twelve in the evening"), [span(SpanKind::Drive, Some(1425), None)]);
+	assert_eq!(rows("drove home at quarter to twelve this morning"), [span(SpanKind::Drive, Some(705), None)]);
+	assert_eq!(rows("slept till quarter to five at night"), [span(SpanKind::Sleep, None, Some(285))]);
+	assert_eq!(rows("drove home at quarter to twelve at night"), [span(SpanKind::Drive, Some(1425), None)]);
+	assert_eq!(rows("drove home at 22:00 at night"), [span(SpanKind::Drive, Some(1320), None)]);
+	assert_eq!(rows("drove home at 15:30 this afternoon"), [span(SpanKind::Drive, Some(930), None)]);
+	assert_eq!(rows("drove home at 07:00 in the morning"), [span(SpanKind::Drive, Some(420), None)]);
+	assert_eq!(rows("drove home at five at night"), [span(SpanKind::Drive, Some(1020), None)]);
+	for said in ["drove home at twelve in the evening", "drove home at 6pm in the morning", "drove home at 4pm at night"] {
+		assert_eq!(super::read(said, None).rows, [], "{said}");
+	}
 }
