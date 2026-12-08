@@ -3382,7 +3382,7 @@ mod tests {
 			}),
 			"the phone's outcome event, field for field, from mail"
 		);
-		assert_eq!(held(&pool).await, [name.clone()]);
+		assert_eq!(held(&pool).await, std::slice::from_ref(&name));
 
 		// Put again under a new number, it is held already: not even fetched.
 		fake.add_outcome(2, &name, &body);
@@ -3424,7 +3424,7 @@ mod tests {
 		assert_eq!(outcome.refused, ["not_an_outcome", "not_an_outcome", "not_an_outcome", "not_an_outcome"]);
 		assert_eq!((outcome.kept, outcome.open_incoming), (1, 0), "kept, so the cursor moves on, and no failure is open");
 		assert!(outcomes(&pool).await.is_empty(), "never matched to the remote posting's application");
-		assert_eq!(held(&pool).await, [waits.clone()]);
+		assert_eq!(held(&pool).await, std::slice::from_ref(&waits));
 
 		// The phone sends the hybrid posting's pick taken. This process has
 		// swept already: it waits for the next.
@@ -3448,7 +3448,7 @@ mod tests {
 	async fn waiting_outcomes_are_recorded_a_batch_a_pass() {
 		let (pool, fake) = (pool().await, Fake::default());
 		for n in 0..21 {
-			let (name, body) = mail_outcome(&format!("mail-{n}"), APPLIED, "viewed");
+			let (name, body) = mail_outcome(&(String::from("mail-") + &n.to_string()), APPLIED, "viewed");
 			fake.add_outcome(n + 1, &name, &body);
 		}
 		let outcome = pass_at(&pool, &fake, "2026-12-08T15:00:00.000Z").await.unwrap();
@@ -3508,9 +3508,9 @@ mod tests {
 				.unwrap();
 		}
 		pass_at(&pool, &Fake::default(), "2026-12-08T15:00:00.000Z").await.unwrap();
-		let recorded = outcomes(&pool).await;
-		assert_eq!(recorded.len(), 1);
-		assert_eq!(recorded[0].0, "mail-2");
+		let events = outcomes(&pool).await;
+		assert_eq!(events.len(), 1);
+		assert_eq!(events[0].0, "mail-2");
 		assert_eq!(failures(&snapshotter), [(String::from("read_body"), 1)]);
 	}
 

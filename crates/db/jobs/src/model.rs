@@ -719,7 +719,7 @@ mod tests {
 		});
 		let event = parse_event("mail-18c2a", mail.to_string().as_bytes()).unwrap();
 		assert_eq!(serde_json::to_value(&event).unwrap(), mail);
-		let mut other = mail.clone();
+		let mut other = mail;
 		other["source"] = json!("phone");
 		assert_eq!(fields("mail-18c2a", &other), ["body"]);
 	}

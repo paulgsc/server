@@ -187,10 +187,12 @@ pub async fn record(conn: &mut SqliteConnection, subject: &str) -> Result<Record
 	Ok(Record { events })
 }
 
-/// `subject`'s outcomes from mail (`"source": "mail"`, written by
-/// `file_host`'s mailbox poller alone), in the order [`record`] serves them:
-/// the part of the record the phone did not write, so a phone that holds the
-/// rest reads only these (`GET /jobs?source=mail`, paulgsc/some-ui#3789).
+/// `subject`'s outcomes from mail, in the order [`record`] serves them.
+///
+/// Those with `"source": "mail"`, which `file_host`'s mailbox poller alone
+/// writes: the part of the record the phone did not write, so a phone that
+/// holds the rest reads only these (`GET /jobs?source=mail`,
+/// paulgsc/some-ui#3789).
 ///
 /// # Errors
 /// [`JobsError::Unreadable`] for a stored body that does not read back, and
@@ -246,10 +248,11 @@ pub async fn holds(conn: &mut SqliteConnection, subject: &str, id: &str) -> Resu
 	.await
 }
 
-/// Whether `subject`'s record holds a `taken` event for the posting
-/// `fingerprint` names: an application the owner holds, as the phone's
-/// `applicationsOf` finds one (paulgsc/some-ui `apps/www/src/lib/jobs`, which
-/// keys an application's outcomes by the fingerprint of the pick taken).
+/// Whether `subject`'s record holds an application for `fingerprint`.
+///
+/// That is a `taken` event for the posting `fingerprint` names, as the
+/// phone's `applicationsOf` finds one (paulgsc/some-ui `apps/www/src/lib/jobs`,
+/// which keys an application's outcomes by the fingerprint of the pick taken).
 ///
 /// What the Jobs routine read in the owner's mail is recorded only against
 /// one (`file_host`'s `mailbox::pass`, paulgsc/some-ui#3789): never guessed.

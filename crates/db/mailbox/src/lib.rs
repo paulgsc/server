@@ -1114,11 +1114,12 @@ pub struct WaitingOutcome {
 	pub body: Vec<u8>,
 }
 
-/// The oldest `limit` outcomes `subject` holds in `outcome` that the Jobs
-/// record holds no event under the id of, and whose posting it now holds an
-/// application for (a `taken` event with the same fingerprint): those
-/// `file_host`'s mailbox poller can record now. One kept before its
-/// application reached home waits here until it does.
+/// The oldest `limit` held outcomes the mailbox poller can record now.
+///
+/// Those `subject` holds in `outcome` that the Jobs record holds no event
+/// under the id of, and whose posting it now holds an application for (a
+/// `taken` event with the same fingerprint). One kept before its application
+/// reached home waits here until it does.
 ///
 /// # Errors
 /// Any `sqlx` failure.
