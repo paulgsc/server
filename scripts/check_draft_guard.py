@@ -40,7 +40,7 @@ import re
 import sys
 from pathlib import Path
 
-from pr_gate import OPENER, TELL_JOB, Unreadable, job_ids, job_key, local_workflows, read_trigger
+from pr_gate import OPENER, TELL_JOB, Unreadable, block, job_ids, job_key, local_workflows, read_trigger
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 GUARD = "github.event.pull_request.draft != true"
@@ -68,6 +68,25 @@ def guarded(condition: str) -> bool:
 	return False
 
 
+def one_line_if(text: str, job: str) -> bool:
+	"""Whether `job`'s `if:`, if any, is written whole on its own line: no block scalar, no empty value
+	with the expression below, no plain scalar wrapped onto the next line. job_key reads only that line,
+	so anything else could hide a status function from this check."""
+	lines = text.replace("\t", "    ").split("\n")
+	start = next((i for i, line in enumerate(lines) if line == f"  {job}:"), None)
+	if start is None:
+		return True
+	body = block(lines, start, 2)
+	for position, (_, line) in enumerate(body):
+		found = re.match(r"^    if:(.*)$", line)
+		if not found:
+			continue
+		value = found.group(1).strip()
+		following = body[position + 1][1] if position + 1 < len(body) else ""
+		return bool(value) and not value.startswith((">", "|")) and not following.startswith("     ")
+	return True
+
+
 def problems(path: str, text: str) -> list[str]:
 	"""Why `text` (the workflow at `path`) would run on a draft or not on ready_for_review; [] if it would not."""
 	try:
@@ -88,10 +107,11 @@ def problems(path: str, text: str) -> list[str]:
 			continue
 		condition = re.sub(r"^\$\{\{\s*(.*?)\s*\}\}$", r"\1", job_key(text, job, "if") or "")
 		needs = job_key(text, job, "needs") not in (None, "[]")
-		if needs and not STATUS_FUNCTION.search(condition):
+		if not one_line_if(text, job):
+			# Read before the needs shortcut: a multi-line `if:` could hide a status function (Codex, #1412).
+			found.append(f"{path}: job `{job}`'s `if:` spans lines; write it on one line so this check can read it")
+		elif needs and not STATUS_FUNCTION.search(condition):
 			continue
-		if condition.startswith((">", "|")):
-			found.append(f"{path}: job `{job}`'s `if:` is a block scalar; write it on one line so this check can read it")
 		elif not guarded(condition):
 			why = "calls a status function, so it runs even when what it needs skipped" if needs else "needs no other job, so it runs first"
 			found.append(f"{path}: job `{job}` {why}: start its `if:` with `{GUARD}`, alone or `&& (…)`, so a draft skips it")
@@ -112,6 +132,9 @@ def self_test() -> int:
 		("guard && a || b", ".github/workflows/x.yml", head + f"  a:\n    if: {GUARD} && a == 'x' || b == 'y'\n    runs-on: ubuntu-latest\n", 1),
 		("guard && (a || b)", ".github/workflows/x.yml", head + f"  a:\n    if: {GUARD} && (a == 'x' || b == 'y')\n    runs-on: ubuntu-latest\n", 0),
 		("guard && (a) || (b)", ".github/workflows/x.yml", head + f"  a:\n    if: {GUARD} && (a == 'x') || (b == 'y')\n    runs-on: ubuntu-latest\n", 1),
+		("block-scalar if on a dependent job", ".github/workflows/x.yml", good.replace("if: needs.a.outputs.x == 'true'", "if: >-\n      always()"), 1),
+		("empty if, expression below", ".github/workflows/x.yml", good.replace("if: needs.a.outputs.x == 'true'", "if:\n      always()"), 1),
+		("plain if wrapped onto the next line", ".github/workflows/x.yml", good.replace("if: needs.a.outputs.x == 'true'", "if: needs.a.outputs.x == 'true' ||\n      always()"), 1),
 		("needs: [] is no needs", ".github/workflows/x.yml", head + "  a:\n    needs: []\n    runs-on: ubuntu-latest\n", 1),
 		("unguarded root", ".github/workflows/x.yml", head + "  a:\n    runs-on: ubuntu-latest\n", 1),
 		("status function without guard", ".github/workflows/x.yml", good.replace("if: needs.a.outputs.x == 'true'", "if: always()"), 1),
