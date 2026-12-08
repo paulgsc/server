@@ -750,9 +750,10 @@ nowhere is marked as such and belongs to review.
     it and when it reached home. Beside those, and only as `outcome` events
     marked `"source": "mail"`, the outcomes the owner's Jobs routine read in
     their mail and put to the Jobs mailbox's `outcome` folder
-    (`some-ui.job-outcome/1`; the owner, 2026-12-08, paulgsc/some-ui#3789:
+    (`some-ui.job-outcome/1`; the owner, 2026-12-08,
+    https://github.com/paulgsc/some-ui/issues/3789#issuecomment-7531555673:
     "that routine needs to update the mailbox, then home needs to pull from
-    the mailbox, so it updates the job record"; call C1907). Each is recorded
+    the mailbox. So it updates the job record."; call C1907). Each is recorded
     only against an application the record holds (a `taken` event with its
     fingerprint, `jobs_repo::applied_to`), never matched to another (one
     whose application has not reached home yet is kept and waits for it,
