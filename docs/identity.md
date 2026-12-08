@@ -737,20 +737,35 @@ nowhere is marked as such and belongs to review.
     `UPDATE` is refused), `the_record_leaves_with_the_account`, and
     `handlers::aph`'s `refusals_name_their_fields_and_records_stay_apart`.
 
-16. **The Jobs record is append-only, and holds what the owner recorded.**
+16. **The Jobs record is append-only, and holds what the owner recorded,
+    and what their own Jobs routine read in their mail of what came of an
+    application.**
     `jobs_event` keeps the owner's Jobs log once the phone is paired
     (paulgsc/some-ui `apps/www/src/lib/jobs`): every event,
     as the phone recorded it, checked and re-serialised (picks taken, passed
     or archived and why, postings read, why the owner fits one taken, how
     applying went, outcomes, postings found by hand), when the phone recorded
-    it and when it reached home. An event is never updated
+    it and when it reached home. Beside those, and only as `outcome` events
+    marked `"source": "mail"`, the outcomes the owner's Jobs routine read in
+    their mail and put to the Jobs mailbox's `outcome` folder
+    (`some-ui.job-outcome/1`; the owner, 2026-12-08, paulgsc/some-ui#3789:
+    "that routine needs to update the mailbox, then home needs to pull from
+    the mailbox, so it updates the job record"; call C1907). Each is recorded
+    only against an application the record holds (a `taken` event with its
+    fingerprint, `jobs_repo::applied_to`), never matched to another; under
+    the id the routine gave it, one per message, so a re-read writes nothing;
+    with the routine's few words as its note, never the message's text; and
+    it passes the same checks as the phone's (`jobs_repo::parse_event`). The
+    owner takes one back as any outcome, with `outcome-withdrawn`. Nothing
+    announces one: it is appended, and only the record shows it. An event is never updated
     (a trigger aborts an `UPDATE`) or replaced (a different body under a held
     id is a `409`), and never deleted but with the account. It names voice
     notes by the phone's ids only, and holds no audio: a note's audio, once
     the phone sends it home, is `voice_note_audio`'s (invariant 23). It is
     written only by
     `PUT /jobs/events/:id` and `POST /sync/jobs/batch` (each event as that
-    route), readable only by its own subject, and deleted with
+    route), and by the `mailbox` poller (`mailbox::pass`, its `keep_outcome`)
+    for a mail outcome alone, readable only by its own subject, and deleted with
     the account by both the sweep and the migration's trigger (invariant 12).
     The one figure that leaves it in aggregate is Applying's debrief friction
     (`jobs_repo::debrief_frictions`, 1 to 5 only): its count and median over
@@ -760,9 +775,14 @@ nowhere is marked as such and belongs to review.
     WALK5; `report_week`'s own paragraph, below). No pick, company, chip
     or word goes with it.
     *Enforced by* `jobs_repo`'s `the_table_holds_exactly_its_described_columns`,
-    `an_event_is_stored_once_and_never_replaced` and
-    `the_record_leaves_with_the_account`, and `handlers::jobs`'s
-    `refusals_name_their_fields_and_records_stay_apart`.
+    `an_event_is_stored_once_and_never_replaced`,
+    `the_record_leaves_with_the_account` and
+    `an_outcome_from_mail_says_so_and_no_other_source_is_one`,
+    `handlers::jobs`'s `refusals_name_their_fields_and_records_stay_apart`,
+    and `mailbox::pass`'s
+    `an_outcome_read_in_mail_is_recorded_once_as_the_records_outcome`,
+    `an_outcome_with_no_application_or_that_does_not_read_is_refused_and_records_nothing`
+    and `an_outcome_under_an_id_the_record_holds_otherwise_is_refused_as_rewritten`.
 
 17. *Retired (2026-10-31).* It held home's record of what each paired phone
     chose to keep sending (`sharing_choice`, one row per change of a choice,
@@ -859,7 +879,11 @@ nowhere is marked as such and belongs to review.
     paulgsc/some-ui#2026) and its `picked` folder (the routine's answer to a
     Studio take's pickup, `some-ui.take-picked/1`: the take's id, its ready
     move's number and the issue it was filed as; paulgsc/some-ui#2875,
-    CONVEYOR3), `mailbox::pass::READS`, and puts only to
+    CONVEYOR3) and its `outcome` folder (what the Jobs routine read in the
+    owner's mail of an application, `some-ui.job-outcome/1`: the message's
+    id, the posting's fingerprint, the outcome, the day and instant it was
+    sent and the routine's few words; paulgsc/some-ui#3789, invariant 16),
+    `mailbox::pass::READS`, and puts only to
     `decisions`, `scout`, `opened`, `transcript` (what home heard in a voice
     note, as text, for the routines to read instead of transcribing;
     paulgsc/server#463), `leetype-log` (how each finished LeetType session
@@ -887,7 +911,7 @@ nowhere is marked as such and belongs to review.
     time, so what the poller reads and writes is the same whatever woke it.
     Nothing here listens on a port.
     - `mailbox_item`, written only by the poller: each file it kept from
-      those six folders, its bytes as the mailbox held them (they must
+      those seven folders, its bytes as the mailbox held them (they must
       match the listing's SHA-256 and parse as JSON), its hash, size and
       sequence number, and when home read it. Read only by
       `GET /jobs/digests` (`brief`), `GET /jobs/runs` (the jobs routine's
@@ -918,7 +942,12 @@ nowhere is marked as such and belongs to review.
       take it names moves to `picked-up` with its issue
       (`voice_repo::conveyor::pick_up`, invariant 23) only while the take's
       newest move is still the ready move it names by number, and nothing
-      else of it is kept beyond the file itself.
+      else of it is kept beyond the file itself. An outcome read in mail is
+      read by the poller from the bytes it is keeping, in the transaction
+      that keeps it: it is recorded in `jobs_event` as an `outcome` event
+      with `"source": "mail"` (invariant 16), and is kept only if it is, so
+      one about no application the record holds is neither kept nor
+      recorded.
     - `mailbox_outgoing`, written only by `PUT /jobs/files/:name`,
       `PUT /routine/opened`, `PUT /routine/reflections/:id`,
       `PUT /routine/prompts/:stamp`, `PUT /feeds/:feed/notes/:id` and the
@@ -1192,9 +1221,10 @@ nowhere is marked as such and belongs to review.
     Worker's `archive` role, a token apart from `MAILBOX_TOKEN`), each pass
     of `file_host`'s `mailbox` poller takes the files live in any folder for
     `MAILBOX_ARCHIVE_DAYS` (at least 30, the mailbox's own floor), at most
-    `ITEMS_PER_PASS` of them, in every folder but `index`, `pickup` and
-    `picked` (`mailbox::pass::ARCHIVES`; a pickup and its answer stay live
-    in the mailbox until archiving them is decided). For each it reads the bytes, checks them
+    `ITEMS_PER_PASS` of them, in every folder but `index`, `pickup`,
+    `picked` and `outcome` (`mailbox::pass::ARCHIVES`; a pickup, its answer
+    and an outcome read in mail stay live in the mailbox until archiving
+    them is decided). For each it reads the bytes, checks them
     against the listing's size and SHA-256, and stores them in
     `mailbox_archive`, committed, under the deletion hold. Only then does it
     ask the mailbox to archive the file, naming that SHA-256 in `If-Match`,
@@ -1237,7 +1267,7 @@ nowhere is marked as such and belongs to review.
     them.
     *Enforced by* `mailbox::pass`'s
     `archiving_walks_every_folder_but_the_index_and_the_pickups`,
-    `an_idle_pass_makes_twenty_six_requests_and_none_reaches_the_index`
+    `an_idle_pass_makes_twenty_seven_requests_and_none_reaches_the_index`
     (whose fake fails any archive-token request to `index`),
     `an_old_file_is_stored_home_before_the_mailbox_drops_it_and_a_young_one_stays`,
     `a_file_home_cannot_store_stays_live`,

@@ -2,7 +2,8 @@
 //!
 //! It reads what each folder home reads ([`READS`]: the Jobs digests, the
 //! reflections routine's word sets, dramas and run records, the `LeetType`
-//! session files, and the routine's answers to Studio takes' pickups) holds
+//! session files, the routine's answers to Studio takes' pickups, and the
+//! outcomes the Jobs routine read in the owner's mail) holds
 //! after home's cursor for it and keeps each file that checks out, then files
 //! each transcript home heard and has not filed ([`TRANSCRIPT_SCHEMA`]), each
 //! Studio take ready for pickup that home has heard ([`PICKUP_SCHEMA`]) and
@@ -47,6 +48,15 @@
 //! answers in `picked` with the issue it filed (`picked-<note>-<seq>.json`),
 //! and keeping that answer moves the take to `picked-up`, only while its
 //! newest move is still that ready move ([`keep`]; docs/conveyor.md).
+//!
+//! An outcome read in mail (paulgsc/some-ui#3789) is what the owner's Jobs
+//! routine found in their mail of an application: a rejection, a reply, an
+//! interview. Home keeps it and records it as the Jobs record's `outcome`
+//! event, `"source": "mail"`, in the same transaction, only against an
+//! application the record holds; else it is refused, never matched to
+//! another ([`keep_outcome`], docs/identity.md invariant 16). Nothing
+//! announces one: rejections are silent (the owner, 2026-12-08), so it is
+//! only appended to the record, and a refusal is counted by why alone.
 //!
 //! A `LeetType` session's log is what home holds of the session
 //! (`leetype_session_event`), rebuilt from that table and never from a
@@ -98,7 +108,13 @@ use std::sync::atomic::Ordering;
 pub const ITEMS_PER_PASS: u32 = 20;
 
 /// The folders archiving walks for files old enough to go home: every
-/// folder but `index`, `pickup` and `picked`. Its asks walk [`ASKS`].
+/// folder but `index`, `pickup`, `picked` and `outcome`. Its asks walk
+/// [`ASKS`].
+///
+/// An outcome read in mail (paulgsc/some-ui#3789) is not archived yet
+/// either, for the same reason as a pickup: a few hundred bytes each, one per
+/// reply an application gets, and archiving the folder would add two
+/// listings to every idle pass (paulgsc/server#850).
 ///
 /// A take's pickup and the routine's answer to it (CONVEYOR3,
 /// paulgsc/some-ui#2875) are not archived yet: a few hundred bytes each,
@@ -155,12 +171,20 @@ pub const ASKS: [Folder; 10] = [
 
 /// The folders home reads and keeps in `mailbox_item`.
 ///
+/// And the outcomes the Jobs routine read in the owner's mail (`outcome`),
+/// each recorded as the Jobs record's `outcome` event as it is kept
+/// ([`keep_outcome`]).
+///
 /// The routine's digests (`GET /jobs/digests`), its word sets, dramas and run
 /// records (`GET /routine/files`), its `LeetType` session files
 /// (`GET /leetype/session-files`), and its answers to Studio takes' pickups
 /// (`picked`), each of which moves its take to `picked-up` as it is kept
 /// ([`keep`]).
-pub const READS: [Folder; 6] = [Folder::Brief, Folder::Scene, Folder::Drama, Folder::Run, Folder::Leetype, Folder::Picked];
+pub const READS: [Folder; 7] = [Folder::Brief, Folder::Scene, Folder::Drama, Folder::Run, Folder::Leetype, Folder::Picked, Folder::Outcome];
+
+/// What an outcome the Jobs routine read in the owner's mail, in the
+/// mailbox's `outcome` folder, is (paulgsc/some-ui#3789, `@some-ui/job-desk`).
+pub const OUTCOME_SCHEMA: &str = "some-ui.job-outcome/1";
 
 /// What a transcript put to the mailbox's `transcript` folder is
 /// (paulgsc/some-ui `apps/mailbox/README.md`, "What a put must satisfy").
@@ -269,7 +293,9 @@ pub struct Outcome {
 	/// Files kept this pass.
 	pub kept: usize,
 	/// Files refused this pass, each by why: `mismatch`, `bad_name`,
-	/// `not_json` or `rewritten` for a file read, and `unreadable`, `no_file`
+	/// `not_json` or `rewritten` for a file read, `not_an_outcome` or
+	/// `no_application` for an outcome read in mail ([`keep_outcome`]), and
+	/// `unreadable`, `no_file`
 	/// or `too_big` for a `LeetType` session's log not filed
 	/// (`metrics::mailbox::REFUSALS`).
 	pub refused: Vec<&'static str>,
@@ -638,7 +664,19 @@ async fn read_one<T: MailboxTransport>(
 		sha256: &item.sha256.to_ascii_lowercase(),
 		body: &body,
 	};
-	match keep(db, deletion, subject, kept, &now()).await {
+	let kept = if folder == Folder::Outcome {
+		match keep_outcome(db, deletion, subject, kept, &now()).await {
+			Ok(Recorded::Kept(change)) => Ok(change),
+			Ok(Recorded::Refused(why)) => {
+				outcome.refused.push(why);
+				return Ok(true);
+			}
+			Err(err) => Err(err),
+		}
+	} else {
+		keep(db, deletion, subject, kept, &now()).await
+	};
+	match kept {
 		Ok(Change::Added) => outcome.kept += 1,
 		Ok(Change::Unchanged) => {}
 		Ok(Change::NoAccount) => {
@@ -1295,6 +1333,130 @@ fn picked(item: ItemIn<'_>) -> Option<Picked> {
 		.filter(|picked| picked.schema == PICKED_SCHEMA && mailbox_repo::picked_name(&picked.note, picked.seq) == item.name)
 }
 
+/// An outcome the Jobs routine read in the owner's mail,
+/// `some-ui.job-outcome/1` (paulgsc/some-ui `packages/job-desk`): the Jobs
+/// record's `outcome` event, under its id (`mail-<message>`, one per
+/// message), with the schema it was put as. The routine's note is its own
+/// few words, never the message's.
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct MailOutcome {
+	schema: String,
+	id: String,
+	fingerprint: String,
+	outcome: serde_json::Value,
+	on: String,
+	/// When the message was sent: the event's `at`.
+	sent: String,
+	note: String,
+}
+
+/// What [`keep_outcome`] did with a file it read.
+enum Recorded {
+	/// Kept, and recorded when it is new.
+	Kept(Change),
+	/// Neither kept nor recorded, and why (`metrics::mailbox::REFUSALS`).
+	Refused(&'static str),
+}
+
+/// An outcome read in mail as the Jobs record takes it.
+struct ToRecord {
+	id: String,
+	fingerprint: String,
+	/// The `outcome` event, as `jobs_repo::put_event` takes it.
+	body: Vec<u8>,
+}
+
+/// `item` as the Jobs record's `outcome` event, if it reads as one under its
+/// own name and holds every rule the record holds.
+fn mail_outcome(item: ItemIn<'_>) -> Option<ToRecord> {
+	let Ok(file) = serde_json::from_slice::<MailOutcome>(item.body) else {
+		return None;
+	};
+	let named = String::from("outcome-") + &file.id + ".json";
+	if file.schema != OUTCOME_SCHEMA || named != item.name || !is_sent(&file.sent) {
+		return None;
+	}
+	let body = serde_json::json!({
+		"id": &file.id,
+		"at": file.sent,
+		"type": "outcome",
+		"fingerprint": &file.fingerprint,
+		"event": file.outcome,
+		"on": file.on,
+		"note": file.note,
+		"source": jobs_repo::Source::Mail,
+	});
+	let body = body.to_string().into_bytes();
+	jobs_repo::parse_event(&file.id, &body).is_ok().then_some(ToRecord {
+		id: file.id,
+		fingerprint: file.fingerprint,
+		body,
+	})
+}
+
+/// When a message was sent as `some-ui.job-outcome/1` holds it (paulgsc/some-ui
+/// `packages/job-desk`): `YYYY-MM-DDTHH:MM:SS`, up to nine digits of a
+/// second, then `Z`, on a real calendar day, with no hour 24 and no leap
+/// second.
+fn is_sent(text: &str) -> bool {
+	let bytes = text.as_bytes();
+	let shape = bytes.len() >= 20
+		&& bytes.iter().enumerate().all(|(n, byte)| match n {
+			4 | 7 => *byte == b'-',
+			10 => *byte == b'T',
+			13 | 16 => *byte == b':',
+			19 => *byte == b'.' || (*byte == b'Z' && bytes.len() == 20),
+			_ if n == bytes.len() - 1 => *byte == b'Z',
+			_ => byte.is_ascii_digit(),
+		})
+		&& (bytes.len() == 20 || (22..=30).contains(&bytes.len()));
+	shape && bytes[17] < b'6' && DateTime::parse_from_rfc3339(text).is_ok()
+}
+
+/// Keeps an outcome the Jobs routine read in the owner's mail, and records it
+/// as the Jobs record's `outcome` event in the same transaction, as [`keep`]
+/// does a pickup's answer (paulgsc/some-ui#3789).
+///
+/// Refused, and neither kept nor recorded: a file that does not read as an
+/// outcome under its own name (`not_an_outcome`), one about a posting the owner holds
+/// no application for (`no_application`: no `taken` event with its
+/// fingerprint, `jobs_repo::applied_to`; never guessed), and one whose id the
+/// record holds as another event (`rewritten`). A refused file is the pass's
+/// like any other ([`read_folder`]): the newest in the folder is read again
+/// each pass, so one that arrived before the phone sent the pick it was taken
+/// as is recorded once that arrives.
+///
+/// Idempotent on the event's id: the record takes the same event again as
+/// `unchanged` and writes nothing.
+async fn keep_outcome(db: &SqlitePool, deletion: &DeletionLock, subject: &str, item: ItemIn<'_>, now: &str) -> Result<Recorded, mailbox_repo::MailboxError> {
+	let Some(outcome) = mail_outcome(item) else {
+		return Ok(Recorded::Refused("not_an_outcome"));
+	};
+	let _hold = deletion.hold().await;
+	let mut tx = db.begin_with("BEGIN IMMEDIATE").await?;
+	let change = mailbox_repo::keep_item(&mut tx, subject, item, now).await?;
+	if change != Change::Added {
+		tx.commit().await?;
+		return Ok(Recorded::Kept(change));
+	}
+	if !jobs_repo::applied_to(&mut tx, subject, &outcome.fingerprint).await? {
+		tx.rollback().await?;
+		return Ok(Recorded::Refused("no_application"));
+	}
+	match jobs_repo::put_event(&mut tx, subject, &outcome.id, &outcome.body, now).await {
+		Ok(_) => {}
+		Err(jobs_repo::JobsError::Rewritten) => {
+			tx.rollback().await?;
+			return Ok(Recorded::Refused("rewritten"));
+		}
+		Err(jobs_repo::JobsError::Storage(err)) => return Err(mailbox_repo::MailboxError::Storage(err)),
+		Err(other) => return Err(mailbox_repo::MailboxError::Storage(sqlx::Error::Protocol(other.to_string()))),
+	}
+	tx.commit().await?;
+	Ok(Recorded::Kept(change))
+}
+
 /// As [`keep`], for a file about to be archived.
 async fn keep_archived(db: &SqlitePool, deletion: &DeletionLock, subject: &str, file: ArchiveIn<'_>, now: &str) -> Result<Change, mailbox_repo::MailboxError> {
 	let _hold = deletion.hold().await;
@@ -1478,6 +1640,8 @@ mod tests {
 		items: Mutex<Vec<(i64, String, String, String)>>,
 		/// `picked`'s items, as `items` is `brief`'s.
 		picked: Mutex<Vec<(i64, String, String, String)>>,
+		/// The `outcome` folder's files, as `items`.
+		outcomes: Mutex<Vec<(i64, String, String, String)>>,
 		bodies: Mutex<HashMap<String, String>>,
 		listing_fails: Mutex<bool>,
 		gets: Mutex<Vec<String>>,
@@ -1509,6 +1673,12 @@ mod tests {
 		fn add_picked(&self, seq: i64, name: &str, body: &str) {
 			let sha = hex::encode(Sha256::digest(body.as_bytes()));
 			self.picked.lock().unwrap().push((seq, name.to_owned(), body.to_owned(), sha));
+			self.bodies.lock().unwrap().insert(name.to_owned(), body.to_owned());
+		}
+
+		fn add_outcome(&self, seq: i64, name: &str, body: &str) {
+			let sha = hex::encode(Sha256::digest(body.as_bytes()));
+			self.outcomes.lock().unwrap().push((seq, name.to_owned(), body.to_owned(), sha));
 			self.bodies.lock().unwrap().insert(name.to_owned(), body.to_owned());
 		}
 	}
@@ -1578,7 +1748,8 @@ mod tests {
 			let listing = path
 				.strip_prefix("/v1/brief/items?")
 				.map(|query| (query, &self.items))
-				.or_else(|| path.strip_prefix("/v1/picked/items?").map(|query| (query, &self.picked)));
+				.or_else(|| path.strip_prefix("/v1/picked/items?").map(|query| (query, &self.picked)))
+				.or_else(|| path.strip_prefix("/v1/outcome/items?").map(|query| (query, &self.outcomes)));
 			if let Some((query, items)) = listing {
 				if *self.listing_fails.lock().unwrap() {
 					return Err("connection refused");
@@ -1600,7 +1771,12 @@ mod tests {
 					.collect();
 				return Ok(answer(200, &serde_json::json!({ "items": listed }).to_string()));
 			}
-			let name = path.strip_prefix("/v1/brief/items/").or_else(|| path.strip_prefix("/v1/picked/items/")).unwrap().to_owned();
+			let name = path
+				.strip_prefix("/v1/brief/items/")
+				.or_else(|| path.strip_prefix("/v1/picked/items/"))
+				.or_else(|| path.strip_prefix("/v1/outcome/items/"))
+				.unwrap()
+				.to_owned();
 			self.gets.lock().unwrap().push(name.clone());
 			Ok(self.bodies.lock().unwrap().get(&name).map_or_else(|| answer(404, "{}"), |body| answer(200, body)))
 		}
@@ -3084,6 +3260,159 @@ mod tests {
 		assert_eq!(take_now(&pool, "t1").await.0, 3);
 	}
 
+	const APPLIED: &str = "bluesight|data analyst|remote";
+
+	/// An application the owner holds: the phone sent home the pick taken.
+	async fn taken(pool: &SqlitePool, id: &str, fingerprint: &str) {
+		let event = serde_json::json!({
+			"id": id, "at": "2026-12-01T16:00:00.000Z", "type": "taken",
+			"day": "2026-12-01", "pickId": "blu-7f2a", "fingerprint": fingerprint
+		});
+		let mut conn = pool.acquire().await.unwrap();
+		jobs_repo::put_event(&mut conn, OWNER, id, event.to_string().as_bytes(), "2026-12-01T16:00:01.000Z")
+			.await
+			.unwrap();
+	}
+
+	fn mail_outcome(id: &str, fingerprint: &str, event: &str) -> (String, String) {
+		(
+			String::from("outcome-") + id + ".json",
+			serde_json::json!({
+				"schema": "some-ui.job-outcome/1", "id": id, "fingerprint": fingerprint, "outcome": event,
+				"on": "2026-12-08", "sent": "2026-12-08T14:00:00Z", "note": "Screening call offered"
+			})
+			.to_string(),
+		)
+	}
+
+	async fn outcomes(pool: &SqlitePool) -> Vec<(String, String)> {
+		sqlx::query_as("SELECT event_id, body FROM jobs_event WHERE subject_id = ?1 AND json_extract(body, '$.type') = 'outcome' ORDER BY rowid")
+			.bind(OWNER)
+			.fetch_all(pool)
+			.await
+			.unwrap()
+	}
+
+	/// paulgsc/some-ui#3789: an outcome the Jobs routine read in the owner's
+	/// mail is kept and recorded as the Jobs record's `outcome` event, under
+	/// its own id, which says it came from mail. Read again, or put again
+	/// under a new number with the same bytes, it writes nothing more.
+	#[tokio::test]
+	async fn an_outcome_read_in_mail_is_recorded_once_as_the_records_outcome() {
+		let (pool, fake) = (pool().await, Fake::default());
+		taken(&pool, "e-1", APPLIED).await;
+		let (name, body) = mail_outcome("mail-18c2a", APPLIED, "screen");
+		fake.add_outcome(1, &name, &body);
+		let outcome = pass_at(&pool, &fake, "2026-12-08T15:00:00.000Z").await.unwrap();
+		assert_eq!((outcome.kept, outcome.refused.len()), (1, 0));
+		let recorded = outcomes(&pool).await;
+		assert_eq!(recorded.len(), 1);
+		assert_eq!(recorded[0].0, "mail-18c2a");
+		assert_eq!(
+			serde_json::from_str::<serde_json::Value>(&recorded[0].1).unwrap(),
+			serde_json::json!({
+				"id": "mail-18c2a", "at": "2026-12-08T14:00:00Z", "type": "outcome", "fingerprint": APPLIED,
+				"event": "screen", "on": "2026-12-08", "note": "Screening call offered", "source": "mail"
+			}),
+			"the phone's outcome event, field for field, from mail"
+		);
+		assert_eq!(held(&pool).await, [name.clone()]);
+
+		// Put again under a new number, it is held already: not even fetched.
+		fake.add_outcome(2, &name, &body);
+		fake.gets.lock().unwrap().clear();
+		let outcome = pass_at(&pool, &fake, "2026-12-08T15:15:00.000Z").await.unwrap();
+		assert_eq!((outcome.kept, outcome.refused.len()), (0, 0));
+		assert!(fake.gets.lock().unwrap().is_empty());
+		// Read by a home that no longer holds the file, the record holds the
+		// event already, and writes nothing more.
+		sqlx::query("DELETE FROM mailbox_item").execute(&pool).await.unwrap();
+		let again = Fake::default();
+		again.add_outcome(3, &name, &body);
+		let outcome = pass_at(&pool, &again, "2026-12-08T15:30:00.000Z").await.unwrap();
+		assert_eq!((outcome.kept, outcome.refused.len()), (1, 0));
+		assert_eq!(outcomes(&pool).await, recorded);
+	}
+
+	/// An outcome about a posting the owner holds no application for, or one
+	/// that is not an outcome read in mail under its own name, is refused:
+	/// neither kept nor recorded, and never matched to another application.
+	/// The newest is read again each pass, so one that arrived before the
+	/// phone sent the pick taken is recorded once that arrives.
+	#[tokio::test]
+	async fn an_outcome_with_no_application_or_that_does_not_read_is_refused_and_records_nothing() {
+		let (pool, fake) = (pool().await, Fake::default());
+		taken(&pool, "e-1", APPLIED).await;
+		let (_, body) = mail_outcome("mail-1", APPLIED, "screen");
+		fake.add_outcome(1, "outcome-mail-2.json", &body);
+		let (name, mut body) = mail_outcome("mail-3", APPLIED, "screen");
+		body = body.replace("\"note\"", "\"source\":\"mail\",\"note\"");
+		fake.add_outcome(2, &name, &body);
+		let (name, body) = mail_outcome("mail-4", APPLIED, "screen");
+		fake.add_outcome(3, &name, &body.replace("some-ui.job-outcome/1", "some-ui.job-outcome/2"));
+		let (name, body) = mail_outcome("mail-5", APPLIED, "ghosted");
+		fake.add_outcome(4, &name, &body);
+		let (name, body) = mail_outcome("mail-6", "bluesight|data analyst|hybrid", "rejected");
+		fake.add_outcome(5, &name, &body);
+		let outcome = pass_at(&pool, &fake, "2026-12-08T15:00:00.000Z").await.unwrap();
+		assert_eq!(outcome.kept, 0);
+		assert_eq!(outcome.refused, ["not_an_outcome", "not_an_outcome", "not_an_outcome", "not_an_outcome", "no_application"]);
+		assert_eq!(outcome.open_incoming, 5);
+		assert!(outcomes(&pool).await.is_empty());
+		assert!(held(&pool).await.is_empty());
+
+		// The phone sends the hybrid posting's pick taken: the newest outcome,
+		// read again, is recorded, and the four before it are passed over.
+		taken(&pool, "e-2", "bluesight|data analyst|hybrid").await;
+		let outcome = pass_at(&pool, &fake, "2026-12-08T15:15:00.000Z").await.unwrap();
+		assert_eq!((outcome.kept, outcome.open_incoming), (1, 0));
+		assert_eq!(outcome.refused.len(), 4);
+		let recorded = outcomes(&pool).await;
+		assert_eq!(recorded.len(), 1);
+		assert_eq!(recorded[0].0, "mail-6");
+	}
+
+	#[test]
+	fn a_sent_instant_is_held_to_the_shared_schema() {
+		for sent in ["2026-12-07T18:22:10Z", "2026-12-07T18:22:10.5Z", "2026-12-07T18:22:10.123456789Z"] {
+			assert!(super::is_sent(sent), "{sent}");
+		}
+		for sent in [
+			"2026-12-07T18:22:10+00:00",
+			"2026-12-07 18:22:10Z",
+			"2026-12-07T18:22:10.Z",
+			"2026-12-07T18:22:10.1234567890Z",
+			"2026-02-30T18:22:10Z",
+			"2026-12-07T24:00:00Z",
+			"2026-12-07T23:59:60Z",
+			"2026-12-07",
+		] {
+			assert!(!super::is_sent(sent), "{sent}");
+		}
+	}
+
+	/// The id the record already holds as another event is refused as
+	/// rewritten: the record is append-only, and a mail outcome never
+	/// replaces what is held.
+	#[tokio::test]
+	async fn an_outcome_under_an_id_the_record_holds_otherwise_is_refused_as_rewritten() {
+		let (pool, fake) = (pool().await, Fake::default());
+		taken(&pool, "e-1", APPLIED).await;
+		let (name, body) = mail_outcome("mail-1", APPLIED, "screen");
+		fake.add_outcome(1, &name, &body);
+		pass_at(&pool, &fake, "2026-12-08T15:00:00.000Z").await.unwrap();
+		let (_, other) = mail_outcome("mail-1", APPLIED, "rejected");
+		let again = Fake::default();
+		again.add_outcome(2, "outcome-mail-1.json", &other);
+		sqlx::query("DELETE FROM mailbox_item").execute(&pool).await.unwrap();
+		let outcome = pass_at(&pool, &again, "2026-12-08T15:15:00.000Z").await.unwrap();
+		assert_eq!(outcome.refused, ["rewritten"]);
+		assert!(held(&pool).await.is_empty(), "neither kept nor recorded");
+		let recorded = outcomes(&pool).await;
+		assert_eq!(recorded.len(), 1);
+		assert!(recorded[0].1.contains("\"screen\""));
+	}
+
 	#[tokio::test]
 	async fn no_transcript_is_filed_for_a_deleted_subject() {
 		let (pool, fake) = (pool().await, Fake::default());
@@ -3226,7 +3555,8 @@ mod tests {
 							"/v1/drama/items",
 							"/v1/run/items",
 							"/v1/leetype/items",
-							"/v1/picked/items"
+							"/v1/picked/items",
+							"/v1/outcome/items"
 						]
 						.iter()
 						.any(|read| path.starts_with(read)),
@@ -3548,15 +3878,15 @@ mod tests {
 	}
 
 	/// The ledger's MI6 (paulgsc/some-ui `packages/assurance`): with nothing
-	/// to do, an archiving pass lists the six folders home reads, ten folders'
-	/// asks and ten folders' live files, 26 requests, and none of them is for
+	/// to do, an archiving pass lists the seven folders home reads, ten folders'
+	/// asks and ten folders' live files, 27 requests, and none of them is for
 	/// written reflections, whether home filed none, or only ones too young.
 	#[tokio::test]
 	async fn an_idle_pass_asks_nothing_of_reflections() {
 		let (pool, vault) = (pool().await, Vault::default());
 		archive_pass(&pool, &vault).await;
 		let idle = vault.seen.lock().unwrap().clone();
-		assert_eq!(idle.len(), 26, "{idle:?}");
+		assert_eq!(idle.len(), 27, "{idle:?}");
 		assert!(!idle.iter().any(|path| path.contains(" /v1/reflection/")), "{idle:?}");
 
 		let (name, body) = reflection_handed(&pool, "r-young", YOUNG).await;
@@ -3566,7 +3896,7 @@ mod tests {
 		vault.seen.lock().unwrap().clear();
 		assert!(archive_pass(&pool, &vault).await.archived.is_empty());
 		let requests = vault.seen.lock().unwrap().clone();
-		assert_eq!(requests.len(), 26, "a reflection too young to archive costs no request: {requests:?}");
+		assert_eq!(requests.len(), 27, "a reflection too young to archive costs no request: {requests:?}");
 		assert!(!requests.iter().any(|path| path.contains(" /v1/reflection/")), "{requests:?}");
 	}
 
@@ -3627,7 +3957,7 @@ mod tests {
 			vault.seen.lock().unwrap().clear();
 			assert!(archive_pass(&pool, &vault).await.archived.is_empty());
 			let idle = vault.seen.lock().unwrap().clone();
-			assert_eq!(idle.len(), 26, "{idle:?}");
+			assert_eq!(idle.len(), 27, "{idle:?}");
 			assert!(!idle.iter().any(|path| path.contains(" /v1/reflection/")), "answered, it is owed no more: {idle:?}");
 		}
 	}
@@ -3657,7 +3987,7 @@ mod tests {
 			vault.seen.lock().unwrap().clear();
 			assert!(archive_pass(&pool, &vault).await.archived.is_empty());
 			let idle = vault.seen.lock().unwrap().clone();
-			assert_eq!(idle.len(), 26, "{idle:?}");
+			assert_eq!(idle.len(), 27, "{idle:?}");
 			assert!(!idle.iter().any(|path| path.contains(" /v1/prompt/")), "answered, it is owed no more: {idle:?}");
 		}
 	}
@@ -3727,7 +4057,7 @@ mod tests {
 		vault.seen.lock().unwrap().clear();
 		assert!(archive_pass(&pool, &vault).await.archived.is_empty());
 		let requests = vault.seen.lock().unwrap().clone();
-		assert_eq!(requests.len(), 26, "a prompt too young to archive costs no request: {requests:?}");
+		assert_eq!(requests.len(), 27, "a prompt too young to archive costs no request: {requests:?}");
 		assert!(!requests.iter().any(|path| path.contains(" /v1/prompt/")), "{requests:?}");
 	}
 
@@ -3853,7 +4183,7 @@ mod tests {
 		vault.add("feedback", 2, &young, &young_body, YOUNG);
 		assert!(archive_pass(&pool, &vault).await.archived.is_empty());
 		let requests = vault.seen.lock().unwrap().clone();
-		assert_eq!(requests.len(), 26, "a note too young to archive costs no request: {requests:?}");
+		assert_eq!(requests.len(), 27, "a note too young to archive costs no request: {requests:?}");
 		assert!(!requests.iter().any(|path| path.contains(" /v1/feedback/")), "{requests:?}");
 
 		feedback_handed(&pool, "n-old", OLD).await;
@@ -3895,7 +4225,7 @@ mod tests {
 			vault.seen.lock().unwrap().clear();
 			assert!(archive_pass(&pool, &vault).await.archived.is_empty());
 			let idle = vault.seen.lock().unwrap().clone();
-			assert_eq!(idle.len(), 26, "{idle:?}");
+			assert_eq!(idle.len(), 27, "{idle:?}");
 			assert!(!idle.iter().any(|path| path.contains(" /v1/feedback/")), "answered, it is owed no more: {idle:?}");
 		}
 	}
@@ -4472,6 +4802,7 @@ mod tests {
 			mailbox_kit::Folder::Index,
 			mailbox_kit::Folder::Pickup,
 			mailbox_kit::Folder::Picked,
+			mailbox_kit::Folder::Outcome,
 			mailbox_kit::Folder::Deploy,
 			mailbox_kit::Folder::Deployed,
 		];
@@ -4484,17 +4815,20 @@ mod tests {
 	}
 
 	/// MI6 (paulgsc/some-ui `packages/assurance`): with archiving, a pass with
-	/// nothing to do lists six folders it reads (`picked` the sixth,
-	/// CONVEYOR3), ten folders' asks and ten folders' live files, 26
-	/// requests, and never the index; once home holds a file, a pass where
-	/// nothing arrived, no pick lapsed and no moment the reflections index
-	/// carries passed, on a later day included, makes the same 26.
+	/// nothing to do lists seven folders it reads (`picked` the sixth,
+	/// CONVEYOR3; `outcome` the seventh, paulgsc/some-ui#3789), ten folders'
+	/// asks and ten folders' live files, 27 requests, and never the index;
+	/// once home holds a file, a pass where nothing arrived, no pick lapsed
+	/// and no moment the reflections index carries passed, on a later day
+	/// included, makes the same 27.
 	///
 	/// Named `an_idle_pass_makes_twenty_five_requests_and_none_reaches_the_index`
-	/// until `picked` was read: some-ui's assurance ledger may name this
-	/// proof by that name until it moves to this one.
+	/// until `picked` was read, and
+	/// `an_idle_pass_makes_twenty_six_requests_and_none_reaches_the_index`
+	/// until `outcome` was: some-ui's assurance ledger may name this proof by
+	/// either name until it moves to this one.
 	#[tokio::test]
-	async fn an_idle_pass_makes_twenty_six_requests_and_none_reaches_the_index() {
+	async fn an_idle_pass_makes_twenty_seven_requests_and_none_reaches_the_index() {
 		let (pool, vault) = (pool().await, Vault::default());
 		let last = LastIndexes::default();
 		let pass = |now: &'static str| {
@@ -4514,7 +4848,7 @@ mod tests {
 			}
 		};
 		let (_, seen) = pass("2026-10-23T15:00:00.000Z").await;
-		assert_eq!(seen.len(), 26, "{seen:?}");
+		assert_eq!(seen.len(), 27, "{seen:?}");
 		assert!(seen.iter().all(|request| request.starts_with("Get ") && !request.contains("/v1/index/")), "{seen:?}");
 
 		let (name, body) = digest_picking("2026-10-23", "sw-0001");
@@ -4523,11 +4857,11 @@ mod tests {
 		assert_eq!(busy.indexed, ["added"]);
 		assert_eq!(seen.iter().filter(|request| request.starts_with("Put /v1/index/items/index-jobs-")).count(), 1);
 		// Nothing arrived, and on the 24th and 25th in Los Angeles the open pick
-		// has not lapsed: 26 requests, the same as an empty mailbox's.
+		// has not lapsed: 27 requests, the same as an empty mailbox's.
 		for now in ["2026-10-23T15:30:00.000Z", "2026-10-24T15:30:00.000Z", "2026-10-25T15:30:00.000Z"] {
 			let (idle, seen) = pass(now).await;
 			assert!(idle.indexed.is_empty(), "{now}");
-			assert_eq!(seen.len(), 26, "nothing moved on {now}: {seen:?}");
+			assert_eq!(seen.len(), 27, "nothing moved on {now}: {seen:?}");
 			assert!(seen.iter().all(|request| !request.contains("/v1/index/")), "{seen:?}");
 		}
 
@@ -4547,22 +4881,22 @@ mod tests {
 		.unwrap();
 		let reflections_put = |seen: &[String]| seen.iter().filter(|request| request.starts_with("Put /v1/index/items/index-reflections-")).count();
 		let (arrived, seen) = pass("2026-10-25T15:45:00.000Z").await;
-		assert_eq!((arrived.indexed, reflections_put(&seen), seen.len()), (vec!["added"], 1, 27), "{seen:?}");
+		assert_eq!((arrived.indexed, reflections_put(&seen), seen.len()), (vec!["added"], 1, 28), "{seen:?}");
 		// The 26th in Los Angeles: the Jobs pick lapses, which is the Jobs
 		// index's one put, not the reflections index's.
 		let (lapsed, seen) = pass("2026-10-26T15:00:00.000Z").await;
-		assert_eq!((lapsed.indexed, reflections_put(&seen), seen.len()), (vec!["added"], 0, 27), "{seen:?}");
+		assert_eq!((lapsed.indexed, reflections_put(&seen), seen.len()), (vec!["added"], 0, 28), "{seen:?}");
 		for now in ["2026-10-26T15:30:00.000Z", "2026-10-27T15:39:59.999Z"] {
 			let (idle, seen) = pass(now).await;
 			assert!(idle.indexed.is_empty(), "{now}");
-			assert_eq!(seen.len(), 26, "still waiting on {now}: {seen:?}");
+			assert_eq!(seen.len(), 27, "still waiting on {now}: {seen:?}");
 		}
 		let (missed, seen) = pass("2026-10-27T15:40:00.000Z").await;
-		assert_eq!((missed.indexed, reflections_put(&seen), seen.len()), (vec!["added"], 1, 27), "the wait ends: {seen:?}");
+		assert_eq!((missed.indexed, reflections_put(&seen), seen.len()), (vec!["added"], 1, 28), "the wait ends: {seen:?}");
 		for now in ["2026-10-27T15:55:00.000Z", "2026-10-28T15:30:00.000Z", "2026-11-30T15:30:00.000Z"] {
 			let (idle, seen) = pass(now).await;
 			assert!(idle.indexed.is_empty(), "{now}");
-			assert_eq!(seen.len(), 26, "nothing moved on {now}: {seen:?}");
+			assert_eq!(seen.len(), 27, "nothing moved on {now}: {seen:?}");
 		}
 	}
 

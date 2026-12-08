@@ -14,15 +14,17 @@
 //! it until it returns, so a write holds off `DELETE /auth/account` as every
 //! other subject-scoped write does (docs/identity.md, invariant 9).
 //!
-//! **No other writer.** [`put_event`] and a batch's events
-//! (`handlers::sync`) are the only callers of `jobs_repo::put_event`; nothing
-//! writes the record in the background.
+//! **One other writer.** [`put_event`] and a batch's events
+//! (`handlers::sync`) are the phone's callers of `jobs_repo::put_event`; the
+//! only other is the `mailbox` poller, for an outcome the owner's Jobs
+//! routine read in their mail, and nothing else (`mailbox::pass`,
+//! docs/identity.md invariant 16).
 //!
 //! **Digests come from the mailbox copy.** [`get_digests`] serves the daily
 //! job digests home read from the Jobs mailbox, which only the `mailbox`
 //! poller writes (`mailbox_repo`, docs/identity.md invariant 19), and
 //! [`get_runs`] the jobs routine's run records from the same copy. Both read,
-//! and write nothing; `jobs_event` still has no writer but the two above.
+//! and write nothing; `jobs_event` still has no writer but those above.
 //!
 //! **Files for the mailbox are text.** [`put_file`] files the phone's
 //! decisions or scouts file for the poller to hand to the mailbox, voice

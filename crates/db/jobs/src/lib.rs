@@ -16,15 +16,18 @@
 //!   notes themselves stay on the phone and in the owner's Drive.
 //! - **Per subject, and only per subject.** Every query takes the subject and
 //!   filters on it; nothing reads across subjects.
-//! - **No background writer.** The callers are `file_host`'s `handlers::jobs`
-//!   (`PUT /api/v1/jobs/events/:id`) and `handlers::sync`
-//!   (`POST /api/v1/sync/jobs/batch`, each event as that route), which the
-//!   phone sends once paired. A
-//!   `git grep -n jobs_event -- '*.rs'` shows no other writer.
+//! - **One background writer, for mail outcomes alone.** The callers are
+//!   `file_host`'s `handlers::jobs` (`PUT /api/v1/jobs/events/:id`) and
+//!   `handlers::sync` (`POST /api/v1/sync/jobs/batch`, each event as that
+//!   route), which the phone sends once paired, and its `mailbox::pass`,
+//!   which records an outcome the owner's Jobs routine read in their mail as
+//!   an `outcome` event with `"source": "mail"` (docs/identity.md invariant
+//!   16, paulgsc/some-ui#3789). A `git grep -n put_event -- '*.rs'` shows no
+//!   other writer.
 
 mod model;
 
-pub use model::{instant, parse_event, DebriefResult, Event, Family, Friction, Outcome, PassReason, Problem, Scout, ShareKind, Track, EVENT_BODY_CEILING};
+pub use model::{instant, parse_event, DebriefResult, Event, Family, Friction, Outcome, PassReason, Problem, Scout, ShareKind, Source, Track, EVENT_BODY_CEILING};
 use serde::Serialize;
 use sqlx::SqliteConnection;
 
@@ -178,6 +181,28 @@ pub async fn debrief_frictions(conn: &mut SqliteConnection, subject: &str, from:
 		to
 	)
 	.fetch_all(&mut *conn)
+	.await
+}
+
+/// Whether `subject`'s record holds a `taken` event for the posting
+/// `fingerprint` names: an application the owner holds, as the phone's
+/// `applicationsOf` finds one (paulgsc/some-ui `apps/www/src/lib/jobs`, which
+/// keys an application's outcomes by the fingerprint of the pick taken).
+///
+/// What the Jobs routine read in the owner's mail is recorded only against
+/// one (`file_host`'s `mailbox::pass`, paulgsc/some-ui#3789): never guessed.
+/// One range read of `jobs_event_order`, over one person's record.
+///
+/// # Errors
+/// Any `sqlx` failure.
+pub async fn applied_to(conn: &mut SqliteConnection, subject: &str, fingerprint: &str) -> Result<bool, sqlx::Error> {
+	sqlx::query_scalar!(
+		r#"SELECT EXISTS (SELECT 1 FROM jobs_event
+			WHERE subject_id = ?1 AND json_extract(body, '$.type') = 'taken' AND json_extract(body, '$.fingerprint') = ?2) AS "held!: bool""#,
+		subject,
+		fingerprint
+	)
+	.fetch_one(&mut *conn)
 	.await
 }
 

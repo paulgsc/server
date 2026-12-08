@@ -56,15 +56,21 @@ pub enum Folder {
 	/// What home's deploy did to a release, `deployed-<serial>(-<n>).json`:
 	/// put by envctl's relay on home, never by `file_host`.
 	Deployed,
+	/// What came of an application, as the owner's Jobs routine read it in
+	/// their mail, `outcome-<id>.json` (`some-ui.job-outcome/1`,
+	/// paulgsc/some-ui#3789): read by `file_host`, which records each as the
+	/// Jobs record's `outcome` event.
+	Outcome,
 }
 
 impl Folder {
 	/// Every folder. A pass's archiving walks all of them but [`Self::Index`],
 	/// home's index, a view the mailbox keeps only the latest of,
-	/// [`Self::Pickup`] and [`Self::Picked`], which it does not archive yet,
+	/// [`Self::Pickup`], [`Self::Picked`] and [`Self::Outcome`], which it does
+	/// not archive yet,
 	/// and the deploy relay's two, which envctl reads and puts, not
 	/// `file_host` (`file_host`'s `mailbox::pass::ARCHIVES`).
-	pub const ALL: [Self; 18] = [
+	pub const ALL: [Self; 19] = [
 		Self::Brief,
 		Self::Decisions,
 		Self::Scout,
@@ -83,6 +89,7 @@ impl Folder {
 		Self::Picked,
 		Self::Deploy,
 		Self::Deployed,
+		Self::Outcome,
 	];
 
 	/// The name in the mailbox's URLs, and in `mailbox_repo`'s rows.
@@ -107,6 +114,7 @@ impl Folder {
 			Self::Picked => "picked",
 			Self::Deploy => "deploy",
 			Self::Deployed => "deployed",
+			Self::Outcome => "outcome",
 		}
 	}
 }
