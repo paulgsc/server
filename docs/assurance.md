@@ -147,12 +147,38 @@ as a re-run job's is.
    is judged by its own conclusion, so a job its workflow lets fail (`continue-on-error`:
    `deny.yml`'s advisories) is a warning, as that workflow's author chose.
 
+**Drafts.** A draft runs no CI; marking it ready runs it once (#1407 ran the full Rust CI on 23
+pushes while it was still a draft). The process: a pull request stays a draft until a fresh review
+and Codex (`@codex review`, asked on the draft) are both clean, is marked ready once, the full CI
+runs once, and auto-merge is armed. paulgsc/some-ui does the same in its `pr.yml` (#2823), so the
+pattern is one across both repositories.
+
+- Every pull-request workflow lists `ready_for_review` in its `types`, written out (GitHub's
+  default `types` lacks it), so marking the draft ready starts each workflow again on the same head.
+  `labeled`/`unlabeled` (`gate.yml`, `routes.yml`) and the `paths` filters (`routes.yml`,
+  `rust-runner.yml`) are unchanged, and apply to that run as to any other.
+- Every job a draft could start carries `if: github.event.pull_request.draft != true`: each job
+  with no `needs`, and any job whose `if:` calls a status function (`always()`, …), which would run
+  past a skipped need. Every other job needs one of those and skips with it. `tell_gate` is exempt
+  (only the image bot's pull requests, never drafts, run it). Off a pull request (`push`,
+  `workflow_dispatch`, `release`) the guard is true, so those runs are unchanged.
+- A draft's runs therefore all pass by skipping, so **the gate fails a draft outright**
+  (`pr_gate.py`'s `DRAFT`), whatever its runs say, as some-ui's CI Gate does: a draft can never
+  merge on a skip. `gate.yml`'s job is the one job that runs on a draft, to write that failure. On
+  `ready_for_review`, `PR gate (open)` turns the gate pending, and the new runs, the latest per
+  workflow, are the ones judged.
+- `scripts/check_draft_guard.py` (stdlib, with `--self-test`; `lint.yml`'s `Draft guard`) fails a
+  pull-request workflow without `ready_for_review` or with an unguarded job a draft could start. It
+  reads workflows through `pr_gate.py`'s own reader, so the two agree on a workflow's shape.
+- `gate-verdict.yml` runs `main`'s copy of the script, so the pull request that brings this rule
+  is judged by the old one there: its draft's gate can read green until it merges.
+
 **A skipped check passes only where its paths did not change.** A workflow its `paths` filter
 skips has no run at all: the gate reads the same filter, so a run it expects and never sees fails
 it once nothing else is unfinished (GitHub creates an event's runs before any job starts), and one
 it does not expect is not waited on. A job skipped inside a run passes, which is right because every `if:` on
-a pull-request job here reads a path diff (`determine_jobs`) or the event (`sync`, `stage`, which
-are not pull-request jobs), except `tell_gate`'s, which reads the actor and checks nothing. That is an assumption, not a check: **a new job-level `if:` on a
+a pull-request job here reads a path diff (`determine_jobs`), the event (`sync`, `stage`, which
+are not pull-request jobs) or the draft flag (a draft fails the gate outright, above), except `tell_gate`'s, which reads the actor and checks nothing. That is an assumption, not a check: **a new job-level `if:` on a
 pull-request job that skips for any other reason would pass the gate while skipped**, so a
 reviewer reading one should ask what skips it.
 

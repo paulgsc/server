@@ -41,8 +41,10 @@
 name: Routes
 
 on:
+  # A draft runs no job here, and PR gate fails it; marking it ready runs them once
+  # (`ready_for_review`; docs/assurance.md, "Drafts", checked by check_draft_guard.py).
   pull_request:
-    types: [opened, synchronize, reopened, labeled, unlabeled]
+    types: [opened, synchronize, reopened, labeled, unlabeled, ready_for_review]
     branches:
       - main
     # Everything file_host is built from, since `client` runs it, the
@@ -81,6 +83,7 @@ concurrency:
 jobs:
   snapshot:
     name: Emit the route snapshot
+    if: github.event.pull_request.draft != true
     runs-on: ubuntu-latest
     env:
       DATABASE_URL: sqlite://${{ github.workspace }}/routes.db

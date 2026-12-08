@@ -5,8 +5,10 @@
 name: Lines of code
 
 on:
+  # A draft runs no job here, and PR gate fails it; marking it ready runs them once
+  # (`ready_for_review`; docs/assurance.md, "Drafts", checked by check_draft_guard.py).
   pull_request:
-    types: [opened, synchronize, reopened]
+    types: [opened, synchronize, reopened, ready_for_review]
     branches:
       - main
 
@@ -20,6 +22,7 @@ concurrency:
 jobs:
   report:
     name: Report the line-count change
+    if: github.event.pull_request.draft != true
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v5

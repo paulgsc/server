@@ -167,6 +167,17 @@ the shortest life that works, and nothing recreated leaves its old copy behind.
   retention" sets the default for any upload without `retention-days` and caps any
   explicit value above it. It also sets how long run logs are kept.
 
+## Drafts run no CI
+
+A pull request stays a draft until a fresh review and Codex (`@codex review` on the draft) are
+clean, is marked ready once, and the full CI runs then (#1407 ran it on 23 draft pushes). So every
+`pull_request` workflow lists `ready_for_review` in its `types` and guards each job a draft could
+start with `if: github.event.pull_request.draft != true`, and `PR gate` fails a draft outright, so
+a skip never reads as a pass. A new workflow or root job needs both:
+**`scripts/check_draft_guard.py`** (stdlib, with `--self-test`, `lint.yml`'s `Draft guard`) fails
+one that lacks either. The rule and why: `docs/assurance.md`, "Drafts". `paulgsc/some-ui`'s
+`pr.yml` does the same (#2823).
+
 ## Drift is loud, not silent
 
 Before implementing a story, and again before fixing any review finding, check the change

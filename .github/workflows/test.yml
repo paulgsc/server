@@ -1,10 +1,12 @@
 name: CI Workflow
 
 on:
+  # A draft runs no job here, and PR gate fails it; marking it ready runs them once
+  # (`ready_for_review`; docs/assurance.md, "Drafts", checked by check_draft_guard.py).
   pull_request:
     # `reopened` too: a branch pushed while its pull request was closed would
     # otherwise reopen with no run here, which PR gate (gate.yml) expects.
-    types: [opened, synchronize, reopened]
+    types: [opened, synchronize, reopened, ready_for_review]
     branches:
       - main
   release:
@@ -29,6 +31,7 @@ concurrency:
 jobs:
   determine_jobs:
     name: Determine jobs to run
+    if: github.event.pull_request.draft != true
     runs-on: ubuntu-latest
     permissions:
       contents: read
