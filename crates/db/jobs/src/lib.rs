@@ -346,7 +346,10 @@ mod tests {
 		let phone = put_event(&mut conn, Writer::Phone, A, "mail-1", body.as_bytes(), NOW).await;
 		assert!(matches!(phone, Err(JobsError::Invalid(problems)) if problems.iter().any(|(field, _)| *field == "source")));
 		let taken = taken("e1", "2026-10-18T22:10:00.000Z").to_string();
-		assert!(matches!(put_event(&mut conn, Writer::Mail, A, "e1", taken.as_bytes(), NOW).await, Err(JobsError::Invalid(_))));
+		assert!(matches!(
+			put_event(&mut conn, Writer::Mail, A, "e1", taken.as_bytes(), NOW).await,
+			Err(JobsError::Invalid(_))
+		));
 		assert_eq!(put_event(&mut conn, Writer::Mail, A, "mail-1", body.as_bytes(), NOW).await.unwrap().0, Change::Added);
 		drop(conn);
 		assert_eq!(rows(&pool).await, 1);

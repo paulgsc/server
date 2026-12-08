@@ -1105,6 +1105,68 @@ pub async fn interview_weeks(conn: &mut SqliteConnection, subject: &str, limit: 
 	weeks_named(conn, subject, WeekKind::Interview, limit).await
 }
 
+/// An outcome the Jobs routine read in mail, held in `outcome` and not yet
+/// in the Jobs record (paulgsc/some-ui#3789).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WaitingOutcome {
+	pub name: String,
+	/// The file as the mailbox held it.
+	pub body: Vec<u8>,
+}
+
+/// The oldest `limit` outcomes `subject` holds in `outcome` that the Jobs
+/// record holds no event under the id of, and whose posting it now holds an
+/// application for (a `taken` event with the same fingerprint): those
+/// `file_host`'s mailbox poller can record now. One kept before its
+/// application reached home waits here until it does.
+///
+/// # Errors
+/// Any `sqlx` failure.
+pub async fn waiting_outcomes(conn: &mut SqliteConnection, subject: &str, limit: i64) -> Result<Vec<WaitingOutcome>, MailboxError> {
+	let waiting = sqlx::query_as!(
+		WaitingOutcome,
+		r#"WITH held AS (
+		     SELECT name, seq, body, CAST(body AS TEXT) AS text
+		     FROM mailbox_item
+		     WHERE subject_id = ?1 AND folder = 'outcome'
+		   )
+		   SELECT name AS "name!: String", body AS "body!: Vec<u8>"
+		   FROM held
+		   WHERE json_valid(text)
+		     AND NOT EXISTS (SELECT 1 FROM jobs_event
+		       WHERE subject_id = ?1 AND event_id = json_extract(held.text, '$.id'))
+		     AND EXISTS (SELECT 1 FROM jobs_event
+		       WHERE subject_id = ?1 AND json_extract(body, '$.type') = 'taken'
+		         AND json_extract(body, '$.fingerprint') = json_extract(held.text, '$.fingerprint'))
+		   ORDER BY seq
+		   LIMIT ?2"#,
+		subject,
+		limit
+	)
+	.fetch_all(&mut *conn)
+	.await?;
+	Ok(waiting)
+}
+
+/// How many outcomes `subject` holds in `outcome` that the Jobs record holds
+/// no event under the id of: kept, and waiting on their application.
+///
+/// # Errors
+/// Any `sqlx` failure.
+pub async fn outcomes_unrecorded(conn: &mut SqliteConnection, subject: &str) -> Result<i64, MailboxError> {
+	let count = sqlx::query_scalar!(
+		r#"SELECT COUNT(*) AS "count!: i64" FROM mailbox_item
+		   WHERE subject_id = ?1 AND folder = 'outcome'
+		     AND NOT EXISTS (SELECT 1 FROM jobs_event
+		       WHERE jobs_event.subject_id = ?1
+		         AND jobs_event.event_id = json_extract(CAST(mailbox_item.body AS TEXT), '$.id'))"#,
+		subject
+	)
+	.fetch_one(&mut *conn)
+	.await?;
+	Ok(count)
+}
+
 /// The kinds of week whose files ride `brief` under a week's name.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum WeekKind {

@@ -754,7 +754,10 @@ nowhere is marked as such and belongs to review.
     "that routine needs to update the mailbox, then home needs to pull from
     the mailbox, so it updates the job record"; call C1907). Each is recorded
     only against an application the record holds (a `taken` event with its
-    fingerprint, `jobs_repo::applied_to`), never matched to another; under
+    fingerprint, `jobs_repo::applied_to`), never matched to another (one
+    whose application has not reached home yet is kept and waits for it,
+    recorded on the first pass of a later process,
+    `mailbox::pass::record_waiting_outcomes`); under
     the id the routine gave it, one per message, so a re-read writes nothing;
     with the routine's few words as its note, never the message's text; and
     it passes the same checks as the phone's (`jobs_repo::parse_event`). The
@@ -785,7 +788,8 @@ nowhere is marked as such and belongs to review.
     `handlers::jobs`'s `refusals_name_their_fields_and_records_stay_apart`,
     and `mailbox::pass`'s
     `an_outcome_read_in_mail_is_recorded_once_as_the_records_outcome`,
-    `an_outcome_with_no_application_or_that_does_not_read_is_refused_and_records_nothing`
+    `an_outcome_that_does_not_read_is_refused_and_one_with_no_application_waits_for_it`,
+    `waiting_outcomes_are_recorded_a_batch_a_pass`
     and `an_outcome_under_an_id_the_record_holds_otherwise_is_refused_as_rewritten`.
 
 17. *Retired (2026-10-31).* It held home's record of what each paired phone
@@ -949,9 +953,9 @@ nowhere is marked as such and belongs to review.
       else of it is kept beyond the file itself. An outcome read in mail is
       read by the poller from the bytes it is keeping, in the transaction
       that keeps it: it is recorded in `jobs_event` as an `outcome` event
-      with `"source": "mail"` (invariant 16), and is kept only if it is, so
-      one about no application the record holds is neither kept nor
-      recorded.
+      with `"source": "mail"` (invariant 16) when the record holds its
+      application, and otherwise waits, kept, until a later process's first
+      pass finds the application and records it.
     - `mailbox_outgoing`, written only by `PUT /jobs/files/:name`,
       `PUT /routine/opened`, `PUT /routine/reflections/:id`,
       `PUT /routine/prompts/:stamp`, `PUT /feeds/:feed/notes/:id` and the
