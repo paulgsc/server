@@ -390,54 +390,66 @@ fn time_at(words: &[&str], at: usize) -> Option<(Clock, Said, usize)> {
 			(minutes, bare_or_placed(hour), took)
 		}
 	};
-	match words.get(at + took).copied() {
-		Some("oclock") => took += 1,
-		Some("am") => {
-			said = Said::Placed;
-			took += 1;
-			if minutes >= HALF_DAY {
-				minutes -= HALF_DAY;
-			}
-		}
-		Some("pm") => {
-			said = Said::Placed;
-			took += 1;
-			if minutes < HALF_DAY {
-				minutes += HALF_DAY;
-			}
-		}
-		_ => {}
+	// A meridiem places the hour said, then the minutes before or after it
+	// follow: "quarter to twelve pm" is 11:45, not 23:45.
+	let hour = match said {
+		Said::Bare(hour) => hour,
+		Said::Placed => minutes.div_euclid(HOUR),
+	};
+	let next = words.get(at + took).copied();
+	let said_meridiem = match next {
+		Some("am") => Some((false, 1)),
+		Some("pm") => Some((true, 1)),
+		_ => None,
+	};
+	if next == Some("oclock") {
+		took += 1;
 	}
-	let rest = &words[(at + took).min(words.len())..];
-	if rest.starts_with(&["in", "the", "morning"]) || rest.starts_with(&["this", "morning"]) {
-		took += usize::from(rest[0] == "in");
-		said = Said::Placed;
-		took += 2;
-		if minutes >= HALF_DAY {
-			minutes -= HALF_DAY;
-		}
-	} else if rest.starts_with(&["in", "the", "afternoon"])
-		|| rest.starts_with(&["in", "the", "evening"])
-		|| rest.starts_with(&["this", "afternoon"])
-		|| rest.starts_with(&["this", "evening"])
-	{
-		said = Said::Placed;
-		took += if rest[0] == "in" { 3 } else { 2 };
-		if minutes < HALF_DAY {
-			minutes += HALF_DAY;
-		}
+	let rest = &words[(at + took + said_meridiem.map_or(0, |(_, taken)| taken)).min(words.len())..];
+	let phrase = if rest.starts_with(&["in", "the", "morning"]) {
+		Some((false, 3))
+	} else if rest.starts_with(&["this", "morning"]) {
+		Some((false, 2))
+	} else if rest.starts_with(&["in", "the", "afternoon"]) || rest.starts_with(&["in", "the", "evening"]) {
+		Some((true, 3))
+	} else if rest.starts_with(&["this", "afternoon"]) || rest.starts_with(&["this", "evening"]) {
+		Some((true, 2))
 	} else if rest.starts_with(&["at", "night"]) {
 		// Five to eleven at night is the evening; twelve is midnight; one to
 		// four are the small hours.
+		Some(((5..=11).contains(&hour), 2))
+	} else {
+		None
+	};
+	// Placed once: "6pm in the evening" agrees with itself; "6am in the
+	// evening" does not, and is no time.
+	let pm = match (said_meridiem, phrase) {
+		(Some((first, _)), Some((second, _))) if first != second => return None,
+		(Some((pm, _)), _) | (None, Some((pm, _))) => Some(pm),
+		(None, None) => None,
+	};
+	if let Some(pm) = pm {
+		minutes = meridiem(hour, minutes - hour * HOUR, pm)?;
 		said = Said::Placed;
-		took += 2;
-		if (5 * HOUR..HALF_DAY).contains(&minutes) {
-			minutes += HALF_DAY;
-		} else if (HALF_DAY..13 * HOUR).contains(&minutes) {
-			minutes -= HALF_DAY;
-		}
+		took += said_meridiem.map_or(0, |(_, taken)| taken) + phrase.map_or(0, |(_, taken)| taken);
 	}
 	Some((minutes, said, took))
+}
+
+/// The minute of the day `hour` (one to twelve) names in the morning or,
+/// `pm`, the afternoon, `offset` minutes after it (before it when
+/// negative): twelve am is midnight, twelve pm noon. None for a 24-hour hour
+/// or a time before midnight.
+fn meridiem(hour: Clock, offset: Clock, pm: bool) -> Option<Clock> {
+	let on = match (hour, pm) {
+		(1..=11, false) => hour,
+		(12, false) => 0,
+		(1..=11, true) => hour + 12,
+		(12, true) => 12,
+		_ => return None,
+	};
+	let minutes = on * HOUR + offset;
+	(minutes >= 0).then_some(minutes)
 }
 
 /// "ten to six" right after "at": minutes to the hour (5, 10, 20 or 25),

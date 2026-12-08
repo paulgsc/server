@@ -399,3 +399,18 @@ fn a_night_or_an_evening_said_with_its_meridiem_reads() {
 	assert_eq!(rows("watched TV from 10pm till 1am"), [span(SpanKind::Leisure, Some(-120), Some(60))]);
 	assert_eq!(rows("drove from 11pm till 2am"), [span(SpanKind::Drive, Some(-60), Some(120))]);
 }
+
+/// Codex on #1407: a meridiem places the hour said before the minutes to or
+/// past it.
+#[test]
+fn a_meridiem_places_the_hour_before_the_minutes_to_it() {
+	assert_eq!(rows("worked from 9am till quarter to twelve pm"), [DayRow::Shift { from: 540, until: 705 }]);
+	assert_eq!(rows("drove home at quarter past six pm"), [span(SpanKind::Drive, Some(1095), None)]);
+	assert_eq!(rows("drove home at half eleven at night"), [span(SpanKind::Drive, Some(1410), None)]);
+	assert_eq!(rows("slept till half twelve pm"), [span(SpanKind::Sleep, None, Some(750))]);
+	assert_eq!(rows("slept from 11:45pm to 6am"), [span(SpanKind::Sleep, Some(-15), Some(360))]);
+	assert_eq!(super::read("worked till quarter to twelve am", None).rows, [], "before midnight: unread");
+	assert_eq!(super::read("worked from 14 pm", None).rows, [], "a 24-hour hour takes no meridiem");
+	assert_eq!(rows("drove home at 6pm in the evening"), [span(SpanKind::Drive, Some(1080), None)], "placed once");
+	assert_eq!(super::read("drove home at 6am in the evening", None).rows, [], "a contradiction is no time");
+}
