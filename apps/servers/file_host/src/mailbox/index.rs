@@ -838,6 +838,11 @@ pub struct LastIndexes {
 	/// process, so the first pass after an upgrade queues a week an older
 	/// build kept without reading.
 	pub weeks_queued: AtomicBool,
+	/// Whether a pass of this process has recorded every outcome read in
+	/// mail that home kept before the owner's application for it reached home
+	/// (`pass::record_waiting_outcomes`, paulgsc/some-ui#3789): once per
+	/// process, `ITEMS_PER_PASS` a pass until none is left to record.
+	pub outcomes_recorded: AtomicBool,
 }
 
 impl LastIndexes {

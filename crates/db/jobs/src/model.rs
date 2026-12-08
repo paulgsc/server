@@ -72,6 +72,15 @@ pub enum Outcome {
 	NoReply30d,
 }
 
+/// Where an outcome came from, when it was not the phone: only the owner's
+/// Jobs routine, from their mail (paulgsc/some-ui#3789). An outcome the
+/// owner recorded on the phone says none.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Source {
+	Mail,
+}
+
 /// How applying ended.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
@@ -210,6 +219,12 @@ pub enum Event {
 		event: Outcome,
 		on: String,
 		note: String,
+		/// `mail` for one the owner's Jobs routine read in their mail, which
+		/// only `file_host`'s mailbox poller writes (docs/identity.md
+		/// invariant 16); absent, and so never written back, for one the
+		/// owner recorded.
+		#[serde(default, skip_serializing_if = "Option::is_none")]
+		source: Option<Source>,
 	},
 	/// An outcome I said and take back, named by the phone's id for it: it
 	/// was a mistake, or it no longer stands. The outcome stays in the record.
@@ -690,5 +705,22 @@ mod tests {
 		assert_eq!(instant("2026-10-18"), None);
 		let event: Event = parse_event("e1", debrief().to_string().as_bytes()).unwrap();
 		assert_eq!((event.id(), event.at()), ("e1", "2026-10-18T22:10:00.000Z"));
+	}
+
+	/// An outcome the owner's Jobs routine read in their mail says so
+	/// (`source`, paulgsc/some-ui#3789), and reads and writes back as it came;
+	/// one the phone recorded says nothing, and writes back with no `source`.
+	/// No other source is one.
+	#[test]
+	fn an_outcome_from_mail_says_so_and_no_other_source_is_one() {
+		let mail = json!({
+			"id": "mail-18c2a", "at": "2026-12-08T14:00:00Z", "type": "outcome", "fingerprint": "a|b|c",
+			"event": "rejected", "on": "2026-12-08", "note": "", "source": "mail"
+		});
+		let event = parse_event("mail-18c2a", mail.to_string().as_bytes()).unwrap();
+		assert_eq!(serde_json::to_value(&event).unwrap(), mail);
+		let mut other = mail;
+		other["source"] = json!("phone");
+		assert_eq!(fields("mail-18c2a", &other), ["body"]);
 	}
 }

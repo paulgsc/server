@@ -53,7 +53,7 @@ struct Jobs;
 
 impl Collection for Jobs {
 	async fn put(conn: &mut SqliteConnection, subject: &str, id: &str, body: &[u8], now: &str) -> Result<Outcome, FileHostError> {
-		match jobs_repo::put_event(conn, subject, id, body, now).await {
+		match jobs_repo::put_event(conn, jobs_repo::Writer::Phone, subject, id, body, now).await {
 			Ok((change, event)) => Ok(Outcome::Written(change.as_str(), serde_json::value::to_raw_value(&event)?)),
 			Err(JobsError::Invalid(problems)) => Ok(Outcome::Refused(problems)),
 			Err(JobsError::Rewritten) => Ok(Outcome::Conflict(REWRITTEN)),
