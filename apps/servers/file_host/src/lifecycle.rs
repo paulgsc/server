@@ -867,7 +867,7 @@ fn production_sites(repo: &Path, roots: &[&str], tables: &BTreeSet<&str>, sites:
 		.into_iter()
 		.filter(|(file, _, _, _)| !in_test_module(file))
 		.map(|(file, line, what, table)| {
-			let relative = file.strip_prefix(repo).unwrap_or(&file).to_string_lossy().replace('\\', "/");
+			let relative = file.strip_prefix(repo).unwrap().to_string_lossy().replace('\\', "/");
 			(relative, line, what, table)
 		})
 		.collect()

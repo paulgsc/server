@@ -1085,13 +1085,6 @@
       }
     }
   },
-  "apps/servers/file_host/src/lifecycle.rs": {
-    "clippy::disallowed_methods": {
-      "fn production_rewrites": {
-        "let relative = file.strip_prefix(repo).unwrap_or(&file).to_string_lossy().replace('\\\\', \"/\");": 1
-      }
-    }
-  },
   "apps/servers/file_host/src/listen.rs": {
     "clippy::disallowed_methods": {
       "fn drop": {
