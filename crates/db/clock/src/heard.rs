@@ -457,9 +457,15 @@ const NIGHT: &[(Clock, Clock)] = &[(17 * HOUR, DAY), (0, 5 * HOUR)];
 
 /// The minute of the day `hour` (one to twelve) names in the morning or,
 /// `pm`, the afternoon, `offset` minutes after it (before it when
-/// negative): twelve am is midnight, twelve pm noon. None for a 24-hour hour
-/// or a time before midnight.
+/// negative): twelve am is midnight, twelve pm noon. None for a 24-hour hour,
+/// a time before midnight, or minutes to twelve, which speakers read either
+/// way.
 fn meridiem(hour: Clock, offset: Clock, pm: bool) -> Option<Clock> {
+	// "quarter to twelve pm" is 11:45 to some and 23:45 to others: two
+	// readings, so no time (C1886).
+	if hour == 12 && offset < 0 {
+		return None;
+	}
 	let on = match (hour, pm) {
 		(1..=11, false) => hour,
 		(12, false) => 0,

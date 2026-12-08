@@ -404,7 +404,12 @@ fn a_night_or_an_evening_said_with_its_meridiem_reads() {
 /// past it.
 #[test]
 fn a_meridiem_places_the_hour_before_the_minutes_to_it() {
-	assert_eq!(rows("worked from 9am till quarter to twelve pm"), [DayRow::Shift { from: 540, until: 705 }]);
+	assert_eq!(
+		super::read("worked from 9am till quarter to twelve pm", None).rows,
+		[],
+		"minutes to twelve with a meridiem read either way: unread, never 12 hours off"
+	);
+	assert_eq!(rows("worked from 9am till half eleven am"), [DayRow::Shift { from: 540, until: 690 }]);
 	assert_eq!(rows("drove home at quarter past six pm"), [span(SpanKind::Drive, Some(1095), None)]);
 	assert_eq!(rows("drove home at half eleven at night"), [span(SpanKind::Drive, Some(1410), None)]);
 	assert_eq!(rows("slept till half twelve pm"), [span(SpanKind::Sleep, None, Some(750))]);
