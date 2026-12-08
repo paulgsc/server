@@ -26,11 +26,17 @@
 # `labeled`/`unlabeled` because routes.yml re-runs on them (the
 # `client-breaking-route` label changes its verdict), and the gate must judge
 # that run, not the one it replaced.
+#
+# Drafts: every other pull-request workflow skips its jobs on a draft, so the
+# gate fails a draft outright (pr_gate.py's DRAFT), never reading those skips
+# as a pass. `ready_for_review` starts every workflow again for the same head,
+# and this job judges those runs; `converted_to_draft` fails a green gate again
+# (docs/assurance.md, "Drafts").
 name: PR gate
 
 on:
   pull_request:
-    types: [opened, synchronize, reopened, labeled, unlabeled]
+    types: [opened, synchronize, reopened, labeled, unlabeled, ready_for_review, converted_to_draft]
     branches:
       - main
 

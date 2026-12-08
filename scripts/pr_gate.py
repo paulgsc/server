@@ -82,6 +82,14 @@ event (`sync`, `stage`: not pull-request jobs) or a path diff
 reported through that one. A new `if:` that skips for any other reason is a
 review question, not one this script can answer.
 
+**A draft fails.** Every pull-request workflow's first jobs skip on a draft
+(`if: github.event.pull_request.draft != true`, held by
+scripts/check_draft_guard.py), so a draft's runs all pass by skipping. The
+gate therefore fails any pull request the API reports as a draft (DRAFT),
+whatever its runs say. Marking it ready (`ready_for_review`, in every
+pull-request workflow's `types`) starts each workflow again on the same head;
+those runs are the latest per workflow, so they are the ones judged.
+
 **A check that never appears.** GitHub creates every workflow run for an
 event when it handles the event, before any job starts. An expected run that
 is missing keeps the gate pending while anything else is unfinished, and
@@ -155,6 +163,8 @@ TELL_IF = (
 # How long a dispatched verdict waits for runs whose only unfinished job is TELL_NAME (seconds, normally).
 SETTLE_SECONDS = 3 * 60
 SETTLE_POLL_SECONDS = 5
+# Every pull-request job but this gate skips on a draft, so a draft's runs would all pass (#2823 in some-ui).
+DRAFT = "draft pull request: its checks skip until it is marked ready for review, so the gate fails it (docs/assurance.md, \"Drafts\")"
 
 
 class Unreadable(Exception):
@@ -167,12 +177,14 @@ class Unreadable(Exception):
 @dataclass(frozen=True)
 class Trigger:
 	branches: tuple[str, ...] | None = None
+	# The activity types, read only by scripts/check_draft_guard.py; this gate judges whatever ran.
+	types: tuple[str, ...] | None = None
 	branches_ignore: tuple[str, ...] | None = None
 	paths: tuple[str, ...] | None = None
 	paths_ignore: tuple[str, ...] | None = None
 
 
-FILTERS = {"branches": "branches", "branches-ignore": "branches_ignore", "paths": "paths", "paths-ignore": "paths_ignore"}
+FILTERS = {"types": "types", "branches": "branches", "branches-ignore": "branches_ignore", "paths": "paths", "paths-ignore": "paths_ignore"}
 
 
 def indent_of(line: str) -> int:
@@ -260,6 +272,10 @@ def read_filters(lines: list[str], start: int, column: int, event: str) -> Trigg
 			raise Unreadable(f"line {index + 1}: cannot read {line.strip()!r} under `{event}:`")
 		name, value = key.group(1), uncomment(key.group(2))
 		if name not in FILTERS:
+			continue
+		if value and name == "types" and not value.startswith("["):
+			# GitHub takes a single activity type as a scalar.
+			values[FILTERS[name]] = (scalar(value),)
 			continue
 		if value:
 			values[FILTERS[name]] = tuple(flow_list(value, f"{event}.{name}"))
@@ -715,12 +731,18 @@ def look(
 	checks = api.pages(f"commits/{head_sha}/check-runs?filter=latest", "check_runs", limit=5)
 	others = [c for c in checks if ((c.get("app") or {}).get("slug")) != "github-actions"]
 	verdict = judge(expected, not_expected, runs, by_run, others, elapsed, len(files), event=event)
+	verdict.errors[:0] = draft_problem(pull)
 	verdict.errors += unheard(texts, expected)
 	verdict.errors += untold(texts, list(expected))
 	problem = opener_problem(api, listed, head_sha, pr)
 	if problem:
 		verdict.errors.append(problem)
 	return Look(head_sha, verdict, len(runs), len(others), len(files))
+
+
+def draft_problem(pull: dict[str, Any]) -> list[str]:
+	"""[DRAFT] for a draft pull request, whose runs skip every job and so would read as passing; else []."""
+	return [DRAFT] if pull.get("draft") else []
 
 
 def state_of(verdict: Verdict) -> str:
@@ -1064,10 +1086,14 @@ def self_test() -> int:
 			failures.append(f"{name}: got {got!r}, want {want!r}")
 
 	routes = "name: Routes\n\non:\n  pull_request:\n    types: [opened, labeled]\n    branches:\n      - main\n    # why\n    paths:\n      - 'apps/servers/file_host/**'\n      - \"Cargo.toml\"  # root\n      - .github/workflows/routes.yml\n  push:\n    branches:\n      - main\n    paths:\n      - 'push-only/**'\n  workflow_dispatch:\n\njobs: {}\n"
-	same("block trigger", read_trigger(routes), Trigger(branches=("main",), paths=("apps/servers/file_host/**", "Cargo.toml", ".github/workflows/routes.yml")))
+	same("block trigger", read_trigger(routes), Trigger(types=("opened", "labeled"), branches=("main",), paths=("apps/servers/file_host/**", "Cargo.toml", ".github/workflows/routes.yml")))
 	same("flow filters", read_trigger("on:\n  pull_request:\n    branches: [main, 'release/**']\n    paths-ignore: ['**.md']\n"), Trigger(branches=("main", "release/**"), paths_ignore=("**.md",)))
 	same("bare event", read_trigger("on:\n  push:\n    branches: [main]\n  pull_request:\n    branches: [main]\n"), Trigger(branches=("main",)))
 	same("scalar", read_trigger("on: pull_request\njobs:\n"), Trigger())
+	same("block types", read_trigger("on:\n  pull_request:\n    types:\n      - opened\n      - ready_for_review\n").types, ("opened", "ready_for_review"))
+	same("scalar types", read_trigger("on:\n  pull_request:\n    types: opened\n").types, ("opened",))
+	same("draft fails the gate", draft_problem({"draft": True}), [DRAFT])
+	same("ready is judged by its runs", draft_problem({"draft": False}), [])
 	same("list", read_trigger("on: [push, pull_request]\n"), Trigger())
 	same("quoted on", read_trigger('"on":\n  pull_request:\n'), Trigger())
 	same("no pull request", read_trigger("on:\n  push:\n    branches: [main]\n  workflow_call:\n    inputs:\n      pull_request:\n        type: string\n"), None)

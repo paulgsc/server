@@ -16,8 +16,10 @@
 name: Lint
 
 on:
+  # A draft runs no job here, and PR gate fails it; marking it ready runs them once
+  # (`ready_for_review`; docs/assurance.md, "Drafts", checked by check_draft_guard.py).
   pull_request:
-    types: [opened, synchronize, reopened]
+    types: [opened, synchronize, reopened, ready_for_review]
     branches:
       - main
 
@@ -35,6 +37,7 @@ concurrency:
 jobs:
   determine_jobs:
     name: Determine jobs to run
+    if: github.event.pull_request.draft != true
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
@@ -75,6 +78,7 @@ jobs:
   # of PR, and the check needs nothing but the runner's python3.
   artifact_retention:
     name: Artifact retention
+    if: github.event.pull_request.draft != true
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v5
@@ -83,11 +87,26 @@ jobs:
           python3 scripts/check_artifact_retention.py --self-test
           python3 scripts/check_artifact_retention.py
 
+  # A draft runs no CI and ready_for_review runs it once (docs/assurance.md,
+  # "Drafts"): every pull-request workflow lists ready_for_review and guards
+  # its first jobs. No path gate, for the same reason as artifact_retention.
+  draft_guard:
+    name: Draft guard
+    if: github.event.pull_request.draft != true
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - name: Every pull-request workflow skips drafts and runs on ready_for_review
+        run: |
+          python3 scripts/check_draft_guard.py --self-test
+          python3 scripts/check_draft_guard.py
+
   # S7 (#487): rust-toolchain.toml is the one toolchain pin. A workflow that
   # names its own, or a Dockerfile `FROM rust:` another version, fails. No path
   # gate: stdlib python3, under a second.
   toolchain:
     name: Toolchain
+    if: github.event.pull_request.draft != true
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v5
@@ -102,6 +121,7 @@ jobs:
   # python3, under a second.
   manifests:
     name: Manifests
+    if: github.event.pull_request.draft != true
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v5
@@ -116,6 +136,7 @@ jobs:
   # this reads names and the shape of the files, never a value (#613).
   env_schema:
     name: Env schema
+    if: github.event.pull_request.draft != true
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v5
@@ -171,6 +192,7 @@ jobs:
   # see that first.
   nixos_modules:
     name: NixOS modules
+    if: github.event.pull_request.draft != true
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v5
@@ -192,6 +214,7 @@ jobs:
   # No path gate: envctl alone builds in about a minute.
   deploy_script:
     name: Deploy script
+    if: github.event.pull_request.draft != true
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v5
@@ -215,6 +238,7 @@ jobs:
   # python3 and compose's own reading of the stack, seconds.
   home_guard:
     name: Home guard
+    if: github.event.pull_request.draft != true
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v5
@@ -243,6 +267,7 @@ jobs:
   # No path gate on the job: stdlib python3 and one file from the base.
   release_set:
     name: Release set
+    if: github.event.pull_request.draft != true
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v5
@@ -272,6 +297,7 @@ jobs:
   # No path gate: stdlib python3 and one file from the base branch.
   contract_epoch:
     name: Contract epoch
+    if: github.event.pull_request.draft != true
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v5
@@ -434,7 +460,7 @@ jobs:
   # and on a fork's head, whose token cannot dispatch (the sweep judges those).
   tell_gate:
     name: Tell PR gate
-    needs: [determine_jobs, artifact_retention, env_schema, nixos_modules, deploy_script, home_guard, release_set, contract_epoch, manifests, toolchain, rust_lint]
+    needs: [determine_jobs, artifact_retention, draft_guard, env_schema, nixos_modules, deploy_script, home_guard, release_set, contract_epoch, manifests, toolchain, rust_lint]
     if: always() && github.event_name == 'pull_request' && github.actor == 'github-actions[bot]' && github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ubuntu-latest
     permissions:
