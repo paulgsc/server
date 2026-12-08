@@ -656,12 +656,13 @@ fn row(words: &[(String, &str)], now: Option<Clock>) -> Option<DayRow> {
 		.iter()
 		.position(|word| matches!(*word, "woke" | "wake"))
 		.or_else(|| lower.windows(2).position(|pair| pair == ["got", "up"]));
-	// "was working at 9pm" says a state, not when it started.
-	if lower
-		.windows(2)
-		.any(|pair| matches!(pair[0], "was" | "were") && (pair[1].ends_with("ing") || pair[1] == "asleep"))
-	{
-		return None;
+	// "was driving at 6pm", "I was just working at 9am": a state, not when it
+	// started. Any "was" or "were" with a kind's participle ("driving") or
+	// "asleep" after it, whatever stands between; "morning" is no participle.
+	if let Some(was) = lower.iter().position(|word| matches!(*word, "was" | "were")) {
+		if lower[was + 1..].iter().any(|word| (word.ends_with("ing") && kind_of(word).is_some()) || *word == "asleep") {
+			return None;
+		}
 	}
 	let mut used = vec![false; lower.len()];
 	let mut from = None;

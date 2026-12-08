@@ -432,3 +432,23 @@ fn a_meridiem_places_the_hour_before_the_minutes_to_it() {
 		assert_eq!(super::read(said, None).rows, [], "{said}");
 	}
 }
+
+/// Codex on #1407: the past-progressive guard looks past fillers.
+#[test]
+fn a_state_said_with_was_is_never_a_start() {
+	for said in [
+		"I was just driving at 6pm",
+		"I was just working at 9am",
+		"I was driving at 6pm",
+		"we were just watching tv from 8pm",
+		"I was still asleep at 7am",
+	] {
+		assert_eq!(super::read(said, None).rows, [], "{said}");
+	}
+	assert_eq!(rows("work was 9 to 5"), [DayRow::Shift { from: 540, until: 1020 }], "was with no participle still reads");
+	assert_eq!(
+		rows("work was 9 in the morning till 5"),
+		[DayRow::Shift { from: 540, until: 1020 }],
+		"morning is no participle"
+	);
+}
