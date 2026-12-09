@@ -1,0 +1,306 @@
+//! Handlers for `routes::clock`: Clock's records (paulgsc/some-ui#3705,
+//! CLK2), kept by `clock_repo`.
+//!
+//! **What it holds of the person:** what the owner told Clock and the plans
+//! it made, the notes in the owner's own words. None of it reaches a log
+//! line: each handler records only `otel.kind` (docs/identity.md invariant
+//! 42).
+
+use crate::subject::Paired;
+use crate::FileHostError;
+use axum::{
+	body::Bytes,
+	extract::{Path, Query, State},
+	Json,
+};
+use chrono::{SecondsFormat, Utc};
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use sqlx::SqlitePool;
+use tracing::instrument;
+
+/// `PUT /clock/records/:id`
+#[derive(Debug, Serialize)]
+pub(crate) struct Written {
+	/// The record as home holds it, the one the phone sent: the phone counts it as
+	/// home's once this is what it sent.
+	pub record: Value,
+	/// `added` or `unchanged` (`clock_repo::Change`).
+	pub change: &'static str,
+}
+
+/// `GET /clock/records`
+#[derive(Debug, Serialize)]
+pub(crate) struct Read {
+	/// In day, `recordedAt` and id order, each as stored.
+	pub records: Vec<Value>,
+}
+
+/// `?from=&until=`, each a Clock day; read here so a missing or unreadable
+/// one is a `422` naming it, as every other refusal of the range is.
+#[derive(Debug, Deserialize)]
+pub(crate) struct Range {
+	from: Option<String>,
+	until: Option<String>,
+}
+
+fn refusal(err: clock_repo::ClockError) -> FileHostError {
+	match err {
+		clock_repo::ClockError::Invalid(problems) => FileHostError::unprocessable_entity(problems),
+		clock_repo::ClockError::Rewritten => FileHostError::Conflict(clock_repo::REWRITTEN),
+		clock_repo::ClockError::Stored(err) => FileHostError::OperationError(err.to_string()),
+		clock_repo::ClockError::Storage(err) => FileHostError::Sqlite(err),
+	}
+}
+
+/// `PUT /clock/records/:id`, the request body being the record itself:
+/// `{ id, kind, day, recordedAt, body }`.
+///
+/// Kept in `clock_record` once; the same record again changes nothing.
+///
+/// # Errors
+/// 401 without a session, 403 for a browser's (a paired phone's only) or
+/// from an untrusted origin, 422 naming each refused field, 409 for a different record under a held id, and 500 for a
+/// storage failure.
+#[axum::debug_handler(state = crate::AppState)]
+#[instrument(name = "clock_record_put", skip_all, fields(otel.kind = "server"))]
+pub(crate) async fn put_record(paired: Paired, State(db): State<SqlitePool>, Path(id): Path<String>, body: Bytes) -> Result<Json<Written>, FileHostError> {
+	// Checked before the write lock is taken, which then covers only the
+	// read that decides and the write.
+	let record = clock_repo::parse(&id, &body).map_err(|problems| refusal(clock_repo::ClockError::Invalid(problems)))?;
+	let now = Utc::now().to_rfc3339_opts(SecondsFormat::Millis, true);
+	let mut tx = db.begin_with("BEGIN IMMEDIATE").await?;
+	let (change, record) = clock_repo::put_record(&mut tx, paired.subject.as_str(), record, &now).await.map_err(refusal)?;
+	tx.commit().await?;
+	let record = serde_json::from_str(record.canonical())?;
+	Ok(Json(Written { record, change: change.as_str() }))
+}
+
+/// A day of the range, or why not.
+fn day(text: Option<&str>, field: &'static str) -> Result<i64, (&'static str, &'static str)> {
+	match text.map(str::parse::<i64>) {
+		Some(Ok(day)) => Ok(day),
+		Some(Err(_)) | None => Err((field, "must be a Clock day: a whole number")),
+	}
+}
+
+/// `GET /clock/records?from=&until=`: the subject's records about the days
+/// `from` to `until` (exclusive), at most `clock_repo::MAX_RANGE_DAYS`.
+///
+/// # Errors
+/// 401 without a session, 403 for a browser's, 422 naming a refused bound, and 500 for a storage
+/// failure.
+#[axum::debug_handler(state = crate::AppState)]
+#[instrument(name = "clock_records_get", skip_all, fields(otel.kind = "server"))]
+pub(crate) async fn get_records(paired: Paired, State(db): State<SqlitePool>, Query(range): Query<Range>) -> Result<Json<Read>, FileHostError> {
+	let bounds = (day(range.from.as_deref(), "from"), day(range.until.as_deref(), "until"));
+	let (from, until) = match bounds {
+		(Ok(from), Ok(until)) => (from, until),
+		(from, until) => return Err(FileHostError::unprocessable_entity([from.err(), until.err()].into_iter().flatten())),
+	};
+	let mut conn = db.acquire().await?;
+	let records = clock_repo::records(&mut conn, paired.subject.as_str(), from, until).await.map_err(refusal)?;
+	Ok(Json(Read { records }))
+}
+
+#[cfg(test)]
+mod tests {
+	use crate::auth::{
+		cookie::{Carrier, SessionToken},
+		now, AuthContext,
+	};
+	use axum::{
+		body::Body,
+		extract::FromRef,
+		http::{header::AUTHORIZATION, header::CONTENT_TYPE, header::COOKIE, Method, Request, StatusCode},
+		Router,
+	};
+	use serde_json::{json, Value};
+	use sqlx::{sqlite::SqlitePoolOptions, SqlitePool};
+	use tower::ServiceExt;
+
+	static MIGRATOR: sqlx::migrate::Migrator = sqlx::migrate!("../../../migrations");
+	const A: &str = "subject-a";
+	const B: &str = "subject-b";
+
+	#[derive(Clone)]
+	struct TestState {
+		pool: SqlitePool,
+		auth: AuthContext,
+	}
+
+	impl FromRef<TestState> for SqlitePool {
+		fn from_ref(state: &TestState) -> Self {
+			state.pool.clone()
+		}
+	}
+
+	impl FromRef<TestState> for AuthContext {
+		fn from_ref(state: &TestState) -> Self {
+			state.auth.clone()
+		}
+	}
+
+	async fn state() -> TestState {
+		let pool = SqlitePoolOptions::new().max_connections(1).connect("sqlite::memory:").await.unwrap();
+		MIGRATOR.run(&pool).await.unwrap();
+		TestState {
+			auth: AuthContext::for_tests(pool.clone(), 100),
+			pool,
+		}
+	}
+
+	async fn session(state: &TestState, subject: &str) -> String {
+		sqlx::query("INSERT OR IGNORE INTO account (subject_id, user_handle) VALUES (?1, ?2)")
+			.bind(subject)
+			.bind(subject.as_bytes())
+			.execute(&state.pool)
+			.await
+			.unwrap();
+		let token = SessionToken::mint();
+		let now = now();
+		assert!(state
+			.auth
+			.repository()
+			.create_session(&token.hash(Carrier::Bearer), subject, now + 3_600, now)
+			.await
+			.unwrap());
+		String::from("Bearer ") + &token.encoded()
+	}
+
+	async fn call(state: &TestState, method: Method, path: &str, auth: Option<&str>, body: Option<String>) -> (StatusCode, Value) {
+		let app: Router = crate::routes::clock::clock().into_table_router().with_state(state.clone());
+		let mut request = Request::builder().method(method).uri(path).header(CONTENT_TYPE, "application/json");
+		if let Some(auth) = auth {
+			request = request.header(AUTHORIZATION, auth);
+		}
+		let request = request.body(body.map_or_else(Body::empty, Body::from)).unwrap();
+		let response = app.oneshot(request).await.unwrap();
+		let status = response.status();
+		let bytes = axum::body::to_bytes(response.into_body(), usize::MAX).await.unwrap();
+		let value = if bytes.is_empty() { Value::Null } else { serde_json::from_slice(&bytes).unwrap() };
+		(status, value)
+	}
+
+	/// The phone's canonical JSON: keys sorted, no space.
+	fn skip(id: &str, day: i64, why: &str) -> Value {
+		json!({ "id": id, "kind": "skip", "day": day, "recordedAt": "2026-12-07T09:00:00.000Z", "body": { "hour": 1140, "practice": "topik", "why": why } })
+	}
+
+	fn put_path(id: &str) -> String {
+		String::from("/clock/records/") + id
+	}
+
+	/// A record PUT once is `added`, again `unchanged`, each answer the record
+	/// canonically as sent; a different one under the id is `409`, one the phone
+	/// would refuse `422`; a range reads them back as stored.
+	#[tokio::test]
+	async fn a_record_is_kept_once_echoed_as_sent_and_read_back_by_day() {
+		let state = state().await;
+		let phone = session(&state, A).await;
+		let sent = skip("s1", 3, "Too tired");
+		let text = sent.to_string();
+		for change in ["added", "unchanged"] {
+			let (status, answer) = call(&state, Method::PUT, &put_path("s1"), Some(&phone), Some(text.clone())).await;
+			assert_eq!(status, StatusCode::OK, "{answer}");
+			assert_eq!(answer, json!({ "record": sent, "change": change }));
+			assert_eq!(answer["record"].to_string(), text, "canonically the same text");
+		}
+		let (status, _) = call(&state, Method::PUT, &put_path("s1"), Some(&phone), Some(skip("s1", 3, "Another").to_string())).await;
+		assert_eq!(status, StatusCode::CONFLICT);
+		let (status, answer) = call(&state, Method::PUT, &put_path("s2"), Some(&phone), Some(skip("s1", 3, "w").to_string())).await;
+		assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "the id is the path's: {answer}");
+		let mut nap = skip("s3", 3, "w");
+		nap["kind"] = json!("nap");
+		assert_eq!(
+			call(&state, Method::PUT, &put_path("s3"), Some(&phone), Some(nap.to_string())).await.0,
+			StatusCode::UNPROCESSABLE_ENTITY
+		);
+		let mut big = skip("s4", 3, "w");
+		big["body"]["why"] = json!("w".repeat(clock_repo::BODY_CEILING));
+		assert_eq!(
+			call(&state, Method::PUT, &put_path("s4"), Some(&phone), Some(big.to_string())).await.0,
+			StatusCode::UNPROCESSABLE_ENTITY,
+			"over the ceiling"
+		);
+		// The phone sends `JSON.stringify` order; home keeps one spelling, and
+		// the same record in another order is the same record.
+		let reordered = r#"{"recordedAt":"2026-12-07T09:00:00.000Z","day":3,"body":{"why":"Too tired","hour":1140,"practice":"topik"},"kind":"skip","id":"s1"}"#;
+		let (status, answer) = call(&state, Method::PUT, &put_path("s1"), Some(&phone), Some(reordered.to_owned())).await;
+		assert_eq!((status, &answer["change"]), (StatusCode::OK, &json!("unchanged")));
+		// An id the path carries encoded is the record's own.
+		let spaced = skip("a b", 4, "w");
+		assert_eq!(
+			call(&state, Method::PUT, "/clock/records/a%20b", Some(&phone), Some(spaced.to_string())).await.0,
+			StatusCode::OK
+		);
+
+		// A tune (CLK11): kept like any record; one that moves nothing is a
+		// `422` naming `to`.
+		let tune = json!({ "id": "t1", "kind": "tune", "day": 9, "recordedAt": "2026-12-07T09:00:00.000Z", "body": { "bias": 15, "decision": "accepted", "from": 450, "param": "sleep.workdayMinutes", "policy": 3, "predictor": "sleep", "to": 465, "weeks": 3 } });
+		let (status, answer) = call(&state, Method::PUT, &put_path("t1"), Some(&phone), Some(tune.to_string())).await;
+		assert_eq!((status, answer), (StatusCode::OK, json!({ "record": tune, "change": "added" })));
+		let mut still = tune.clone();
+		still["id"] = json!("t2");
+		still["body"]["to"] = json!(450);
+		let (status, answer) = call(&state, Method::PUT, &put_path("t2"), Some(&phone), Some(still.to_string())).await;
+		assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+		assert!(answer.to_string().contains("\"body.to\""), "the refusal names to: {answer}");
+
+		let (status, answer) = call(&state, Method::GET, "/clock/records?from=3&until=5", Some(&phone), None).await;
+		assert_eq!(status, StatusCode::OK);
+		assert_eq!(answer, json!({ "records": [sent, spaced] }));
+		let (status, answer) = call(&state, Method::GET, "/clock/records?from=4&until=4", Some(&phone), None).await;
+		assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{answer}");
+		let (status, answer) = call(&state, Method::GET, "/clock/records?from=x", Some(&phone), None).await;
+		assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+		let named = answer.to_string();
+		assert!(named.contains("from") && named.contains("until"), "both bounds are named: {answer}");
+		assert_eq!(
+			call(&state, Method::GET, "/clock/records?from=0&until=63", Some(&phone), None).await.0,
+			StatusCode::UNPROCESSABLE_ENTITY
+		);
+	}
+
+	/// No session is `401`, a browser's `403` (Clock is the APK's); each
+	/// subject writes and reads only its own, the same id included.
+	#[tokio::test]
+	async fn each_subject_reads_and_writes_only_its_own() {
+		let state = state().await;
+		let (a, b) = (session(&state, A).await, session(&state, B).await);
+		let cookie = SessionToken::mint();
+		let now = now();
+		assert!(state.auth.repository().create_session(&cookie.hash(Carrier::Cookie), A, now + 3_600, now).await.unwrap());
+		let browser = cookie.set_cookie(3_600).to_str().unwrap().split(';').next().unwrap().to_owned();
+		let app: Router = crate::routes::clock::clock().into_table_router().with_state(state.clone());
+		let request = Request::builder()
+			.uri("/clock/records?from=0&until=1")
+			.header(COOKIE, browser.clone())
+			.body(Body::empty())
+			.unwrap();
+		assert_eq!(app.clone().oneshot(request).await.unwrap().status(), StatusCode::FORBIDDEN, "a paired phone's only");
+		let request = Request::builder()
+			.method(Method::PUT)
+			.uri(put_path("s1"))
+			.header(COOKIE, browser)
+			.header(CONTENT_TYPE, "application/json")
+			.body(Body::from(skip("s1", 0, "w").to_string()))
+			.unwrap();
+		assert_eq!(app.oneshot(request).await.unwrap().status(), StatusCode::FORBIDDEN, "nor writes from a browser");
+		assert_eq!(
+			call(&state, Method::PUT, &put_path("s1"), None, Some(skip("s1", 0, "w").to_string())).await.0,
+			StatusCode::UNAUTHORIZED
+		);
+		assert_eq!(call(&state, Method::GET, "/clock/records?from=0&until=1", None, None).await.0, StatusCode::UNAUTHORIZED);
+		assert_eq!(
+			call(&state, Method::PUT, &put_path("s1"), Some(&a), Some(skip("s1", 0, "A's").to_string())).await.0,
+			StatusCode::OK
+		);
+		assert_eq!(
+			call(&state, Method::PUT, &put_path("s1"), Some(&b), Some(skip("s1", 0, "B's").to_string())).await.0,
+			StatusCode::OK
+		);
+		let (_, answer) = call(&state, Method::GET, "/clock/records?from=0&until=1", Some(&b), None).await;
+		assert_eq!(answer, json!({ "records": [skip("s1", 0, "B's")] }));
+	}
+}

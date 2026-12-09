@@ -274,9 +274,9 @@ steps! {
 	/// rejected is counted once (#809, Codex on #1221).
 	ClipsWalkRejected => Clips, "walk_rejected";
 	/// Open: home's deploy record (`state.json`) is there and can't be read
-	/// or parsed. Every sweep meets it again until a deploy writes it anew or
-	/// someone repairs it; one envctl can't replace either (a directory in
-	/// its place, no permission) never heals by itself (HD3, #1208).
+	/// or parsed. Every sweep meets it again until someone repairs it: envctl
+	/// refuses every on-demand or relayed pass over it and never writes it
+	/// anew from nothing (HD3, #1208; #1326), so it never heals by itself.
 	HomeDeployReadState => HomeDeploy, "read_state", open;
 	/// Open: home's deploy marker is there and its time can't be read, so
 	/// how long a deploy has waited is unknown (HD3, #1208).
@@ -337,6 +337,50 @@ steps! {
 	/// on; it stays open until a release with a shelf that reads. The meaning
 	/// index is the transcriber's, so it is the transcriber's step.
 	PhraseIndex => HomeTranscription, "phrase_index", open;
+	/// Open: games whose newest summary ESPN called final with too few plays
+	/// to be the game (`game_feed_repo::MIN_FINAL_PLAYS`, paulgsc/server#1350):
+	/// its drives missing. The feed reads it again, backing off, and keeps no
+	/// final for it meanwhile, so its bites wait (and the reconciler holds them
+	/// as `bite-matched/no_final` past a day); it clears once a whole final is
+	/// kept. One ESPN never fills stays open while the feed holds the game: a
+	/// restart after the scoreboard dropped it lets it go unread, and its
+	/// bites are then `bite-matched/no_final`'s past a day.
+	GameFeedShortFinal => GameFeed, "short_final", open;
+	/// Open: bites no pass has matched, said more than
+	/// `reconcile::OVERDUE` ago, of a game home fetched but holds no final
+	/// for, so the reconciler skips it every pass (paulgsc/server#1347). In
+	/// practice a game a team chose, seen live, whose end home missed (down
+	/// past the week's rollover) or that ESPN never called final.
+	BiteNoFinal => BiteMatched, "no_final", open;
+	/// Open: as `no_final`, of a game home never fetched a summary of. The
+	/// feed fetches a game no team chose only once the scoreboard calls it
+	/// completed, so this is a `ref` no game has, a game home missed from
+	/// start to end, or one no team chose whose end home missed or that
+	/// never completed (postponed). The feed reads no person's data
+	/// (`docs/game-feed.md`, GF4), so a bite cannot make it fetch one; this
+	/// count is how the owner hears of them.
+	BiteNeverFetched => BiteMatched, "never_fetched", open;
+	/// Open: bites whose stored row does not read back
+	/// (`voice_repo::bite_match::bites_of_game`): a `how`, `mode` or `unit`
+	/// this build does not name. Left out so the game's other bites still
+	/// match, and held here, since nothing else would show them
+	/// (paulgsc/server#1348). The table's CHECKs allow only names the build
+	/// reads (tested), so one means a build's names drifted from the table.
+	BiteUnreadable => BiteMatched, "unreadable", open;
+	/// Open: final games whose reconcile failed this pass (a storage error
+	/// part way): tried again next pass, so a level while it keeps failing,
+	/// its bites unmatched meanwhile (paulgsc/server#1348, #1187). A game is
+	/// looked at only while it is in the newest week or has a bite to match,
+	/// so one whose every bite is matched may leave the level while its
+	/// reconcile would still fail; it has nothing left to match.
+	BiteGameFailed => BiteMatched, "game_failed", open;
+	/// A bite said without the live connection (no `clock_offset_ms`, so its
+	/// time is the phone's own) that missed its play's window: counted once,
+	/// when that verdict is new, since its offset is never measured later
+	/// (paulgsc/server#1355). The window is not widened for it (C1844). A row
+	/// added only because the log grew (#1353) is not counted again; an
+	/// engine bump counts it again.
+	BiteUnmeasuredClock => BiteMatched, "unmeasured_clock";
 }
 
 /// Starts every `failures_total{process, step}` series at 0, once at boot.

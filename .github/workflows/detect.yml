@@ -2,7 +2,10 @@ name: Detect, Build & Stage
 on:
   push:
     branches: [main]
+  # A draft runs no job here, and PR gate fails it; marking it ready runs them once
+  # (`ready_for_review`; docs/assurance.md, "Drafts", checked by check_draft_guard.py).
   pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
     branches: [main]
   workflow_dispatch:
 permissions:
@@ -14,6 +17,7 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 jobs:
   detect:
+    if: github.event.pull_request.draft != true
     runs-on: ubuntu-latest
     outputs:
       matrix: ${{ steps.compute.outputs.matrix }}

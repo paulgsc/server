@@ -14,15 +14,18 @@
 //! it until it returns, so a write holds off `DELETE /auth/account` as every
 //! other subject-scoped write does (docs/identity.md, invariant 9).
 //!
-//! **No other writer.** [`put_event`] and a batch's events
-//! (`handlers::sync`) are the only callers of `jobs_repo::put_event`; nothing
-//! writes the record in the background.
+//! **One other writer.** [`put_event`] and a batch's events
+//! (`handlers::sync`) are the phone's callers of `jobs_repo::put_event`; the
+//! only other is the `mailbox` poller, for an application, an outcome or a
+//! reply waiting on the owner that their Jobs routine read in their mail,
+//! and nothing else
+//! (`mailbox::pass`, docs/identity.md invariant 16).
 //!
 //! **Digests come from the mailbox copy.** [`get_digests`] serves the daily
 //! job digests home read from the Jobs mailbox, which only the `mailbox`
 //! poller writes (`mailbox_repo`, docs/identity.md invariant 19), and
 //! [`get_runs`] the jobs routine's run records from the same copy. Both read,
-//! and write nothing; `jobs_event` still has no writer but the two above.
+//! and write nothing; `jobs_event` still has no writer but those above.
 //!
 //! **Files for the mailbox are text.** [`put_file`] files the phone's
 //! decisions or scouts file for the poller to hand to the mailbox, voice
@@ -70,15 +73,33 @@ fn refusal(err: JobsError) -> FileHostError {
 	}
 }
 
-/// `GET /jobs`
+/// What `GET /jobs` may narrow its answer to.
+#[derive(Debug, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct RecordQuery {
+	/// `mail`: only what home recorded from the owner's mail (applications,
+	/// outcomes and replies waiting on them), the part of the record a phone holding the rest lacks
+	/// (paulgsc/some-ui#3789). Absent: the whole record.
+	source: Option<jobs_repo::Source>,
+}
+
+/// `GET /jobs`, or `GET /jobs?source=mail` for what home recorded from the
+/// owner's mail alone (applications, outcomes and replies waiting on them),
+/// in the same shape.
 ///
 /// # Errors
-/// 401 without a session, and 500 for a storage failure.
+/// 400 for any other query, 401 without a session, and 500 for a storage
+/// failure.
 #[axum::debug_handler(state = crate::AppState)]
 #[instrument(name = "jobs_record", skip_all, fields(otel.kind = "server"))]
-pub(crate) async fn get_record(subject: SubjectId, State(db): State<SqlitePool>) -> Result<Json<Record>, FileHostError> {
+pub(crate) async fn get_record(subject: SubjectId, State(db): State<SqlitePool>, Query(query): Query<RecordQuery>) -> Result<Json<Record>, FileHostError> {
 	let mut conn = db.acquire().await?;
-	jobs_repo::record(&mut conn, subject.as_str()).await.map(Json).map_err(refusal)
+	match query.source {
+		Some(jobs_repo::Source::Mail) => jobs_repo::from_mail(&mut conn, subject.as_str()).await,
+		None => jobs_repo::record(&mut conn, subject.as_str()).await,
+	}
+	.map(Json)
+	.map_err(refusal)
 }
 
 /// `PUT /jobs/events/:id`, the request body being the event itself.
@@ -93,7 +114,9 @@ pub(crate) async fn get_record(subject: SubjectId, State(db): State<SqlitePool>)
 #[instrument(name = "jobs_event_put", skip_all, fields(otel.kind = "server"))]
 pub(crate) async fn put_event(subject: SubjectId, State(db): State<SqlitePool>, Path(id): Path<String>, body: Bytes) -> Result<Json<EventWritten>, FileHostError> {
 	let mut tx = db.begin_with("BEGIN IMMEDIATE").await?;
-	let (change, event) = jobs_repo::put_event(&mut tx, subject.as_str(), &id, &body, &now()).await.map_err(refusal)?;
+	let (change, event) = jobs_repo::put_event(&mut tx, jobs_repo::Writer::Phone, subject.as_str(), &id, &body, &now())
+		.await
+		.map_err(refusal)?;
 	tx.commit().await?;
 	Ok(Json(EventWritten { change: change.as_str(), event }))
 }
@@ -597,6 +620,38 @@ mod tests {
 		let record = json!({ "events": [passed("e1")] });
 		assert_eq!(call(&app, Method::GET, "/jobs", Some(&phone), &Value::Null).await, (StatusCode::OK, record.clone()));
 		assert_eq!(call(&app, Method::GET, "/jobs", Some(&browser), &Value::Null).await, (StatusCode::OK, record));
+	}
+
+	/// paulgsc/some-ui#3789: the phone may not say where an event came from,
+	/// and `GET /jobs?source=mail` reads only the outcomes home recorded from
+	/// the owner's mail, in the record's shape; any other query is a 400.
+	#[tokio::test]
+	async fn the_phone_reads_what_home_recorded_from_mail_and_cannot_write_it() {
+		let state = state().await;
+		let phone = session(&state, A, Carrier::Bearer).await;
+		let db = state.pool.clone();
+		let app = app(state);
+		let mail = json!({
+			"id": "mail-1", "at": "2026-12-08T14:00:00Z", "type": "outcome", "fingerprint": "a|b|c",
+			"event": "screen", "on": "2026-12-08", "note": "", "source": "mail"
+		});
+		let (status, answer) = call(&app, Method::PUT, "/jobs/events/mail-1", Some(&phone), &mail).await;
+		assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{answer}");
+		assert!(answer["error"]["details"].get("source").is_some(), "{answer}");
+
+		let mut conn = db.acquire().await.unwrap();
+		jobs_repo::put_event(&mut conn, jobs_repo::Writer::Mail, A, "mail-1", mail.to_string().as_bytes(), "2026-12-08T15:00:00.000Z")
+			.await
+			.unwrap();
+		drop(conn);
+		assert_eq!(call(&app, Method::PUT, "/jobs/events/e1", Some(&phone), &passed("e1")).await.0, StatusCode::OK);
+		assert_eq!(
+			call(&app, Method::GET, "/jobs?source=mail", Some(&phone), &Value::Null).await,
+			(StatusCode::OK, json!({ "events": [mail] }))
+		);
+		assert_eq!(call(&app, Method::GET, "/jobs", Some(&phone), &Value::Null).await.1["events"].as_array().unwrap().len(), 2);
+		assert_eq!(call(&app, Method::GET, "/jobs?source=phone", Some(&phone), &Value::Null).await.0, StatusCode::BAD_REQUEST);
+		assert_eq!(call(&app, Method::GET, "/jobs?after=1", Some(&phone), &Value::Null).await.0, StatusCode::BAD_REQUEST);
 	}
 
 	/// A write that breaks a rule is a 422 naming each field, a different

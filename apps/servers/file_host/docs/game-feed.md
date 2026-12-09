@@ -9,14 +9,18 @@ same API `apps/playoff_delta_job` reads.
 
 | Piece | What it is |
 | --- | --- |
-| `crates/nfl_feed` | The adapter. Parses a scoreboard and a summary into games, statuses and plays. No I/O: the same bytes always give the same output. |
+| `crates/nfl_feed` | The adapter. Parses a scoreboard, a summary and a team's schedule into games, statuses and plays. No I/O: the same bytes always give the same output. |
 | `crates/db/game_feed` (`game_feed_repo`) | The store. Keeps every response, then appends the plays it adds; replays the log from the kept responses. |
 | `migrations/20261028000200_create_game_feed.up.sql` | `game_feed_response` (every raw response) and `game_feed_play` (the play log). |
 | `migrations/20261029000200_store_each_game_feed_body_once.up.sql` | `game_feed_body` (each body once, by SHA-256); `game_feed_response` names its body by hash. |
+| `migrations/20261207000100_add_schedule_to_game_feed_response.up.sql` | `game_feed_response` takes a `schedule` kind: a chosen team's season (CLK8). |
+| `migrations/20261207000600_index_scoreboards_by_time.up.sql` | `game_feed_response_scoreboard_by_time`: the scoreboards kept with a 200, by `fetched_at` (paulgsc/server#1390, call C1870), so `week(as_of)` and the reconciler's reads of a week are one seek. |
 | `src/game_feed.rs`, `src/game_feed/pass.rs` | The worker: configuration, the schedule, one pass, the `Fetch` port. |
 | `src/metrics/game_feed.rs` | Its metrics. |
 
-No HTTP route serves these tables. The paired phone's live game day
+One HTTP route serves what they keep of a team's season, `GET
+/api/v1/games/schedule` (see "A chosen team's season" below), and one a
+game's moment log, `GET /api/v1/games/:id/moments`. The paired phone's live game day
 (`GET /ws/game-week`, `src/websocket/game_live.rs`, GWB4) reads them to make its
 offers: see "The phone's live game day" below.
 
@@ -25,7 +29,8 @@ offers: see "The phone's live game day" below.
 Always started, and following or paused by the operator's switch (see
 "Turning it on"). It wakes every 5 s, reads the switch and the chosen teams,
 and fetches only what its schedule says is due, so an idle wake's only I/O is
-those two indexed reads:
+those two indexed reads (and, once a run for each team newly chosen, one more:
+when its season was last kept):
 
 - **The scoreboard** (`/scoreboard`, the current week), to learn the week's
   games, their kickoffs and their states, as its state says
@@ -69,6 +74,18 @@ those two indexed reads:
   final summary, the phone's game day shows it from the scoreboard alone.
   One no read ever saw completed (postponed, say) is dropped once it leaves
   the scoreboard, never fetched.
+- **A final is whole, or it is read again** (#1350). A summary that says
+  final but holds fewer than `game_feed_repo::MIN_FINAL_PLAYS` (60) plays is
+  ESPN's body missing its drives, not the game's end: it is kept, as every
+  response is, but no final is held for the game (`whole_final`, which
+  `holds_final` reads, so a restart and the reconciler agree). The game is
+  read again on its target's backoff, to at most `Cadence::backoff_cap`, and
+  held open as `failures_open{process="game-feed",step="short_final"}`
+  until a whole final is kept. Bounded in rate, not in time: a chosen game
+  so read keeps the scoreboard awake (every `Cadence::scoreboard`), as a
+  completed game whose summary never reads final does (#534). A restart
+  after the scoreboard dropped the game lets it go unread; its bites are
+  then held as `bite-matched/no_final` past a day.
 - **A game's summary** (`/summary?event=<id>`) every `game_feed::CADENCE.live`
   (15) while the game is live, and from its kickoff while the scoreboard still
   calls it `pre`, since the scoreboard can be ten minutes stale at kickoff. A
@@ -78,10 +95,42 @@ those two indexed reads:
   first seen over (home was off during it) is fetched once, unless home
   already keeps a summary that says it is over, so a restart does not fetch
   the week's finished games again.
+- **A chosen team's season** (`/teams/<team>/schedule`, paulgsc/server#1346,
+  CLK8) for each team `settings::GameTeams` names, about once a
+  `game_feed::CADENCE.refresh` (a day), counted from the newest one kept that
+  reads, so a restart does not fetch it again. The scoreboard lists only the current week;
+  this is every game of the team's season, the weeks ahead included, with its
+  id, kickoff and teams, and whether ESPN's kickoff is set or a placeholder
+  (`timeValid`). None while the setting names no team (every game): there is
+  no team's season to keep.
+  - **It never holds up a game.** No season is fetched from an hour
+    (`CADENCE.margin`) before a chosen kickoff, nor while the game is followed,
+    to at most `pass::POST_GRACE` (8 h) after its kickoff, so a game stuck
+    unfinal (#534) never holds the seasons for good (a game with no kickoff
+    never holds them); and at most one is
+    fetched a pass, so a start or a new choice of many teams spreads them over
+    as many wakes.
+  - **A failure backs off to a day,** from the scoreboard's cadence doubling to
+    at most the refresh, not the backoff cap: a team ESPN does not know (a
+    typo; ESPN answers 400) costs one refusal a day. A 200 that names another
+    team, or no game, is `not_asked`: kept, never served, and backed off like a
+    refusal.
+  - **Kept like any answer** (GF1), as a `game_feed_response` of kind
+    `schedule` with no `game_id`, found again by its URL
+    (`game_feed_repo::schedule`); it adds no play.
+  - **Served** to a paired phone: each chosen team's newest season that reads
+    (stray 200s are passed over, newest first and one body at a time, so no
+    run of bad answers hides a good season, however old; `fetchedAt` says
+    how old), from
+    `GET /api/v1/games/schedule`, which, like the moment log, does not read the
+    switch: paused, it serves what was last kept, and `fetchedAt` says how old.
+    Clock (paulgsc/some-ui#3703) places each game ahead of its week from it.
+  - **Only the regular season** is asked for (ESPN's default); whether
+    January's playoff games appear there is not yet seen (paulgsc/server#1357).
 - **Backoff.** A 429, any other non-200, a body that does not read, or no
   answer pushes that one target out by its own cadence doubled per failure in
-  a row, to at most `game_feed::CADENCE.backoff_cap` (900). Its next good
-  answer resets it.
+  a row, to at most `game_feed::CADENCE.backoff_cap` (900), or for a season
+  `CADENCE.refresh` (above). Its next good answer resets it.
 
 GW6 asks that a play show up within a minute, 8 times in 10, while a game of
 the week is live. The worker's own share is at most one cadence plus one wake,
@@ -129,7 +178,8 @@ window ages old weeks out.
 What grows, then, is one small row per fetch (kind, game, URL, time, status,
 hash, size) and one `game_feed_body` row per **distinct** body. The bytes the
 feed keeps are the unique bodies per followed game, plus the scoreboards that
-changed. ESPN caches a summary for 5 s and a play comes about every 40 s, so
+changed, plus each chosen team's season about once a day (about 330 KB each;
+ESPN's `timestamp` makes each one a new body). ESPN caches a summary for 5 s and a play comes about every 40 s, so
 at the 15 s live cadence most consecutive fetches of a game return the same
 bytes and add no body. Without the dedupe the estimate was about 840
 summaries of 0.1-0.56 MB per game: about 1 GB per Sunday slate and 15-20 GB
@@ -179,6 +229,10 @@ moves without a sops edit or a restart, as Rust Rounds' recording did
   (`operation_errors_total{operation="game_feed", error_type="setting"}`),
   rather than fetch on a guess. A stored value the namespace no longer parses
   is such a failure, never read as the default.
+- **A kept season whose `fetched_at` does not read** (it is `stamp`'s, so
+  only a store that no longer holds what it wrote) is said at `ERROR` and
+  counted (`operation_errors_total{operation="game_feed",
+  error_type="fetched_at"}`), and that team's season is fetched again.
 
 `game_feed_enabled` is the switch as the last pass read it: 1 following, 0
 paused, on the GAME FEED dashboard. A paused pass follows no game
@@ -195,7 +249,8 @@ fetched without bound (GA3), and no response size limit. The worker's class is
 `game_feed_enabled`, `game_feed_last_attempt_timestamp_seconds` (moves on every
 wake), `game_feed_pass_failing` (a storage failure), `game_feed_games_followed`,
 `game_feed_fetches_total{kind}` (what each fetch read as: `scoreboard`,
-`summary`, `rate_limited`, `status`, `not_json`, `not_an_object`, or why there
+`summary`, `schedule`, `rate_limited`, `status`, `not_json`, `not_an_object`,
+`not_asked`, or why there
 was no answer: `timeout`, `connect`, `transport`) and
 `game_feed_plays_added_total`, and the scoreboard's state after each pass that
 ran: `game_feed_asleep` (1 asleep, 0 awake or backing off),
@@ -290,11 +345,22 @@ which reads bites and writes `bite_match`, is a separate worker (call C160,
 - **When.** Always started, as the feed is; with the feed paused no new game
   goes final at home, so a pass finds little. Every `reconcile::TICK` (10 minutes) it reads
   the newest scoreboard kept, and reconciles each game whose newest summary
-  is final, unless it already did with as many bites as the game has now. A
-  bite said after the final is matched at the next tick. GWB8 calls
-  `reconcile::reconcile` itself before the bundle.
+  is final, unless it already did with as many bites and mappings
+  (`bite_match::bite_state`); a bite matched under an older `ENGINE_VERSION`
+  brings its game back once. A bite said after the final is matched at the
+  next tick. The worker is `reconcile::reconcile`'s only caller outside tests.
 - **How.** A bite's time on home's clock is its `started_at` plus its
-  `clock_offset_ms`. `scenario_engine::plays_that_were` gives every play the
+  `clock_offset_ms`; with none measured (said without the live connection)
+  the phone's clock is taken as exact and the window is not widened for it
+  (C1844, #1355). One that so misses its play's window is counted once, as
+  `failures_total{process="bite-matched",step="unmeasured_clock"}` (which
+  `HomeFailures` tells), when its verdict is new: its offset is never
+  measured later, so nothing would clear a level. A row added only because
+  the log grew past the last one (R2's `log_row`) is the same miss and is not
+  counted again; an engine bump counts it again. The row does not store why
+  it was unmatched, so a miss whose previous row was `unmatched` for another
+  reason under the same scenario and engine goes uncounted; that gap is
+  accepted, since only a scenario added without an engine bump reaches it. `scenario_engine::plays_that_were` gives every play the
   bite's scenario's rule says was one (the rule "just happened" uses, SE3,
   replayed over the whole log), and the match depends on when the bite was
   said (#3040, BM5; `scenario_engine`'s README, "Which play a bite is
@@ -314,6 +380,115 @@ which reads bites and writes `bite_match`, is a separate worker (call C160,
   Sundays). Otherwise the bite is kept and marked: `unmatched`, `not-a-play`
   (pregame, the two-minute drill, halftime, the final, the owner's own) or
   `no-scenario` (said first, not mapped).
+- **A bite waiting on a final that never came** (#1347). A game with a bite
+  to match that holds no final is skipped every pass, so its bites would
+  wait without a row and without a word. Each pass counts its bites with no
+  match said more than `reconcile::OVERDUE` (a day) before, by why, as
+  `failures_open{process="bite-matched"}`, which `HomeFailuresOpen` tells the
+  owner: `no_final` when home fetched the game but kept no final (in
+  practice a game a team chose, seen live, whose end home missed, say down
+  past the week's rollover, or that ESPN never called final);
+  `never_fetched` when home never fetched it (a `ref` no game has, a game
+  home missed from start to end, or one no team chose, which the feed
+  fetches only once it is completed, whose end home missed or that never
+  completed). The reconciler cannot ask the feed to
+  fetch one: the feed reads no person's data (GF4), so it cannot know which
+  games have bites. Once a final is kept, the bites are matched at the next
+  tick and the count clears.
+- **A bite that does not read, a game that fails** (#1348). A bite whose row
+  does not read back (a `how`, `mode` or `unit` the build does not name; the
+  table's CHECKs allow only names it reads, tested) is left out, so the
+  game's other bites still match, and held as `unreadable`. A final game
+  whose reconcile fails part way is tried again each pass and held as
+  `game_failed` while it keeps failing, with a warning each pass. Both are
+  `failures_open{process="bite-matched"}` levels `HomeFailuresOpen` tells.
+- **A game read again when it changes** (#1351). The worker reconciles a
+  final game again when its bites, their mappings or its play log changed
+  since it last did (`reconcile::State`): bites by how many and the newest,
+  so one deleted and another said between passes is a change. A bite whose
+  newest match is `unmatched` brings its game back, whatever the week, once
+  the game's play log grew past the row that match was made against (R2):
+  plays home kept later (a fuller
+  final, #1350) may hold its play.
+- **Reconciler invariants** (#1353, agreed by the coordinator under the
+  owner's standing word, 2026-12-07). Check a change to the reconciler
+  against these, and raise a break rather than build it (CLAUDE.md, "Drift
+  is loud"):
+  - **R1: a pass is bounded.** It reconciles at most `reconcile::BATCH`
+    games, oldest first (ESPN's event ids rise with the schedule); the rest
+    stay due and are taken a tick later. An engine bump over every game with
+    a bite finishes across passes. The day bites decided in a pass (GWB22,
+    below) take the slots the games left, so games and day bites together
+    are at most `BATCH`; a day bite still waiting takes none. `BATCH` is
+    policy, not env.
+  - **R2: which games need a match is read through indexes, never by
+    redoing work per bite.** A match records the play-log row it was made
+    against (`bite_match.log_row`, for an `unmatched` one), and a game is
+    listed again only once its log passes that row: an integer compare on
+    `bite_match_by_bite` and `game_feed_play_by_game`. The listing reads every
+    game bite once per process start, and after that only what changed
+    (#1370, `reconcile::listing`). The rule a bite is listed by (no match;
+    a mapping at or after its newest match; a newest match under an older
+    `ENGINE_VERSION`; a newest match `unmatched` below its game's newest
+    log row) is one SQL text, `bite_match`'s `query_scalar_with_rule!`,
+    which every read that applies it expands, so they cannot drift. A day
+    bite placed in a game (GWB22) is listed under it by the same parts with
+    the game its `placed_in` (`query_scalar_with_placed_rule!`, read by
+    `bite_match_by_placed_game`); one not yet placed is the day listing's
+    (`query_with_day_rule!`), read whole once per start and past the same
+    watermarks after.
+    - **A calendar edited mid-season** (GWB22): the newest readable board's
+      calendar wins for every bite not yet decided, and a bite already
+      decided stays decided, short of an `ENGINE_VERSION` bump. Accepted
+      (#1388): ESPN moves a week's dates rarely, and re-deciding on every
+      edit would make a decision depend on when home looked.
+    - **What is held, and why in memory.** The watermarks and the pending
+      set live in the worker's `reconcile::Done`, not in a table: a restart
+      loses them by design, and the first pass rebuilds them.
+    - **First pass.** A fresh worker takes its marks (below), then reads
+      every game bite by the rule in one read
+      (`bite_match::games_to_match`), the cost of one pass before #1370,
+      once per start, and from its next pass reads past the marks. The
+      engine-version test is needed only there: the version changes only
+      with a new build, so only across a restart. Every game that read
+      finds is pending at once, so a restart delays nothing past its first
+      pass: every level is whole in it. R1 still bounds what a pass
+      reconciles, so games past `BATCH` are reconciled over the passes
+      after, as before; until then the bites that do not read of each such
+      game are read once per process and counted (`Done::carried`), so the
+      `unreadable` level is whole in the first pass too.
+    - **Watermarks.** Each pass first takes the newest `game_bite` rowid,
+      `bite_mapping.mapping_id` and `game_feed_play.row_id`, then reads the
+      rows past the last pass's marks and at or below its own, each a range
+      read on the key, so a row committed mid-pass is read the next pass. A
+      new bite lists its game (it has no match); a new mapping lists its
+      bite's game; a game whose log gained rows is listed if one of its
+      bites, read by `voice_note_by_ref`, needs a match by the rule.
+      `bite_mapping` and `game_feed_play` are `AUTOINCREMENT`, so an id is
+      never given twice. `game_bite` has only a rowid, which is given again
+      once the newest bites are deleted (they leave with their account), so
+      the mark keeps the newest bite's key too, and when that bite is gone
+      the next pass reads every bite again, as a first pass does. For the
+      same reason `bite_match::BiteState` (R3) holds a game's newest bite's
+      key, not only its rowid.
+    - **Pending.** A listed game stays in a pending set until a pass
+      reconciles it, finds it already reconciled at its `State` (R3), or,
+      holding no final, finds no bite of it needing a match. A game carried
+      past `BATCH` (R1), or whose reconcile failed, stays, so the listing
+      never drops one. While a pending game holds no final, each pass counts
+      its bites with no match row past `OVERDUE` (#1347). A final game with
+      a bite that does not read stays pending (that bite never gets a match
+      row), and its count stays in `Done` while it does (#1348).
+    - **Cost.** After the first pass, a pass in which nothing changed and
+      no pending game waits on its final reads no bite to list
+      (`Pass::listing_reads`). The per-bite `State` read (R3) is made only
+      for a game the pass reconciles, at most `BATCH`, and for one already
+      reconciled whose state is compared; a game carried past `BATCH` costs
+      its unreadable count once per process, not a read each pass.
+  - **R3: no per-game work for a game whose state has not changed.** The
+    worker's `Done` holds each reconciled game's `reconcile::State` (its
+    bites, mappings and play log); a game is reconciled again only when that
+    changes, or after a restart.
 - **A said-first proposal** (`reconcile::propose`, for the shot writer,
   GWB9) is a `bite_mapping` row only if the scenario is in home's set and
   `scenario_engine::could_be` at the bite's time holds it; a refused one adds
@@ -322,3 +497,108 @@ which reads bites and writes `bite_match`, is a separate worker (call C160,
   changed; a reader takes a bite's newest. A bite whose newest match was made
   under an older `ENGINE_VERSION` is matched again once, whatever its week, so
   a rule change reaches every bite. Logs carry counts only.
+
+## A bite said with no game known (GWB22)
+
+paulgsc/some-ui#3721, placed by paulgsc/server#1388 (`reconcile::place`).
+The phone can take a bite before it knows the game (no live connection, no
+game picked). Call C1847 shipped such a bite unplaced; #1388 places it by
+ESPN's league calendar, the design agreed on the issue (2026-12-07), after
+four review rounds of inferring weeks from neighbouring scoreboards (C1823,
+C1845, C1846) each found the guess wrong at a week's edge.
+
+- **Intake** (`voice_repo::describe`, `PUT /voice-notes/:id?of=game`). A
+  game note's `ref` is ESPN's event id (one or more ASCII digits) or
+  `day:YYYY-MM-DD` with a real calendar date (`voice_repo::day_of`);
+  anything else is a 422 naming `ref`. A day bite may say `tz`, the phone's
+  UTC offset in east-positive whole minutes (`-getTimezoneOffset()`), -840
+  to 840, kept as `game_bite.tz_minutes`
+  (`20261207000400_add_tz_to_game_bite`) and part of what a replay must
+  match; a missing one is accepted. `tz` on any other note, a bite said
+  with a game's id included, is a 422 naming `tz`. An offset is coarse
+  location (docs/identity.md). Neither the day nor the offset is read to
+  place it: only when it was said, on home's clock.
+- **Its week is a lookup.** Every scoreboard carries `leagues[0].calendar`
+  (`nfl_feed::scoreboard::Calendar`): each season type's weeks with their
+  start and end, contiguous (ESPN writes an end as its last minute, so a
+  week runs to the next one's start). The bite's week W is the entry with
+  start ≤ t < end, t its start on home's clock, in the calendar of the
+  newest readable board (one per season; an older season's is read from the
+  newest readable board before that calendar starts). t in the Off Season,
+  or between two seasons' calendars, is decided at once: `no_game_in_play`.
+  t past the newest calendar, or before every one with none older kept,
+  waits: home has not seen the calendar that holds it.
+- **Its candidates.** W's games come from W's newest readable board,
+  found by walking back over the scoreboards kept in W's fetch window
+  (W's span widened by `place::ROLL`, two days, either side, since ESPN
+  rolls on its own schedule), each one seek of
+  `game_feed_response_scoreboard_by_time`; a board that does not read, or
+  is of another week, is passed over. The week before's games, from its own
+  newest readable board, are candidates too: that covers a game postponed
+  past ESPN's roll (2020's BAL–PIT), whose new kickoff the week before's
+  board gives. A candidate kicked off by t, less than
+  `game_feed::pass::POST_GRACE` (8 h) before it, and is not called off
+  (`post`, with `completed` false) by the board listing it. A game whose
+  kickoff does not read holds the bite.
+- **When it decides:** once now ≥ t + `POST_GRACE`, a readable board of W
+  is held, and every candidate holds a whole final (`whole_final`). A
+  game's end is its last play's wallclock plus `reconcile::WINDOW`, so it
+  was in play at t when kickoff ≤ t ≤ end. Then: no game in play,
+  `no_game_in_play`; one, placed in it; more, placed in the one with a team
+  `game-teams` names if exactly one has (with no team named, every game is
+  followed and none is told apart), otherwise `several_in_play`. Never a
+  guess. Latency: minutes after the last candidate's final, at least
+  `POST_GRACE` after t.
+- **Final until an engine bump.** The decision is a `bite_match` row:
+  placed, `placed_in` its game and matched there exactly as that game's
+  bites are (`game_at`: when no board kept by its time lists the game, as
+  for one postponed past the roll, its teams and kickoff come from its
+  summary); unplaced, `unmatched` (or `no-scenario` for a bite said first
+  that nothing mapped) with its `reason`. A later setting, board or final
+  changes nothing. A mapping only renames an unplaced bite, its reason
+  kept; a placed one is a bite of its game, so a mapping, or its game's log
+  growing past its `unmatched` row, matches it again there (R2), still
+  `placed_in` it. An `ENGINE_VERSION` bump places every day bite again.
+- **Waits cost nothing while nothing changes** (R1, R3). A waiting bite is
+  held in the worker's memory (`place::Days`) under its basis: its lookup,
+  whether a board of W is held, whether the grace has passed, whether
+  `game-teams` read, and each candidate's kickoff and end (or that it is
+  open, and whether home fetched it). Never a response id: a board kept
+  every ten minutes that says the same changes nothing. A pass that finds a
+  bite's basis unchanged does no work for it and takes no `BATCH` slot.
+  The reads that make a basis are per week, not per bite: each board in a
+  window is read once per process (a later pass reads only the boards kept
+  since), a whole final's end once, and an open candidate's final once a
+  pass. Every walk over boards, the calendars' included, takes from one
+  budget of `place::READS` (200) boards a pass and resumes where it stopped;
+  a bite whose reading was cut short is left for the next pass
+  (`days_carried`), never decided or counted on half of it. Once overdue, a
+  waiting bite is read again by its key each pass, so one deleted while it
+  waited is let go rather than counted for good, as a game waiting on its
+  final reads its bites each pass; one deleted while not overdue is let go
+  at the next restart. A day bite whose row does not read is held by key and
+  read again each pass, one read each, so one deleted or mended leaves the
+  `unreadable` level; such bites are rare (the table's CHECKs allow only
+  names the build reads). A pass whose placing fails on storage keeps the
+  day bites' levels as the last whole one left them.
+- **Counted while it waits** (#1347): past `reconcile::OVERDUE` (a day), as
+  `bite-matched/never_fetched` when it waits on a calendar or a week home
+  never kept a readable board of (once `ROLL` past the week's start, so a
+  late roll is not an alarm), a kickoff that does not read, or games
+  home never fetched; `no_final` when it waits on a game home fetched. The
+  grace and an unread `game-teams` are never counted (the feed says an
+  unread setting itself). A day bite whose row does not read is
+  `unreadable`. A waiting bite deleted is let go when it would be counted.
+- **The listing** (R2): every day bite due is read once per process start
+  (`bite_match::day_bites_to_place`, one range of `voice_note_by_ref`),
+  then the new bites and mappings past the watermarks name the day bites
+  among them, each read by its key. A day is never read as a game's id: the
+  game listing's reads leave `day:` refs out.
+- **On the wire** (`voice_repo::about`, `GET /voice-notes/takes`), as agreed
+  with the UI session. `about.placedFrom` is the `day:` ref of every day
+  bite, null for a bite said with a game's id. A day bite not yet decided
+  reads `about.game` as its `ref` as stored (`day:2026-12-07`), its key
+  `game:day:2026-12-07`, `about.label` null and `about.match` null. Unplaced,
+  `about.match.method` is `unplaced` with `about.match.reason`
+  (`no_game_in_play` or `several_in_play`). Placed, it is read as its
+  game's, under `?about=game:<id>`. `GET /games/:id/moments` is unchanged.

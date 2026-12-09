@@ -2,7 +2,8 @@
 //!
 //! It reads what each folder home reads ([`READS`]: the Jobs digests, the
 //! reflections routine's word sets, dramas and run records, the `LeetType`
-//! session files, and the routine's answers to Studio takes' pickups) holds
+//! session files, the routine's answers to Studio takes' pickups, and the
+//! outcomes the Jobs routine read in the owner's mail) holds
 //! after home's cursor for it and keeps each file that checks out, then files
 //! each transcript home heard and has not filed ([`TRANSCRIPT_SCHEMA`]), each
 //! Studio take ready for pickup that home has heard ([`PICKUP_SCHEMA`]) and
@@ -47,6 +48,25 @@
 //! answers in `picked` with the issue it filed (`picked-<note>-<seq>.json`),
 //! and keeping that answer moves the take to `picked-up`, only while its
 //! newest move is still that ready move ([`keep`]; docs/conveyor.md).
+//!
+//! An outcome read in mail (paulgsc/some-ui#3789) is what the owner's Jobs
+//! routine found in their mail of an application: a rejection, a reply, an
+//! interview. Home keeps it and records it as the Jobs record's `outcome`
+//! event, `"source": "mail"`, in the same transaction, only against an
+//! application the record holds, never matched to another ([`keep_mail_read`],
+//! docs/identity.md invariant 16). One whose application has not reached
+//! home yet is kept and waits: the first pass of each process records those
+//! whose application has arrived since ([`record_waiting_outcomes`]). The
+//! same folder holds the applications the routine read
+//! (`some-ui.job-application/1`), each recorded as the record's `applied`
+//! event with the outcomes waiting on it, and the replies waiting on the
+//! owner that match no application (`some-ui.job-waiting/1`), recorded as
+//! `mail-waiting` events as they are kept. One message is one event: a
+//! second file of it is kept and never recorded, counted once, but for an
+//! application whose message's outcome still waits under its id, which is
+//! recorded, that outcome then never recorded and counted once.
+//! Nothing announces one: rejections are silent (the owner, 2026-12-08), so
+//! it is only appended to the record, and a refusal is counted by why alone.
 //!
 //! A `LeetType` session's log is what home holds of the session
 //! (`leetype_session_event`), rebuilt from that table and never from a
@@ -98,7 +118,13 @@ use std::sync::atomic::Ordering;
 pub const ITEMS_PER_PASS: u32 = 20;
 
 /// The folders archiving walks for files old enough to go home: every
-/// folder but `index`, `pickup` and `picked`. Its asks walk [`ASKS`].
+/// folder but `index`, `pickup`, `picked` and `outcome`. Its asks walk
+/// [`ASKS`].
+///
+/// An outcome read in mail (paulgsc/some-ui#3789) is not archived yet
+/// either, for the same reason as a pickup: a few hundred bytes each, one per
+/// reply an application gets, and archiving the folder would add two
+/// listings to every idle pass (paulgsc/server#850).
 ///
 /// A take's pickup and the routine's answer to it (CONVEYOR3,
 /// paulgsc/some-ui#2875) are not archived yet: a few hundred bytes each,
@@ -155,12 +181,35 @@ pub const ASKS: [Folder; 10] = [
 
 /// The folders home reads and keeps in `mailbox_item`.
 ///
+/// And the outcomes the Jobs routine read in the owner's mail (`outcome`),
+/// each recorded as the Jobs record's `outcome` event as it is kept
+/// ([`keep_mail_read`]).
+///
 /// The routine's digests (`GET /jobs/digests`), its word sets, dramas and run
 /// records (`GET /routine/files`), its `LeetType` session files
 /// (`GET /leetype/session-files`), and its answers to Studio takes' pickups
 /// (`picked`), each of which moves its take to `picked-up` as it is kept
 /// ([`keep`]).
-pub const READS: [Folder; 6] = [Folder::Brief, Folder::Scene, Folder::Drama, Folder::Run, Folder::Leetype, Folder::Picked];
+pub const READS: [Folder; 7] = [Folder::Brief, Folder::Scene, Folder::Drama, Folder::Run, Folder::Leetype, Folder::Picked, Folder::Outcome];
+
+/// What an outcome the Jobs routine read in the owner's mail, in the
+/// mailbox's `outcome` folder, is (paulgsc/some-ui#3789, `@some-ui/job-desk`).
+pub const OUTCOME_SCHEMA: &str = "some-ui.job-outcome/1";
+
+/// The schema of an application read in mail.
+///
+/// What the Jobs routine read in the owner's mail, in the same `outcome`
+/// folder (paulgsc/some-ui#3789, `@some-ui/job-desk`): a confirmation that
+/// the owner applied, through Indeed or anywhere.
+pub const APPLICATION_SCHEMA: &str = mailbox_repo::APPLICATION_SCHEMA;
+
+/// What a reply the Jobs routine read in the owner's mail that waits on them
+/// but matches no application, in the same `outcome` folder, is
+/// (paulgsc/some-ui#3789, `@some-ui/job-desk`).
+pub const WAITING_SCHEMA: &str = mailbox_repo::WAITING_SCHEMA;
+
+/// The one note an application read in mail carries (`@some-ui/job-desk`).
+const APPLIED_NOTE: &str = "Applied, by email";
 
 /// What a transcript put to the mailbox's `transcript` folder is
 /// (paulgsc/some-ui `apps/mailbox/README.md`, "What a put must satisfy").
@@ -269,7 +318,9 @@ pub struct Outcome {
 	/// Files kept this pass.
 	pub kept: usize,
 	/// Files refused this pass, each by why: `mismatch`, `bad_name`,
-	/// `not_json` or `rewritten` for a file read, and `unreadable`, `no_file`
+	/// `not_json` or `rewritten` for a file read, `not_an_outcome` for an
+	/// outcome read in mail that is not one ([`keep_mail_read`]), and
+	/// `unreadable`, `no_file`
 	/// or `too_big` for a `LeetType` session's log not filed
 	/// (`metrics::mailbox::REFUSALS`).
 	pub refused: Vec<&'static str>,
@@ -435,7 +486,9 @@ fn before(now: &str, back: std::time::Duration) -> Option<String> {
 ///
 /// It reads each of [`READS`] after `subject`'s cursor and keeps what checks
 /// out (the first pass of a process then queues the programs of every week
-/// of Rust Rounds home holds, [`queue_held_weeks`]), then hands the mailbox
+/// of Rust Rounds home holds, [`queue_held_weeks`], and records each outcome
+/// read in mail kept before its application reached home, once it has,
+/// [`record_waiting_outcomes`]), then hands the mailbox
 /// what the phone filed and it has not answered, then puts each routine's
 /// index if what it counts moved since `last_index` (making
 /// each of the newest Rust Rounds and interview weeks past its deadline
@@ -480,6 +533,13 @@ pub async fn run_once<T: MailboxTransport>(
 		inbound = queue_held_weeks(db, subject, deletion, now).await;
 		if inbound.is_ok() {
 			last_index.weeks_queued.store(true, Ordering::Relaxed);
+		}
+	}
+	if inbound.is_ok() && !outcome.no_account && !last_index.outcomes_recorded.load(Ordering::Relaxed) {
+		match record_waiting_outcomes(db, subject, deletion, now).await {
+			Ok(true) => last_index.outcomes_recorded.store(true, Ordering::Relaxed),
+			Ok(false) => outcome.more = true,
+			Err(err) => inbound = Err(err),
 		}
 	}
 	let filing = if outcome.no_account {
@@ -638,7 +698,25 @@ async fn read_one<T: MailboxTransport>(
 		sha256: &item.sha256.to_ascii_lowercase(),
 		body: &body,
 	};
-	match keep(db, deletion, subject, kept, &now()).await {
+	let kept = if folder == Folder::Outcome {
+		match keep_mail_read(db, deletion, subject, kept, &now()).await {
+			Ok(Recorded::Kept(change)) => Ok(change),
+			Ok(Recorded::Unrecorded(change, why)) => {
+				// Kept, so the cursor moves on and nothing stays open; counted
+				// once, here, by why alone.
+				Counted::alone(Step::MailboxReadBody, &format_args!("outcome: {why}"));
+				Ok(change)
+			}
+			Ok(Recorded::Refused(why)) => {
+				outcome.refused.push(why);
+				return Ok(true);
+			}
+			Err(err) => Err(err),
+		}
+	} else {
+		keep(db, deletion, subject, kept, &now()).await
+	};
+	match kept {
 		Ok(Change::Added) => outcome.kept += 1,
 		Ok(Change::Unchanged) => {}
 		Ok(Change::NoAccount) => {
@@ -683,6 +761,64 @@ async fn queue_held_weeks(db: &SqlitePool, subject: &str, deletion: &DeletionLoc
 		tracing::info!(written, "queued programs of weeks home held before it could read them");
 	}
 	Ok(())
+}
+
+/// Records each outcome read in mail that home kept before the owner's
+/// application for it reached home, and whose application has reached it
+/// since (paulgsc/some-ui#3789): the oldest [`ITEMS_PER_PASS`] of them, under
+/// the deletion hold in one `BEGIN IMMEDIATE` transaction, as
+/// [`keep_mail_read`] records a new one. `true` when none was left beyond
+/// them, or none of them could be recorded, so the process sweeps no more.
+/// A head batch of files no build takes any more is read again by every
+/// later process, and holds back those behind it: latent, as `keep_mail_read`
+/// keeps only what [`mail_outcome`] takes (paulgsc/server#1414).
+///
+/// Each one still waiting is said in an info line, as a count: never a
+/// failure, and never the posting, the company or the outcome.
+async fn record_waiting_outcomes(db: &SqlitePool, subject: &str, deletion: &DeletionLock, now: &(impl Fn() -> String + Sync)) -> Result<bool, Failure> {
+	let at = now();
+	let _hold = deletion.hold().await;
+	let mut tx = db.begin_with("BEGIN IMMEDIATE").await.map_err(Failure::Storage)?;
+	let waiting = mailbox_repo::waiting_outcomes(&mut tx, subject, None, i64::from(ITEMS_PER_PASS)).await.map_err(storage)?;
+	let recorded = record_held_outcomes(&mut tx, subject, &waiting, &at).await.map_err(Failure::Storage)?;
+	let unrecorded = mailbox_repo::outcomes_unrecorded(&mut tx, subject).await.map_err(storage)?;
+	tx.commit().await.map_err(Failure::Storage)?;
+	if recorded > 0 || unrecorded > 0 {
+		tracing::info!(
+			recorded,
+			unrecorded,
+			"outcomes read in mail recorded once their application reached home, and those still waiting on one"
+		);
+	}
+	// Done when the batch was not full, or recorded nothing: a full batch of
+	// files no build takes any more would otherwise be read every pass.
+	Ok(waiting.len() < ITEMS_PER_PASS as usize || recorded == 0)
+}
+
+/// Records each of `waiting`, outcomes read in mail that home holds and the
+/// Jobs record does not, as the record's `outcome` event, in `tx`, and
+/// answers how many it recorded. One a later build no longer takes, or the
+/// record refuses, is counted by why alone and skipped: never the posting,
+/// the company or the outcome.
+///
+/// # Errors
+/// Any `sqlx` failure.
+async fn record_held_outcomes(tx: &mut sqlx::SqliteConnection, subject: &str, waiting: &[mailbox_repo::WaitingOutcome], at: &str) -> Result<u32, sqlx::Error> {
+	let mut recorded = 0;
+	for file in waiting {
+		// Kept because it read as an outcome then: one a later build no
+		// longer takes is counted, by why alone, and skipped.
+		let Some(outcome) = mail_outcome(&file.name, &file.body) else {
+			Counted::alone(Step::MailboxReadBody, &"outcome: a held outcome read in mail no longer reads as one, and is not recorded");
+			continue;
+		};
+		match jobs_repo::put_event(tx, jobs_repo::Writer::Mail, subject, &outcome.id, &outcome.body, at).await {
+			Ok(_) => recorded += 1,
+			Err(jobs_repo::JobsError::Storage(err)) => return Err(err),
+			Err(err) => Counted::alone(Step::MailboxReadBody, &format_args!("outcome: a held outcome read in mail is not recorded: {err}")),
+		}
+	}
+	Ok(recorded)
 }
 
 /// The SHA-256 `mailbox_item` holds for `subject`'s (`folder`, `name`), if any.
@@ -1295,6 +1431,339 @@ fn picked(item: ItemIn<'_>) -> Option<Picked> {
 		.filter(|picked| picked.schema == PICKED_SCHEMA && mailbox_repo::picked_name(&picked.note, picked.seq) == item.name)
 }
 
+/// An outcome the Jobs routine read in the owner's mail,
+/// `some-ui.job-outcome/1` (paulgsc/some-ui `packages/job-desk`): the Jobs
+/// record's `outcome` event, under its id (`mail-<message>`, one per
+/// message), with the schema it was put as. The routine's note is its own
+/// few words, never the message's.
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct MailOutcome {
+	schema: String,
+	id: String,
+	fingerprint: String,
+	outcome: serde_json::Value,
+	on: String,
+	/// When the message was sent: the event's `at`.
+	sent: String,
+	note: String,
+}
+
+/// An application the Jobs routine read in the owner's mail,
+/// `some-ui.job-application/1` (paulgsc/some-ui `packages/job-desk`): the
+/// Jobs record's `applied` event, under its id (`mail-<message>`, one per
+/// message), with the schema it was put as. Its note is the routine's one
+/// fixed line, never the message's words.
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct MailApplication {
+	schema: String,
+	id: String,
+	fingerprint: String,
+	company: String,
+	title: String,
+	location: String,
+	board: jobs_repo::Board,
+	on: String,
+	/// When the message was sent: the event's `at`.
+	sent: String,
+	note: String,
+}
+
+/// A reply the Jobs routine read in the owner's mail that waits on them and
+/// matches no application, `some-ui.job-waiting/1` (paulgsc/some-ui
+/// `packages/job-desk`): the Jobs record's `mail-waiting` event, under its
+/// id, with the schema it was put as.
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct MailWaiting {
+	schema: String,
+	id: String,
+	company: String,
+	outcome: jobs_repo::Waiting,
+	on: String,
+	/// When the message was sent: the event's `at`.
+	sent: String,
+	note: String,
+}
+
+/// What [`keep_mail_read`] did with a file it read.
+enum Recorded {
+	/// Kept, and recorded when it is new.
+	Kept(Change),
+	/// Kept and not recorded, and why: the record holds its id as another
+	/// event, or its message's outcome waits under it. One message is one
+	/// event, and the record is never rewritten; the file is kept so the
+	/// cursor moves on, and it is counted once, as a failure, never held open.
+	Unrecorded(Change, &'static str),
+	/// Neither kept nor recorded, and why (`metrics::mailbox::REFUSALS`).
+	Refused(&'static str),
+}
+
+/// An outcome read in mail as the Jobs record takes it.
+struct ToRecord {
+	id: String,
+	fingerprint: String,
+	/// The `outcome` event, as `jobs_repo::put_event` takes it.
+	body: Vec<u8>,
+}
+
+/// A file of the `outcome` folder as the Jobs record takes it: the folder
+/// holds what the mail pass read, told apart by `schema`.
+enum MailRead {
+	/// An application: the record's `applied` event.
+	Application(ToRecord),
+	/// What came of one: the record's `outcome` event.
+	Outcome(ToRecord),
+	/// A reply that waits on the owner and matches no application: the
+	/// record's `mail-waiting` event, recorded as it is kept.
+	Waiting(ToRecord),
+}
+
+/// `item` as what the mail pass read, if it reads as an application under
+/// its own name (`applied-<id>.json`), an outcome under its own
+/// (`outcome-<id>.json`) or a reply waiting on the owner under its own
+/// (`waiting-<id>.json`), and holds every rule the record holds.
+fn mail_read(name: &str, bytes: &[u8]) -> Option<MailRead> {
+	mail_application(name, bytes)
+		.map(MailRead::Application)
+		.or_else(|| mail_outcome(name, bytes).map(MailRead::Outcome))
+		.or_else(|| mail_waiting(name, bytes).map(MailRead::Waiting))
+}
+
+/// Whether `on` is the day `sent` fell on where the Jobs routine dates the
+/// owner's day ([`super::index::JOBS_ZONE`]), as `@some-ui/job-desk` holds an
+/// application or a waiting reply to.
+fn sent_on(sent: &str, on: &str) -> bool {
+	DateTime::parse_from_rfc3339(sent).is_ok_and(|sent| sent.with_timezone(&super::index::JOBS_ZONE).format("%Y-%m-%d").to_string() == on)
+}
+
+/// `item` as the Jobs record's `mail-waiting` event, if it reads as one
+/// under its own name and holds every rule the record holds.
+fn mail_waiting(name: &str, bytes: &[u8]) -> Option<ToRecord> {
+	let Ok(file) = serde_json::from_slice::<MailWaiting>(bytes) else {
+		return None;
+	};
+	let named = String::from("waiting-") + &file.id + ".json";
+	if file.schema != WAITING_SCHEMA || named != name || !is_sent(&file.sent) || !sent_on(&file.sent, &file.on) {
+		return None;
+	}
+	let body = serde_json::json!({
+		"id": &file.id,
+		"at": file.sent,
+		"type": "mail-waiting",
+		"company": file.company,
+		"event": file.outcome,
+		"on": file.on,
+		"note": file.note,
+		"source": jobs_repo::Source::Mail,
+	});
+	let body = body.to_string().into_bytes();
+	jobs_repo::parse_event(&file.id, &body).is_ok().then_some(ToRecord {
+		id: file.id,
+		fingerprint: String::new(),
+		body,
+	})
+}
+
+/// `item` as the Jobs record's `applied` event, if it reads as one under its
+/// own name and holds every rule the record holds.
+fn mail_application(name: &str, bytes: &[u8]) -> Option<ToRecord> {
+	let Ok(file) = serde_json::from_slice::<MailApplication>(bytes) else {
+		return None;
+	};
+	let named = String::from("applied-") + &file.id + ".json";
+	if file.schema != APPLICATION_SCHEMA || named != name || !is_sent(&file.sent) || !sent_on(&file.sent, &file.on) || file.note != APPLIED_NOTE {
+		return None;
+	}
+	let body = serde_json::json!({
+		"id": &file.id,
+		"at": file.sent,
+		"type": "applied",
+		"fingerprint": &file.fingerprint,
+		"company": file.company,
+		"title": file.title,
+		"location": file.location,
+		"board": file.board,
+		"on": file.on,
+		"note": file.note,
+		"source": jobs_repo::Source::Mail,
+	});
+	let body = body.to_string().into_bytes();
+	jobs_repo::parse_event(&file.id, &body).is_ok().then_some(ToRecord {
+		id: file.id,
+		fingerprint: file.fingerprint,
+		body,
+	})
+}
+
+/// `item` as the Jobs record's `outcome` event, if it reads as one under its
+/// own name and holds every rule the record holds.
+fn mail_outcome(name: &str, bytes: &[u8]) -> Option<ToRecord> {
+	let Ok(file) = serde_json::from_slice::<MailOutcome>(bytes) else {
+		return None;
+	};
+	let named = String::from("outcome-") + &file.id + ".json";
+	if file.schema != OUTCOME_SCHEMA || named != name || !is_sent(&file.sent) {
+		return None;
+	}
+	let body = serde_json::json!({
+		"id": &file.id,
+		"at": file.sent,
+		"type": "outcome",
+		"fingerprint": &file.fingerprint,
+		"event": file.outcome,
+		"on": file.on,
+		"note": file.note,
+		"source": jobs_repo::Source::Mail,
+	});
+	let body = body.to_string().into_bytes();
+	jobs_repo::parse_event(&file.id, &body).is_ok().then_some(ToRecord {
+		id: file.id,
+		fingerprint: file.fingerprint,
+		body,
+	})
+}
+
+/// When a message was sent as `some-ui.job-outcome/1` holds it (paulgsc/some-ui
+/// `packages/job-desk`): `YYYY-MM-DDTHH:MM:SS`, up to nine digits of a
+/// second, then `Z`, on a real calendar day, with no hour 24 and no leap
+/// second.
+fn is_sent(text: &str) -> bool {
+	let bytes = text.as_bytes();
+	let shape = bytes.len() >= 20
+		&& bytes.iter().enumerate().all(|(n, byte)| match n {
+			4 | 7 => *byte == b'-',
+			10 => *byte == b'T',
+			13 | 16 => *byte == b':',
+			19 => *byte == b'.' || (*byte == b'Z' && bytes.len() == 20),
+			_ if n == bytes.len() - 1 => *byte == b'Z',
+			_ => byte.is_ascii_digit(),
+		}) && (bytes.len() == 20 || (22..=30).contains(&bytes.len()));
+	shape && bytes[17] < b'6' && DateTime::parse_from_rfc3339(text).is_ok()
+}
+
+/// Keeps what the Jobs routine read in the owner's mail, and records it in
+/// the Jobs record in the same transaction, as [`keep`] does a pickup's
+/// answer (paulgsc/some-ui#3789): an application as the record's `applied`
+/// event, what came of one as its `outcome` event, and a reply that waits on
+/// the owner but matches no application as its `mail-waiting` event, which
+/// waits on nothing.
+///
+/// Refused, and neither kept nor recorded, as a broken file is: one that
+/// reads as none of them under its own name (`not_an_outcome`, the folder's
+/// refusal). One whose id the record holds as another event (an outcome
+/// and a waiting reply read of one message, say) is kept and not recorded,
+/// and counted once ([`Recorded::Unrecorded`]): one message is one event,
+/// and a file the record can never take must not hold the folder open.
+///
+/// An outcome about a posting the owner holds no application for yet (no
+/// `taken` or `applied` event with its fingerprint, `jobs_repo::applied_to`;
+/// never matched to another) is a normal state, not a failure: the phone may
+/// not have sent the pick taken home yet, or the routine not read the
+/// confirmation yet. It is kept and not recorded, and says so in an info
+/// line. An application recorded here records, in the same transaction, the
+/// outcomes held and waiting on its posting (the oldest [`ITEMS_PER_PASS`]
+/// of them), so the order the two were read in never matters;
+/// [`record_waiting_outcomes`] records the rest, and those whose pick taken
+/// reached home since, on the first pass of a later process.
+///
+/// A second file of a message whose outcome was kept first and still waits
+/// under its id: a waiting reply is kept and not recorded, so the outcome
+/// keeps waiting; an application is recorded, since the outcome may wait on
+/// it alone, and that outcome is then never recorded. Each is counted once.
+///
+/// Idempotent on the event's id: the record takes the same event again as
+/// `unchanged` and writes nothing.
+async fn keep_mail_read(db: &SqlitePool, deletion: &DeletionLock, subject: &str, item: ItemIn<'_>, now: &str) -> Result<Recorded, mailbox_repo::MailboxError> {
+	let Some(read) = mail_read(item.name, item.body) else {
+		return Ok(Recorded::Refused("not_an_outcome"));
+	};
+	let _hold = deletion.hold().await;
+	let mut tx = db.begin_with("BEGIN IMMEDIATE").await?;
+	let change = mailbox_repo::keep_item(&mut tx, subject, item, now).await?;
+	if change != Change::Added {
+		tx.commit().await?;
+		return Ok(Recorded::Kept(change));
+	}
+	// A second file of one message whose outcome was kept first and waits
+	// under this id, which the record does not hold yet. A waiting reply is
+	// kept and not recorded: the outcome keeps waiting. An application is
+	// recorded, since the outcome may wait on it alone, and the outcome under
+	// its id is then never recorded, counted once below.
+	let shadowed = !matches!(read, MailRead::Outcome(_)) && held_outcome_of(&mut tx, subject, &read).await?;
+	if shadowed && matches!(read, MailRead::Waiting(_)) {
+		tx.commit().await?;
+		return Ok(Recorded::Unrecorded(change, SECOND_FILE));
+	}
+	let (event, application) = match read {
+		MailRead::Application(application) => (application, true),
+		MailRead::Waiting(waiting) => (waiting, false),
+		MailRead::Outcome(outcome) => {
+			if !jobs_repo::applied_to(&mut tx, subject, &outcome.fingerprint).await? {
+				if jobs_repo::holds(&mut tx, subject, &outcome.id).await? {
+					tx.commit().await?;
+					return Ok(Recorded::Unrecorded(change, HELD_OTHERWISE));
+				}
+				tx.commit().await?;
+				// The folder alone: never the posting, the company or the outcome.
+				tracing::info!(
+					folder = "outcome",
+					"kept an outcome read in mail whose application has not reached home; recorded once it has"
+				);
+				return Ok(Recorded::Kept(change));
+			}
+			(outcome, false)
+		}
+	};
+	match jobs_repo::put_event(&mut tx, jobs_repo::Writer::Mail, subject, &event.id, &event.body, now).await {
+		Ok(_) => {}
+		Err(jobs_repo::JobsError::Rewritten) => {
+			// `put_event` decides before it writes: only the file is kept.
+			tx.commit().await?;
+			return Ok(Recorded::Unrecorded(change, HELD_OTHERWISE));
+		}
+		Err(jobs_repo::JobsError::Storage(err)) => return Err(mailbox_repo::MailboxError::Storage(err)),
+		Err(other) => return Err(mailbox_repo::MailboxError::Storage(sqlx::Error::Protocol(other.to_string()))),
+	}
+	// An outcome waits on its application, never the other way: only an
+	// application can let held outcomes be recorded.
+	let recorded = if application {
+		let waiting = mailbox_repo::waiting_outcomes(&mut tx, subject, Some(&event.fingerprint), i64::from(ITEMS_PER_PASS)).await?;
+		record_held_outcomes(&mut tx, subject, &waiting, now).await?
+	} else {
+		0
+	};
+	tx.commit().await?;
+	if shadowed {
+		Counted::alone(Step::MailboxReadBody, &format_args!("outcome: {SHADOWED}"));
+	}
+	if recorded > 0 {
+		// A count alone: never the posting, the company or the outcome.
+		tracing::info!(recorded, "outcomes read in mail recorded once the application read in mail reached home");
+	}
+	Ok(Recorded::Kept(change))
+}
+
+/// Why a file read in mail is kept and never recorded: the record holds its
+/// id as another event.
+const HELD_OTHERWISE: &str = "a file read in mail under an id the Jobs record holds as another event is kept and not recorded";
+/// Why: its message's outcome was kept first and waits under its id.
+const SECOND_FILE: &str = "a second file of one message, whose outcome waits under its id, is kept and not recorded";
+/// Why an outcome kept to wait is never recorded: an application read of
+/// its own message took its id.
+const SHADOWED: &str = "an outcome kept to wait is never recorded: an application read of its own message took its id";
+
+/// Whether `subject` holds the outcome file of the message `read` is of,
+/// still waiting: one the mail pass read first, under the same id, which the
+/// record holds no event under yet.
+async fn held_outcome_of(tx: &mut sqlx::SqliteConnection, subject: &str, read: &MailRead) -> Result<bool, mailbox_repo::MailboxError> {
+	let (MailRead::Application(file) | MailRead::Outcome(file) | MailRead::Waiting(file)) = read;
+	let name = String::from("outcome-") + &file.id + ".json";
+	let held = mailbox_repo::held_sha256(tx, subject, Folder::Outcome.as_str(), &name).await?.is_some();
+	Ok(held && !jobs_repo::holds(tx, subject, &file.id).await?)
+}
+
 /// As [`keep`], for a file about to be archived.
 async fn keep_archived(db: &SqlitePool, deletion: &DeletionLock, subject: &str, file: ArchiveIn<'_>, now: &str) -> Result<Change, mailbox_repo::MailboxError> {
 	let _hold = deletion.hold().await;
@@ -1478,6 +1947,8 @@ mod tests {
 		items: Mutex<Vec<(i64, String, String, String)>>,
 		/// `picked`'s items, as `items` is `brief`'s.
 		picked: Mutex<Vec<(i64, String, String, String)>>,
+		/// The `outcome` folder's files, as `items`.
+		outcomes: Mutex<Vec<(i64, String, String, String)>>,
 		bodies: Mutex<HashMap<String, String>>,
 		listing_fails: Mutex<bool>,
 		gets: Mutex<Vec<String>>,
@@ -1509,6 +1980,12 @@ mod tests {
 		fn add_picked(&self, seq: i64, name: &str, body: &str) {
 			let sha = hex::encode(Sha256::digest(body.as_bytes()));
 			self.picked.lock().unwrap().push((seq, name.to_owned(), body.to_owned(), sha));
+			self.bodies.lock().unwrap().insert(name.to_owned(), body.to_owned());
+		}
+
+		fn add_outcome(&self, seq: i64, name: &str, body: &str) {
+			let sha = hex::encode(Sha256::digest(body.as_bytes()));
+			self.outcomes.lock().unwrap().push((seq, name.to_owned(), body.to_owned(), sha));
 			self.bodies.lock().unwrap().insert(name.to_owned(), body.to_owned());
 		}
 	}
@@ -1578,7 +2055,8 @@ mod tests {
 			let listing = path
 				.strip_prefix("/v1/brief/items?")
 				.map(|query| (query, &self.items))
-				.or_else(|| path.strip_prefix("/v1/picked/items?").map(|query| (query, &self.picked)));
+				.or_else(|| path.strip_prefix("/v1/picked/items?").map(|query| (query, &self.picked)))
+				.or_else(|| path.strip_prefix("/v1/outcome/items?").map(|query| (query, &self.outcomes)));
 			if let Some((query, items)) = listing {
 				if *self.listing_fails.lock().unwrap() {
 					return Err("connection refused");
@@ -1600,7 +2078,12 @@ mod tests {
 					.collect();
 				return Ok(answer(200, &serde_json::json!({ "items": listed }).to_string()));
 			}
-			let name = path.strip_prefix("/v1/brief/items/").or_else(|| path.strip_prefix("/v1/picked/items/")).unwrap().to_owned();
+			let name = path
+				.strip_prefix("/v1/brief/items/")
+				.or_else(|| path.strip_prefix("/v1/picked/items/"))
+				.or_else(|| path.strip_prefix("/v1/outcome/items/"))
+				.unwrap()
+				.to_owned();
 			self.gets.lock().unwrap().push(name.clone());
 			Ok(self.bodies.lock().unwrap().get(&name).map_or_else(|| answer(404, "{}"), |body| answer(200, body)))
 		}
@@ -3084,6 +3567,453 @@ mod tests {
 		assert_eq!(take_now(&pool, "t1").await.0, 3);
 	}
 
+	const APPLIED: &str = "bluesight|data analyst|remote";
+
+	/// An application the owner holds: the phone sent home the pick taken.
+	async fn taken(pool: &SqlitePool, id: &str, fingerprint: &str) {
+		let event = serde_json::json!({
+			"id": id, "at": "2026-12-01T16:00:00.000Z", "type": "taken",
+			"day": "2026-12-01", "pickId": "blu-7f2a", "fingerprint": fingerprint
+		});
+		let mut conn = pool.acquire().await.unwrap();
+		jobs_repo::put_event(&mut conn, jobs_repo::Writer::Phone, OWNER, id, event.to_string().as_bytes(), "2026-12-01T16:00:01.000Z")
+			.await
+			.unwrap();
+	}
+
+	fn mail_outcome(id: &str, fingerprint: &str, event: &str) -> (String, String) {
+		(
+			String::from("outcome-") + id + ".json",
+			serde_json::json!({
+				"schema": "some-ui.job-outcome/1", "id": id, "fingerprint": fingerprint, "outcome": event,
+				"on": "2026-12-08", "sent": "2026-12-08T14:00:00Z", "note": "Screening call offered"
+			})
+			.to_string(),
+		)
+	}
+
+	async fn outcomes(pool: &SqlitePool) -> Vec<(String, String)> {
+		sqlx::query_as("SELECT event_id, body FROM jobs_event WHERE subject_id = ?1 AND json_extract(body, '$.type') = 'outcome' ORDER BY rowid")
+			.bind(OWNER)
+			.fetch_all(pool)
+			.await
+			.unwrap()
+	}
+
+	/// paulgsc/some-ui#3789: an outcome the Jobs routine read in the owner's
+	/// mail is kept and recorded as the Jobs record's `outcome` event, under
+	/// its own id, which says it came from mail. Read again, or put again
+	/// under a new number with the same bytes, it writes nothing more.
+	#[tokio::test]
+	async fn an_outcome_read_in_mail_is_recorded_once_as_the_records_outcome() {
+		let (pool, fake) = (pool().await, Fake::default());
+		taken(&pool, "e-1", APPLIED).await;
+		let (name, body) = mail_outcome("mail-18c2a", APPLIED, "screen");
+		fake.add_outcome(1, &name, &body);
+		let outcome = pass_at(&pool, &fake, "2026-12-08T15:00:00.000Z").await.unwrap();
+		assert_eq!((outcome.kept, outcome.refused.len()), (1, 0));
+		let recorded = outcomes(&pool).await;
+		assert_eq!(recorded.len(), 1);
+		assert_eq!(recorded[0].0, "mail-18c2a");
+		assert_eq!(
+			serde_json::from_str::<serde_json::Value>(&recorded[0].1).unwrap(),
+			serde_json::json!({
+				"id": "mail-18c2a", "at": "2026-12-08T14:00:00Z", "type": "outcome", "fingerprint": APPLIED,
+				"event": "screen", "on": "2026-12-08", "note": "Screening call offered", "source": "mail"
+			}),
+			"the phone's outcome event, field for field, from mail"
+		);
+		assert_eq!(held(&pool).await, std::slice::from_ref(&name));
+
+		// Put again under a new number, it is held already: not even fetched.
+		fake.add_outcome(2, &name, &body);
+		fake.gets.lock().unwrap().clear();
+		let outcome = pass_at(&pool, &fake, "2026-12-08T15:15:00.000Z").await.unwrap();
+		assert_eq!((outcome.kept, outcome.refused.len()), (0, 0));
+		assert!(fake.gets.lock().unwrap().is_empty());
+		// Read by a home that no longer holds the file, the record holds the
+		// event already, and writes nothing more.
+		sqlx::query("DELETE FROM mailbox_item").execute(&pool).await.unwrap();
+		let again = Fake::default();
+		again.add_outcome(3, &name, &body);
+		let outcome = pass_at(&pool, &again, "2026-12-08T15:30:00.000Z").await.unwrap();
+		assert_eq!((outcome.kept, outcome.refused.len()), (1, 0));
+		assert_eq!(outcomes(&pool).await, recorded);
+	}
+
+	/// An outcome that is not an outcome read in mail under its own name is
+	/// refused: neither kept nor recorded. One about a posting the owner
+	/// holds no application for yet is kept and not recorded, never matched
+	/// to another application, and no failure: the first pass of a later
+	/// process records it once the phone has sent the pick taken home.
+	#[tokio::test]
+	async fn an_outcome_that_does_not_read_is_refused_and_one_with_no_application_waits_for_it() {
+		let (pool, fake) = (pool().await, Fake::default());
+		taken(&pool, "e-1", APPLIED).await;
+		let (_, body) = mail_outcome("mail-1", APPLIED, "screen");
+		fake.add_outcome(1, "outcome-mail-2.json", &body);
+		let (name, mut body) = mail_outcome("mail-3", APPLIED, "screen");
+		body = body.replace("\"note\"", "\"source\":\"mail\",\"note\"");
+		fake.add_outcome(2, &name, &body);
+		let (name, body) = mail_outcome("mail-4", APPLIED, "screen");
+		fake.add_outcome(3, &name, &body.replace("some-ui.job-outcome/1", "some-ui.job-outcome/2"));
+		let (name, body) = mail_outcome("mail-5", APPLIED, "ghosted");
+		fake.add_outcome(4, &name, &body);
+		let (waits, body) = mail_outcome("mail-6", "bluesight|data analyst|hybrid", "rejected");
+		fake.add_outcome(5, &waits, &body);
+		let outcome = pass_at(&pool, &fake, "2026-12-08T15:00:00.000Z").await.unwrap();
+		assert_eq!(outcome.refused, ["not_an_outcome", "not_an_outcome", "not_an_outcome", "not_an_outcome"]);
+		assert_eq!((outcome.kept, outcome.open_incoming), (1, 0), "kept, so the cursor moves on, and no failure is open");
+		assert!(outcomes(&pool).await.is_empty(), "never matched to the remote posting's application");
+		assert_eq!(held(&pool).await, std::slice::from_ref(&waits));
+
+		// The phone sends the hybrid posting's pick taken. This process has
+		// swept already: it waits for the next.
+		taken(&pool, "e-2", "bluesight|data analyst|hybrid").await;
+		pass_at(&pool, &fake, "2026-12-08T15:15:00.000Z").await.unwrap();
+		assert!(outcomes(&pool).await.is_empty());
+		let restarted = Fake::default();
+		let outcome = pass_at(&pool, &restarted, "2026-12-08T15:30:00.000Z").await.unwrap();
+		assert_eq!((outcome.kept, outcome.refused.len()), (0, 0));
+		let recorded = outcomes(&pool).await;
+		assert_eq!(recorded.len(), 1);
+		assert_eq!(recorded[0].0, "mail-6");
+		assert!(recorded[0].1.contains("\"source\":\"mail\""));
+		pass_at(&pool, &Fake::default(), "2026-12-08T15:45:00.000Z").await.unwrap();
+		assert_eq!(outcomes(&pool).await, recorded, "recorded once");
+	}
+
+	/// The sweep records at most `ITEMS_PER_PASS` a pass, and asks for the
+	/// next pass soon while more wait.
+	#[tokio::test]
+	async fn waiting_outcomes_are_recorded_a_batch_a_pass() {
+		let (pool, fake) = (pool().await, Fake::default());
+		for n in 0..21 {
+			let (name, body) = mail_outcome(&(String::from("mail-") + &n.to_string()), APPLIED, "viewed");
+			fake.add_outcome(n + 1, &name, &body);
+		}
+		let outcome = pass_at(&pool, &fake, "2026-12-08T15:00:00.000Z").await.unwrap();
+		assert_eq!(outcome.kept, 20);
+		let outcome = pass_at(&pool, &fake, "2026-12-08T15:15:00.000Z").await.unwrap();
+		assert_eq!(outcome.kept, 1);
+		assert!(outcomes(&pool).await.is_empty());
+		taken(&pool, "e-1", APPLIED).await;
+		let restarted = Fake::default();
+		assert!(pass_at(&pool, &restarted, "2026-12-08T15:30:00.000Z").await.unwrap().more, "one waits beyond the batch");
+		assert_eq!(outcomes(&pool).await.len(), 20);
+		assert!(!pass_at(&pool, &restarted, "2026-12-08T15:45:00.000Z").await.unwrap().more);
+		assert_eq!(outcomes(&pool).await.len(), 21);
+		pass_at(&pool, &restarted, "2026-12-08T16:00:00.000Z").await.unwrap();
+		assert_eq!(outcomes(&pool).await.len(), 21);
+	}
+
+	#[test]
+	fn a_sent_instant_is_held_to_the_shared_schema() {
+		for sent in ["2026-12-07T18:22:10Z", "2026-12-07T18:22:10.5Z", "2026-12-07T18:22:10.123456789Z"] {
+			assert!(super::is_sent(sent), "{sent}");
+		}
+		for sent in [
+			"2026-12-07T18:22:10+00:00",
+			"2026-12-07 18:22:10Z",
+			"2026-12-07T18:22:10.Z",
+			"2026-12-07T18:22:10.1234567890Z",
+			"2026-02-30T18:22:10Z",
+			"2026-12-07T24:00:00Z",
+			"2026-12-07T23:59:60Z",
+			"2026-12-07",
+		] {
+			assert!(!super::is_sent(sent), "{sent}");
+		}
+	}
+
+	/// A held outcome a later build no longer takes is counted and skipped,
+	/// and the one behind it is still recorded (paulgsc/server#1414).
+	#[tokio::test]
+	async fn the_sweep_skips_a_held_outcome_it_no_longer_takes() {
+		let recorder = metrics_util::debugging::DebuggingRecorder::new();
+		let snapshotter = recorder.snapshotter();
+		let _recorder = metrics::set_default_local_recorder(&recorder);
+		let pool = pool().await;
+		taken(&pool, "e-1", APPLIED).await;
+		let (_, stale) = mail_outcome("mail-1", APPLIED, "screen");
+		let stale = stale.replace("some-ui.job-outcome/1", "some-ui.job-outcome/0");
+		let (name, body) = mail_outcome("mail-2", APPLIED, "reply");
+		for (seq, name, body) in [(1, "outcome-mail-1.json", stale.as_str()), (2, name.as_str(), body.as_str())] {
+			sqlx::query("INSERT INTO mailbox_item (subject_id, folder, name, seq, sha256, size, body, pulled_at) VALUES (?1, 'outcome', ?2, ?3, 's', 0, ?4, 'now')")
+				.bind(OWNER)
+				.bind(name)
+				.bind(seq)
+				.bind(body.as_bytes())
+				.execute(&pool)
+				.await
+				.unwrap();
+		}
+		pass_at(&pool, &Fake::default(), "2026-12-08T15:00:00.000Z").await.unwrap();
+		let events = outcomes(&pool).await;
+		assert_eq!(events.len(), 1);
+		assert_eq!(events[0].0, "mail-2");
+		assert_eq!(failures(&snapshotter), [(String::from("read_body"), 1)]);
+	}
+
+	/// A file read in mail under an id the record already holds as another
+	/// event is kept and not recorded: the record is append-only, and one
+	/// message is one event. It is counted once and the cursor moves on, so
+	/// nothing stays open (C1906's refusal would alert while it is newest).
+	#[tokio::test]
+	async fn an_id_the_record_holds_otherwise_is_kept_unrecorded_and_counted_once() {
+		let recorder = metrics_util::debugging::DebuggingRecorder::new();
+		let snapshotter = recorder.snapshotter();
+		let _recorder = metrics::set_default_local_recorder(&recorder);
+		let (pool, fake) = (pool().await, Fake::default());
+		taken(&pool, "e-1", APPLIED).await;
+		let (name, body) = mail_outcome("mail-1", APPLIED, "screen");
+		fake.add_outcome(1, &name, &body);
+		pass_at(&pool, &fake, "2026-12-08T15:00:00.000Z").await.unwrap();
+		let (_, other) = mail_outcome("mail-1", APPLIED, "rejected");
+		let again = Fake::default();
+		again.add_outcome(2, "outcome-mail-1.json", &other);
+		sqlx::query("DELETE FROM mailbox_item").execute(&pool).await.unwrap();
+		let outcome = pass_at(&pool, &again, "2026-12-08T15:15:00.000Z").await.unwrap();
+		assert_eq!((outcome.kept, outcome.refused.len(), outcome.open_incoming), (1, 0, 0));
+		let held_outcomes = outcomes(&pool).await;
+		assert_eq!(held_outcomes.len(), 1);
+		assert!(held_outcomes[0].1.contains("\"screen\""), "the record is never rewritten");
+
+		// One message read as an outcome and as a waiting reply: the second is
+		// kept and not recorded, whatever it waits on.
+		taken(&pool, "mail-9", "acme|qa|remote").await;
+		let (name, body) = mail_outcome("mail-9", "other|posting|remote", "reply");
+		again.add_outcome(3, &name, &body);
+		let (_, body) = mail_outcome("mail-10", APPLIED, "screen");
+		again.add_outcome(4, "outcome-mail-10.json", &body);
+		let (name, body) = mail_waiting("mail-10", "screen");
+		again.add_outcome(5, &name, &body);
+		let outcome = pass_at(&pool, &again, "2026-12-08T15:30:00.000Z").await.unwrap();
+		assert_eq!((outcome.kept, outcome.refused.len(), outcome.open_incoming), (3, 0, 0));
+		let ids: Vec<String> = outcomes(&pool).await.into_iter().map(|(id, _)| id).collect();
+		assert_eq!(ids, ["mail-1", "mail-10"]);
+		assert_eq!(failures(&snapshotter), [(String::from("read_body"), 3)], "each counted once");
+
+		// The other order: an outcome kept to wait for its application, then
+		// a second file of its message. The outcome keeps waiting; the second
+		// is kept and not recorded, counted once.
+		let (name, body) = mail_outcome("mail-11", "nobody|applied|here", "reply");
+		again.add_outcome(6, &name, &body);
+		let (name, body) = mail_waiting("mail-11", "reply");
+		again.add_outcome(7, &name, &body);
+		let outcome = pass_at(&pool, &again, "2026-12-08T15:40:00.000Z").await.unwrap();
+		assert_eq!((outcome.kept, outcome.refused.len(), outcome.open_incoming), (2, 0, 0));
+		let under_id: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM jobs_event WHERE event_id = 'mail-11'")
+			.fetch_one(&pool)
+			.await
+			.unwrap();
+		assert_eq!(under_id, 0, "neither is recorded");
+		assert_eq!(failures(&snapshotter), [(String::from("read_body"), 1)]);
+
+		// An application of the outcome's own message is recorded, since the
+		// outcome may wait on it alone: the outcome under its id is then never
+		// recorded, and is counted once.
+		let (name, body) = mail_outcome("mail-12", INDEED, "screen");
+		again.add_outcome(8, &name, &body);
+		let (name, body) = mail_application("mail-12", INDEED);
+		again.add_outcome(9, &name, &body);
+		let outcome = pass_at(&pool, &again, "2026-12-08T15:42:00.000Z").await.unwrap();
+		assert_eq!((outcome.kept, outcome.refused.len(), outcome.open_incoming), (2, 0, 0));
+		let ids: Vec<String> = applications(&pool).await.into_iter().map(|(id, _)| id).collect();
+		assert_eq!(ids, ["mail-12"], "the application stands");
+		assert!(!outcomes(&pool).await.iter().any(|(id, _)| id == "mail-12"));
+		assert_eq!(failures(&snapshotter), [(String::from("read_body"), 1)], "the outcome, counted once");
+		pass_at(&pool, &again, "2026-12-08T15:45:00.000Z").await.unwrap();
+		assert!(failures(&snapshotter).is_empty(), "and never again: a snapshot holds what came since the last");
+	}
+
+	/// A posting applied to through Indeed: no pick on the phone, no `taken`.
+	const INDEED: &str = "indeed co|data analyst|remote";
+
+	/// An application to the posting [`INDEED`] names, as the mail pass puts
+	/// it (`some-ui.job-application/1`).
+	fn mail_application(id: &str, fingerprint: &str) -> (String, String) {
+		assert_eq!(fingerprint, INDEED, "its company, title and location are INDEED's");
+		(
+			String::from("applied-") + id + ".json",
+			serde_json::json!({
+				"schema": "some-ui.job-application/1", "id": id, "fingerprint": fingerprint,
+				"company": "Indeed Co.", "title": "Data Analyst", "location": "Remote", "board": "indeed",
+				"on": "2026-12-08", "sent": "2026-12-08T13:00:00Z", "note": "Applied, by email"
+			})
+			.to_string(),
+		)
+	}
+
+	async fn applications(pool: &SqlitePool) -> Vec<(String, String)> {
+		sqlx::query_as("SELECT event_id, body FROM jobs_event WHERE subject_id = ?1 AND json_extract(body, '$.type') = 'applied' ORDER BY rowid")
+			.bind(OWNER)
+			.fetch_all(pool)
+			.await
+			.unwrap()
+	}
+
+	/// paulgsc/some-ui#3789 (the owner, 2026-12-09: "Indeed will
+	/// automatically generate the email confirming the application. So we
+	/// need that routine to read that and do the reconciliation"): an
+	/// application the Jobs routine read in the owner's mail, in the same
+	/// `outcome` folder, is kept and recorded as the record's `applied`
+	/// event, from mail, for a posting the phone never picked. An outcome
+	/// read before it waits, and is recorded with it in the same pass; one
+	/// read after it is recorded at once. Read again, nothing more is written.
+	#[tokio::test]
+	async fn an_application_read_in_mail_is_recorded_and_its_replies_match_it() {
+		let (pool, fake) = (pool().await, Fake::default());
+		// This process has swept already: what follows is recorded as it is read.
+		pass_at(&pool, &fake, "2026-12-08T14:45:00.000Z").await.unwrap();
+		let (early, body) = mail_outcome("mail-21", INDEED, "viewed");
+		fake.add_outcome(1, &early, &body);
+		let (name, body) = mail_application("mail-20", INDEED);
+		fake.add_outcome(2, &name, &body);
+		let outcome = pass_at(&pool, &fake, "2026-12-08T15:00:00.000Z").await.unwrap();
+		assert_eq!((outcome.kept, outcome.refused.len(), outcome.open_incoming), (2, 0, 0));
+		let applied = applications(&pool).await;
+		assert_eq!(applied.len(), 1);
+		assert_eq!(
+			serde_json::from_str::<serde_json::Value>(&applied[0].1).unwrap(),
+			serde_json::json!({
+				"id": "mail-20", "at": "2026-12-08T13:00:00Z", "type": "applied", "fingerprint": INDEED,
+				"company": "Indeed Co.", "title": "Data Analyst", "location": "Remote", "board": "indeed",
+				"on": "2026-12-08", "note": "Applied, by email", "source": "mail"
+			}),
+			"the record's application, from mail, with no pick behind it"
+		);
+		let recorded = outcomes(&pool).await;
+		assert_eq!(recorded.len(), 1, "the outcome read before its application, recorded with it");
+		assert_eq!(recorded[0].0, "mail-21");
+
+		let (later, body) = mail_outcome("mail-22", INDEED, "screen");
+		fake.add_outcome(3, &later, &body);
+		pass_at(&pool, &fake, "2026-12-08T15:15:00.000Z").await.unwrap();
+		let ids: Vec<String> = outcomes(&pool).await.into_iter().map(|(id, _)| id).collect();
+		assert_eq!(ids, ["mail-21", "mail-22"], "one read after it, recorded at once");
+
+		// Read by a home that no longer holds the files: nothing more.
+		sqlx::query("DELETE FROM mailbox_item").execute(&pool).await.unwrap();
+		let again = Fake::default();
+		again.add_outcome(4, &name, &mail_application("mail-20", INDEED).1);
+		let outcome = pass_at(&pool, &again, "2026-12-08T15:30:00.000Z").await.unwrap();
+		assert_eq!((outcome.kept, outcome.refused.len()), (1, 0));
+		assert_eq!(applications(&pool).await, applied);
+	}
+
+	/// An outcome a process kept before its application was read in mail is
+	/// found by the sweep of a later process once one is: an `applied` event
+	/// is an application as a `taken` one is (C1908).
+	#[tokio::test]
+	async fn the_sweep_records_an_outcome_whose_application_was_read_in_mail() {
+		let pool = pool().await;
+		let (name, body) = mail_outcome("mail-31", INDEED, "rejected");
+		sqlx::query("INSERT INTO mailbox_item (subject_id, folder, name, seq, sha256, size, body, pulled_at) VALUES (?1, 'outcome', ?2, 1, 's', 0, ?3, 'now')")
+			.bind(OWNER)
+			.bind(&name)
+			.bind(body.as_bytes())
+			.execute(&pool)
+			.await
+			.unwrap();
+		let applied = serde_json::json!({
+			"id": "mail-30", "at": "2026-12-08T13:00:00Z", "type": "applied", "fingerprint": INDEED,
+			"company": "Indeed Co.", "title": "Data Analyst", "location": "Remote", "board": "indeed",
+			"on": "2026-12-08", "note": "Applied, by email", "source": "mail"
+		});
+		let mut conn = pool.acquire().await.unwrap();
+		jobs_repo::put_event(
+			&mut conn,
+			jobs_repo::Writer::Mail,
+			OWNER,
+			"mail-30",
+			applied.to_string().as_bytes(),
+			"2026-12-08T13:00:01.000Z",
+		)
+		.await
+		.unwrap();
+		drop(conn);
+		pass_at(&pool, &Fake::default(), "2026-12-08T15:00:00.000Z").await.unwrap();
+		let recorded = outcomes(&pool).await;
+		assert_eq!(recorded.len(), 1);
+		assert_eq!(recorded[0].0, "mail-31");
+	}
+
+	/// An application that is not one under its own name is refused as the
+	/// folder's other files are, neither kept nor recorded; one under an id
+	/// the record holds otherwise is kept and never recorded.
+	#[tokio::test]
+	async fn an_application_that_does_not_read_is_refused_and_one_under_a_held_id_kept() {
+		let (pool, fake) = (pool().await, Fake::default());
+		taken(&pool, "mail-40", APPLIED).await;
+		let (_, body) = mail_application("mail-41", INDEED);
+		fake.add_outcome(1, "outcome-mail-41.json", &body);
+		let (name, body) = mail_application("mail-42", INDEED);
+		fake.add_outcome(2, &name, &body.replace("\"note\"", "\"pickId\":\"blu-7f2a\",\"note\""));
+		let (name, body) = mail_application("mail-43", INDEED);
+		fake.add_outcome(3, &name, &body.replace("Data Analyst", "Data Scientist"));
+		let (name, body) = mail_application("mail-44", INDEED);
+		fake.add_outcome(4, &name, &body.replace("\"on\":\"2026-12-08\"", "\"on\":\"2026-12-07\""));
+		let (name, body) = mail_application("mail-45", INDEED);
+		fake.add_outcome(5, &name, &body.replace("Applied, by email", "Thanks for applying, Paul"));
+		let (name, body) = mail_application("mail-46", INDEED);
+		fake.add_outcome(6, &name, &body.replace("\"indeed\"", "\"monster\""));
+		let (name, body) = mail_application("mail-40", INDEED);
+		fake.add_outcome(7, &name, &body);
+		let outcome = pass_at(&pool, &fake, "2026-12-08T15:00:00.000Z").await.unwrap();
+		assert_eq!(outcome.refused, ["not_an_outcome"; 6], "its name, its shape, its fingerprint, its day, its note, its board");
+		assert_eq!(outcome.kept, 1, "the one under an id held otherwise is kept, and not recorded");
+		assert!(applications(&pool).await.is_empty());
+	}
+
+	fn mail_waiting(id: &str, outcome: &str) -> (String, String) {
+		(
+			String::from("waiting-") + id + ".json",
+			serde_json::json!({
+				"schema": "some-ui.job-waiting/1", "id": id, "company": "Acme", "outcome": outcome,
+				"on": "2026-12-07", "sent": "2026-12-08T03:00:00Z", "note": "An interview asked for by email"
+			})
+			.to_string(),
+		)
+	}
+
+	/// A reply that waits on the owner and matches no application is kept
+	/// and recorded at once as the record's `mail-waiting` event, waiting on
+	/// nothing, dated by the owner's day (`sent` at 03:00 UTC is the 7th in
+	/// Los Angeles). A rejection or a view is never one, and one under an id
+	/// held otherwise is kept and not recorded.
+	#[tokio::test]
+	async fn a_reply_waiting_on_the_owner_is_recorded_as_it_is_kept() {
+		let (pool, fake) = (pool().await, Fake::default());
+		let (name, body) = mail_waiting("mail-50", "interview");
+		fake.add_outcome(1, &name, &body);
+		let (name, body) = mail_waiting("mail-51", "rejected");
+		fake.add_outcome(2, &name, &body);
+		let (name, body) = mail_waiting("mail-52", "screen");
+		fake.add_outcome(3, &name, &body.replace("2026-12-07", "2026-12-08"));
+		let (_, body) = mail_waiting("mail-53", "offer");
+		fake.add_outcome(4, "outcome-mail-53.json", &body);
+		taken(&pool, "mail-54", APPLIED).await;
+		let (name, body) = mail_waiting("mail-54", "reply");
+		fake.add_outcome(5, &name, &body);
+		let outcome = pass_at(&pool, &fake, "2026-12-08T15:00:00.000Z").await.unwrap();
+		assert_eq!(outcome.refused, ["not_an_outcome", "not_an_outcome", "not_an_outcome"]);
+		assert_eq!(outcome.kept, 2, "mail-54 is kept, and not recorded: the record holds it as a pick taken");
+		let waiting: Vec<(String, String)> = sqlx::query_as("SELECT event_id, body FROM jobs_event WHERE subject_id = ?1 AND json_extract(body, '$.type') = 'mail-waiting'")
+			.bind(OWNER)
+			.fetch_all(&pool)
+			.await
+			.unwrap();
+		assert_eq!(waiting.len(), 1);
+		assert_eq!(
+			serde_json::from_str::<serde_json::Value>(&waiting[0].1).unwrap(),
+			serde_json::json!({
+				"id": "mail-50", "at": "2026-12-08T03:00:00Z", "type": "mail-waiting", "company": "Acme",
+				"event": "interview", "on": "2026-12-07", "note": "An interview asked for by email", "source": "mail"
+			})
+		);
+	}
+
 	#[tokio::test]
 	async fn no_transcript_is_filed_for_a_deleted_subject() {
 		let (pool, fake) = (pool().await, Fake::default());
@@ -3226,7 +4156,8 @@ mod tests {
 							"/v1/drama/items",
 							"/v1/run/items",
 							"/v1/leetype/items",
-							"/v1/picked/items"
+							"/v1/picked/items",
+							"/v1/outcome/items"
 						]
 						.iter()
 						.any(|read| path.starts_with(read)),
@@ -3548,15 +4479,15 @@ mod tests {
 	}
 
 	/// The ledger's MI6 (paulgsc/some-ui `packages/assurance`): with nothing
-	/// to do, an archiving pass lists the six folders home reads, ten folders'
-	/// asks and ten folders' live files, 26 requests, and none of them is for
+	/// to do, an archiving pass lists the seven folders home reads, ten folders'
+	/// asks and ten folders' live files, 27 requests, and none of them is for
 	/// written reflections, whether home filed none, or only ones too young.
 	#[tokio::test]
 	async fn an_idle_pass_asks_nothing_of_reflections() {
 		let (pool, vault) = (pool().await, Vault::default());
 		archive_pass(&pool, &vault).await;
 		let idle = vault.seen.lock().unwrap().clone();
-		assert_eq!(idle.len(), 26, "{idle:?}");
+		assert_eq!(idle.len(), 27, "{idle:?}");
 		assert!(!idle.iter().any(|path| path.contains(" /v1/reflection/")), "{idle:?}");
 
 		let (name, body) = reflection_handed(&pool, "r-young", YOUNG).await;
@@ -3566,7 +4497,7 @@ mod tests {
 		vault.seen.lock().unwrap().clear();
 		assert!(archive_pass(&pool, &vault).await.archived.is_empty());
 		let requests = vault.seen.lock().unwrap().clone();
-		assert_eq!(requests.len(), 26, "a reflection too young to archive costs no request: {requests:?}");
+		assert_eq!(requests.len(), 27, "a reflection too young to archive costs no request: {requests:?}");
 		assert!(!requests.iter().any(|path| path.contains(" /v1/reflection/")), "{requests:?}");
 	}
 
@@ -3627,7 +4558,7 @@ mod tests {
 			vault.seen.lock().unwrap().clear();
 			assert!(archive_pass(&pool, &vault).await.archived.is_empty());
 			let idle = vault.seen.lock().unwrap().clone();
-			assert_eq!(idle.len(), 26, "{idle:?}");
+			assert_eq!(idle.len(), 27, "{idle:?}");
 			assert!(!idle.iter().any(|path| path.contains(" /v1/reflection/")), "answered, it is owed no more: {idle:?}");
 		}
 	}
@@ -3657,7 +4588,7 @@ mod tests {
 			vault.seen.lock().unwrap().clear();
 			assert!(archive_pass(&pool, &vault).await.archived.is_empty());
 			let idle = vault.seen.lock().unwrap().clone();
-			assert_eq!(idle.len(), 26, "{idle:?}");
+			assert_eq!(idle.len(), 27, "{idle:?}");
 			assert!(!idle.iter().any(|path| path.contains(" /v1/prompt/")), "answered, it is owed no more: {idle:?}");
 		}
 	}
@@ -3727,7 +4658,7 @@ mod tests {
 		vault.seen.lock().unwrap().clear();
 		assert!(archive_pass(&pool, &vault).await.archived.is_empty());
 		let requests = vault.seen.lock().unwrap().clone();
-		assert_eq!(requests.len(), 26, "a prompt too young to archive costs no request: {requests:?}");
+		assert_eq!(requests.len(), 27, "a prompt too young to archive costs no request: {requests:?}");
 		assert!(!requests.iter().any(|path| path.contains(" /v1/prompt/")), "{requests:?}");
 	}
 
@@ -3853,7 +4784,7 @@ mod tests {
 		vault.add("feedback", 2, &young, &young_body, YOUNG);
 		assert!(archive_pass(&pool, &vault).await.archived.is_empty());
 		let requests = vault.seen.lock().unwrap().clone();
-		assert_eq!(requests.len(), 26, "a note too young to archive costs no request: {requests:?}");
+		assert_eq!(requests.len(), 27, "a note too young to archive costs no request: {requests:?}");
 		assert!(!requests.iter().any(|path| path.contains(" /v1/feedback/")), "{requests:?}");
 
 		feedback_handed(&pool, "n-old", OLD).await;
@@ -3895,7 +4826,7 @@ mod tests {
 			vault.seen.lock().unwrap().clear();
 			assert!(archive_pass(&pool, &vault).await.archived.is_empty());
 			let idle = vault.seen.lock().unwrap().clone();
-			assert_eq!(idle.len(), 26, "{idle:?}");
+			assert_eq!(idle.len(), 27, "{idle:?}");
 			assert!(!idle.iter().any(|path| path.contains(" /v1/feedback/")), "answered, it is owed no more: {idle:?}");
 		}
 	}
@@ -4472,6 +5403,7 @@ mod tests {
 			mailbox_kit::Folder::Index,
 			mailbox_kit::Folder::Pickup,
 			mailbox_kit::Folder::Picked,
+			mailbox_kit::Folder::Outcome,
 			mailbox_kit::Folder::Deploy,
 			mailbox_kit::Folder::Deployed,
 		];
@@ -4484,17 +5416,20 @@ mod tests {
 	}
 
 	/// MI6 (paulgsc/some-ui `packages/assurance`): with archiving, a pass with
-	/// nothing to do lists six folders it reads (`picked` the sixth,
-	/// CONVEYOR3), ten folders' asks and ten folders' live files, 26
-	/// requests, and never the index; once home holds a file, a pass where
-	/// nothing arrived, no pick lapsed and no moment the reflections index
-	/// carries passed, on a later day included, makes the same 26.
+	/// nothing to do lists seven folders it reads (`picked` the sixth,
+	/// CONVEYOR3; `outcome` the seventh, paulgsc/some-ui#3789), ten folders'
+	/// asks and ten folders' live files, 27 requests, and never the index;
+	/// once home holds a file, a pass where nothing arrived, no pick lapsed
+	/// and no moment the reflections index carries passed, on a later day
+	/// included, makes the same 27.
 	///
 	/// Named `an_idle_pass_makes_twenty_five_requests_and_none_reaches_the_index`
-	/// until `picked` was read: some-ui's assurance ledger may name this
-	/// proof by that name until it moves to this one.
+	/// until `picked` was read, and
+	/// `an_idle_pass_makes_twenty_six_requests_and_none_reaches_the_index`
+	/// until `outcome` was: some-ui's assurance ledger may name this proof by
+	/// either name until it moves to this one.
 	#[tokio::test]
-	async fn an_idle_pass_makes_twenty_six_requests_and_none_reaches_the_index() {
+	async fn an_idle_pass_makes_twenty_seven_requests_and_none_reaches_the_index() {
 		let (pool, vault) = (pool().await, Vault::default());
 		let last = LastIndexes::default();
 		let pass = |now: &'static str| {
@@ -4514,7 +5449,7 @@ mod tests {
 			}
 		};
 		let (_, seen) = pass("2026-10-23T15:00:00.000Z").await;
-		assert_eq!(seen.len(), 26, "{seen:?}");
+		assert_eq!(seen.len(), 27, "{seen:?}");
 		assert!(seen.iter().all(|request| request.starts_with("Get ") && !request.contains("/v1/index/")), "{seen:?}");
 
 		let (name, body) = digest_picking("2026-10-23", "sw-0001");
@@ -4523,11 +5458,11 @@ mod tests {
 		assert_eq!(busy.indexed, ["added"]);
 		assert_eq!(seen.iter().filter(|request| request.starts_with("Put /v1/index/items/index-jobs-")).count(), 1);
 		// Nothing arrived, and on the 24th and 25th in Los Angeles the open pick
-		// has not lapsed: 26 requests, the same as an empty mailbox's.
+		// has not lapsed: 27 requests, the same as an empty mailbox's.
 		for now in ["2026-10-23T15:30:00.000Z", "2026-10-24T15:30:00.000Z", "2026-10-25T15:30:00.000Z"] {
 			let (idle, seen) = pass(now).await;
 			assert!(idle.indexed.is_empty(), "{now}");
-			assert_eq!(seen.len(), 26, "nothing moved on {now}: {seen:?}");
+			assert_eq!(seen.len(), 27, "nothing moved on {now}: {seen:?}");
 			assert!(seen.iter().all(|request| !request.contains("/v1/index/")), "{seen:?}");
 		}
 
@@ -4547,22 +5482,22 @@ mod tests {
 		.unwrap();
 		let reflections_put = |seen: &[String]| seen.iter().filter(|request| request.starts_with("Put /v1/index/items/index-reflections-")).count();
 		let (arrived, seen) = pass("2026-10-25T15:45:00.000Z").await;
-		assert_eq!((arrived.indexed, reflections_put(&seen), seen.len()), (vec!["added"], 1, 27), "{seen:?}");
+		assert_eq!((arrived.indexed, reflections_put(&seen), seen.len()), (vec!["added"], 1, 28), "{seen:?}");
 		// The 26th in Los Angeles: the Jobs pick lapses, which is the Jobs
 		// index's one put, not the reflections index's.
 		let (lapsed, seen) = pass("2026-10-26T15:00:00.000Z").await;
-		assert_eq!((lapsed.indexed, reflections_put(&seen), seen.len()), (vec!["added"], 0, 27), "{seen:?}");
+		assert_eq!((lapsed.indexed, reflections_put(&seen), seen.len()), (vec!["added"], 0, 28), "{seen:?}");
 		for now in ["2026-10-26T15:30:00.000Z", "2026-10-27T15:39:59.999Z"] {
 			let (idle, seen) = pass(now).await;
 			assert!(idle.indexed.is_empty(), "{now}");
-			assert_eq!(seen.len(), 26, "still waiting on {now}: {seen:?}");
+			assert_eq!(seen.len(), 27, "still waiting on {now}: {seen:?}");
 		}
 		let (missed, seen) = pass("2026-10-27T15:40:00.000Z").await;
-		assert_eq!((missed.indexed, reflections_put(&seen), seen.len()), (vec!["added"], 1, 27), "the wait ends: {seen:?}");
+		assert_eq!((missed.indexed, reflections_put(&seen), seen.len()), (vec!["added"], 1, 28), "the wait ends: {seen:?}");
 		for now in ["2026-10-27T15:55:00.000Z", "2026-10-28T15:30:00.000Z", "2026-11-30T15:30:00.000Z"] {
 			let (idle, seen) = pass(now).await;
 			assert!(idle.indexed.is_empty(), "{now}");
-			assert_eq!(seen.len(), 26, "nothing moved on {now}: {seen:?}");
+			assert_eq!(seen.len(), 27, "nothing moved on {now}: {seen:?}");
 		}
 	}
 

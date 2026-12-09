@@ -97,12 +97,19 @@ pub struct Counts {
 	/// The relay's pass found main had moved past the release asked for.
 	#[serde(default)]
 	pub superseded: u64,
-	/// Ticks of the deploy relay (`envctl relay`) that could not read the
-	/// mailbox's asks, main's release, or write the marker.
+	/// The relay's pass found the release asked for already applied (a
+	/// `make home-deploy` got there first).
+	#[serde(default)]
+	pub already_applied: u64,
+	/// Failures of the deploy relay's check (`envctl relay`): a tick that
+	/// could not start, read the mailbox's asks, its cursor, main's release
+	/// or the release applied, or write the marker or its cursor.
 	#[serde(default)]
 	pub relay_failed: u64,
-	/// Reports of a deploy the relay could not put in the mailbox; each
-	/// stays for the next tick.
+	/// Reports of a deploy that did not reach the mailbox: one the relay
+	/// could not put (it stays for the next tick, or is dropped when the
+	/// mailbox will never take it), one an on-demand pass could not queue,
+	/// and each dropped past the outbox's 20 (#1326).
 	#[serde(default)]
 	pub report_failed: u64,
 }
@@ -195,11 +202,12 @@ pub(crate) fn decide(needs: u32, now: i64, recorded: &Recorded, marker_waiting: 
 /// open at `home-deploy`'s `read_state` until a sweep reads it
 /// (`metrics::deploy::record_state`).
 /// `/compat` still decides as if nothing were recorded, so a newer client's
-/// deploy runs and a garbled record is written anew. One envctl can't
-/// replace either (a directory in its place, no permission) does not heal:
-/// with no last pull read, `PULL_GAP` and `UNMET_RETRY` hold nothing back
-/// and each newer ask pulls again, until `HomeFailuresOpen` brings someone
-/// to it.
+/// ask still writes the marker; but envctl reads the record strictly and
+/// refuses the deploy, clearing the marker, rather than write it anew from
+/// nothing (#1326). So an unreadable record never heals by itself: every
+/// newer ask starts a pass that is refused, and no on-demand or relayed
+/// deploy runs until someone repairs it, which `HomeFailuresOpen` brings
+/// them to.
 ///
 /// # Errors
 /// The record is there and can't be read, or is not a record.

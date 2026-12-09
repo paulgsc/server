@@ -1688,6 +1688,7 @@ mod tests {
 		"INSERT INTO report_video_link (subject_id, week, youtube_id, recorded_at) VALUES (?1, '2026-W46', 'dQw4w9WgXcQ', 'now')",
 		"INSERT INTO report_video_deletion (subject_id, week, step, youtube_id, size, deleted_at) VALUES (?1, '2026-W46', 'video', 'dQw4w9WgXcQ', 1, 'now')",
 		"INSERT INTO written_reflection (subject_id, reflection_id, session_id, at, at_ms, text, written_at) VALUES (?1, 'r', 's', 'then', NULL, 't', 'now')",
+		"INSERT INTO clock_record (subject_id, record_id, kind, day, recorded_at, body, written_at) VALUES (?1, 'c', 'skip', 0, 'then', '{}', 'now')",
 		"INSERT INTO drama_prompt (subject_id, stamp, text, written_at) VALUES (?1, 'drama-20261101T000000000Z', 't', 'now')",
 		"INSERT INTO conversation_event (subject_id, conversation_id, seq, event, at, body, stored_at) VALUES (?1, 'c', 1, 'topic', 'then', '{\"event\":\"topic\",\"at\":\"then\"}', 'now')",
 		"INSERT INTO conversation_render (subject_id, conversation_id, version, stage, key, feed, voice, given_at) VALUES (?1, 'c', 1, 'video', 'c-2026-12-06', 'playoff-delta', 'kokoro', 'now')",

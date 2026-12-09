@@ -51,13 +51,13 @@ pub const SUBJECT_SCOPED_TABLES: &[(&str, &str)] = &[
 	),
 	(
 		"bite_match",
-		"which play each of the owner's game bites was matched to (paulgsc/some-ui#2081, GWB7): the bite by id, the scenario, ESPN's play id or why none, the seconds between them, the engine's version, and when; see docs/identity.md invariant 23",
+		"which play each of the owner's game bites was matched to (paulgsc/some-ui#2081, GWB7): the bite by id, the scenario, ESPN's play id or why none, the seconds between them, the engine's version, and when; for a bite said with no game known, the game home placed it in or why none (no row carries those yet, paulgsc/server#1388); see docs/identity.md invariant 23",
 	),
 	("engagement_charge", "engagement model state"),
 	("engagement_gate", "the waker's due index"),
 	(
 		"game_bite",
-		"what each of the owner's game bites (a voice note said while watching a game) was said about and what the screen showed: the scenario and how it came to be said, the offer, the live strip and context line, whether they were watching, when they started saying it, the phone's clock offset, the mode and the scenario set's version; see docs/identity.md invariant 23",
+		"what each of the owner's game bites (a voice note said while watching a game) was said about and what the screen showed: the scenario and how it came to be said, the offer, the live strip and context line, whether they were watching, when they started saying it, the phone's clock offset, for a bite said with no game known the phone's UTC offset (coarse location), the mode and the scenario set's version; see docs/identity.md invariant 23",
 	),
 	(
 		"idea_answer",
@@ -302,6 +302,10 @@ pub const SUBJECT_SCOPED_TABLES: &[(&str, &str)] = &[
 	(
 		"written_reflection",
 		"each written reflection the owner's phone sent home (paulgsc/some-ui#2178): the typed line as typed, the session it is about, when it was written and how far into the session, and when it reached home; see docs/identity.md invariant 29",
+	),
+	(
+		"clock_record",
+		"each record the owner's phone kept for Clock and sent home (paulgsc/some-ui#3705): what the owner said they were doing and when, skipped practice and why, corrected shifts, appointments and errands with their notes, guesses a correction dropped, each day's plan, and each tune the owner accepted or declined (paulgsc/some-ui#3714), as sent, with the day it is about and when it reached home; see docs/identity.md invariant 42",
 	),
 ];
 

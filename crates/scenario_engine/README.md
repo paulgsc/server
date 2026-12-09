@@ -69,9 +69,22 @@ recover included) and any special-teams touchdown (a kick, punt or
 blocked-kick return) is a big play whatever its yards: big at least, and
 bigger if its yards earn it (the owner, 2026-11-21, C967). A turnover on
 downs is not one (the owner, C967 closed), nor is a field goal kicked,
-made or missed (a blocked one run back is its kick return). Everything else is big by its yards alone (D8). A blocked punt the
+made or missed: the kick stays out, and one run back is its kick return,
+a missed one too (the owner, C1840). Everything else is big by its yards alone (D8). A blocked punt the
 other side runs back is its punt return, a blocked field goal its kick
-return (#3334); the kickers' own recovery gains nothing.
+return (#3334), big from 20 yards as a blocked punt's is: a blocked kick
+has no ordinary return for the kickoff's 40-yard bar (the owner, C1842).
+The kickers' own recovery of their blocked kick gains nothing.
+
+A kick is read against the kickers, since ESPN gives them the ball
+(#1092): the returners' muff or fumble after the kick that the kickers
+have at the end (the last "recovered by") is a turnover, the returners'
+fumble lost, its return the kickers' and its unit their special teams',
+both sides of it (the owner, C1841); a ball the returners kept, or a
+blocked kick the other side ran back, is none. A turnover is read as the
+play stood, like every other reading (#1093). ESPN's scoring-summary
+texts ("50 Yd pass from …", "76 Yd Return of Blocked Field Goal (… Kick)")
+give their yards, kind and distance, and carry their try (#1089).
 
 A play is read as it stood. After a review that reversed it, only ESPN's
 ruling after "REVERSED." counts, so a return touchdown taken back is not
@@ -252,6 +265,15 @@ keeps says which the phone showed.
   seen by `now`; "just happened" counts from when home first saw a play. So
   the whole log replayed at a bite's time gives the offer the phone could
   have shown then (GWB7). Tested: `the_whole_log_at_a_time_offers_what_the_log_held_then`.
+  **One exception, the matcher's** (C1843, paulgsc/server#1349): to find
+  the snap an offer was about (`its_play`'s snap to come and opening
+  kickoff), a play home first saw more than two minutes after ESPN's time
+  for it (a backfill: home was down when it happened) counts as seen when
+  home would have seen it had it been up, ESPN's time plus 20 s
+  (`read::Seen::sighted`). Nothing that says what the phone was shown
+  reads it, `could_be` included: a said-first proposal across an outage is
+  refused, so the bite stays unmapped, never mislabelled. Tested:
+  `a_bite_on_the_snap_to_come_across_an_outage_is_about_that_snap`.
 - **SE3: one rule per moment.** Whether a scenario is offered is decided only
   by the rule for its catalog `Moment`, in `src/rules.rs`; a scenario added
   to the catalog with an existing moment is offered by that moment's rule.

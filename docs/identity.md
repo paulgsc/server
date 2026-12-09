@@ -212,6 +212,7 @@ above the button that deletes (invariant 22):
 | Studio's finished videos, queued to be made | `studio_video_queued` |
 | Korean's word sets and reading records | `korean_entry` |
 | Written reflections | `written_reflection` |
+| Clock's records: what the owner told Clock, the shifts, events and notes they gave it, the plans it made, and the tunes the owner decided | `clock_record` |
 | Drama prompts | `drama_prompt` |
 | Notes on the feeds' episodes | `episode_note` |
 | Conversation essays' records: topics, points, podcast versions, flags, the green light, emotion notes and preview approvals | `conversation_event` |
@@ -398,7 +399,10 @@ public game data as a list: every play home kept of a game, as the scenarios
 it was. It holds nothing of the person and keeps no take, but it is a
 `Paired` phone's all the same, as the socket is (no session is `401`, a
 browser's cookie session `403`), so home answers nothing to a client that is
-not the owner's phone. Nothing of the request is stored or logged.
+not the owner's phone. Nothing of the request is stored or logged. The
+chosen teams' seasons (`GET /games/schedule`, the same module) are held to
+the same: public game data, but which teams it lists is the owner's
+game-teams setting, so only the owner's paired phone reads it.
 
 That is not a defence against script running on the app's own origin (an
 XSS). Such script can start a pairing with the cookie and hand the code to a
@@ -646,7 +650,9 @@ nowhere is marked as such and belongs to review.
     of the six subject-scoped places that store something the learner wrote
     rather than something the server observed (the aph and Jobs records, the
     LeetType session log, the Korean record and Studio's log, invariants 15,
-    16, 18, 25 and 26, are the others): items
+    16, 18, 25 and 26, are the others; the Jobs record also holds what the
+    owner's own Jobs routine read in their mail of an application, marked
+    so, invariant 16): items
     they generated and chose to keep (`PUT /shelf/:activity/:key`,
     docs/study-nudge.md, "Learner shelf").
     A row is the subject, the activity, the item's key, its content hash, when
@@ -745,20 +751,88 @@ nowhere is marked as such and belongs to review.
     `UPDATE` is refused), `the_record_leaves_with_the_account`, and
     `handlers::aph`'s `refusals_name_their_fields_and_records_stay_apart`.
 
-16. **The Jobs record is append-only, and holds what the owner recorded.**
+16. **The Jobs record is append-only, and holds what the owner recorded,
+    and what their own Jobs routine read in their mail of their
+    applications and what came of them.**
     `jobs_event` keeps the owner's Jobs log once the phone is paired
     (paulgsc/some-ui `apps/www/src/lib/jobs`): every event,
     as the phone recorded it, checked and re-serialised (picks taken, passed
     or archived and why, postings read, why the owner fits one taken, how
-    applying went, outcomes, postings found by hand), when the phone recorded
-    it and when it reached home. An event is never updated
+    applying went, outcomes, postings found by hand, and what the owner
+    answered of an outcome that waits on them), when the phone recorded
+    it and when it reached home. An answer (`answered`, call C1955) names an
+    outcome, or a reply waiting on the owner from mail, the record holds, of
+    its own subject, by id
+    (`jobs_repo::put_event` refuses `outcomeId` otherwise), and says `done`,
+    `go` or `no-go`: a `no-go` always says why (`interview` or `assessment`,
+    "I expect I won't do well at it", `role`, `company`, `pay`, `timing`,
+    `other`), a `go` may say how ready, and either may carry the owner's own
+    words. Why a next step is declined is kept as data about the owner (the
+    owner, 2026-12-09, close paraphrase,
+    https://github.com/paulgsc/some-ui/issues/3789#issuecomment-7538081218:
+    "we are also studying me. I'm a first-class artifact. So what I say,
+    especially when I reject a follow-up on a next step, is very important:
+    why?"); only the phone writes one. An outcome may be answered again:
+    every answer is kept, since a changed mind (a `go`, then a `no-go`) is
+    itself the data the owner asked to keep, and the newest stands, as the
+    phone reads it. An answer to a withdrawn outcome is kept, and means
+    nothing while the outcome stays withdrawn. Beside those, and only as `outcome` events
+    marked `"source": "mail"`, the outcomes the owner's Jobs routine read in
+    their mail and put to the Jobs mailbox's `outcome` folder
+    (`some-ui.job-outcome/1`; the owner, 2026-12-08,
+    https://github.com/paulgsc/some-ui/issues/3789#issuecomment-7531555673:
+    "that routine needs to update the mailbox, then home needs to pull from
+    the mailbox. So it updates the job record."; call C1907). And, only as
+    `applied` events, which always say `"source": "mail"`, the applications
+    the routine read in their mail (a confirmation that they applied, through
+    Indeed or anywhere, to a posting the phone may never have picked), put to
+    the same folder as `some-ui.job-application/1` (the owner, 2026-12-09,
+    close paraphrase,
+    https://github.com/paulgsc/some-ui/issues/3789#issuecomment-7537938911:
+    "Indeed will automatically generate the email confirming the
+    application. So we need that routine to read that and do the
+    reconciliation, to do the data entry, to add that one there. And yes, it
+    scans for all jobs, regardless of whether they're on home or not."; call
+    C1950). No digest's pick is behind an application, so it says the
+    posting's company, title and place (each as the mail said it, 1 to 200
+    characters) and the board applied through, and its fingerprint must be
+    theirs (`jobs_repo::fingerprint`, `@some-ui/job-desk`'s, part for part).
+    And, only as `mail-waiting` events, also `"source": "mail"`, a reply the
+    routine read that waits on the owner (a reply, a screen, an interview or
+    an offer, never a rejection or a view) but matches no application: put
+    to the same folder as `some-ui.job-waiting/1`, named by its company
+    alone, and recorded as it is kept, so it waits on the owner, not on an
+    application (call C1953). Each outcome is recorded only against an
+    application the record holds (a `taken` event with its fingerprint, or
+    an `applied` one, `jobs_repo::applied_to`), never matched to another (one
+    whose application has not reached home yet is kept and waits for it,
+    recorded with the application when that is read in mail,
+    `mailbox::pass::keep_mail_read`, or else on the first passes of a later
+    process, `mailbox::pass::record_waiting_outcomes`). Each, application,
+    outcome or waiting reply, is recorded under
+    the id the routine gave it, one per message, so a re-read writes nothing
+    and a second file of one message is kept, never recorded, and counted
+    once (call C1954): one under an id the record holds as another event, or
+    a waiting reply whose message's outcome waits under its id; an
+    application whose message's outcome waits under its id is recorded, and
+    that outcome is then never recorded, counted once;
+    with the routine's few words as its note, never the message's text; and
+    it passes the same checks as the phone's (`jobs_repo::parse_event`). The
+    owner takes an outcome back as any outcome, with `outcome-withdrawn`. Nothing
+    announces one: it is appended, and only the record shows it. An event is never updated
     (a trigger aborts an `UPDATE`) or replaced (a different body under a held
     id is a `409`), and never deleted but with the account. It names voice
     notes by the phone's ids only, and holds no audio: a note's audio, once
     the phone sends it home, is `voice_note_audio`'s (invariant 23). It is
     written only by
     `PUT /jobs/events/:id` and `POST /sync/jobs/batch` (each event as that
-    route), readable only by its own subject, and deleted with
+    route), which refuse a new event that says where it came from (one held
+    already, sent back unchanged, is `unchanged`), and by the
+    `mailbox` poller (`mailbox::pass`, its `keep_mail_read` and
+    `record_waiting_outcomes`) for a mail application, outcome or waiting
+    reply alone
+    (`jobs_repo::Writer`), readable only by its own subject (`GET /jobs`,
+    and `GET /jobs?source=mail` for what mail said alone), and deleted with
     the account by both the sweep and the migration's trigger (invariant 12).
     The one figure that leaves it in aggregate is Applying's debrief friction
     (`jobs_repo::debrief_frictions`, 1 to 5 only): its count and median over
@@ -768,9 +842,29 @@ nowhere is marked as such and belongs to review.
     WALK5; `report_week`'s own paragraph, below). No pick, company, chip
     or word goes with it.
     *Enforced by* `jobs_repo`'s `the_table_holds_exactly_its_described_columns`,
-    `an_event_is_stored_once_and_never_replaced` and
-    `the_record_leaves_with_the_account`, and `handlers::jobs`'s
-    `refusals_name_their_fields_and_records_stay_apart`.
+    `an_event_is_stored_once_and_never_replaced`,
+    `the_record_leaves_with_the_account`,
+    `an_outcome_from_mail_says_so_and_no_other_source_is_one`,
+    `an_application_from_mail_names_its_posting_and_always_says_mail`,
+    `only_the_mail_writer_says_an_outcome_came_from_mail`,
+    `only_the_mail_writer_records_an_application_from_mail`,
+    `a_fingerprint_is_made_as_the_job_desk_makes_it`,
+    `a_reply_waiting_from_mail_asks_only_what_waits_on_the_owner`,
+    `a_reply_waiting_from_mail_is_the_mail_writers_and_can_be_answered`,
+    `an_answer_says_why_with_a_no_go_and_how_ready_only_with_a_go`,
+    `an_answer_names_an_outcome_the_record_holds`,
+    `handlers::jobs`'s `refusals_name_their_fields_and_records_stay_apart`
+    and `the_phone_reads_what_home_recorded_from_mail_and_cannot_write_it`,
+    and `mailbox::pass`'s
+    `an_outcome_read_in_mail_is_recorded_once_as_the_records_outcome`,
+    `an_outcome_that_does_not_read_is_refused_and_one_with_no_application_waits_for_it`,
+    `waiting_outcomes_are_recorded_a_batch_a_pass`,
+    `the_sweep_skips_a_held_outcome_it_no_longer_takes`,
+    `an_id_the_record_holds_otherwise_is_kept_unrecorded_and_counted_once`,
+    `an_application_read_in_mail_is_recorded_and_its_replies_match_it`,
+    `the_sweep_records_an_outcome_whose_application_was_read_in_mail`,
+    `an_application_that_does_not_read_is_refused_and_one_under_a_held_id_kept`
+    and `a_reply_waiting_on_the_owner_is_recorded_as_it_is_kept`.
 
 17. *Retired (2026-10-31).* It held home's record of what each paired phone
     chose to keep sending (`sharing_choice`, one row per change of a choice,
@@ -867,7 +961,16 @@ nowhere is marked as such and belongs to review.
     paulgsc/some-ui#2026) and its `picked` folder (the routine's answer to a
     Studio take's pickup, `some-ui.take-picked/1`: the take's id, its ready
     move's number and the issue it was filed as; paulgsc/some-ui#2875,
-    CONVEYOR3), `mailbox::pass::READS`, and puts only to
+    CONVEYOR3) and its `outcome` folder (what the Jobs routine read in the
+    owner's mail of their applications, told apart by `schema`: an
+    application, `some-ui.job-application/1` (the posting's fingerprint,
+    company, title, place and board), what came of one,
+    `some-ui.job-outcome/1` (the posting's fingerprint and the outcome), and
+    a reply waiting on the owner that matches no application,
+    `some-ui.job-waiting/1` (the company and what it asks); each also the
+    message's id, the day and instant it was sent and the routine's few
+    words; paulgsc/some-ui#3789, invariant 16),
+    `mailbox::pass::READS`, and puts only to
     `decisions`, `scout`, `opened`, `transcript` (what home heard in a voice
     note, as text, for the routines to read instead of transcribing;
     paulgsc/server#463), `leetype-log` (how each finished LeetType session
@@ -895,7 +998,7 @@ nowhere is marked as such and belongs to review.
     time, so what the poller reads and writes is the same whatever woke it.
     Nothing here listens on a port.
     - `mailbox_item`, written only by the poller: each file it kept from
-      those six folders, its bytes as the mailbox held them (they must
+      those seven folders, its bytes as the mailbox held them (they must
       match the listing's SHA-256 and parse as JSON), its hash, size and
       sequence number, and when home read it. Read only by
       `GET /jobs/digests` (`brief`), `GET /jobs/runs` (the jobs routine's
@@ -926,7 +1029,22 @@ nowhere is marked as such and belongs to review.
       take it names moves to `picked-up` with its issue
       (`voice_repo::conveyor::pick_up`, invariant 23) only while the take's
       newest move is still the ready move it names by number, and nothing
-      else of it is kept beyond the file itself.
+      else of it is kept beyond the file itself. An application read in mail
+      is read by the poller from the bytes it is keeping, in the transaction
+      that keeps it: it is recorded in `jobs_event` as an `applied` event
+      with `"source": "mail"` (invariant 16), and in that transaction the
+      outcomes kept and waiting on its posting are read back from
+      `mailbox_item` and recorded (`ITEMS_PER_PASS` of them). A reply waiting
+      on the owner is read the same way and recorded as a `mail-waiting`
+      event at once. An outcome read
+      in mail is read the same way: it is recorded in `jobs_event` as an
+      `outcome` event with `"source": "mail"` when the record holds its
+      application. Otherwise it waits, kept, until an application read in
+      mail records it, or a later process's first
+      passes read it back from `mailbox_item` once the record holds its
+      application, and record it then (`record_waiting_outcomes`,
+      `ITEMS_PER_PASS` a pass; a head batch no build takes any more holds
+      back those behind it, latent, paulgsc/server#1414).
     - `mailbox_outgoing`, written only by `PUT /jobs/files/:name`,
       `PUT /routine/opened`, `PUT /routine/reflections/:id`,
       `PUT /routine/prompts/:stamp`, `PUT /feeds/:feed/notes/:id` and the
@@ -1200,9 +1318,10 @@ nowhere is marked as such and belongs to review.
     Worker's `archive` role, a token apart from `MAILBOX_TOKEN`), each pass
     of `file_host`'s `mailbox` poller takes the files live in any folder for
     `MAILBOX_ARCHIVE_DAYS` (at least 30, the mailbox's own floor), at most
-    `ITEMS_PER_PASS` of them, in every folder but `index`, `pickup` and
-    `picked` (`mailbox::pass::ARCHIVES`; a pickup and its answer stay live
-    in the mailbox until archiving them is decided). For each it reads the bytes, checks them
+    `ITEMS_PER_PASS` of them, in every folder but `index`, `pickup`,
+    `picked` and `outcome` (`mailbox::pass::ARCHIVES`; a pickup, its answer
+    and an outcome read in mail stay live in the mailbox until archiving
+    them is decided). For each it reads the bytes, checks them
     against the listing's size and SHA-256, and stores them in
     `mailbox_archive`, committed, under the deletion hold. Only then does it
     ask the mailbox to archive the file, naming that SHA-256 in `If-Match`,
@@ -1245,7 +1364,7 @@ nowhere is marked as such and belongs to review.
     them.
     *Enforced by* `mailbox::pass`'s
     `archiving_walks_every_folder_but_the_index_and_the_pickups`,
-    `an_idle_pass_makes_twenty_six_requests_and_none_reaches_the_index`
+    `an_idle_pass_makes_twenty_seven_requests_and_none_reaches_the_index`
     (whose fake fails any archive-token request to `index`),
     `an_old_file_is_stored_home_before_the_mailbox_drops_it_and_a_young_one_stays`,
     `a_file_home_cannot_store_stays_live`,
@@ -1291,14 +1410,22 @@ nowhere is marked as such and belongs to review.
     `voice_note` describes each voice note the phone sends home
     (paulgsc/server#460): what it was said for (`reflection`, `jobs`,
     `scene`, `game`, `studio`, `soundbite`, `lens`, `leetype`,
-    `rust-round`, `interview` or `hunch`) and which one, when the phone recorded it and when it reached
+    `rust-round`, `interview`, `hunch` or `day`; since C1893 the kinds are
+    held by the type, `voice_repo::Of`, and no CHECK lists them) and which one, when the phone recorded it and when it reached
     home, its container (`audio/webm`, `audio/ogg` or `audio/mp4`), its size
     and SHA-256. `voice_note_audio` holds its bytes as the phone sent them,
     written in the same transaction. **A game bite is a voice note** (owner,
     paulgsc/some-ui#2074, "Decided" 1, 2026-10-26: bites are voice notes;
     paulgsc/some-ui#2079, GWB5): one said for `game`, its `ref` the game's id
-    (ESPN's event id, as the phone names it), whose audio is kept as every
-    note's is. What the bite was said about and what the screen showed is
+    (ESPN's event id, as the phone names it), or `day:YYYY-MM-DD` for a bite
+    said with no game known (paulgsc/some-ui#3721, GWB22), whose audio is
+    kept as every note's is. Such a day bite may also keep the phone's UTC
+    offset when it was said (`game_bite.tz_minutes`), a hint only. A UTC
+    offset says roughly where in the world the phone was (a band of
+    longitude, about a time zone's width), so it is coarse location, kept
+    only as the phone said it and never logged. Placing a day bite in a game
+    is a follow-up (call C1847); `bite_match.placed_in` will then name that
+    game, public game data, and no row carries it until then. What the bite was said about and what the screen showed is
     `game_bite`'s row beside it, keyed as the note is (the game is the
     note's `ref`, held there only) and written in the same transaction as
     the note and its audio: in short, the scenario and how it came to be
@@ -1315,7 +1442,9 @@ nowhere is marked as such and belongs to review.
     is `bite_mapping`, and beside it `bite_match` holds which play each bite
     was matched to (paulgsc/some-ui#2081, `20261113000500_create_bite_match`):
     both name the bite by id and hold only the scenario, ESPN's play id,
-    versions and times, never what was said or the screen's strip. Both are
+    versions and times (and, in `bite_match`, the game a bite said with no
+    game known was placed in or why none: `placed_in`, `reason`), never what
+    was said or the screen's strip. Both are
     append-only (a later pass is a new row, and a reader takes the newest)
     and leave with the account by the sweep and their own trigger; no log
     line holds whose bite was matched or to what. Only
@@ -1326,9 +1455,10 @@ nowhere is marked as such and belongs to review.
     comparison, so a retry that learned it is the same bite and the first
     stored value stays), and leaves with the account by both the sweep and
     its own trigger. No log line `file_host` writes holds a bite's strip or
-    context line. Both are the game situation the screen showed, not what
-    was said, and they travel in the request's query, so a reverse proxy in
-    front of home that logs request URIs would see them; this repo does not
+    context line, or a day bite's UTC offset (`tz`). The first two are the
+    game situation the screen showed, not what was said; all three travel in
+    the request's query, so a reverse proxy in front of home that logs
+    request URIs would see them, the offset included; this repo does not
     configure that proxy, and nothing here holds it to that. **A Studio take is a voice note** too
     (paulgsc/server#552; paulgsc/some-ui#2260, ST12): one said for
     `studio`, its `ref` the take as `<project>:<shot>:<take>` within the
@@ -1911,7 +2041,7 @@ nowhere is marked as such and belongs to review.
     output is discarded, and the worker logs only each attempt's kind, whether
     it was heard verbatim (so of an interview take), how long it took, how
     long its audio and speech are, and how many detections and runs it made,
-    as it ends, and how many attempts of each kind a pass kept (TR3). The text leaves home in five ways only. One is a transcript
+    as it ends, and how many attempts of each kind a pass kept (TR3). The text leaves home in six ways only. One is a transcript
     filed for the Jobs mailbox (invariant 19), for the routines to read, and since
     paulgsc/server#577 that file carries that model's words too, each with
     its time, how sure the model was and its language (`words`). Another,
@@ -1933,7 +2063,13 @@ nowhere is marked as such and belongs to review.
     hearing, every kind's since TAKES20 (above). The fifth, since MY-DATA
     (paulgsc/some-ui#2473, 2026-11-13), is `GET /voice-notes/kept?of=`: the first words of that
     same reading, about 80 characters of each listed note of any kind, with
-    its `duration_ms`, to the caller's own paired phone (above). The words
+    its `duration_ms`, to the caller's own paired phone (above). The sixth,
+    since CLK9 (paulgsc/some-ui#3712), is `GET /voice-notes/:id/day`, for a
+    `day` note only: the clauses of that same reading, each beside the
+    Clock row `clock_repo::heard::read` made of it or among those it left
+    unread, to the note's own subject's paired phone only (another
+    subject's note, or one of another kind, is a `404`). Nothing is stored
+    from it, and its span skips every argument. The words
     are readable by no route yet, and the audio leaves home only through
     `GET /voice-notes/:id/audio`, to its own subject's paired phone (above). A probability is not text, so
     it may reach a metric, never a log line.
@@ -2587,7 +2723,11 @@ nowhere is marked as such and belongs to review.
     under a held id is a `409`), and is deleted only with the account. It is
     written only by `PUT /app-events/:id`, readable only by its own subject,
     as counts per family, process and screen, and per pipeline, affordance
-    and surface (`GET /app-events/summary`),
+    and surface (`GET /app-events/summary`), and, for the affordances asked,
+    as its own `left` events (their ids, surface, place, next and instants,
+    nothing else) over at most 35 days (`GET /app-events/lefts`, at most 16
+    affordances and `app_event_repo::WINDOW_READ` events a read), so the phone
+    can find its sittings (paulgsc/some-ui#3761, CLK15; call C1854),
     and deleted with the account by both the sweep and the migration's
     trigger (invariant 12). Rolling back the migration that creates it fails
     once it holds a row, rather than dropping the record.
@@ -2598,8 +2738,11 @@ nowhere is marked as such and belongs to review.
     `a_left_may_name_the_screen_it_went_to`,
     `the_migration_round_trips_and_refuses_to_drop_a_record` and
     `the_record_leaves_with_the_account`, and `handlers::app_events`'s
-    `a_paired_phone_sends_its_outcomes_and_the_summary_counts_them` and
-    `nothing_an_event_says_reaches_a_log_line`.
+    `a_paired_phone_sends_its_outcomes_and_the_summary_counts_them`,
+    `lefts_are_the_callers_own_of_the_affordances_asked`,
+    `a_window_or_affordance_out_of_shape_is_refused_by_name` and
+    `nothing_an_event_says_reaches_a_log_line`, and `app_event_repo`'s
+    `the_lefts_asked_come_back_in_order_with_their_own_fields`.
     *Not enforced:* that nothing else writes the table, which
     `git grep -n app_event -- '*.rs'` shows today.
 
@@ -2961,6 +3104,48 @@ the way `CLAUDE.md`'s "Drift is loud" asks.
     *Not enforced:* that nothing else writes or reads the table, which
     `git grep -n phrase_hunch -- '*.rs'` shows today.
 
+42. **Clock's records are append-only, one per id, kept exactly as sent, and
+    read back only by their owner.** `clock_record` keeps each record the
+    owner's phone kept for Clock (paulgsc/some-ui#3705, CLK2;
+    `apps/www/src/lib/clock/record.ts`): what the owner said they were doing
+    and when (a check-in, with its note in their words), a skipped practice
+    and why, a shift as corrected or a day off, an appointment or errand with
+    its note, a guess a correction dropped, each version of a day's plan, and
+    each tune the owner accepted or declined (paulgsc/some-ui#3714, CLK11:
+    which predictor's parameter moved, from and to which whole number, the
+    bias and weeks that proposed it; no free text). Each is the whole record as canonical JSON, exactly as sent, with the day
+    it is about and when it reached home. Home is the owner's own store
+    (paulgsc/some-ui#2174, decision D1), so it is the record. A record is
+    never updated (a trigger aborts an `UPDATE`) or replaced (a different
+    record under a held id is a `409`); a correction is a new record. It is
+    deleted only with the account, by both the sweep and the migration's
+    trigger (invariant 12), and rolling back the migration that creates it
+    fails once it holds a row, as rolling back the one that adds `tune`
+    fails once it holds a tune. It is written only by `PUT
+    /clock/records/:id` and read only by `GET /clock/records`, each for the
+    subject's own records, and only from a paired phone (Clock is the APK's;
+    a browser's session is `403`); it is filed for no mailbox, and nothing
+    else reads it. Home holds each record to the shape the phone's own rule
+    (`isClockRecord`) gives its kind; the vocabularies inside stay the
+    phone's (C1753). The notes and labels are the owner's own words, so
+    none reaches a log line: the handlers record only `otel.kind`
+    (invariant 6).
+    *Enforced by* `clock_repo`'s `a_record_is_stored_once_and_never_replaced`
+    (an `UPDATE` is refused),
+    `every_kind_the_phone_keeps_is_taken_and_kept_as_sent`,
+    `a_record_the_phone_would_refuse_to_read_back_is_refused_by_field`,
+    `a_body_the_phone_would_refuse_to_read_back_is_refused`,
+    `the_migration_round_trips_and_refuses_to_drop_a_record`,
+    `the_record_leaves_with_the_account`, `a_tune_is_taken_and_kept_as_sent`,
+    `a_tune_the_phone_would_refuse_is_refused`,
+    `a_tune_is_stored_once_and_never_replaced`,
+    `the_rebuild_keeps_every_row_and_both_triggers` and
+    `down_without_a_tune_keeps_every_row`; and `handlers::clock`'s
+    `a_record_is_kept_once_echoed_as_sent_and_read_back_by_day` and
+    `each_subject_reads_and_writes_only_its_own`.
+    *Not enforced:* that nothing else writes or reads the table, which
+    `git grep -n clock_record -- '*.rs'` shows today.
+
 ## What is still exposed
 
 - **Push endpoints.** A `push_subscriptions.endpoint` is a URL that is stable
@@ -3012,7 +3197,9 @@ the way `CLAUDE.md`'s "Drift is loud" asks.
   or scout, a drama's next scene, a game being watched, a Studio take of a
   video's shot) and when it was recorded. A game bite also keeps which game, what it was said about, what
   the screen showed (the live score strip and a context line), whether the
-  owner was watching, and when they started saying it. A voice
+  owner was watching, and when they started saying it; one said before the
+  phone knew the game keeps the day instead, and may keep the phone's UTC
+  offset then, which says roughly where in the world it was. A voice
   identifies its speaker, and what the owner says in a note is theirs: their
   study, the jobs they weigh, what they want next. What home heard in each
   (its transcript, every attempt, every model) is kept beside it for good

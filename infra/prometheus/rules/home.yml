@@ -693,14 +693,13 @@ groups:
         # unserved until someone looks. home_deploy_runs only rises (the
         # deploy's own totals), so increase() over the hour sees each one;
         # resolved an hour after the last. While file_host can't read the
-        # record it holds the totals as last read (HD3, #1208, C1511), so the
-        # deploy that writes the record anew (from nothing) reads as a reset
-        # increase() sees, however long it was unreadable. Not when the held
-        # total is exactly 1 (1 then 1), or when file_host restarted while
-        # it was unreadable more than an hour before. HomeFailuresOpen tells
-        # the record only after about 2 hours unreadable, never that run.
-        # The root is envctl rewriting a record it can't read from nothing
-        # (#1224).
+        # record it holds the totals as last read (HD3, #1208, C1511), and
+        # envctl refuses every on-demand or relayed pass over it and never
+        # writes it anew (#1224, #1326); HomeFailuresOpen tells it after
+        # about 2 hours. Repair it by deleting it: the totals read 0, which
+        # adds nothing, and the next run's rise is seen. A restored copy with
+        # lower, non-zero totals reads as a reset and fires this for an hour
+        # with no deploy behind it (metrics::deploy::record_state).
         expr: sum(increase(home_deploy_runs{outcome=~"rolled_back|failed"}[1h])) > 0
         labels:
           objective: HD2
@@ -731,12 +730,17 @@ groups:
           says: "A client needed a newer server in the last hour, but home could not write the deploy request (/compat answered cannot_request), so no deploy will run: file-host-server's log names what failed."
       - alert: DeployRelayFailing
         # HD2: the deploy relay (`envctl relay`, a 15-minute timer; RELAY,
-        # #787) could not read the coordinator's asks from the mailbox, read
-        # main's release or write the marker (`check`), or could not post
-        # what a deploy did (`report`; it stays for the next tick), or could
-        # not start at all. Each failure is counted in state.json, once per
-        # step per tick, never absorbed. Three failures in an hour, so one blip
-        # of the mailbox is not a page; a tick that fails both steps (the
+        # #787) could not read the coordinator's asks from the mailbox, its
+        # cursor, main's release or the release applied, or write the marker
+        # or its cursor (`check`), or a deploy's report did not reach the
+        # mailbox (`report`: not put, not queued by an on-demand pass, or
+        # dropped from a full outbox; #1326), or it could not start at all.
+        # Each failure is counted in state.json, never absorbed, and one tick
+        # can count several (a cursor that cannot be read or written, each
+        # report dropped); while state.json itself can't be read they go
+        # uncounted, and HomeFailuresOpen says only that it can't be read.
+        # Three failures in an hour, so one blip of
+        # the mailbox is not a page; a tick that fails both steps (the
         # mailbox down with a report waiting) counts two, so two such ticks
         # page. The coordinator then hears nothing of home's deploys.
         expr: sum(increase(home_deploy_relay_failures[1h])) >= 3

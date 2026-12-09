@@ -23,13 +23,24 @@ pub const EVENT_BODY_CEILING: usize = 256 * 1024;
 
 const MAX_ID_CHARS: usize = 64;
 const MAX_NOTE_CHARS: usize = 2_000;
-const MAX_FINGERPRINT_CHARS: usize = 400;
+const MAX_ANSWER_NOTE_CHARS: usize = 500;
+/// The longest fingerprint, in code points: three parts of an application
+/// read in mail at their longest ([`MAX_POSTING_PART_CHARS`]), each code
+/// point of which [`fingerprint`] may make as many as
+/// [`MAX_FINGERPRINT_GROWTH`], and the two bars between them.
+const MAX_FINGERPRINT_CHARS: usize = 3 * MAX_POSTING_PART_CHARS * MAX_FINGERPRINT_GROWTH + 2;
+/// The most code points one code point becomes in a fingerprint part:
+/// U+FDFA's eighteen, the longest compatibility decomposition (read off
+/// `@some-ui/job-desk`'s `part()` over every code point, under Node 22).
+const MAX_FINGERPRINT_GROWTH: usize = 18;
 const MAX_VOICE: usize = 20;
 const MAX_SHARED_VOICE: usize = 200;
 const MAX_FILE_CHARS: usize = 128;
 const MAX_URL_CHARS: usize = 2_048;
 const MAX_TITLE_CHARS: usize = 300;
 const MAX_POSTING_CHARS: usize = 20_000;
+const MAX_POSTING_PART_CHARS: usize = 200;
+const MAX_MAIL_NOTE_CHARS: usize = 200;
 
 /// Why a pick was passed (`PASS_REASONS`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -70,6 +81,82 @@ pub enum Outcome {
 	Rejected,
 	#[serde(rename = "no-reply-30d")]
 	NoReply30d,
+}
+
+/// Where an event came from, when it was not the phone.
+///
+/// Only the owner's Jobs routine, from their mail (paulgsc/some-ui#3789).
+/// An outcome the owner recorded on the phone says none; what the routine
+/// read in mail always says it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Source {
+	Mail,
+}
+
+/// What the owner answered of an outcome that waits on them
+/// (paulgsc/some-ui#3789, JOBMAIL-FIRST and JOBMAIL-BRIEF): each stops it
+/// waiting.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Answer {
+	/// I've done my part.
+	Done,
+	/// I'll take the next step.
+	Go,
+	/// I won't, and why ([`DeclineReason`]).
+	NoGo,
+}
+
+/// Why the owner declines a next step: first-class data about them, said
+/// with every `no-go` (the owner, paulgsc/some-ui#3789, call C1955).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum DeclineReason {
+	/// I expect I won't do well at the interview.
+	Interview,
+	/// I expect I won't do well at the assessment.
+	Assessment,
+	Role,
+	Company,
+	Pay,
+	Timing,
+	Other,
+}
+
+/// How ready the owner feels for a next step they take, said with a `go`
+/// or not at all.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Readiness {
+	Ready,
+	Unsure,
+	NotReady,
+}
+
+/// Where an application read in mail was made (`BOARDS` in
+/// `@some-ui/job-desk`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Board {
+	Indeed,
+	Linkedin,
+	Greenhouse,
+	Lever,
+	Ashby,
+	Workday,
+	Other,
+}
+
+/// What a reply read in mail that matches no application asks of the
+/// owner: only what waits on them, never a rejection or a view.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Waiting {
+	Reply,
+	Screen,
+	Interview,
+	Offer,
 }
 
 /// How applying ended.
@@ -210,6 +297,45 @@ pub enum Event {
 		event: Outcome,
 		on: String,
 		note: String,
+		/// `mail` for one the owner's Jobs routine read in their mail, which
+		/// only `file_host`'s mailbox poller writes (docs/identity.md
+		/// invariant 16); absent, and so never written back, for one the
+		/// owner recorded.
+		#[serde(default, skip_serializing_if = "Option::is_none")]
+		source: Option<Source>,
+	},
+	/// An application the owner's Jobs routine read in their mail: a
+	/// confirmation that they applied, through Indeed or anywhere, to a
+	/// posting the phone may never have picked (paulgsc/some-ui#3789, the
+	/// owner, 2026-12-09). No digest's pick is behind it, so it says the
+	/// posting's company, title and place itself, and its fingerprint is
+	/// theirs ([`fingerprint`]). Only `file_host`'s mailbox poller writes
+	/// one (docs/identity.md invariant 16), so it always says `mail`.
+	Applied {
+		id: String,
+		at: String,
+		fingerprint: String,
+		company: String,
+		title: String,
+		location: String,
+		board: Board,
+		on: String,
+		note: String,
+		source: Source,
+	},
+	/// A reply the owner's Jobs routine read in their mail that waits on
+	/// them but matches no application the record holds: kept as itself,
+	/// named by its company alone, so it still waits on them
+	/// (paulgsc/some-ui#3789). An `answered` names it as it names an
+	/// outcome. Only `file_host`'s mailbox poller writes one.
+	MailWaiting {
+		id: String,
+		at: String,
+		company: String,
+		event: Waiting,
+		on: String,
+		note: String,
+		source: Source,
 	},
 	/// An outcome I said and take back, named by the phone's id for it: it
 	/// was a mistake, or it no longer stands. The outcome stays in the record.
@@ -218,6 +344,26 @@ pub enum Event {
 		id: String,
 		at: String,
 		outcome_id: String,
+	},
+	/// What the owner answered of an outcome that waits on them, named by
+	/// its id: they did their part (`done`), or go or not on its next step
+	/// (`go`, `no-go`). The outcome must be one the record holds; it stays,
+	/// and it waits no more.
+	#[serde(rename_all = "camelCase")]
+	Answered {
+		id: String,
+		at: String,
+		outcome_id: String,
+		answer: Answer,
+		/// Why not: said with every `no-go`, and only with one.
+		#[serde(default, deserialize_with = "present", skip_serializing_if = "Option::is_none")]
+		reason: Option<DeclineReason>,
+		/// How ready: only with a `go`, and never needed.
+		#[serde(default, deserialize_with = "present", skip_serializing_if = "Option::is_none")]
+		readiness: Option<Readiness>,
+		/// The owner's own few words, if any.
+		#[serde(default, deserialize_with = "present", skip_serializing_if = "Option::is_none")]
+		note: Option<String>,
 	},
 	Disagree {
 		id: String,
@@ -263,7 +409,10 @@ impl Event {
 			| Self::Read { id, .. }
 			| Self::Debrief { id, .. }
 			| Self::Outcome { id, .. }
+			| Self::Applied { id, .. }
+			| Self::MailWaiting { id, .. }
 			| Self::OutcomeWithdrawn { id, .. }
+			| Self::Answered { id, .. }
 			| Self::Disagree { id, .. }
 			| Self::Scout { id, .. }
 			| Self::Shared { id, .. }
@@ -284,13 +433,23 @@ impl Event {
 			| Self::Read { at, .. }
 			| Self::Debrief { at, .. }
 			| Self::Outcome { at, .. }
+			| Self::Applied { at, .. }
+			| Self::MailWaiting { at, .. }
 			| Self::OutcomeWithdrawn { at, .. }
+			| Self::Answered { at, .. }
 			| Self::Disagree { at, .. }
 			| Self::Scout { at, .. }
 			| Self::Shared { at, .. }
 			| Self::Arrived { at, .. } => at,
 		}
 	}
+}
+
+/// A field that is left out when it does not apply, never sent as `null`:
+/// present, it must hold a value (`#[serde(default)]` reads it absent as
+/// `None`).
+fn present<'de, D: serde::Deserializer<'de>, T: Deserialize<'de>>(deserializer: D) -> Result<Option<T>, D::Error> {
+	T::deserialize(deserializer).map(Some)
 }
 
 /// The phone's own ids (`crypto.randomUUID()` today): URL-safe, short.
@@ -355,7 +514,7 @@ fn pick_ref(problems: &mut Vec<Problem>, day: &str, pick_id: &str, fingerprint: 
 
 fn fingerprint_ok(problems: &mut Vec<Problem>, fingerprint: &str) {
 	if !is_fingerprint(fingerprint) {
-		problems.push(("fingerprint", "must be company|title|location, at most 400 characters"));
+		problems.push(("fingerprint", "must be company|title|location, at most 10802 characters"));
 	}
 }
 
@@ -403,6 +562,142 @@ fn shared_ok(problems: &mut Vec<Problem>, day: &str, file: &str, through: i64, v
 		problems.push(("through", "is a count of events, 0 or more"));
 	}
 	voice_ok(problems, voice, MAX_SHARED_VOICE);
+}
+
+/// Problems with what the Jobs routine read in mail and the record names by
+/// itself: an application, or a reply waiting on the owner.
+fn mail_read_ok(problems: &mut Vec<Problem>, event: &Event) {
+	match event {
+		Event::Applied {
+			fingerprint,
+			company,
+			title,
+			location,
+			on,
+			note,
+			..
+		} => applied_ok(problems, fingerprint, [company, title, location], on, note),
+		Event::MailWaiting { company, on, note, .. } => {
+			posting_part_ok(problems, "company", company);
+			on_ok(problems, on);
+			mail_note_ok(problems, note);
+		}
+		_ => {}
+	}
+}
+
+/// Problems with an application read in mail: its fingerprint, which must
+/// be its company's, title's and place's, each of those, its day and its
+/// note.
+fn applied_ok(problems: &mut Vec<Problem>, fingerprint: &str, [company, title, location]: [&str; 3], on: &str, note: &str) {
+	fingerprint_ok(problems, fingerprint);
+	for (field, part) in [("company", company), ("title", title), ("location", location)] {
+		posting_part_ok(problems, field, part);
+	}
+	if fingerprint != self::fingerprint(company, title, location) {
+		problems.push(("fingerprint", "must be the fingerprint of its company, title and location"));
+	}
+	on_ok(problems, on);
+	mail_note_ok(problems, note);
+}
+
+fn on_ok(problems: &mut Vec<Problem>, on: &str) {
+	if !is_day(on) {
+		problems.push(("on", "must be a calendar day, YYYY-MM-DD"));
+	}
+}
+
+/// A company, title or place as the mail pass read it: 1 to 200
+/// characters, as written, with no control character (U+0000 to U+001F,
+/// U+007F to U+009F) and no white space at either end (Unicode
+/// `White_Space`, as `str::trim` knows it: U+FEFF is not one). Refused, never
+/// trimmed: the phone holds the same rule.
+fn posting_part_ok(problems: &mut Vec<Problem>, field: &'static str, part: &str) {
+	if part.is_empty() || part.trim() != part || part.chars().any(char::is_control) || too_long(part, MAX_POSTING_PART_CHARS) {
+		problems.push((field, "is 1 to 200 characters, with no control character and nothing blank at either end"));
+	}
+}
+
+fn mail_note_ok(problems: &mut Vec<Problem>, note: &str) {
+	if too_long(note, MAX_MAIL_NOTE_CHARS) {
+		problems.push(("note", "is at most 200 characters"));
+	}
+}
+
+/// One part of a fingerprint, as `@some-ui/job-desk`'s `part()` makes it:
+/// decomposed (NFKD) with its combining marks dropped, lower-cased, each run
+/// of what is neither a letter nor a digit one space, trimmed, and `-` when
+/// nothing is left.
+fn fingerprint_part(value: &str) -> String {
+	use unicode_normalization::{char::is_combining_mark, UnicodeNormalization};
+	let bare: String = value.nfkd().filter(|c| !is_combining_mark(*c)).collect();
+	let mut part = String::new();
+	let mut gap = false;
+	for c in bare.to_lowercase().chars() {
+		if is_letter(c) || c.is_numeric() {
+			if gap && !part.is_empty() {
+				part.push(' ');
+			}
+			gap = false;
+			part.push(c);
+		} else {
+			gap = true;
+		}
+	}
+	if part.is_empty() {
+		part.push('-');
+	}
+	part
+}
+
+/// Whether `c` is a letter (`\p{L}`), for a character already decomposed
+/// with its marks dropped. Rust's `is_alphabetic` is `Alphabetic`, which is
+/// `\p{L}`, `\p{Nl}` and `Other_Alphabetic`; past decomposition, the only
+/// `Other_Alphabetic` characters left are the negative circled and squared
+/// Latin capitals (read off every code point under Node 22), which are not
+/// letters.
+fn is_letter(c: char) -> bool {
+	c.is_alphabetic() && !matches!(c, '\u{1F150}'..='\u{1F169}' | '\u{1F170}'..='\u{1F189}')
+}
+
+/// `company|title|location`, as `@some-ui/job-desk`'s `fingerprint()` makes
+/// it: how a posting is known across boards.
+#[must_use]
+pub fn fingerprint(company: &str, title: &str, location: &str) -> String {
+	[company, title, location].map(fingerprint_part).join("|")
+}
+
+/// Problems with an answer to an outcome: the outcome's id, and which of
+/// `reason` and `readiness` go with the answer given.
+fn answered_ok(problems: &mut Vec<Problem>, outcome_id: &str, answer: Answer, reason: Option<DeclineReason>, readiness: Option<Readiness>, note: Option<&str>) {
+	if !is_event_id(outcome_id) {
+		problems.push(("outcomeId", "must be the id of an outcome"));
+	}
+	if (answer == Answer::NoGo) != reason.is_some() {
+		problems.push(("reason", "is said with every no-go, and only with one"));
+	}
+	if readiness.is_some() && answer != Answer::Go {
+		problems.push(("readiness", "is said only with a go"));
+	}
+	if note.is_some_and(|note| too_long(note, MAX_ANSWER_NOTE_CHARS)) {
+		problems.push(("note", "is at most 500 characters"));
+	}
+}
+
+/// Problems with how applying went: the minutes and friction, when said,
+/// the chips, the words and the voice notes.
+fn debrief_ok(problems: &mut Vec<Problem>, minutes: Option<i64>, friction: Option<i64>, chips: &[Friction], what: &str, voice: &[String]) {
+	if minutes.is_some_and(|minutes| !(1..=600).contains(&minutes)) {
+		problems.push(("minutes", "is a whole number of minutes, 1 to 600, or unsaid"));
+	}
+	if friction.is_some_and(|friction| !(1..=5).contains(&friction)) {
+		problems.push(("friction", "is 1 to 5, or unsaid"));
+	}
+	if has_duplicates(chips) {
+		problems.push(("chips", "names each chip once"));
+	}
+	note_ok(problems, "what", what);
+	voice_ok(problems, voice, MAX_VOICE);
 }
 
 /// The problems with one event's payload, by its type.
@@ -458,30 +753,27 @@ fn payload(event: &Event, problems: &mut Vec<Problem>) {
 			..
 		} => {
 			pick_ref(problems, day, pick_id, fingerprint);
-			if minutes.is_some_and(|minutes| !(1..=600).contains(&minutes)) {
-				problems.push(("minutes", "is a whole number of minutes, 1 to 600, or unsaid"));
-			}
-			if friction.is_some_and(|friction| !(1..=5).contains(&friction)) {
-				problems.push(("friction", "is 1 to 5, or unsaid"));
-			}
-			if has_duplicates(chips) {
-				problems.push(("chips", "names each chip once"));
-			}
-			note_ok(problems, "what", what);
-			voice_ok(problems, voice, MAX_VOICE);
+			debrief_ok(problems, *minutes, *friction, chips, what, voice);
 		}
 		Event::Outcome { fingerprint, on, note, .. } => {
 			fingerprint_ok(problems, fingerprint);
-			if !is_day(on) {
-				problems.push(("on", "must be a calendar day, YYYY-MM-DD"));
-			}
+			on_ok(problems, on);
 			note_ok(problems, "note", note);
 		}
+		Event::Applied { .. } | Event::MailWaiting { .. } => mail_read_ok(problems, event),
 		Event::OutcomeWithdrawn { outcome_id, .. } => {
 			if !is_event_id(outcome_id) {
 				problems.push(("outcomeId", "must be the phone's id for an outcome"));
 			}
 		}
+		Event::Answered {
+			outcome_id,
+			answer,
+			reason,
+			readiness,
+			note,
+			..
+		} => answered_ok(problems, outcome_id, *answer, *reason, *readiness, note.as_deref()),
 		Event::Disagree { day, fingerprint, note, .. } => {
 			if !is_day(day) {
 				problems.push(("day", "must be a calendar day, YYYY-MM-DD"));
@@ -690,5 +982,185 @@ mod tests {
 		assert_eq!(instant("2026-10-18"), None);
 		let event: Event = parse_event("e1", debrief().to_string().as_bytes()).unwrap();
 		assert_eq!((event.id(), event.at()), ("e1", "2026-10-18T22:10:00.000Z"));
+	}
+
+	/// An answer to an outcome names it, and says why with every `no-go`
+	/// and only then; how ready only with a `go` (C1955). Each shape reads
+	/// and writes back as it came.
+	#[test]
+	fn an_answer_says_why_with_a_no_go_and_how_ready_only_with_a_go() {
+		let answer = |extra: Value| {
+			let mut event = json!({ "id": "e2", "at": "2026-12-09T10:00:00.000Z", "type": "answered", "outcomeId": "mail-18c2a" });
+			for (key, value) in extra.as_object().unwrap() {
+				event[key] = value.clone();
+			}
+			event
+		};
+		for good in [
+			answer(json!({ "answer": "done" })),
+			answer(json!({ "answer": "done", "note": "Sent the form back" })),
+			answer(json!({ "answer": "go" })),
+			answer(json!({ "answer": "go", "readiness": "not-ready", "note": "Need a week" })),
+			answer(json!({ "answer": "no-go", "reason": "interview" })),
+			answer(json!({ "answer": "no-go", "reason": "assessment", "note": "Timed coding" })),
+		] {
+			let parsed = match parse_event("e2", good.to_string().as_bytes()) {
+				Ok(parsed) => parsed,
+				Err(problems) => panic!("{good}: {problems:?}"),
+			};
+			assert_eq!(serde_json::to_value(&parsed).unwrap(), good, "{good}");
+		}
+		assert_eq!(fields("e2", &answer(json!({ "answer": "no-go" }))), ["reason"], "a no-go says why");
+		assert_eq!(fields("e2", &answer(json!({ "answer": "done", "reason": "pay" }))), ["reason"], "only a no-go says why");
+		assert_eq!(fields("e2", &answer(json!({ "answer": "go", "reason": "pay" }))), ["reason"]);
+		assert_eq!(
+			fields("e2", &answer(json!({ "answer": "no-go", "reason": "pay", "readiness": "ready" }))),
+			["readiness"],
+			"only a go says how ready"
+		);
+		assert_eq!(fields("e2", &answer(json!({ "answer": "done", "readiness": "unsure" }))), ["readiness"]);
+		assert_eq!(fields("e2", &answer(json!({ "answer": "done", "note": "x".repeat(501) }))), ["note"]);
+		let mut far = answer(json!({ "answer": "done" }));
+		far["outcomeId"] = json!("../e0");
+		assert_eq!(fields("e2", &far), ["outcomeId"]);
+		for off in [
+			json!({ "answer": "maybe" }),
+			json!({ "answer": "no-go", "reason": "boring" }),
+			json!({ "answer": "done", "mood": "tired" }),
+			json!({ "answer": "done", "reason": null }),
+			json!({ "answer": "go", "readiness": null }),
+			json!({ "answer": "done", "note": null }),
+		] {
+			assert_eq!(fields("e2", &answer(off.clone())), ["body"], "{off}");
+		}
+	}
+
+	/// An outcome the owner's Jobs routine read in their mail says so
+	/// (`source`, paulgsc/some-ui#3789), and reads and writes back as it came;
+	/// one the phone recorded says nothing, and writes back with no `source`.
+	/// No other source is one.
+	#[test]
+	fn an_outcome_from_mail_says_so_and_no_other_source_is_one() {
+		let mail = json!({
+			"id": "mail-18c2a", "at": "2026-12-08T14:00:00Z", "type": "outcome", "fingerprint": "a|b|c",
+			"event": "rejected", "on": "2026-12-08", "note": "", "source": "mail"
+		});
+		let event = parse_event("mail-18c2a", mail.to_string().as_bytes()).unwrap();
+		assert_eq!(serde_json::to_value(&event).unwrap(), mail);
+		let mut other = mail;
+		other["source"] = json!("phone");
+		assert_eq!(fields("mail-18c2a", &other), ["body"]);
+	}
+
+	/// An application read in mail (paulgsc/some-ui#3789, the owner,
+	/// 2026-12-09) names its posting by fingerprint alone, reads and writes
+	/// back as it came, and always says it came from mail.
+	#[test]
+	fn an_application_from_mail_names_its_posting_and_always_says_mail() {
+		let applied = json!({
+			"id": "mail-18c2b", "at": "2026-12-08T14:00:00Z", "type": "applied", "fingerprint": "a|b|c",
+			"company": "A", "title": "B", "location": "C", "board": "indeed",
+			"on": "2026-12-08", "note": "Applied, by email", "source": "mail"
+		});
+		let event = parse_event("mail-18c2b", applied.to_string().as_bytes()).unwrap();
+		assert_eq!(serde_json::to_value(&event).unwrap(), applied);
+		let mut unsaid = applied.clone();
+		unsaid.as_object_mut().unwrap().remove("source");
+		assert_eq!(fields("mail-18c2b", &unsaid), ["body"], "it always says where it came from");
+		let mut picked = applied.clone();
+		picked["pickId"] = json!("blu-7f2a");
+		assert_eq!(fields("mail-18c2b", &picked), ["body"], "no pick is behind it");
+		let mut wrong = applied.clone();
+		wrong["fingerprint"] = json!("a|b");
+		wrong["on"] = json!("2026-02-30");
+		wrong["note"] = json!("x".repeat(201));
+		wrong["company"] = json!(" A");
+		wrong["title"] = json!("");
+		wrong["location"] = json!("x".repeat(201));
+		assert_eq!(fields("mail-18c2b", &wrong), ["company", "fingerprint", "fingerprint", "location", "note", "on", "title"]);
+		let mut elsewhere = applied.clone();
+		elsewhere["fingerprint"] = json!("a|b|d");
+		assert_eq!(fields("mail-18c2b", &elsewhere), ["fingerprint"], "the fingerprint is its posting's");
+		for (part, refused) in [
+			("A\u{a0}", true),
+			("\u{3000}A", true),
+			("A\tB", true),
+			("A\u{9f}B", true),
+			("A\u{7f}", true),
+			("\u{feff}A", false),
+		] {
+			let mut odd = applied.clone();
+			odd["company"] = json!(part);
+			odd["fingerprint"] = json!(super::fingerprint(part, "B", "C"));
+			let found = match parse_event("mail-18c2b", odd.to_string().as_bytes()) {
+				Ok(_) => Vec::new(),
+				Err(problems) => problems,
+			};
+			assert_eq!(found.iter().any(|(field, _)| *field == "company"), refused, "{part:?}");
+		}
+		let mut longest = applied.clone();
+		let (company, title, location) = ("\u{FDFA}".repeat(200), "a".repeat(200), "b".repeat(200));
+		longest["company"] = json!(company);
+		longest["title"] = json!(title);
+		longest["location"] = json!(location);
+		longest["fingerprint"] = json!(super::fingerprint(&company, &title, &location));
+		assert!(
+			parse_event("mail-18c2b", longest.to_string().as_bytes()).is_ok(),
+			"the longest an application's parts can make"
+		);
+		let mut board = applied;
+		board["board"] = json!("monster");
+		assert_eq!(fields("mail-18c2b", &board), ["body"], "a board from the list");
+	}
+
+	/// The fingerprint `@some-ui/job-desk` makes, part for part: decomposed,
+	/// marks dropped, lower-cased, each run of anything else one space, and
+	/// `-` for nothing.
+	#[test]
+	fn a_fingerprint_is_made_as_the_job_desk_makes_it() {
+		assert_eq!(super::fingerprint("Bluesight", "Data Analyst", "Remote"), "bluesight|data analyst|remote");
+		assert_eq!(
+			super::fingerprint("Café Société", "Sr. Engineer — II", "São Paulo, BR"),
+			"cafe societe|sr engineer ii|sao paulo br"
+		);
+		assert_eq!(super::fingerprint("ＡＣＭＥ", "C++/Rust", "!!!"), "acme|c rust|-");
+		assert_eq!(super::fingerprint("  Ⓐ  Co.  ", "Ünïcode", "Zürich"), "a co|unicode|zurich");
+		assert_eq!(super::fingerprint("ΟΔΟΣ", "Δ", "東京"), "\u{3bf}\u{3b4}\u{3bf}\u{3c2}|\u{3b4}|東京", "a final sigma");
+		// Each read off `part()` itself, run under Node 22.
+		assert_eq!(super::fingerprint("ﬁnance ½", "İstanbul", "x²"), "finance 1 2|istanbul|x2");
+		assert_eq!(super::fingerprint("ǅemal", "Ⅻ th", "-"), "dzemal|xii th|-");
+		assert_eq!(
+			super::fingerprint("\u{1F170}cme", "\u{1F150}A", "\u{1F189}"),
+			"cme|a|-",
+			"a negative squared or circled capital is no letter"
+		);
+		assert_eq!(super::fingerprint("\u{FDFA}", "x", "y").chars().count(), 22, "U+FDFA grows the most: eighteen");
+	}
+
+	/// A reply that waits on the owner and matches no application names its
+	/// company, asks only what waits on them, and always says mail.
+	#[test]
+	fn a_reply_waiting_from_mail_asks_only_what_waits_on_the_owner() {
+		let waiting = json!({
+			"id": "mail-18c2c", "at": "2026-12-08T14:00:00Z", "type": "mail-waiting", "company": "Acme",
+			"event": "screen", "on": "2026-12-08", "note": "A screen or an assessment by email that waits on you", "source": "mail"
+		});
+		let event = parse_event("mail-18c2c", waiting.to_string().as_bytes()).unwrap();
+		assert_eq!(serde_json::to_value(&event).unwrap(), waiting);
+		for (key, value) in [
+			("event", json!("rejected")),
+			("event", json!("viewed")),
+			("source", Value::Null),
+			("fingerprint", json!("a|b|c")),
+		] {
+			let mut off = waiting.clone();
+			off[key] = value;
+			assert_eq!(fields("mail-18c2c", &off), ["body"], "{key}");
+		}
+		let mut wrong = waiting;
+		wrong["company"] = json!("Acme\u{85}");
+		wrong["note"] = json!("x".repeat(201));
+		wrong["on"] = json!("12/08/2026");
+		assert_eq!(fields("mail-18c2c", &wrong), ["company", "note", "on"]);
 	}
 }

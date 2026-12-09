@@ -709,7 +709,8 @@ pub struct Heard {
 /// other `of`: a game bite leaves home only inside the weekly bundle
 /// (paulgsc/some-ui#2074, GWB8), and a soundbite, a grammar-lens take or a
 /// `LeetType` spoken answer never does, since no routine reads them
-/// (paulgsc/some-ui#2180, HF5; docs/identity.md invariant 19). Nor is a
+/// (paulgsc/some-ui#2180, HF5; docs/identity.md invariant 19), and neither
+/// does a spoken hunch or a day said for Clock, which home reads itself. Nor is a
 /// note the owner set aside ([`set_aside_from_routines`]): it is out of what
 /// the routines read (D3, paulgsc/some-ui epic #2368), and a transcript filed
 /// before the mark stays filed. A Jobs note is the exception, filed though
@@ -1102,6 +1103,106 @@ pub async fn newest_rust_weeks(conn: &mut SqliteConnection, subject: &str, limit
 /// Any `sqlx` failure.
 pub async fn interview_weeks(conn: &mut SqliteConnection, subject: &str, limit: i64) -> Result<Vec<HeldWeek>, MailboxError> {
 	weeks_named(conn, subject, WeekKind::Interview, limit).await
+}
+
+/// An outcome the Jobs routine read in mail, held in `outcome` and not yet
+/// in the Jobs record (paulgsc/some-ui#3789).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WaitingOutcome {
+	pub name: String,
+	/// The file as the mailbox held it.
+	pub body: Vec<u8>,
+}
+
+/// The schema of an application read in mail.
+///
+/// What one is put to the `outcome` folder as (paulgsc/some-ui
+/// `packages/job-desk`). The folder holds what the mail pass read: these,
+/// which never wait, the outcomes (`some-ui.job-outcome/1`), which may wait
+/// on their application, and the replies waiting on the owner
+/// (`some-ui.job-waiting/1`), which never wait.
+pub const APPLICATION_SCHEMA: &str = "some-ui.job-application/1";
+
+/// The schema of a reply read in mail that waits on the owner and matches
+/// no application.
+pub const WAITING_SCHEMA: &str = "some-ui.job-waiting/1";
+
+/// The oldest `limit` held outcomes the mailbox poller can record now, of
+/// every posting, or of the one `fingerprint` names.
+///
+/// Those `subject` holds in `outcome`, but an application
+/// ([`APPLICATION_SCHEMA`]), that the Jobs record holds no event under the id of, and whose posting
+/// it now holds an application for (a `taken` event with the same
+/// fingerprint, or an `applied` one the routine read in mail). One kept
+/// before its application reached home waits here until it does.
+///
+/// # Errors
+/// Any `sqlx` failure.
+pub async fn waiting_outcomes(conn: &mut SqliteConnection, subject: &str, fingerprint: Option<&str>, limit: i64) -> Result<Vec<WaitingOutcome>, MailboxError> {
+	let waiting = sqlx::query_as!(
+		WaitingOutcome,
+		r#"WITH held AS (
+		     SELECT name, seq, body, CAST(body AS TEXT) AS text
+		     FROM mailbox_item
+		     WHERE subject_id = ?1 AND folder = 'outcome'
+		   )
+		   , read AS (
+		     SELECT name, seq, body,
+		       CASE WHEN json_valid(text) THEN json_extract(text, '$.schema') END AS schema,
+		       CASE WHEN json_valid(text) THEN json_extract(text, '$.id') END AS id,
+		       CASE WHEN json_valid(text) THEN json_extract(text, '$.fingerprint') END AS fingerprint
+		     FROM held
+		   )
+		   SELECT name AS "name!: String", body AS "body!: Vec<u8>"
+		   FROM read
+		   WHERE id IS NOT NULL AND schema IS NOT ?4
+		     AND (?3 IS NULL OR fingerprint = ?3)
+		     AND NOT EXISTS (SELECT 1 FROM jobs_event
+		       WHERE subject_id = ?1 AND event_id = read.id)
+		     AND EXISTS (SELECT 1 FROM jobs_event
+		       WHERE subject_id = ?1 AND json_extract(body, '$.type') IN ('taken', 'applied')
+		         AND json_extract(body, '$.fingerprint') = read.fingerprint)
+		   ORDER BY seq
+		   LIMIT ?2"#,
+		subject,
+		limit,
+		fingerprint,
+		APPLICATION_SCHEMA
+	)
+	.fetch_all(&mut *conn)
+	.await?;
+	Ok(waiting)
+}
+
+/// How many outcomes `subject` holds that are not recorded yet.
+///
+/// Those it holds in `outcome` that the Jobs record holds no event under the
+/// id of, whether waiting on their application or on a pass to record them.
+/// An application or a
+/// waiting reply is never one: each is recorded as it is kept, or kept and
+/// never recorded.
+///
+/// # Errors
+/// Any `sqlx` failure.
+pub async fn outcomes_unrecorded(conn: &mut SqliteConnection, subject: &str) -> Result<i64, MailboxError> {
+	let count = sqlx::query_scalar!(
+		r#"SELECT COUNT(*) AS "count!: i64" FROM mailbox_item
+		   WHERE subject_id = ?1 AND folder = 'outcome'
+		     AND (CASE WHEN json_valid(CAST(mailbox_item.body AS TEXT))
+		       THEN json_extract(CAST(mailbox_item.body AS TEXT), '$.schema') END) IS NOT ?2
+		     AND (CASE WHEN json_valid(CAST(mailbox_item.body AS TEXT))
+		       THEN json_extract(CAST(mailbox_item.body AS TEXT), '$.schema') END) IS NOT ?3
+		     AND NOT EXISTS (SELECT 1 FROM jobs_event
+		       WHERE jobs_event.subject_id = ?1
+		         AND jobs_event.event_id = CASE WHEN json_valid(CAST(mailbox_item.body AS TEXT))
+		           THEN json_extract(CAST(mailbox_item.body AS TEXT), '$.id') END)"#,
+		subject,
+		APPLICATION_SCHEMA,
+		WAITING_SCHEMA
+	)
+	.fetch_one(&mut *conn)
+	.await?;
+	Ok(count)
 }
 
 /// The kinds of week whose files ride `brief` under a week's name.

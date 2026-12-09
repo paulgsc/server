@@ -38,7 +38,8 @@ The owner, 2026-11-18 (paulgsc/some-ui#3219): "If I record something, it
 disappears. I can't see the things I've recorded", and takes have "one
 common home that is an ergonomic place to filter through, sort through, and
 find". Every kind of voice note home accepts (`voice_repo::Of`: reflection,
-jobs, scene, game, studio, soundbite, lens, leetype, rust-round, interview)
+jobs, scene, game, studio, soundbite, lens, leetype, rust-round, interview,
+hunch, day)
 is a take of the library, in one shape.
 
 - **One shape, one per-kind part.** Every take has its id, `kind`, when it

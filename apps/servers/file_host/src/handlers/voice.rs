@@ -108,6 +108,8 @@ pub(crate) struct NoteQuery {
 	unit: Option<String>,
 	#[serde(rename = "unitSide")]
 	unit_side: Option<String>,
+	/// A day bite's UTC offset in east-positive minutes (GWB22).
+	tz: Option<String>,
 }
 
 /// `PUT /voice-notes/:id`
@@ -136,8 +138,10 @@ fn refusal(err: VoiceError) -> FileHostError {
 /// `PUT /voice-notes/:id?of=&ref=&at=`, the request body being the audio
 /// itself and its `Content-Type` its container.
 ///
-/// A game bite (`of=game`, `ref` the game's id) also says its bite's fields
-/// (`voice_repo::SaidBite`), stored beside the note in the same transaction.
+/// A game bite (`of=game`, `ref` the game's id, or `day:YYYY-MM-DD` for one
+/// said with no game known, GWB22) also says its bite's fields
+/// (`voice_repo::SaidBite`, `tz` only on a day bite), stored beside the note
+/// in the same transaction.
 /// A Studio take (`of=studio`, `ref` the take as `<project>:<shot>:<take>`)
 /// says nothing more, as a reflection does; a redo is a new note. A take a
 /// list of Drive's takes home already holds names is recorded as on Drive
@@ -183,6 +187,7 @@ pub(crate) async fn put_note(
 			catalog: query.catalog.as_deref(),
 			unit: query.unit.as_deref(),
 			unit_side: query.unit_side.as_deref(),
+			tz: query.tz.as_deref(),
 		},
 	};
 	let note = voice_repo::describe(&id, said, &body).map_err(FileHostError::unprocessable_entity)?;
@@ -297,6 +302,85 @@ pub(crate) async fn get_heard(subject: SubjectId, State(db): State<SqlitePool>, 
 	};
 	let verdict = voice_repo::verdict::of_note(&mut conn, subject.as_str(), &id).await.map_err(refusal)?;
 	Ok(Json(NoteHeard { heard, verdict }))
+}
+
+/// `GET /voice-notes/:id/day`: what home made of a day said for Clock.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(tag = "state", rename_all = "lowercase")]
+pub(crate) enum DayHeard {
+	/// Home has not heard the note yet.
+	Waiting,
+	/// Home heard it: the rows the rules read (`clock_repo::heard`), each
+	/// with the words it came from, and every clause they did not read, as
+	/// heard.
+	Heard { rows: Vec<clock_repo::heard::Heard>, unread: Vec<String> },
+	/// Home could not hear it: the newest verdict's kind (`garbled`,
+	/// `nothing_said` or `failed`) and its reasons, as Needs-your-attention
+	/// names them (`voice_repo::attention`).
+	Unheard { verdict: &'static str, reasons: Vec<String> },
+}
+
+/// `GET /voice-notes/:id/day`'s query: `now`, the wall minute of the day the
+/// phone says the note was said, which starts a check-in ("I'm driving
+/// now"). Home knows no zone, so the phone gives it; without it, a check-in
+/// is left unread.
+#[derive(Debug, Deserialize)]
+pub(crate) struct DayAsk {
+	now: Option<String>,
+}
+
+/// `GET /voice-notes/:id/day?now=`
+///
+/// The caller's day note `id` (`of=day`, paulgsc/some-ui#3712, CLK9), read
+/// into Clock rows: `waiting` until home has heard it, then `heard` with the
+/// rows and what was left unread, or `unheard` with why. A case of
+/// [`get_heard`]: the same snapshot of the note's ending and its verdict,
+/// with the words read by `clock_repo::heard::read` on every ask. Nothing is
+/// stored from the rows, and home writes no Clock record from them: the
+/// owner's tick on the phone, sent as an ordinary record, is the only write.
+///
+/// A day note set aside before any model ended it stays `waiting`, as
+/// [`get_heard`] says: the transcriber skips it.
+///
+/// Reads only. The words never reach a log line: the span skips every
+/// argument.
+///
+/// # Errors
+/// 401 without a session, 403 for a browser's (Clock is the APK's) or from
+/// an untrusted origin, 404 for a note the caller's subject does not hold
+/// or one said for anything but a day, 422 for a `now` that is not a minute
+/// of the day (0 to 1439), and 500 for a storage failure.
+#[axum::debug_handler(state = crate::AppState)]
+#[instrument(name = "voice_day_get", skip_all, fields(otel.kind = "server"))]
+pub(crate) async fn get_day(paired: Paired, State(db): State<SqlitePool>, Path(id): Path<String>, Query(ask): Query<DayAsk>) -> Result<Json<DayHeard>, FileHostError> {
+	let now = match ask.now.as_deref().map(str::parse::<i64>) {
+		None => None,
+		Some(Ok(minute)) if (0..24 * 60).contains(&minute) => Some(minute),
+		Some(_) => return Err(FileHostError::unprocessable_entity([("now", "must be a minute of the day: 0 to 1439")])),
+	};
+	let subject = paired.subject.as_str();
+	// One snapshot, so the note's ending and its verdict are read together.
+	let mut conn = db.begin().await?;
+	if voice_repo::ref_of(&mut conn, subject, &id, Of::Day).await?.flatten().is_none() {
+		return Err(FileHostError::NotFound);
+	}
+	let hearing = voice_repo::transcript::heard(&mut conn, subject, &id).await.map_err(refusal)?;
+	let verdict = voice_repo::verdict::of_note(&mut conn, subject, &id).await.map_err(refusal)?;
+	Ok(Json(match (hearing, verdict) {
+		(Hearing::NotHeld, _) => return Err(FileHostError::NotFound),
+		(_, Some(verdict)) if verdict.kind != voice_repo::verdict::Kind::Heard => DayHeard::Unheard {
+			verdict: verdict.kind.as_str(),
+			reasons: verdict.reasons,
+		},
+		(Hearing::Heard(transcript), _) => {
+			let read = clock_repo::heard::read(&transcript.text, now);
+			DayHeard::Heard {
+				rows: read.rows,
+				unread: read.unread,
+			}
+		}
+		(Hearing::Waiting, _) => DayHeard::Waiting,
+	}))
 }
 
 /// `GET /voice-notes/:id/audio`
@@ -1182,7 +1266,7 @@ mod tests {
 		let state = state().await;
 		let phone = session(&state, A, Carrier::Bearer).await;
 		let app = app(state);
-		assert_eq!(module().descriptors().count(), 15);
+		assert_eq!(module().descriptors().count(), 16);
 		// A route named under `/voice-notes/` takes that name from the notes'
 		// ids, so `voice_repo` must refuse it as one (`ROUTE_NAMES`).
 		for route in module().descriptors() {
@@ -1316,6 +1400,33 @@ mod tests {
 		let status = response.status();
 		let bytes = axum::body::to_bytes(response.into_body(), usize::MAX).await.unwrap();
 		(status, serde_json::from_slice(&bytes).unwrap_or(Value::Null))
+	}
+
+	/// `GET /voice-notes/:id/day` answers only a paired phone, only for its
+	/// own note of kind `day`, and refuses a `now` that is no minute of the
+	/// day. (A day note's own states: `a_day_note_is_read_into_clock_rows_once_heard`.)
+	#[tokio::test]
+	async fn the_day_read_is_a_paired_phones_and_a_day_notes_only() {
+		let state = state().await;
+		let phone = session(&state, A, Carrier::Bearer).await;
+		let other = session(&state, B, Carrier::Bearer).await;
+		let browser = session(&state, A, Carrier::Cookie).await;
+		let app = app(state);
+		assert_eq!(put(&app, NOTE, Some(&phone), "audio/webm", TAKE).await.0, StatusCode::OK);
+		assert_eq!(get(&app, "/voice-notes/n1/day", None).await.0, StatusCode::UNAUTHORIZED);
+		assert_eq!(get(&app, "/voice-notes/n1/day", Some(&browser)).await.0, StatusCode::FORBIDDEN, "Clock is the APK's");
+		assert_eq!(get(&app, "/voice-notes/n1/day", Some(&phone)).await.0, StatusCode::NOT_FOUND, "a reflection is no day note");
+		assert_eq!(get(&app, "/voice-notes/n9/day", Some(&phone)).await.0, StatusCode::NOT_FOUND);
+		assert_eq!(get(&app, "/voice-notes/n1/day", Some(&other)).await.0, StatusCode::NOT_FOUND);
+		for now in ["0", "1439"] {
+			let path = String::from("/voice-notes/n1/day?now=") + now;
+			assert_eq!(get(&app, &path, Some(&phone)).await.0, StatusCode::NOT_FOUND, "now={now} is a minute of the day");
+		}
+		for now in ["-1", "1440", "x", ""] {
+			let (status, answer) = get(&app, &(String::from("/voice-notes/n1/day?now=") + now), Some(&phone)).await;
+			assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "now={now}");
+			assert!(answer.to_string().contains("now"), "{answer}");
+		}
 	}
 
 	async fn post(app: &Router, path: &str, auth: Option<&(HeaderName, String)>, body: &Value) -> (StatusCode, Value) {
@@ -1868,6 +1979,69 @@ mod tests {
 		assert_eq!(
 			get(&app, "/voice-notes/n1/heard", Some(&other)).await.1,
 			json!({ "heard": { "text": "", "language": null, "model": SMALL, "heardAt": "2026-10-25T17:00:00.000Z" }, "verdict": null })
+		);
+	}
+
+	/// CLK9 (paulgsc/some-ui#3712): a day note reads `waiting` until home
+	/// hears it, then the spec's own sentence as its two rows; a note whose
+	/// newest verdict is not `heard` (here `nothing_said`) reads `unheard`
+	/// with that verdict and its reasons.
+	#[tokio::test]
+	async fn a_day_note_is_read_into_clock_rows_once_heard() {
+		const SMALL: &str = "ggml-small-q5_1.bin";
+		let state = state().await;
+		let pool = state.pool.clone();
+		let phone = session(&state, A, Carrier::Bearer).await;
+		let app = app(state);
+		for id in ["d1", "d2"] {
+			let path = String::from("/voice-notes/") + id + "?of=day&ref=2026-12-07&at=2026-12-07T21:30:00-08:00";
+			assert_eq!(put(&app, &path, Some(&phone), "audio/webm", TAKE).await.0, StatusCode::OK);
+		}
+		assert_eq!(get(&app, "/voice-notes/d1/day", Some(&phone)).await, (StatusCode::OK, json!({ "state": "waiting" })));
+
+		hear(
+			&pool,
+			A,
+			"d1",
+			SMALL,
+			said("Slept till half six. Work ran eight to four thirty", "en"),
+			"2026-12-08T05:31:00.000Z",
+		)
+		.await;
+		assert_eq!(
+			get(&app, "/voice-notes/d1/day?now=1290", Some(&phone)).await,
+			(
+				StatusCode::OK,
+				json!({
+					"state": "heard",
+					"rows": [
+						{ "id": "1", "words": "Slept till half six", "row": "span", "kind": "sleep", "until": 390 },
+						{ "id": "2", "words": "Work ran eight to four thirty", "row": "shift", "from": 480, "until": 990 },
+					],
+					"unread": [],
+				})
+			)
+		);
+
+		hear(&pool, A, "d2", SMALL, voice_repo::transcript::Outcome::Silent, "2026-12-08T05:32:00.000Z").await;
+		let silent = voice_repo::verdict::Verdict {
+			kind: voice_repo::verdict::Kind::NothingSaid,
+			reasons: Vec::new(),
+			rule: String::from("heard-1"),
+			signals: None,
+		};
+		let judged = voice_repo::verdict::Judged {
+			subject: A,
+			note_id: "d2",
+			model: SMALL,
+			attempt: 1,
+		};
+		voice_repo::verdict::keep(&mut pool.acquire().await.unwrap(), judged, &silent, "2026-12-08T05:32:00.000Z")
+			.await
+			.unwrap();
+		assert_eq!(
+			get(&app, "/voice-notes/d2/day", Some(&phone)).await,
+			(StatusCode::OK, json!({ "state": "unheard", "verdict": "nothing_said", "reasons": [] }))
 		);
 	}
 
@@ -2557,5 +2731,38 @@ mod tests {
 				"mode": "standard", "catalog": 2, "unit": "coaching", "unitSide": "BUF"
 			})
 		);
+	}
+
+	/// GWB22 (paulgsc/some-ui#3721): a bite said with no game known reaches
+	/// home with its day and its UTC offset; a UTC offset on a bite said with
+	/// the game's id is a 422 naming `tz`, and so is a day that is no date.
+	#[tokio::test]
+	async fn a_day_bite_reaches_home_with_its_utc_offset() {
+		const FIELDS: &str = "&at=2026-12-07T20:41:09Z&scenario=in.third-long&how=just-happened&strip=&watching=1\
+			&started=2026-12-07T20:41:07.250Z&mode=standard&catalog=2";
+		let state = state().await;
+		let phone = session(&state, A, Carrier::Bearer).await;
+		let app = app(state);
+
+		let day = ["/voice-notes/d1?of=game&ref=day:2026-12-07&tz=-300", FIELDS].concat();
+		let (status, answer) = put(&app, &day, Some(&phone), "audio/mp4", TAKE).await;
+		assert_eq!(status, StatusCode::OK, "{answer}");
+		assert_eq!((&answer["note"]["ref"], &answer["note"]["bite"]["tz"]), (&json!("day:2026-12-07"), &json!(-300)));
+		let no_tz = ["/voice-notes/d2?of=game&ref=day:2026-12-07", FIELDS].concat();
+		assert_eq!(
+			put(&app, &no_tz, Some(&phone), "audio/mp4", TAKE).await.0,
+			StatusCode::OK,
+			"a day bite may say no UTC offset"
+		);
+		for (bad, field) in [
+			("/voice-notes/d3?of=game&ref=401772981&tz=60", "tz"),
+			("/voice-notes/d3?of=game&ref=day:2026-12-07&tz=900", "tz"),
+			("/voice-notes/d3?of=game&ref=day:2026-02-30", "ref"),
+			("/voice-notes/d3?of=game&ref=g", "ref"),
+		] {
+			let (status, answer) = put(&app, &[bad, FIELDS].concat(), Some(&phone), "audio/mp4", TAKE).await;
+			assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{bad}");
+			assert!(answer.to_string().contains(field), "{bad}: {answer}");
+		}
 	}
 }

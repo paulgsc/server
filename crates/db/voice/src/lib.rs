@@ -19,8 +19,9 @@
 //!   the note was said for, when, a container the transcriber reads, and a
 //!   size within [`NOTE_CEILING`].
 //! - **A game bite is a voice note** (paulgsc/some-ui#2074, "Decided" 1,
-//!   2026-10-26). Said for [`Of::Game`], its `ref` is the game's id, and what
-//!   it was said about and what the screen showed ([`Bite`]) is `game_bite`'s
+//!   2026-10-26). Said for [`Of::Game`], its `ref` is the game's id, or
+//!   `day:YYYY-MM-DD` for a bite said with no game known (GWB22, [`day_of`]),
+//!   and what it was said about and what the screen showed ([`Bite`]) is `game_bite`'s
 //!   row beside it, written in the same transaction as the note and its
 //!   audio, compared on a replay as the note is, and never updated. Only a
 //!   game note carries a bite, and every game note carries one.
@@ -208,6 +209,12 @@ kinds! {
 	/// hunch no phrase did finds its take by it. Heard in English, never told
 	/// a phrase ([`crate::verdict::expected_language`]).
 	Hunch => "hunch",
+	/// The owner's day said aloud for Clock (paulgsc/some-ui#3712, CLK9):
+	/// what they slept, worked, drove and practised. Its `ref` is the day it
+	/// is about, a bare ISO date ([`date_of`]). Heard in English, and read
+	/// into Clock rows only when the phone asks (`clock_repo::heard`):
+	/// nothing is stored from it but the note and its hearing.
+	Day => "day",
 }
 
 impl Of {
@@ -318,6 +325,12 @@ pub struct Bite {
 	/// Whose unit: the team's code (`CHI`); `None` when the bite is about no
 	/// one team, or said no unit.
 	pub unit_side: Option<String>,
+	/// For a bite said with no game known (a `day:` ref, GWB22), the phone's
+	/// UTC offset then, in east-positive minutes, when it said one; `None`
+	/// for every other bite, and absent from the wire. A hint kept as said:
+	/// home places the bite by when it was said, never by this.
+	#[serde(skip_serializing_if = "Option::is_none")]
+	pub tz: Option<i64>,
 }
 
 /// The containers the phone records in, and the transcriber reads.
@@ -415,6 +428,12 @@ pub struct SaidBite<'a> {
 	/// Whose unit (`unitSide`): a team's code as ESPN writes it, 2 to 4
 	/// capital letters (`CHI`). Optional, and only with `unit`.
 	pub unit_side: Option<&'a str>,
+	/// The phone's UTC offset when the bite was said, in east-positive whole
+	/// minutes (JavaScript's `-getTimezoneOffset()`), -840 to 840. Only a
+	/// bite said with no game known (a `day:YYYY-MM-DD` ref, GWB22) carries
+	/// it, and optionally: home places such a bite by `started`, not by
+	/// this. Part of what a replay must match.
+	pub tz: Option<&'a str>,
 }
 
 impl SaidBite<'_> {
@@ -433,6 +452,7 @@ impl SaidBite<'_> {
 			("catalog", self.catalog),
 			("unit", self.unit),
 			("unitSide", self.unit_side),
+			("tz", self.tz),
 		]
 		.into_iter()
 		.filter_map(|(field, value)| value.map(|_| field))
@@ -567,6 +587,56 @@ const READ: &str = "read";
 /// The second part of a pasted error's `ref` ([`is_rust_round_ref`]).
 const PASTE: &str = "PASTE";
 
+/// What a game bite said with no game known starts its `ref` with
+/// (paulgsc/some-ui#3721, GWB22): `day:YYYY-MM-DD`.
+pub const DAY: &str = "day:";
+
+/// The day a game bite's `ref` names, when it is `day:YYYY-MM-DD` with a
+/// real calendar date.
+///
+/// That is a bite said with no game known (GWB22). The day is
+/// the phone's own, a hint only: home places such a bite by when it was
+/// said, in whatever game was in play then, of any day.
+#[must_use]
+pub fn day_of(of_ref: &str) -> Option<chrono::NaiveDate> {
+	date_of(of_ref.strip_prefix(DAY)?)
+}
+
+/// The real calendar date `text` is, as `YYYY-MM-DD` and nothing else, in
+/// the years 2000 to 2100: a game bite's day ([`day_of`]) and a day note's
+/// `ref` ([`Of::Day`]) alike.
+#[must_use]
+pub fn date_of(text: &str) -> Option<chrono::NaiveDate> {
+	let date = text.as_bytes();
+	let [y1, y2, y3, y4, b'-', m1, m2, b'-', d1, d2] = *date else {
+		return None;
+	};
+	let digits = [y1, y2, y3, y4, m1, m2, d1, d2];
+	if !digits.iter().all(u8::is_ascii_digit) {
+		return None;
+	}
+	// At most four digits each, so no sum overflows.
+	let number = |part: &[u8]| part.iter().fold(0_u32, |n, digit| n * 10 + u32::from(digit - b'0'));
+	let year = digits[..4].iter().fold(0_i32, |n, digit| n * 10 + i32::from(digit - b'0'));
+	// A day a note could be said on: none before 2000 or after 2100.
+	if !(2000..=2100).contains(&year) {
+		return None;
+	}
+	chrono::NaiveDate::from_ymd_opt(year, number(&digits[4..6]), number(&digits[6..]))
+}
+
+/// Whether `of_ref` names what a game bite was said about: ESPN's event id
+/// (one or more ASCII digits), or a day ([`day_of`]) for a bite said with no
+/// game known (GWB22).
+#[must_use]
+pub fn is_game_ref(of_ref: &str) -> bool {
+	(!of_ref.is_empty() && of_ref.bytes().all(|byte| byte.is_ascii_digit())) || day_of(of_ref).is_some()
+}
+
+/// The most minutes a phone's UTC offset may be either way: UTC+14 to
+/// UTC-14, which spans every zone in use.
+const MAX_TZ_MINUTES: i64 = 840;
+
 /// Whether `text` is a non-empty name of at most `max` characters, each a
 /// letter, digit, `-`, `_`, `.` or `:`, as the phone's ids and stamps are.
 fn is_name(text: &str, max: usize) -> bool {
@@ -621,7 +691,10 @@ fn describe_unit(unit: Option<&str>, side: Option<&str>, catalog: Option<i64>, p
 }
 
 /// The bite the phone `said`, or `None` with its problems pushed.
-fn describe_bite(said: SaidBite<'_>, problems: &mut Vec<Problem>) -> Option<Bite> {
+///
+/// `day` is whether the note's `ref` names a day (GWB22): only such a bite
+/// may say `tz`.
+fn describe_bite(said: SaidBite<'_>, day: bool, problems: &mut Vec<Problem>) -> Option<Bite> {
 	let before = problems.len();
 	let how = said.how.and_then(How::named);
 	if how.is_none() {
@@ -687,6 +760,17 @@ fn describe_bite(said: SaidBite<'_>, problems: &mut Vec<Problem>) -> Option<Bite
 		problems.push(("catalog", "not a catalogue version: a whole number from 1"));
 	}
 	let (unit, unit_side) = describe_unit(said.unit, said.unit_side, catalog, problems);
+	let tz = said.tz.and_then(|tz| {
+		let parsed = whole(tz, true, MAX_TZ_MINUTES);
+		if !day {
+			problems.push(("tz", "only a bite said with no game known (a day: ref) says its UTC offset"));
+			return None;
+		}
+		if parsed.is_none() {
+			problems.push(("tz", "not a UTC offset: whole minutes east of UTC, -840 to 840"));
+		}
+		parsed
+	});
 	match (how, strip, watching, started, mode, catalog) {
 		(Some(how), Some(strip), Some(watching), Some(started), Some(mode), Some(catalog)) if problems.len() == before => Some(Bite {
 			scenario,
@@ -701,6 +785,7 @@ fn describe_bite(said: SaidBite<'_>, problems: &mut Vec<Problem>) -> Option<Bite
 			catalog,
 			unit,
 			unit_side,
+			tz,
 		}),
 		_ => None,
 	}
@@ -728,7 +813,7 @@ pub fn describe(id: &str, said: Said<'_>, body: &[u8]) -> Result<Note, Vec<Probl
 	if of.is_none() {
 		problems.push((
 			"of",
-			"not what a note is said for: reflection, jobs, scene, game, studio, soundbite, lens, leetype, rust-round, interview or hunch",
+			"not what a note is said for: reflection, jobs, scene, game, studio, soundbite, lens, leetype, rust-round, interview, hunch or day",
 		));
 	}
 	let of_ref = said.of_ref.filter(|of_ref| is_name(of_ref, MAX_REF_CHARS));
@@ -751,6 +836,14 @@ pub fn describe(id: &str, said: Said<'_>, body: &[u8]) -> Result<Note, Vec<Probl
 			problems.push(("ref", "not the hunch's name: 1 to 64 letters, digits, '-', '_', '.' or ':'"));
 			None
 		}
+		(Some(Of::Day), Some(of_ref)) if date_of(of_ref).is_none() => {
+			problems.push(("ref", "not the day it is about: YYYY-MM-DD"));
+			None
+		}
+		(Some(Of::Game), Some(of_ref)) if !is_game_ref(of_ref) => {
+			problems.push(("ref", "not what a game bite is about: ESPN's event id (digits), or day:YYYY-MM-DD"));
+			None
+		}
 		(_, of_ref) => of_ref,
 	};
 	let at = said.at.and_then(instant);
@@ -768,7 +861,7 @@ pub fn describe(id: &str, said: Said<'_>, body: &[u8]) -> Result<Note, Vec<Probl
 	}
 	let size = i64::try_from(body.len()).ok();
 	let bite = match of {
-		Some(Of::Game) => describe_bite(said.bite, &mut problems),
+		Some(Of::Game) => describe_bite(said.bite, said.of_ref.is_some_and(|of_ref| day_of(of_ref).is_some()), &mut problems),
 		Some(_) => {
 			for field in said.bite.said() {
 				problems.push((field, "not said for a game: only a game bite carries it"));
@@ -985,8 +1078,8 @@ pub async fn put_note(conn: &mut SqliteConnection, subject: &str, note: &Note, b
 		let unit = bite.unit.map(game_scenarios::Unit::as_str);
 		sqlx::query!(
 			"INSERT INTO game_bite (subject_id, note_id, scenario_id, how, offer_seq, live_strip, context_line, watching,
-			                        started_at, clock_offset_ms, mode, catalog_version, unit, unit_side)
-			 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)",
+			                        started_at, clock_offset_ms, mode, catalog_version, unit, unit_side, tz_minutes)
+			 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)",
 			subject,
 			note.id,
 			bite.scenario,
@@ -1000,7 +1093,8 @@ pub async fn put_note(conn: &mut SqliteConnection, subject: &str, note: &Note, b
 			mode,
 			bite.catalog,
 			unit,
-			bite.unit_side
+			bite.unit_side,
+			bite.tz
 		)
 		.execute(&mut *conn)
 		.await?;
@@ -1029,12 +1123,14 @@ pub async fn put_note(conn: &mut SqliteConnection, subject: &str, note: &Note, b
 ///
 /// - [`Of::Hunch`]: as every other kind, under the same ruling: a spoken
 ///   hunch is a recording home keeps (paulgsc/server#1261, KP4).
+/// - [`Of::Day`]: as every other kind, under the same ruling: a day said
+///   for Clock is a recording home keeps (paulgsc/some-ui#3712, CLK9).
 ///
 /// So every kind is played back, and still only to the note's own subject's
 /// paired phone. The kinds are listed one by one, not taken from every
 /// [`Of`], so a kind added later is not played back until someone lists it
 /// and says why.
-pub const PLAYED_BACK: [Of; 11] = [
+pub const PLAYED_BACK: [Of; 12] = [
 	Of::Reflection,
 	Of::Jobs,
 	Of::Scene,
@@ -1046,6 +1142,7 @@ pub const PLAYED_BACK: [Of; 11] = [
 	Of::RustRound,
 	Of::Interview,
 	Of::Hunch,
+	Of::Day,
 ];
 
 /// What home holds of a note's audio short of its bytes: its container and
@@ -1150,7 +1247,8 @@ pub async fn audio_body(conn: &mut SqliteConnection, subject: &str, note_id: &st
 /// `sqlx` failure.
 async fn held_bite(conn: &mut SqliteConnection, subject: &str, note_id: &str) -> Result<Bite, VoiceError> {
 	let row = sqlx::query!(
-		r#"SELECT scenario_id, how, offer_seq, live_strip, context_line, watching, started_at, clock_offset_ms, mode, catalog_version, unit, unit_side
+		r#"SELECT scenario_id, how, offer_seq, live_strip, context_line, watching, started_at, clock_offset_ms, mode, catalog_version, unit, unit_side,
+		          tz_minutes
 		   FROM game_bite WHERE subject_id = ?1 AND note_id = ?2"#,
 		subject,
 		note_id
@@ -1171,14 +1269,15 @@ async fn held_bite(conn: &mut SqliteConnection, subject: &str, note_id: &str) ->
 		catalog: row.catalog_version,
 		unit: row.unit.map(|unit| game_scenarios::Unit::named(&unit).ok_or(VoiceError::Unreadable)).transpose()?,
 		unit_side: row.unit_side,
+		tz: row.tz_minutes,
 	})
 }
 
 #[cfg(test)]
 mod tests {
 	use super::{
-		audio_body, audio_head, describe, is_interview_ref, is_note_id, is_rust_round_ref, put_note, whole, AudioHead, Change, Note, Of, Said, SaidBite, VoiceError,
-		MAX_LINE_CHARS, NOTE_CEILING, PLAYED_BACK,
+		audio_body, audio_head, date_of, day_of, describe, is_game_ref, is_interview_ref, is_note_id, is_rust_round_ref, put_note, whole, AudioHead, Change, Note, Of, Said,
+		SaidBite, VoiceError, MAX_LINE_CHARS, NOTE_CEILING, PLAYED_BACK,
 	};
 	use sqlx::{sqlite::SqlitePoolOptions, SqlitePool};
 
@@ -1198,6 +1297,10 @@ mod tests {
 	/// The migration before `hunch` was a note's kind
 	/// (`20261127000200_add_hunch_to_voice_note`).
 	const BEFORE_HUNCH: i64 = 20_261_127_000_100;
+	/// The migration before `voice_note`'s last rebuild (C1893).
+	const BEFORE_TYPE_HOLDS_KINDS: i64 = 20_261_207_000_800;
+	/// The last migration before it to touch `voice_note`: the precedent.
+	const HUNCH: i64 = 20_261_127_000_200;
 	/// The migration before `interview` was a note's kind.
 	const BEFORE_INTERVIEW: i64 = 20_261_113_000_500;
 	const NOW: &str = "2026-10-25T03:00:00.000Z";
@@ -1248,6 +1351,7 @@ mod tests {
 			catalog: Some("2"),
 			unit: Some("defense"),
 			unit_side: Some("BUF"),
+			tz: None,
 		}
 	}
 
@@ -1347,6 +1451,9 @@ mod tests {
 					"catalog_version",
 					"unit",
 					"unit_side",
+					// GWB22 (paulgsc/some-ui#3721): a day bite's UTC offset, as
+					// agreed with the coordinator and the UI session.
+					"tz_minutes",
 				][..],
 			),
 		] {
@@ -1546,10 +1653,11 @@ mod tests {
 			catalog: Some("0"),
 			unit: Some("defence"),
 			unit_side: Some("Buffalo"),
+			tz: Some("60"),
 		};
 		assert_eq!(
 			fields(describe("b1", said_game(wrong), b"take").unwrap_err()),
-			["how", "scenario", "seq", "strip", "context", "watching", "started", "offset", "mode", "catalog", "unit", "unitSide"]
+			["how", "scenario", "seq", "strip", "context", "watching", "started", "offset", "mode", "catalog", "unit", "unitSide", "tz"]
 		);
 		for odd in ["defense:ours", "DEFENSE", "special teams", ""] {
 			let mut unit = said_bite();
@@ -1619,15 +1727,80 @@ mod tests {
 		}
 	}
 
+	/// GWB22 (paulgsc/some-ui#3721): a game bite's `ref` is ESPN's event id
+	/// or `day:YYYY-MM-DD` with a real date, and only a day bite says `tz`,
+	/// which it may leave out.
+	#[test]
+	fn a_bite_said_with_no_game_known_names_a_real_day_and_may_say_its_utc_offset() {
+		let on = |of_ref: &'static str, tz: Option<&'static str>| Said {
+			of_ref: Some(of_ref),
+			..said_game(SaidBite { tz, ..said_bite() })
+		};
+		let day = describe("b1", on("day:2026-12-07", Some("-300")), b"take").unwrap();
+		assert_eq!((day.of_ref.as_str(), day.bite.as_ref().unwrap().tz), ("day:2026-12-07", Some(-300)));
+		let no_tz = describe("b1", on("day:2026-12-07", None), b"take").unwrap();
+		assert_eq!(no_tz.bite.as_ref().unwrap().tz, None, "a day bite may leave its UTC offset out");
+		for edge in ["840", "-840", "0"] {
+			assert!(describe("b1", on("day:2024-02-29", Some(edge)), b"take").is_ok(), "{edge}");
+		}
+		for of_ref in [
+			"day:2026-02-30",
+			"day:2025-02-29",
+			"day:2026-13-01",
+			"day:2026-1-07",
+			"day:26-12-07",
+			"day:",
+			"day:2026-12-07x",
+			"g",
+			"40177298a",
+			"week:1",
+		] {
+			assert_eq!(fields(describe("b1", on(of_ref, None), b"take").unwrap_err()), ["ref"], "{of_ref}");
+		}
+		for tz in ["841", "-841", "60.5", "+60", "", "east"] {
+			assert_eq!(fields(describe("b1", on("day:2026-12-07", Some(tz)), b"take").unwrap_err()), ["tz"], "{tz}");
+		}
+		assert_eq!(
+			fields(describe("b1", on("401772981", Some("60")), b"take").unwrap_err()),
+			["tz"],
+			"a bite said with the game's id says no UTC offset"
+		);
+		let wire = serde_json::to_value(&no_tz).unwrap();
+		assert!(wire["bite"].get("tz").is_none(), "absent from the wire when not said");
+		assert_eq!(serde_json::to_value(&day).unwrap()["bite"]["tz"], -300);
+	}
+
+	/// GWB22: a day bite's UTC offset is kept with it, and a replay must say
+	/// the same one.
+	#[tokio::test]
+	async fn a_day_bites_utc_offset_is_kept_and_part_of_a_replay() {
+		let pool = pool().await;
+		let said = |tz| Said {
+			of_ref: Some("day:2026-12-07"),
+			..said_game(SaidBite { tz, ..said_bite() })
+		};
+		let note = describe("b1", said(Some("-480")), b"take").unwrap();
+		let mut tx = pool.begin().await.unwrap();
+		assert_eq!(put_note(&mut tx, "s", &note, b"take", NOW).await.unwrap(), Change::Added);
+		assert_eq!(put_note(&mut tx, "s", &note, b"take", NOW).await.unwrap(), Change::Unchanged);
+		let other = describe("b1", said(Some("60")), b"take").unwrap();
+		assert!(matches!(put_note(&mut tx, "s", &other, b"take", NOW).await, Err(VoiceError::Rewritten)));
+		let held: Option<i64> = sqlx::query_scalar("SELECT tz_minutes FROM game_bite WHERE note_id = 'b1'")
+			.fetch_one(&mut *tx)
+			.await
+			.unwrap();
+		assert_eq!(held, Some(-480));
+	}
+
 	#[test]
 	fn a_note_said_for_anything_else_carries_no_bite() {
 		for of in ["reflection", "jobs", "scene", "studio", "soundbite", "lens", "leetype"] {
 			let mut with_bite = said("2026-10-25T03:10:00Z");
 			with_bite.of = Some(of);
-			with_bite.bite = said_bite();
+			with_bite.bite = SaidBite { tz: Some("60"), ..said_bite() };
 			assert_eq!(
 				fields(describe("n1", with_bite, b"take").unwrap_err()),
-				["scenario", "how", "seq", "strip", "context", "watching", "started", "offset", "mode", "catalog", "unit", "unitSide"],
+				["scenario", "how", "seq", "strip", "context", "watching", "started", "offset", "mode", "catalog", "unit", "unitSide", "tz"],
 				"{of}"
 			);
 			with_bite.bite = SaidBite {
@@ -2398,9 +2571,10 @@ mod tests {
 		assert_eq!(rows(&pool, "voice_note").await + rows(&pool, "voice_note_audio").await, 0, "still leaves with the account");
 	}
 
-	/// Every kind a note is said for, by the name the phone sends and the
-	/// CHECK holds; and the kinds whose audio home gives back, listed by hand
-	/// so a kind added later stays home until it is listed (IW1,
+	/// Every kind a note is said for, by the name the phone sends and home
+	/// stores (the type holds the set, C1893); and the kinds whose audio home
+	/// gives back, listed by hand so a kind added later stays home until it
+	/// is listed (IW1,
 	/// paulgsc/some-ui#2932, adds `interview` to both; KP4,
 	/// paulgsc/server#1261, adds `hunch` to both).
 	#[test]
@@ -2418,7 +2592,8 @@ mod tests {
 				"leetype",
 				"rust-round",
 				"interview",
-				"hunch"
+				"hunch",
+				"day"
 			]
 		);
 		for of in Of::ALL {
@@ -2437,7 +2612,8 @@ mod tests {
 				"leetype",
 				"rust-round",
 				"interview",
-				"hunch"
+				"hunch",
+				"day"
 			]
 		);
 	}
@@ -2535,6 +2711,144 @@ mod tests {
 		assert_eq!(rows(&pool, "voice_note").await, 0, "still leaves with the account");
 	}
 
+	/// `voice_note` and everything named on it, as `sqlite_master` writes them,
+	/// the renamed table's quoted name read unquoted.
+	async fn note_schema(pool: &SqlitePool) -> Vec<(String, String)> {
+		let objects: Vec<(String, String)> =
+			sqlx::query_as("SELECT name, sql FROM sqlite_master WHERE tbl_name = 'voice_note' OR name = 'voice_note_leaves_with_account' ORDER BY name")
+				.fetch_all(pool)
+				.await
+				.unwrap();
+		objects
+			.into_iter()
+			.map(|(name, sql)| (name, sql.replacen("CREATE TABLE \"voice_note\" (", "CREATE TABLE voice_note (", 1)))
+			.collect()
+	}
+
+	/// The last rebuild (C1893): every row kept, both triggers and both
+	/// indexes word for word, and the table the earlier migrations made less
+	/// only its `of_kind` CHECK; its down refuses while a `day` note is held
+	/// (C1873's rule) and otherwise restores that table exactly.
+	#[tokio::test]
+	async fn the_last_rebuild_drops_only_the_kind_check_and_keeps_every_note() {
+		let pool = SqlitePoolOptions::new().max_connections(1).connect("sqlite::memory:").await.unwrap();
+		MIGRATOR.run(&pool).await.unwrap();
+		let after = note_schema(&pool).await;
+		MIGRATOR.undo(&pool, BEFORE_TYPE_HOLDS_KINDS).await.unwrap();
+		let before = note_schema(&pool).await;
+		// What 20261127000200 and every migration before it made, run on their
+		// own: the precedent the rebuild is held to, not this migration's down.
+		let original = SqlitePoolOptions::new().max_connections(1).connect("sqlite::memory:").await.unwrap();
+		for migration in MIGRATOR.iter().filter(|migration| migration.version <= HUNCH && migration.migration_type.is_up_migration()) {
+			sqlx::raw_sql(&migration.sql).execute(&original).await.unwrap();
+		}
+		let original = note_schema(&original).await;
+		assert_eq!(before, original, "down restores what the earlier migrations made");
+		let check = " CHECK (of_kind IN ('reflection', 'jobs', 'scene', 'game', 'studio', 'soundbite', 'lens', 'leetype', 'rust-round', 'interview', 'hunch'))";
+		let unchecked: Vec<(String, String)> = original.iter().map(|(name, sql)| (name.clone(), sql.replacen(check, "", 1))).collect();
+		assert_ne!(unchecked, original, "the earlier table had the CHECK");
+		assert_eq!(after, unchecked, "the same table, columns, CHECKs, triggers and indexes, less only of_kind's CHECK");
+
+		sqlx::query("INSERT INTO account (subject_id, user_handle) VALUES (?1, ?2)")
+			.bind(A)
+			.bind(A.as_bytes())
+			.execute(&pool)
+			.await
+			.unwrap();
+		for (id, of) in [("n1", "reflection"), ("n2", "hunch"), ("n3", "game")] {
+			sqlx::query(
+				"INSERT INTO voice_note (subject_id, note_id, of_kind, of_ref, recorded_at, content_type, size, sha256, stored_at)
+				 VALUES (?1, ?2, ?3, 'r', 'then', 'audio/webm', 1, 'abc', 'now')",
+			)
+			.bind(A)
+			.bind(id)
+			.bind(of)
+			.execute(&pool)
+			.await
+			.unwrap();
+		}
+		let held = || {
+			sqlx::query_as::<_, (String, String, String, String, String, String, i64, String, String)>(
+				"SELECT subject_id, note_id, of_kind, of_ref, recorded_at, content_type, size, sha256, stored_at FROM voice_note ORDER BY note_id",
+			)
+		};
+		let kept = held().fetch_all(&pool).await.unwrap();
+		MIGRATOR.run(&pool).await.unwrap();
+		assert_eq!(held().fetch_all(&pool).await.unwrap(), kept, "every row, as it was");
+		assert_eq!(note_schema(&pool).await, after);
+
+		let day = describe("d1", said_take("day", "2026-12-07"), b"said").unwrap();
+		assert_eq!(put(&pool, A, &day, b"said").await.unwrap(), Change::Added, "a day note is stored now");
+		let refused = sqlx::query("UPDATE voice_note SET of_ref = 'x'").execute(&pool).await;
+		assert!(refused.unwrap_err().to_string().contains("append-only"), "still append-only");
+		let refused = MIGRATOR.undo(&pool, BEFORE_TYPE_HOLDS_KINDS).await.unwrap_err();
+		assert!(refused.to_string().contains("CHECK constraint failed"), "a held day note refuses the rollback: {refused}");
+		assert_eq!(rows(&pool, "voice_note").await, 4, "and nothing went");
+		assert_eq!(note_schema(&pool).await, after, "the table is as it was");
+		// With the day note gone (with its account), down keeps every other
+		// note and restores the CHECK exactly.
+		sqlx::query("INSERT INTO account (subject_id, user_handle) VALUES (?1, ?2)")
+			.bind(B)
+			.bind(B.as_bytes())
+			.execute(&pool)
+			.await
+			.unwrap();
+		let day_left = sqlx::query("DELETE FROM account WHERE subject_id = ?1").bind(A).execute(&pool).await.unwrap();
+		assert_eq!(day_left.rows_affected(), 1);
+		assert_eq!(rows(&pool, "voice_note").await, 0, "still leaves with the account");
+		for (id, of) in [("k1", "reflection"), ("k2", "hunch")] {
+			sqlx::query(
+				"INSERT INTO voice_note (subject_id, note_id, of_kind, of_ref, recorded_at, content_type, size, sha256, stored_at)
+				 VALUES (?1, ?2, ?3, 'r', 'then', 'audio/webm', 1, 'abc', 'now')",
+			)
+			.bind(B)
+			.bind(id)
+			.bind(of)
+			.execute(&pool)
+			.await
+			.unwrap();
+		}
+		let kept = held().fetch_all(&pool).await.unwrap();
+		MIGRATOR.undo(&pool, BEFORE_TYPE_HOLDS_KINDS).await.unwrap();
+		assert_eq!(held().fetch_all(&pool).await.unwrap(), kept, "down keeps every note");
+		assert_eq!(note_schema(&pool).await, original, "with no day note held, down restores the CHECK exactly");
+	}
+
+	/// With no `of_kind` CHECK (C1893), the type and its one writer hold the
+	/// set: a note of every kind written goes in through `describe` and
+	/// `put_note`, under its `Of::as_str`, and the table lists no kinds.
+	/// That `put_note` is the only production writer is `file_host`'s
+	/// `voice_note_has_one_production_writer_which_holds_its_kinds`.
+	#[tokio::test]
+	async fn voice_notes_hold_only_the_kinds_of_the_type() {
+		let pool = pool().await;
+		for (id, of, of_ref) in [
+			("t1", "reflection", "session-7f2a"),
+			("t2", "hunch", "h-1"),
+			("t3", "day", "2026-12-07"),
+			("t4", "lens", "line-3"),
+		] {
+			let note = describe(id, said_take(of, of_ref), b"said").unwrap();
+			put(&pool, A, &note, b"said").await.unwrap();
+		}
+		let held: Vec<String> = sqlx::query_scalar("SELECT DISTINCT of_kind FROM voice_note ORDER BY of_kind")
+			.fetch_all(&pool)
+			.await
+			.unwrap();
+		assert_eq!(held, ["day", "hunch", "lens", "reflection"]);
+		assert!(held.iter().all(|kind| Of::named(kind).is_some()), "every kind held is the type's: {held:?}");
+		assert!(
+			Of::ALL.iter().all(|of| Of::named(of.as_str()) == Some(*of)),
+			"and every kind of the type has its stored name"
+		);
+		let sql: String = sqlx::query_scalar("SELECT sql FROM sqlite_master WHERE name = 'voice_note'")
+			.fetch_one(&pool)
+			.await
+			.unwrap();
+		assert!(!sql.contains("of_kind IN"), "no CHECK lists the kinds: {sql}");
+		assert!(sql.contains("content_type IN"), "the other CHECKs stay");
+	}
+
 	/// KP4 (paulgsc/server#1261): a spoken hunch names the hunch its lookup
 	/// sends, which a hunch no phrase did is kept under, so its `ref` is no
 	/// longer than a hunch's name may be.
@@ -2547,6 +2861,21 @@ mod tests {
 		let refused = describe("h1", said_take("hunch", &"a".repeat(65)), b"said").unwrap_err();
 		assert_eq!(refused.iter().map(|(field, _)| *field).collect::<Vec<_>>(), ["ref"]);
 		assert!(describe("l1", said_take("lens", &"a".repeat(65)), b"said").is_ok(), "the rule is the hunch's alone");
+	}
+
+	/// A day note names its day as a bare date, by the date rule a game
+	/// bite's `day:` ref meets (CLK9), which is unchanged.
+	#[test]
+	fn a_day_note_names_its_day() {
+		let note = describe("d1", said_take("day", "2026-12-07"), b"said").unwrap();
+		assert_eq!((note.of, note.of_ref.as_str()), (Of::Day, "2026-12-07"));
+		for refused in ["2026-13-01", "2026-02-30", "day:2026-12-07", "2026-12-7", "1999-12-31", "2101-01-01"] {
+			let problems = describe("d1", said_take("day", refused), b"said").unwrap_err();
+			assert_eq!(problems, [("ref", "not the day it is about: YYYY-MM-DD")], "{refused}");
+		}
+		assert_eq!(day_of("day:2026-12-07"), date_of("2026-12-07"));
+		assert!(day_of("2026-12-07").is_none(), "a game bite's day keeps its prefix");
+		assert!(is_game_ref("day:2026-12-07") && !is_game_ref("2026-12-07"));
 	}
 
 	/// An interview take is kept as a note like any other, and its audio is
