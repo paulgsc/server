@@ -188,9 +188,11 @@ pub const READS: [Folder; 7] = [Folder::Brief, Folder::Scene, Folder::Drama, Fol
 /// mailbox's `outcome` folder, is (paulgsc/some-ui#3789, `@some-ui/job-desk`).
 pub const OUTCOME_SCHEMA: &str = "some-ui.job-outcome/1";
 
-/// What an application the Jobs routine read in the owner's mail, in the
-/// same `outcome` folder, is (paulgsc/some-ui#3789, `@some-ui/job-desk`): a
-/// confirmation that the owner applied, through Indeed or anywhere.
+/// The schema of an application read in mail.
+///
+/// What the Jobs routine read in the owner's mail, in the same `outcome`
+/// folder (paulgsc/some-ui#3789, `@some-ui/job-desk`): a confirmation that
+/// the owner applied, through Indeed or anywhere.
 pub const APPLICATION_SCHEMA: &str = mailbox_repo::APPLICATION_SCHEMA;
 
 /// What a reply the Jobs routine read in the owner's mail that waits on them
@@ -3731,9 +3733,9 @@ mod tests {
 		sqlx::query("DELETE FROM mailbox_item").execute(&pool).await.unwrap();
 		let outcome = pass_at(&pool, &again, "2026-12-08T15:15:00.000Z").await.unwrap();
 		assert_eq!((outcome.kept, outcome.refused.len(), outcome.open_incoming), (1, 0, 0));
-		let recorded = outcomes(&pool).await;
-		assert_eq!(recorded.len(), 1);
-		assert!(recorded[0].1.contains("\"screen\""), "the record is never rewritten");
+		let held_outcomes = outcomes(&pool).await;
+		assert_eq!(held_outcomes.len(), 1);
+		assert!(held_outcomes[0].1.contains("\"screen\""), "the record is never rewritten");
 
 		// One message read as an outcome and as a waiting reply: the second is
 		// kept and not recorded, whatever it waits on.

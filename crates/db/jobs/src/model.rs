@@ -75,10 +75,11 @@ pub enum Outcome {
 	NoReply30d,
 }
 
-/// Where an event came from, when it was not the phone: only the owner's
-/// Jobs routine, from their mail (paulgsc/some-ui#3789). An outcome the
-/// owner recorded on the phone says none; an application read in mail
-/// always says it.
+/// Where an event came from, when it was not the phone.
+///
+/// Only the owner's Jobs routine, from their mail (paulgsc/some-ui#3789).
+/// An outcome the owner recorded on the phone says none; what the routine
+/// read in mail always says it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum Source {
@@ -555,6 +556,28 @@ fn shared_ok(problems: &mut Vec<Problem>, day: &str, file: &str, through: i64, v
 	voice_ok(problems, voice, MAX_SHARED_VOICE);
 }
 
+/// Problems with what the Jobs routine read in mail and the record names by
+/// itself: an application, or a reply waiting on the owner.
+fn mail_read_ok(problems: &mut Vec<Problem>, event: &Event) {
+	match event {
+		Event::Applied {
+			fingerprint,
+			company,
+			title,
+			location,
+			on,
+			note,
+			..
+		} => applied_ok(problems, fingerprint, [company, title, location], on, note),
+		Event::MailWaiting { company, on, note, .. } => {
+			posting_part_ok(problems, "company", company);
+			on_ok(problems, on);
+			mail_note_ok(problems, note);
+		}
+		_ => {}
+	}
+}
+
 /// Problems with an application read in mail: its fingerprint, which must
 /// be its company's, title's and place's, each of those, its day and its
 /// note.
@@ -719,20 +742,7 @@ fn payload(event: &Event, problems: &mut Vec<Problem>) {
 			on_ok(problems, on);
 			note_ok(problems, "note", note);
 		}
-		Event::Applied {
-			fingerprint,
-			company,
-			title,
-			location,
-			on,
-			note,
-			..
-		} => applied_ok(problems, fingerprint, [company, title, location], on, note),
-		Event::MailWaiting { company, on, note, .. } => {
-			posting_part_ok(problems, "company", company);
-			on_ok(problems, on);
-			mail_note_ok(problems, note);
-		}
+		Event::Applied { .. } | Event::MailWaiting { .. } => mail_read_ok(problems, event),
 		Event::OutcomeWithdrawn { outcome_id, .. } => {
 			if !is_event_id(outcome_id) {
 				problems.push(("outcomeId", "must be the phone's id for an outcome"));

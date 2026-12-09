@@ -1114,10 +1114,12 @@ pub struct WaitingOutcome {
 	pub body: Vec<u8>,
 }
 
-/// What an application read in mail is put to the `outcome` folder as
-/// (paulgsc/some-ui `packages/job-desk`). The folder holds what the mail
-/// pass read: these, which never wait, and the outcomes
-/// (`some-ui.job-outcome/1`).
+/// The schema of an application read in mail.
+///
+/// What one is put to the `outcome` folder as (paulgsc/some-ui
+/// `packages/job-desk`). The folder holds what the mail pass read: these,
+/// which never wait, the outcomes (`some-ui.job-outcome/1`) and the replies
+/// waiting on the owner (`some-ui.job-waiting/1`), which never wait either.
 pub const APPLICATION_SCHEMA: &str = "some-ui.job-application/1";
 
 /// The oldest `limit` held outcomes the mailbox poller can record now, of
