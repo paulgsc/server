@@ -27,6 +27,7 @@
 //!   invariant 16, paulgsc/some-ui#3789). A `git grep -n put_event -- '*.rs'` shows no
 //!   other writer.
 
+pub mod brief;
 mod model;
 
 pub use model::{

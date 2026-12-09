@@ -8,6 +8,12 @@
 //! GET /jobs/digests      → { digests }: the daily job digests home holds,
 //!                          oldest first, at most 7; `?after=YYYY-MM-DD` for
 //!                          the days after it
+//! GET /jobs/briefs       → { briefs }: the briefs and prep plans the Jobs
+//!                          brief routine wrote, `{ name, body }` in the
+//!                          order they arrived, at most 20; `?after=<name>`
+//!                          for those that arrived after it (the last one
+//!                          held), none for the first; on a 422, start over
+//!                          with no `after`
 //! GET /jobs/runs         → { runs }: the jobs routine's run records home
 //!                          holds, newest first, at most 7
 //! PUT /jobs/notice       → { change }: tell this phone, through FCM, when a
@@ -26,7 +32,7 @@
 //! body under a held id is a `409`; there is no `DELETE`. See
 //! `handlers::jobs` and `jobs_repo`.
 //!
-//! **Digests** and **runs** are read only: the `mailbox` poller is their one
+//! **Digests**, **briefs** and **runs** are read only: the `mailbox` poller is their one
 //! writer.
 //! **Files** are filed once per name and never replaced. They are text: a
 //! voice note is named by its id, never carried.
@@ -57,6 +63,7 @@ where
 		.get("/jobs", handlers::get_record)
 		.put("/jobs/events/:id", handlers::put_event)
 		.get("/jobs/digests", handlers::get_digests)
+		.get("/jobs/briefs", handlers::get_briefs)
 		.get("/jobs/runs", handlers::get_runs)
 		.put("/jobs/notice", handlers::put_notice)
 		.delete("/jobs/notice", handlers::delete_notice)
