@@ -216,6 +216,7 @@ above the button that deletes (invariant 22):
 | Drama prompts | `drama_prompt` |
 | Notes on the feeds' episodes | `episode_note` |
 | Conversation essays' records: topics, points, podcast versions, flags, the green light, emotion notes and preview approvals | `conversation_event` |
+| What home handed its render worker of each conversation version (the podcast, the video), with its feed and voice | `conversation_render` |
 | Hunches no Korean phrase did, as the owner typed or said them on KPLAY's shop | `phrase_hunch` |
 | Voice notes, game bites included | `voice_note`, `voice_note_audio`, `voice_transcript`, `voice_transcript_word`, `voice_transcript_verdict`, `voice_note_attention`, `voice_note_hear_again_supersedes`, `voice_note_meaning`, `game_bite`, `bite_match`, `bite_mapping`, `studio_take_on_drive`, `voice_note_set_aside`, `studio_take_move`, `voice_note_deletion`, `stage_want`, `voice_note_fast_track` |
 | What the phone noted beside a soundbite or a LeetType spoken answer | `study_note` |
@@ -559,7 +560,7 @@ nowhere is marked as such and belongs to review.
    In-flight writes are covered by one rule: **every writer of subject-scoped
    rows holds `auth::DeletionLock` across its check that the subject still
    exists and its write.** A deletion, or a sign-out everywhere, holds it
-   exclusively for its one transaction. There are seven such writers today:
+   exclusively for its one transaction. There are eight such writers today:
    - requests, through `SubjectId`, which takes the lock before looking up
      the session and holds it for the whole request
      (`a_write_already_in_flight_does_not_outlive_the_account_it_was_for`);
@@ -592,6 +593,17 @@ nowhere is marked as such and belongs to review.
      `stage_want`), in one statement per note that checks the subject still
      holds it (`stage_repo::replace`;
      `an_unknown_waiter_is_refused_and_an_unknown_item_is_not_wanted`).
+   - the conversation renders' pass (`conversation_renders::pass`, PDG2 d2),
+     which takes the lock around keeping each step it gave
+     (`conversation_render`), in a statement that checks the subject's
+     `account` row, and around writing a podcast's `heard` back to the
+     record, in a `BEGIN IMMEDIATE` transaction that checks it first. It
+     writes a step's files before that hold, so an account deleted between
+     the two leaves them on the drive until its next pass (a minute), which
+     takes out every input whose row is gone, and a deleted account's
+     renders, work and worker logs, before it gives anything
+     (`nothing_is_given_or_heard_for_a_deleted_account_and_its_inputs_go`,
+     `a_write_for_an_account_gone_since_the_read_keeps_nothing`).
 
    A new writer of subject-scoped rows outside a request must do the same,
    or its rows can outlive a deleted account. Every hold is short, so a
@@ -1588,7 +1600,34 @@ nowhere is marked as such and belongs to review.
     `an_essay_never_given_is_withdrawn_by_the_pass_not_refused`
     and `only_a_deleted_take_an_essay_plays_withdraws_it`, and
     `cards_essay_repo`'s
-    `an_essay_whose_take_is_deleted_is_withdrawn_both_steps_at_once_linked_or_not_and_leaves_with_the_account`. A note
+    `an_essay_whose_take_is_deleted_is_withdrawn_both_steps_at_once_linked_or_not_and_leaves_with_the_account`.
+    **A conversation essay's podcast and video are the same exception, under
+    the same four rules, three of which hold today** (the owner, 2026-12-09,
+    on paulgsc/server#1345, verbatim: "go with 1"; call C1980; PDG2 d2,
+    paulgsc/some-ui#3599): a version the
+    pass gives the render worker (`conversation_renders::pass`) is given the
+    owner's takes it plays in `conversation-renders/<key>.takes/`, through the
+    one take hand-off every essay uses, and the worker writes the owner's
+    conditioned voice into its `podcast.wav`, `turns/` and both cuts under
+    `renders/conversation-essay/`. (a) holds: the takes are the subject's
+    own (the record's), and a deleted account's inputs, renders, work and
+    worker logs go by the next minute's pass; (b) holds: the takes folder goes
+    once the version's podcast is measured (its `heard` kept), or once a newer
+    version supersedes it (it is then never measured, and its input goes whole
+    if its podcast was not made yet, so it is never rendered). The owner said
+    "made"; the code keeps the folder the one pass longer until measured, so a
+    podcast that does not read is made again from it (the coordinator,
+    2026-12-09, C1980, both stated side by side). A folder a stopped write
+    left half written goes too; (c) is paulgsc/server#1426: a
+    take a version plays that is deleted from My data, or whose recording is
+    let go, withdraws that version's podcast and video, with receipts in
+    `conversation_render_withdrawal`, and *until it lands a deleted take does
+    not withdraw them*; (d) is some-ui's side (what My data says of a
+    conversation episode). *Enforced by* `conversation_renders::pass`'
+    `nothing_is_given_or_heard_for_a_deleted_account_and_its_inputs_go`,
+    `a_write_for_an_account_gone_since_the_read_keeps_nothing` and
+    `an_input_without_its_row_or_half_written_goes_and_a_made_podcasts_takes_go`
+    and `a_superseded_versions_takes_go_and_its_unmade_podcast_is_never_rendered`. A note
     is never updated (each table's trigger aborts an `UPDATE`) or replaced
     (other bytes or another description under a held id is a `409`), and
     never deleted but with the account, after it is transcribed as before
@@ -3028,7 +3067,9 @@ the way `CLAUDE.md`'s "Drift is loud" asks.
     and never deleted but with the account, by both the sweep and the
     migration's trigger (invariant 12). Rolling back the migration that creates
     it fails once it holds a row. It is written only by
-    `POST /conversations/:id/events` and read only by `GET /conversations` (the
+    `POST /conversations/:id/events` and by home's own `heard`, a podcast's
+    measured length, which `conversation_renders` appends through the same
+    replay (PDG2 d2); and it is read only by `GET /conversations` (the
     subject's own list, newest first, at most 50), `GET /conversations/:id`
     and `GET /conversations/:id/previews`, each a session's for its own subject
     (a paired phone's or a browser's). A conversation's previews are its
@@ -3036,7 +3077,12 @@ the way `CLAUDE.md`'s "Drift is loud" asks.
     `renders/conversation/<subject>/<id>/`, read only by
     `GET /conversations/:id/previews` and
     `GET /conversations/:id/previews/:preview/:variant/video`, each for the
-    caller's own subject, so another subject's are a `404`. An event is kept
+    caller's own subject, so another subject's are a `404`; and by
+    `conversation_renders`, which writes each version home gives the render
+    worker to `${STORAGE}/conversation-renders/` (the record, its voice, and
+    the owner's takes it plays) and keeps a `conversation_render` row per
+    step (no words: the conversation, version, stage, episode key, feed and
+    voice), which leaves with the account as the record does. An event is kept
     only after the kept log and it replay through `conversation_repo::step`,
     and an offer only once home holds its clips (docs/conversations.md).
     Nothing of a record reaches a log line: each handler records only

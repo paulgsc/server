@@ -1225,6 +1225,44 @@ tests:
               objective: CE1
               says: "Home has not read paulgsc/testing's cards essays for 2 hours (it reads them hourly)."
 
+  - name: a conversation step whose render failed alerts at once, a pass failing 30 minutes alerts, and one stopped 15 minutes is stale (CR1)
+    interval: 1m
+    input_series:
+      - series: 'conversation_render_failed{job="file_host"}'
+        values: '0x30 1x60'
+      - series: 'conversation_renders_pass_failing{job="file_host"}'
+        values: '0x20 1x70'
+      - series: 'conversation_renders_last_attempt_timestamp_seconds{job="file_host"}'
+        values: '0+60x40 2400x50'
+    alert_rule_test:
+      - eval_time: 25m
+        alertname: ConversationRenderFailed
+        exp_alerts: []
+      - eval_time: 35m
+        alertname: ConversationRenderFailed
+        exp_alerts:
+          - exp_labels:
+              objective: CR1
+              says: "A conversation essay's podcast or video failed to render: renders/conversation-essay-worker/<subject>.<conversation>.v<n>.<stage>.failed.log on home's database drive has the whole attempt (a voice home runs no speaker for is named there). It is tried again hourly."
+      - eval_time: 45m
+        alertname: ConversationRendersFailing
+        exp_alerts: []
+      - eval_time: 55m
+        alertname: ConversationRendersFailing
+        exp_alerts:
+          - exp_labels:
+              objective: CR1
+              says: "A conversation essay's podcast or video could not be given to the render worker, or its podcast's length written back, for 30 minutes; file-host-server's log says why by kind (take-missing and take-unheard name a take the version plays that home lacks or couldn't hear)."
+      - eval_time: 50m
+        alertname: ConversationRendersStale
+        exp_alerts: []
+      - eval_time: 58m
+        alertname: ConversationRendersStale
+        exp_alerts:
+          - exp_labels:
+              objective: CR1
+              says: "Home has not looked at its conversation essays for a podcast or video to give the render worker for 15 minutes (it looks each minute)."
+
   - name: a render worker that stopped stamping is stale past 4 hours, and one never deployed is not (CW5)
     interval: 1m
     input_series:

@@ -1,11 +1,12 @@
 #!/usr/bin/env bash
-# Home's render worker (GWB10, paulgsc/some-ui#2084), with seven jobs, one
+# Home's render worker (GWB10, paulgsc/some-ui#2084), with eight jobs, one
 # loop: the weekly call's (paulgsc/some-ui#2635, ST36), a template's preview (SFEED12,
 # paulgsc/some-ui#2757), a Rust Rounds essay's (RR16, paulgsc/some-ui#2691),
 # a clip's walk (paulgsc/some-ui#2670's clips, C125), a cards essay's
 # (CARDS7, #854, paulgsc/some-ui#2979, C327), a week of mock interview's
 # essay (IW6, paulgsc/some-ui#2937, #899) and a week's engagement report
-# (ENG12, paulgsc/some-ui#2700, #821).
+# (ENG12, paulgsc/some-ui#2700, #821), and a conversation essay's podcast
+# and video (PDG2 d2, paulgsc/some-ui#3599).
 # infra/compose/call-render.yml runs it.
 #
 # Each pass, for each job, for each episode file_host has written for it with
@@ -24,6 +25,7 @@
 # | cards-essay   | /cards-essays/<key>.json (cards_essays) | /renders/cards-essay/<key>/ | cards.mp4   |
 # | interview-essay | /interview-essays/<week>/essay.json (essays) | /renders/interview-essay/<week>/ | essay.mp4 |
 # | report        | /report-weeks/<week>.json (report_weeks) | /renders/report/<week>/   | report.mp4  |
+# | conversation  | /conversation-renders/<key>.json (conversation_renders) | /renders/conversation-essay/<key>/ | podcast.wav, or portrait.mp4 and landscape.mp4 |
 #
 # A week of the call is one video or a series of parts (template version 5,
 # paulgsc/some-ui#2918): each part a video of at most ten minutes, cut at a
@@ -94,6 +96,23 @@
 # report's stage with each scene said by home's speaker and renders it. It
 # refuses, before anything is drawn, a week still under way or edges other
 # than the owner's week. The same file gives the same video.
+#
+# A conversation essay (PDG2 d2, paulgsc/some-ui#3599, folding in HOST13
+# #3555) is a member of the cards essays' family, never one show's: its key
+# is <subject>.<conversation>.v<n>.<stage> (file_host's
+# `conversation_renders::worker_key`), one plain segment of ids, and its
+# file is the record as home holds it, which the recorder steps itself
+# (`record:conversation`). Two stages, one job: `podcast`, the version's
+# audio alone (the owner's conditioned spans and the agent's lines, laid end
+# to end: podcast.wav, podcast.timed.json and turns/), which file_host
+# measures and writes back to the record as `heard`; and `video`, once the
+# owner green-lights the version, both cuts (portrait.mp4 and
+# landscape.mp4, each with its cut list) from the podcast's turns. The
+# agent's lines are said in the voice file_host names in <key>.voice, a
+# closed choice (CONVERSATION_VOICES): Kokoro is home's speaker; a voice home
+# runs no speaker for fails the job by its name, and is never said by
+# another. The owner's takes the version plays are given beside it in
+# <key>.takes/, as a spoken card's are.
 #
 # One episode at a time, the call's first, each job's oldest first. An
 # episode that fails is left as it was and tried again an hour later; a
@@ -294,12 +313,12 @@ COMMON=()
 # The longest video `job` may make, in minutes.
 max_minutes() {
   case $1 in
-    rust-essay | interview-essay) echo "$ESSAY_MAX_VIDEO_MINUTES" ;;
+    rust-essay | interview-essay | conversation) echo "$ESSAY_MAX_VIDEO_MINUTES" ;;
     *) echo "$MAX_VIDEO_MINUTES" ;;
   esac
 }
 
-JOBS=(call preview rust-essay clip-walk cards-essay interview-essay report asset)
+JOBS=(call preview rust-essay clip-walk cards-essay interview-essay report conversation asset)
 
 # An ask for one asset of a finished episode (file_host's `renders_again`):
 # <asset>-<feed>-<key> in renders/asks, an empty file written once. The
@@ -332,6 +351,22 @@ CARDS_KEY='^[a-z0-9]+(-[a-z0-9]+)*-[0-9]{4}-[0-9]{2}-[0-9]{2}$'
 # a scene's snips, its clip frames, its public pages and its walks.
 CARDS_MEDIA=(takes snips clips pages walks)
 
+# A conversation's step: <subject>.<conversation>.v<n>.<stage>, each id a
+# showId (file_host's `conversation_renders::worker_key`), so the key is one
+# plain segment and never starts with a dot.
+CONVERSATION_KEY='^[a-z0-9][a-z0-9-]{0,63}\.[a-z0-9][a-z0-9-]{0,63}\.v[1-9][0-9]{0,8}\.(podcast|video)$'
+
+# The voices a conversation's agent lines may be said in (file_host's
+# `conversation_renders::Voice`, some-ui's line voice), and the speaker each
+# is said by: this worker's own text, never the environment's (README,
+# "Configuration": a switch is policy, not env). Kokoro is home's own
+# speaker; Chatterbox-Turbo has none on home until its recipe is pinned and
+# its speaker runs (paulgsc/some-ui#3661), so a conversation in it fails by
+# name rather than being said by Kokoro. Its speaker's address goes here
+# with that change.
+CONVERSATION_VOICES=(kokoro chatterbox-turbo)
+declare -A CONVERSATION_SPEAKERS=([kokoro]=http://kokoro:8880 [chatterbox-turbo]=)
+
 # A week's engagement report: its ISO week (file_host's `IsoWeek`).
 REPORT_KEY='^[0-9]{4}-W[0-9]{2}$'
 
@@ -363,6 +398,10 @@ use_job() {
     report)
       INPUT=$ROOT/report-weeks RENDERS=$ROOT/renders/report STATUS=$ROOT/renders/report-worker
       WORK=$ROOT/renders/report-work VIDEO=report.mp4 ;;
+    conversation)
+      # Its made file is its stage's (`made`): VIDEO is the podcast's.
+      INPUT=$ROOT/conversation-renders RENDERS=$ROOT/renders/conversation-essay STATUS=$ROOT/renders/conversation-essay-worker
+      WORK=$ROOT/renders/conversation-essay-work VIDEO=podcast.wav ;;
     asset)
       # Its finished file goes into the episode's own folder, never into
       # RENDERS (`place_asset`): RENDERS is unused.
@@ -431,6 +470,13 @@ episodes() {
         key=$(basename "$entry" .json)
         [[ "$key" =~ $REPORT_KEY ]] && echo "$key"
       done | LC_ALL=C sort ;;
+    conversation)
+      # Oldest given first, by its file's time: file_host writes each once.
+      for entry in "$INPUT"/*.json; do
+        [ -f "$entry" ] || continue
+        key=$(basename "$entry" .json)
+        [[ "$key" =~ $CONVERSATION_KEY ]] && echo "$(stat -c %Y "$entry") $key"
+      done | LC_ALL=C sort -n | cut -d' ' -f2 ;;
     asset)
       # Oldest ask first, by its time (the ask's, file_host's `askedAt`).
       for entry in "$INPUT"/*; do
@@ -462,9 +508,15 @@ feed_video() {
 }
 
 # Whether `job`'s `key` is made: its video in RENDERS, or for an ask, the
-# asset in its episode's folder.
+# asset in its episode's folder, or for a conversation, its stage's files.
 made() {
-  if [ "$1" = asset ]; then
+  if [ "$1" = conversation ]; then
+    case $2 in
+      *.podcast) [ -e "$RENDERS/$2/podcast.wav" ] ;;
+      *.video) [ -e "$RENDERS/$2/portrait.mp4" ] && [ -e "$RENDERS/$2/landscape.mp4" ] ;;
+      *) return 1 ;;
+    esac
+  elif [ "$1" = asset ]; then
     # A plain file, as file_host reads one: a link or a folder is not made.
     ask_of "$2" && [ -f "$ASK_EPISODE/${ASSET_FILES[$ASK_ASSET]}" ] && [ ! -L "$ASK_EPISODE/${ASSET_FILES[$ASK_ASSET]}" ]
   else
@@ -644,7 +696,7 @@ holds() {
     preview) [ -e "$INPUT/$2.json" ] ;;
     rust-essay | interview-essay) [ -e "$INPUT/$2/essay.json" ] ;;
     clip-walk) [ -e "$INPUT/$2/sample.json" ] ;;
-    cards-essay | report) [ -e "$INPUT/$2.json" ] ;;
+    cards-essay | report | conversation) [ -e "$INPUT/$2.json" ] ;;
     # An ask whose episode is finished: an asset is made beside a video.
     asset) [ -e "$INPUT/$2" ] && ask_of "$2" && [ -e "$ASK_EPISODE/$(feed_video "$ASK_FEED")" ] ;;
   esac
@@ -727,6 +779,51 @@ record() {
       done
       (cd "$APP_DIR" && "$TSX" tests/record/cards.ts "${COMMON[@]}" \
         --cut-list-file "$INPUT/$key.json" "${media[@]}" --out "$WORK") ;;
+    conversation)
+      # The voice is file_host's word, read here as one of the closed set or
+      # refused; one home runs no speaker for fails by its name, never said
+      # by another voice (PDG2 d2). The job file is file_host's
+      # { stage, voice, feed, version, key?, record } (some-ui's
+      # ConversationJobSchema, #3701, C1742); the recorder refuses flags
+      # that disagree with it. It writes the stage's files in --out: podcast.wav,
+      # podcast.timed.json and turns/ for the podcast; portrait.mp4,
+      # landscape.mp4, their cut lists, thumbnail.png and each cut's work
+      # folder for the video, which it cuts from the made podcast's turns/
+      # in --podcast.
+      local voice= stage=${key##*.} known= v takes=() podcast=()
+      read -r voice < "$INPUT/$key.voice"
+      for v in "${CONVERSATION_VOICES[@]}"; do [ "$v" = "$voice" ] && known=1; done
+      if [ -z "$known" ]; then
+        echo "the conversation $key names no voice this worker says lines in"
+        return 2
+      fi
+      if [ -z "${CONVERSATION_SPEAKERS[$voice]}" ]; then
+        echo "the conversation $key is said in $voice, and home runs no $voice speaker (paulgsc/some-ui#3661)"
+        return 2
+      fi
+      if [ -d "$INPUT/$key.takes" ]; then
+        takes=(--takes "$INPUT/$key.takes")
+      fi
+      if [ "$stage" = video ]; then
+        podcast=(--podcast "$RENDERS/${key%.video}.podcast")
+        if [ ! -e "$RENDERS/${key%.video}.podcast/podcast.wav" ]; then
+          echo "the conversation $key has no podcast to cut its video from"
+          return 2
+        fi
+      fi
+      # COMMON's --speaker is Kokoro's: the voice's own speaker takes its place.
+      local common=() i
+      for (( i = 0; i < ${#COMMON[@]}; i++ )); do
+        if [ "${COMMON[i]}" = --speaker ]; then
+          common+=(--speaker "${CONVERSATION_SPEAKERS[$voice]}")
+          i=$((i + 1))
+        else
+          common+=("${COMMON[i]}")
+        fi
+      done
+      (cd "$APP_DIR" && "$TSX" tests/record/conversation.ts "${common[@]}" \
+        --record-file "$INPUT/$key.json" --stage "$stage" --voice "$voice" \
+        "${takes[@]}" "${podcast[@]}" --out "$WORK/$key") ;;
     report)
       # The report is written from home's counts by the recorder itself
       # (`reportWeek`); it names the finished folder for the week in --out,
@@ -782,6 +879,7 @@ finished() {
     cards-essay) echo "$WORK/$2" ;;
     interview-essay) echo "$WORK/$2" ;;
     report) echo "$WORK/$2" ;;
+    conversation) echo "$WORK/$2" ;;
     asset) echo "$WORK/$2" ;;
   esac
 }
@@ -892,9 +990,11 @@ left_job() {
   fits "$LEFT_ID" && [ "$id" = "$LEFT_ID" ] || return 1
   [[ "$LEFT_SINCE" =~ ^[0-9]{1,12}$ ]] && [[ "$LEFT_YIELDS" =~ ^[0-9]{1,9}$ ]] || return 1
   [[ "$LEFT_RAN" =~ ^[0-9]{1,9}$ ]] && [[ "$LEFT_RESTARTS" =~ ^[0-9]{1,9}$ ]] || return 1
-  [[ "$LEFT_KEY" =~ ^[0-9A-Za-z-]+$ ]] || return 1
+  # One plain segment: a conversation's key has dots between its ids
+  # (CONVERSATION_KEY), and none starts with one.
+  [[ "$LEFT_KEY" =~ ^[0-9A-Za-z][0-9A-Za-z.-]*$ ]] || return 1
   case $LEFT_KIND in
-    call | preview | rust-essay | clip-walk | cards-essay | interview-essay | report | asset) return 0 ;;
+    call | preview | rust-essay | clip-walk | cards-essay | interview-essay | report | conversation | asset) return 0 ;;
     *) return 1 ;;
   esac
 }
@@ -1261,8 +1361,9 @@ render_episode() {
   job_state 'done'
   put took "$JOB_RAN"
   made=$(finished "$job" "$key")
-  # The renderer's intermediates can be made again from what is kept.
-  rm -rf "${made:?}/cache"
+  # The renderer's intermediates can be made again from what is kept: a
+  # conversation's video keeps one per cut, in <cut>/cache.
+  rm -rf "${made:?}/cache" "${made:?}/portrait/cache" "${made:?}/landscape/cache"
   if [ "$job" = asset ]; then
     if ! place_asset "$key" "$made" >> "$log" 2>&1; then
       echo "the $key could not be put in its episode's folder" | tee -a "$log"
@@ -1322,7 +1423,7 @@ prune_work() {
     key=$(basename "$dir")
     if [ "$job" = call ]; then
       prune_week "$key"
-    elif [ -e "$RENDERS/$key/$VIDEO" ] || ! holds "$job" "$key"; then
+    elif made "$job" "$key" || ! holds "$job" "$key"; then
       rm -rf "$dir"
     fi
   done
@@ -1386,6 +1487,11 @@ inputs_of() {
       week_made "$from" || echo "$INPUT/$from.next" ;;
     rust-essay | interview-essay | clip-walk) echo "$INPUT/$2" ;;
     preview | report) echo "$INPUT/$2.json" ;;
+    # Its record, its voice and the takes given beside it; a video is made
+    # from its podcast's turns too.
+    conversation)
+      printf '%s\n' "$INPUT/$2.json" "$INPUT/$2.voice" "$INPUT/$2.takes"
+      [[ "$2" != *.video ]] || echo "$RENDERS/${2%.video}.podcast" ;;
     # What file_host hands beside it is made from too (#1052), whether given
     # or not.
     cards-essay)

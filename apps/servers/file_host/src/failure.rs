@@ -68,6 +68,7 @@ pub enum Process {
 	CallWeeks,
 	CardsEssays,
 	Clips,
+	ConversationRenders,
 	GameFeed,
 	HomeDeploy,
 	HomeTranscription,
@@ -84,11 +85,12 @@ pub enum Process {
 
 impl Process {
 	/// Every process, for tests and for anything that lists them.
-	pub const ALL: [Self; 16] = [
+	pub const ALL: [Self; 17] = [
 		Self::BiteMatched,
 		Self::CallWeeks,
 		Self::CardsEssays,
 		Self::Clips,
+		Self::ConversationRenders,
 		Self::GameFeed,
 		Self::HomeDeploy,
 		Self::HomeTranscription,
@@ -111,6 +113,7 @@ impl Process {
 			Self::CallWeeks => "call-weeks",
 			Self::CardsEssays => "cards-essays",
 			Self::Clips => "clips",
+			Self::ConversationRenders => "conversation-renders",
 			Self::GameFeed => "game-feed",
 			Self::HomeDeploy => "home-deploy",
 			Self::HomeTranscription => "home-transcription",
@@ -318,6 +321,16 @@ steps! {
 	/// could not read (a storage error); the `cards_essay_render_*` gauges are
 	/// unknown (`NaN`) while it is open (#1227).
 	CardsEssaysObserve => CardsEssays, "observe", open;
+	/// Open: conversation steps the last pass could not give or write back
+	/// (a record that does not replay, a take refused or that does not read,
+	/// the drive, storage, or a `heard` the record's step refused). Nothing
+	/// is kept of one, so each pass tries it again: a level, never a recount
+	/// (PDG2 d2).
+	ConversationRendersStep => ConversationRenders, "step", open;
+	/// Open: what the render worker made of the conversations given, which a
+	/// tick could not read (its status folder); the `conversation_render_*`
+	/// gauges are unknown (`NaN`) while it is open.
+	ConversationRendersObserve => ConversationRenders, "observe", open;
 	/// Open: the phrase shelf's intents did not read or embed at start
 	/// (`meaning::MeaningContext::from_config`, paulgsc/server#1261), so the
 	/// phrase lookup answers `503` while the take library's meaning index runs

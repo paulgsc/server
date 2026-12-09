@@ -26,7 +26,28 @@ POST /api/v1/conversations/:id/events                            201 { kept, eve
   `renders/conversation/<subject>/<id>/<preview>/<variant>.mp4` (`file_host::conversations`),
   and home keeps an offer only once every one of its clips is there.
 
-## Why a table of its own (reaching inward first)
+## Its renders: the podcast, then the video (PDG2 d2)
+
+A conversation becomes a video in the cards essays' family, whichever feed
+its topic names (`feed`: `cards-essay`, the default, or `playoff-delta`;
+paulgsc/some-ui#3599), never one show's. `file_host::conversation_renders`
+reads the record each minute and hands the render worker each step once,
+keeping a `conversation_render` row per step:
+
+- **the podcast** of each newest version (HOST13, some-ui#3555): the
+  worker's `conversation` job lays the owner's conditioned spans and the
+  agent's lines end to end (`podcast.wav`, `podcast.timed.json`, `turns/`),
+  and home writes the file's measured length back as the record's `heard`,
+  which the green light needs;
+- **the video** of the green-lit version: both cuts, `portrait.mp4` and
+  `landscape.mp4`, from the podcast's turns, keyed for the feed
+  `<conversation>-<YYYY-MM-DD>` by the green light's day on home's clock.
+
+The agent's lines are said in a closed choice of voice, `kokoro` or
+`chatterbox-turbo`, home's policy (`conversation_renders::VOICE`), never the
+environment's.
+
+
 
 No existing log takes it. `studio_sitting_event` and `leetype_session_event` are per-record
 logs, but ordered by their events' own ids and times and holding a sitting's or session's own
@@ -74,7 +95,9 @@ record, from 1, with no gap.
    moving it (`moves`), and setting a rule another preview's pick set only by moving that one.
    Home does not port the content rules that rest on some-ui's closed vocabularies: the cast
    and its roles, each character's emotions, the flag kinds' voices, scopes and answers,
-   Kokoro's voices, and how one version's turns differ from the last's. Home keeps `/2`
+   Kokoro's voices, and how one version's turns differ from the last's. The one
+   closed vocabulary home does hold is the topic's `feed` (invariant 14),
+   because home routes on it: which feed lists the episode. Home keeps `/2`
    records only, so a `/1` record's lift (`lifted`) is never one of its rules. A second copy of those
    lists would drift from the first. Every writer runs `stepConversation` before it sends, and
    home trusts it for those. So an event home refuses is one `stepConversation` refuses, with
@@ -126,3 +149,40 @@ record, from 1, with no gap.
     7), so one broken log never hides the rest. It reads and writes nothing else. *Enforced by*
     `conversation_repo`'s `a_subjects_conversations_are_listed_newest_first_by_the_logs_order`,
     `the_list_is_bounded` and `a_log_that_does_not_replay_is_named_and_hides_no_other`, and `handlers::conversations`' `the_list_is_the_callers_own_newest_first`.
+12. **Home's `heard` is the podcast it made, measured, kept through the step.**
+    `conversation_renders` writes a version's `heard` only once the render
+    worker's `podcast.wav` for that version is on home, its `ms` read from the
+    file's header (`pass::wav_ms`, never estimated from words), and keeps it
+    through `conversation_repo::append` in a `BEGIN IMMEDIATE` transaction,
+    as `POST …/events` keeps an event: the step refuses a measure of any
+    version but the newest, or a second one (invariant 1). A `podcast.wav`
+    that does not parse as a WAV is never measured: home records it as the worker's
+    failed attempt (`<key>.failed.log`) and takes its folder away, so the
+    worker renders it again on its retry clock from the takes kept until its
+    `heard` (C1980). A read that fails otherwise (the drive) removes nothing
+    and is tried again next pass. *Enforced by*
+    `conversation_renders::pass`'
+    `a_made_podcast_is_measured_and_kept_as_homes_heard_through_the_records_step`,
+    `a_podcast_that_does_not_read_is_never_measured_and_is_made_again_from_its_takes`
+    and `a_wavs_length_is_its_data_over_its_byte_rate`.
+13. **Each step is given to the render worker once, and no input outlives
+    its row.** A step's files are written whole, then its
+    `conversation_render` row is kept (append-only, leaving with the
+    account); a step with a row is never given again. Before the pass gives
+    anything it takes out an input with no row and every half a stopped
+    write left, the copy of a podcast's takes once its `heard` is kept or a
+    newer version supersedes it, the whole input of a superseded podcast not
+    yet made (so it is never rendered) and the worker log of any step whose
+    input is gone, and a deleted account's renders, work and worker logs.
+    *Enforced by* `a_versions_podcast_is_given_once_in_the_jobs_voice_with_its_record`,
+    `a_green_lit_version_is_given_for_its_video_keyed_by_the_green_lights_day_on_homes_clock`,
+    `nothing_is_given_or_heard_for_a_deleted_account_and_its_inputs_go`,
+    `a_write_for_an_account_gone_since_the_read_keeps_nothing`,
+    `an_input_without_its_row_or_half_written_goes_and_a_made_podcasts_takes_go`,
+    `a_superseded_versions_takes_go_and_its_unmade_podcast_is_never_rendered` and
+    `the_table_is_append_only_takes_a_video_key_of_its_conversations_shape_and_leaves_with_the_account`.
+14. **A topic's feed is a closed union both repos hold.** `cards-essay` or
+    `playoff-delta`; a topic without one is a cards essay, so every record
+    kept before it replays as it did, and any other value is a `422`.
+    *Enforced by* `conversation_repo`'s
+    `a_topic_names_its_feed_and_one_without_is_a_cards_essay`.

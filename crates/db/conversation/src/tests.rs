@@ -241,3 +241,31 @@ async fn a_log_that_does_not_replay_is_named_and_hides_no_other() {
 	let ids: Vec<&str> = listing.conversations.iter().map(|c| c.id.as_str()).collect();
 	assert_eq!(ids, ["fine"]);
 }
+
+#[test]
+fn a_topic_names_its_feed_and_one_without_is_a_cards_essay() {
+	let topic = |feed: Option<&str>| {
+		let mut topic = json!({ "said": "why the record is a log" });
+		if let Some(feed) = feed {
+			topic["feed"] = json!(feed);
+		}
+		json!({ "event": "topic", "by": "owner", "at": "2026-11-26T10:00:00.000Z", "topic": topic })
+	};
+	let feed_of = |value: Value| step::replay([&step::parse(value).unwrap()]).unwrap().feed();
+	assert_eq!(feed_of(topic(None)), step::Feed::CardsEssay);
+	assert_eq!(feed_of(topic(Some("cards-essay"))), step::Feed::CardsEssay);
+	assert_eq!(feed_of(topic(Some("playoff-delta"))), step::Feed::PlayoffDelta);
+	assert!(step::parse(topic(Some("weekly"))).is_err());
+	assert!(step::parse(json!({ "event": "topic", "by": "owner", "at": "2026-11-26T10:00:00.000Z", "topic": { "said": "x", "feed": 1 } })).is_err());
+}
+
+#[test]
+fn the_state_says_the_newest_version_and_how_long_each_heard_one_runs() {
+	let events: Vec<step::Event> = green_lit().into_iter().take(3).map(|value| step::parse(value).unwrap()).collect();
+	let before = step::replay(&events[..2]).unwrap();
+	assert_eq!(before.latest_version(), Some(1));
+	assert_eq!(before.heard_ms(1), None);
+	let after = step::replay(&events).unwrap();
+	assert_eq!(after.heard_ms(1), Some(60_000));
+	assert_eq!(step::State::new().latest_version(), None);
+}

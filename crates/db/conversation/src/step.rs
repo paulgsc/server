@@ -79,6 +79,39 @@ pub const PREVIEW_VARIANTS_MOST: usize = 3;
 /// (`FlagIdSchema`, trimmed).
 const NAME_MOST: usize = 64;
 
+/// The feed a conversation's episode is listed in.
+///
+/// `ConversationTopicSchema`'s `feed` (PDG2 d2, paulgsc/some-ui#3599): a
+/// closed union, both repos holding the same members. A topic without one is
+/// a cards essay, so every record kept before it replays as it did.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "kebab-case")]
+pub enum Feed {
+	#[default]
+	CardsEssay,
+	PlayoffDelta,
+}
+
+impl Feed {
+	/// Every member, in the record's order.
+	pub const ALL: [Self; 2] = [Self::CardsEssay, Self::PlayoffDelta];
+
+	/// Its name in the record, and in `conversation_render.feed`.
+	#[must_use]
+	pub const fn name(self) -> &'static str {
+		match self {
+			Self::CardsEssay => "cards-essay",
+			Self::PlayoffDelta => "playoff-delta",
+		}
+	}
+
+	/// The member named `name`, if it is one.
+	#[must_use]
+	pub fn parse(name: &str) -> Option<Self> {
+		Self::ALL.into_iter().find(|feed| feed.name() == name)
+	}
+}
+
 /// Where a conversation stands (`ConversationPhase`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "kebab-case")]
@@ -260,7 +293,7 @@ impl Event {
 /// What home reads of each kind.
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Body {
-	Topic,
+	Topic { feed: Feed },
 	Point { take: String },
 	Version(Version),
 	Flag { version: u64, id: String, on: Scope, kinds: Vec<String> },
@@ -370,6 +403,8 @@ struct KeptFlag {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct State {
 	phase: Phase,
+	/// The feed its topic names (`cards-essay` until a topic says).
+	feed: Feed,
 	/// How many events the log holds: the next event's place.
 	seq: u64,
 	points: Vec<String>,
@@ -395,6 +430,7 @@ impl State {
 	pub const fn new() -> Self {
 		Self {
 			phase: Phase::New,
+			feed: Feed::CardsEssay,
 			seq: 0,
 			points: Vec::new(),
 			latest: None,
@@ -408,6 +444,24 @@ impl State {
 	#[must_use]
 	pub const fn phase(&self) -> Phase {
 		self.phase
+	}
+
+	/// The feed its topic names.
+	#[must_use]
+	pub const fn feed(&self) -> Feed {
+		self.feed
+	}
+
+	/// The newest version's number, once there is one.
+	#[must_use]
+	pub fn latest_version(&self) -> Option<u64> {
+		self.latest.as_ref().map(|version| version.n)
+	}
+
+	/// How long `version`'s podcast runs, as home measured it (`heard`).
+	#[must_use]
+	pub fn heard_ms(&self, version: u64) -> Option<u64> {
+		self.heard.iter().find(|(n, _)| *n == version).map(|(_, ms)| *ms)
 	}
 
 	/// Each offer, in the order made.
@@ -482,7 +536,8 @@ impl State {
 			return Err(out_of_phase);
 		}
 		match &event.body {
-			Body::Topic => {
+			Body::Topic { feed } => {
+				self.feed = *feed;
 				self.phase = Phase::Drafting;
 			}
 			Body::Point { take } => {
@@ -882,7 +937,14 @@ fn body(kind: Kind, object: &Map<String, Value>) -> Result<Body, Vec<Problem>> {
 			if topic.get("said").and_then(Value::as_str).is_none_or(|said| said.trim().is_empty()) {
 				return Err(problem("topic.said", "is the owner's words"));
 			}
-			Body::Topic
+			let feed = match topic.get("feed") {
+				None => Feed::CardsEssay,
+				Some(value) => value
+					.as_str()
+					.and_then(Feed::parse)
+					.ok_or_else(|| problem("topic.feed", "is cards-essay or playoff-delta"))?,
+			};
+			Body::Topic { feed }
 		}
 		Kind::Point => Body::Point { take: field(object, "take")? },
 		Kind::Version => Body::Version(version(field(object, "version")?)?),
