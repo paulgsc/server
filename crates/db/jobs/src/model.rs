@@ -94,15 +94,18 @@ pub enum Source {
 	Mail,
 }
 
-/// What the owner answered of an outcome that waits on them
-/// (paulgsc/some-ui#3789, JOBMAIL-FIRST and JOBMAIL-BRIEF): each stops it
-/// waiting.
+/// What the owner did about a next step a reply asked of them
+/// (paulgsc/some-ui#3789, JOBMAIL-FIRST and JOBMAIL-STEP; the owner:
+/// "Scheduled, then done"): each stops it waiting on them.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum Answer {
+	/// I booked it, or set a day to do it, on the day `on` when there is one.
+	Scheduled,
 	/// I've done my part.
 	Done,
-	/// I'll take the next step.
+	/// Retired (JOBMAIL-STEP): I'll take the next step. The phone no longer
+	/// records one; every one kept still reads, as going through with no day.
 	Go,
 	/// I won't, and why ([`DeclineReason`]).
 	NoGo,
@@ -345,10 +348,11 @@ pub enum Event {
 		at: String,
 		outcome_id: String,
 	},
-	/// What the owner answered of an outcome that waits on them, named by
-	/// its id: they did their part (`done`), or go or not on its next step
-	/// (`go`, `no-go`). The outcome must be one the record holds; it stays,
-	/// and it waits no more.
+	/// What the owner did about an outcome that waits on them, named by its
+	/// id: they scheduled its next step (`scheduled`, on a day or none), did
+	/// their part (`done`), or not this one and why (`no-go`); a retired `go`
+	/// still reads. The outcome must be one the record holds; it stays, and
+	/// it waits no more.
 	#[serde(rename_all = "camelCase")]
 	Answered {
 		id: String,
@@ -358,9 +362,13 @@ pub enum Event {
 		/// Why not: said with every `no-go`, and only with one.
 		#[serde(default, deserialize_with = "present", skip_serializing_if = "Option::is_none")]
 		reason: Option<DeclineReason>,
-		/// How ready: only with a `go`, and never needed.
+		/// How ready: only with a retired `go`, and never needed.
 		#[serde(default, deserialize_with = "present", skip_serializing_if = "Option::is_none")]
 		readiness: Option<Readiness>,
+		/// The day a scheduled step is set for: only with `scheduled`, and
+		/// never needed.
+		#[serde(default, deserialize_with = "present", skip_serializing_if = "Option::is_none")]
+		on: Option<String>,
 		/// The owner's own few words, if any.
 		#[serde(default, deserialize_with = "present", skip_serializing_if = "Option::is_none")]
 		note: Option<String>,
@@ -473,7 +481,13 @@ fn is_fingerprint(text: &str) -> bool {
 
 /// A calendar day that exists, written `YYYY-MM-DD`.
 fn is_day(text: &str) -> bool {
-	text.len() == 10 && NaiveDate::parse_from_str(text, "%Y-%m-%d").is_ok()
+	// Digits and dashes in place first: chrono alone takes " 2026-1-02".
+	text.len() == 10
+		&& text
+			.bytes()
+			.enumerate()
+			.all(|(n, byte)| if n == 4 || n == 7 { byte == b'-' } else { byte.is_ascii_digit() })
+		&& NaiveDate::parse_from_str(text, "%Y-%m-%d").is_ok()
 }
 
 /// A shared file's name: `decisions-<day>.json`, `scouts-<stamp>.json`.
@@ -668,8 +682,16 @@ pub fn fingerprint(company: &str, title: &str, location: &str) -> String {
 }
 
 /// Problems with an answer to an outcome: the outcome's id, and which of
-/// `reason` and `readiness` go with the answer given.
-fn answered_ok(problems: &mut Vec<Problem>, outcome_id: &str, answer: Answer, reason: Option<DeclineReason>, readiness: Option<Readiness>, note: Option<&str>) {
+/// `reason`, `readiness` and `on` go with the answer given.
+fn answered_ok(
+	problems: &mut Vec<Problem>,
+	outcome_id: &str,
+	answer: Answer,
+	reason: Option<DeclineReason>,
+	readiness: Option<Readiness>,
+	on: Option<&str>,
+	note: Option<&str>,
+) {
 	if !is_event_id(outcome_id) {
 		problems.push(("outcomeId", "must be the id of an outcome"));
 	}
@@ -678,6 +700,12 @@ fn answered_ok(problems: &mut Vec<Problem>, outcome_id: &str, answer: Answer, re
 	}
 	if readiness.is_some() && answer != Answer::Go {
 		problems.push(("readiness", "is said only with a go"));
+	}
+	if on.is_some() && answer != Answer::Scheduled {
+		problems.push(("on", "is said only with a scheduled step"));
+	}
+	if on.is_some_and(|on| !is_day(on)) {
+		problems.push(("on", "is a day, YYYY-MM-DD"));
 	}
 	if note.is_some_and(|note| too_long(note, MAX_ANSWER_NOTE_CHARS)) {
 		problems.push(("note", "is at most 500 characters"));
@@ -771,9 +799,10 @@ fn payload(event: &Event, problems: &mut Vec<Problem>) {
 			answer,
 			reason,
 			readiness,
+			on,
 			note,
 			..
-		} => answered_ok(problems, outcome_id, *answer, *reason, *readiness, note.as_deref()),
+		} => answered_ok(problems, outcome_id, *answer, *reason, *readiness, on.as_deref(), note.as_deref()),
 		Event::Disagree { day, fingerprint, note, .. } => {
 			if !is_day(day) {
 				problems.push(("day", "must be a calendar day, YYYY-MM-DD"));
@@ -985,8 +1014,9 @@ mod tests {
 	}
 
 	/// An answer to an outcome names it, and says why with every `no-go`
-	/// and only then; how ready only with a `go` (C1955). Each shape reads
-	/// and writes back as it came.
+	/// and only then; how ready only with a retired `go` (C1955); a day only
+	/// with `scheduled`, and a real one (JOBMAIL-STEP). Each shape reads and
+	/// writes back as it came.
 	#[test]
 	fn an_answer_says_why_with_a_no_go_and_how_ready_only_with_a_go() {
 		let answer = |extra: Value| {
@@ -997,6 +1027,8 @@ mod tests {
 			event
 		};
 		for good in [
+			answer(json!({ "answer": "scheduled" })),
+			answer(json!({ "answer": "scheduled", "on": "2026-12-12", "note": "Booked the call" })),
 			answer(json!({ "answer": "done" })),
 			answer(json!({ "answer": "done", "note": "Sent the form back" })),
 			answer(json!({ "answer": "go" })),
@@ -1019,6 +1051,16 @@ mod tests {
 			"only a go says how ready"
 		);
 		assert_eq!(fields("e2", &answer(json!({ "answer": "done", "readiness": "unsure" }))), ["readiness"]);
+		assert_eq!(fields("e2", &answer(json!({ "answer": "scheduled", "readiness": "ready" }))), ["readiness"]);
+		assert_eq!(
+			fields("e2", &answer(json!({ "answer": "done", "on": "2026-12-12" }))),
+			["on"],
+			"only a scheduled step has a day"
+		);
+		assert_eq!(fields("e2", &answer(json!({ "answer": "go", "on": "2026-12-12" }))), ["on"]);
+		for day in ["2026-02-30", "2026-12-12T09:00:00Z", "Friday", "2026-1-2", " 2026-1-02", "2026- 1- 2", "+2026-1-02"] {
+			assert_eq!(fields("e2", &answer(json!({ "answer": "scheduled", "on": day }))), ["on"], "{day}");
+		}
 		assert_eq!(fields("e2", &answer(json!({ "answer": "done", "note": "x".repeat(501) }))), ["note"]);
 		let mut far = answer(json!({ "answer": "done" }));
 		far["outcomeId"] = json!("../e0");
@@ -1029,6 +1071,7 @@ mod tests {
 			json!({ "answer": "done", "mood": "tired" }),
 			json!({ "answer": "done", "reason": null }),
 			json!({ "answer": "go", "readiness": null }),
+			json!({ "answer": "scheduled", "on": null }),
 			json!({ "answer": "done", "note": null }),
 		] {
 			assert_eq!(fields("e2", &answer(off.clone())), ["body"], "{off}");
