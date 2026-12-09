@@ -341,3 +341,48 @@ async fn a_withdrawn_conversation_episodes_step_finished_again_leaves_the_feeds_
 	));
 	assert!(own.join(Feed::PlayoffDelta.video()).exists() && own_input.exists());
 }
+
+#[tokio::test]
+async fn an_essay_of_a_withdrawn_linked_conversations_key_shows_its_own_link() {
+	let (pool, drive) = (pool().await, Drive::new("cards-essay"));
+	given(&pool, &drive, A, "zfs", "zfs-2026-11-02", "cards-essay", 4).await;
+	assert_eq!(
+		record_link(&pool, Feed::CardsEssay, A, &drive.renders, "zfs-2026-11-02", "https://youtu.be/dQw4w9WgXcQ", NOW)
+			.await
+			.unwrap(),
+		LinkRecorded::Kept("dQw4w9WgXcQ".to_owned())
+	);
+	let listed = list(&pool, Feed::CardsEssay, A, &drive.renders).await.unwrap();
+	assert_eq!(
+		listed.iter().map(|episode| (episode.origin, episode.link.as_ref().map(|link| link.youtube_id.as_str()))).collect::<Vec<_>>(),
+		[(Some(Origin::Conversation), Some("dQw4w9WgXcQ"))],
+		"the conversation's own, while it holds the key"
+	);
+	sqlx::query(
+		"INSERT INTO conversation_render_withdrawal (subject_id, conversation_id, version, cause, note_id, withdrawn_at) VALUES (?1, 'zfs', 1, 'take-deleted', 'n', ?2)",
+	)
+	.bind(A)
+	.bind(NOW)
+	.execute(&pool)
+	.await
+	.unwrap();
+	sqlx::query("INSERT INTO cards_essay (essay_key, day, sha256, size, body, taken_at) VALUES ('zfs-2026-11-02', '2026-11-02', ?1, 2, x'7b7d', 'then')")
+		.bind("0".repeat(64))
+		.execute(&pool)
+		.await
+		.unwrap();
+	let link = |pool: SqlitePool, renders: PathBuf| async move {
+		let listed = list(&pool, Feed::CardsEssay, A, &renders).await.unwrap();
+		assert_eq!(
+			listed.iter().map(|episode| (episode.key.as_str(), episode.origin)).collect::<Vec<_>>(),
+			[("zfs-2026-11-02", Some(Origin::CutList))]
+		);
+		listed[0].link.as_ref().map(|link| link.youtube_id.clone())
+	};
+	assert_eq!(link(pool.clone(), drive.renders.clone()).await, None, "not the withdrawn conversation's");
+	sqlx::query("INSERT INTO cards_essay_link (essay_key, youtube_id, recorded_at) VALUES ('zfs-2026-11-02', 'essayessay1', 'then')")
+		.execute(&pool)
+		.await
+		.unwrap();
+	assert_eq!(link(pool.clone(), drive.renders.clone()).await, Some("essayessay1".to_owned()), "its own once recorded");
+}

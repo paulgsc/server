@@ -329,7 +329,9 @@ impl Feed {
 		})
 	}
 
-	/// Every episode's link: the newest recorded of each, by key.
+	/// Every episode's link: the newest recorded of each, by key. The cards
+	/// feed's essays' alone: its conversation episodes' are
+	/// `conversation::links`, read apart so neither shows on the other.
 	///
 	/// # Errors
 	/// A storage failure.
@@ -346,7 +348,7 @@ impl Feed {
 			Self::Report => app_event_repo::report_video::links(conn, subject).await,
 			// Oldest first within each essay, so the newest is the one left.
 			Self::CardsEssay => {
-				let mut links: BTreeMap<String, Link> = cards_essay_repo::links(conn)
+				let links: BTreeMap<String, Link> = cards_essay_repo::links(conn)
 					.await?
 					.into_iter()
 					.map(|link| {
@@ -359,7 +361,9 @@ impl Feed {
 						)
 					})
 					.collect();
-				links.extend(conversation::links(conn, subject, self.as_str()).await?);
+				// The essays' alone: a conversation episode's are its own
+				// (`videos::list` reads them apart), so a withdrawn
+				// conversation's link never shows on an essay of its key.
 				Ok(links)
 			}
 		}
