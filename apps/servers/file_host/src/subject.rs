@@ -296,6 +296,10 @@ pub const SUBJECT_SCOPED_TABLES: &[(&str, &str)] = &[
 		"each step of the owner's conversation versions home handed the render worker (PDG2 d2): the conversation and version, the podcast or the video, the video's episode key, the feed and the agent's line voice, and when it was given; no words; see docs/identity.md invariant 40",
 	),
 	(
+		"conversation_render_withdrawal",
+		"a receipt per conversation version home withdrew because a take it plays was deleted from My data or its recording let go (#1426): the conversation and version, the note, and when; see docs/identity.md invariant 40",
+	),
+	(
 		"episode_note",
 		"each note the owner's phone left at a moment of a feed's episode and sent home (paulgsc/some-ui#2745): the feed and episode, the moment, the categories picked from the fixed set, the voice note id of the take said for it if any, when it was written, and when it reached home; see docs/identity.md invariant 38",
 	),

@@ -109,6 +109,7 @@ const TABLE_LIFECYCLE: &[(&str, Lifecycle, &str)] = &[
 	("clip_frame", AppendOnly, "each clip's rendered frames, kept on home; never deleted"),
 	("conversation_event", AppendOnly, "each event of a conversation essay's record, ordered by its number (HOST16-S); deleted only with its account"),
 	("conversation_render", AppendOnly, "each step of a conversation version home handed the render worker, given once (PDG2 d2); deleted only with its account"),
+	("conversation_render_withdrawal", AppendOnly, "a receipt per conversation version withdrawn for a take it plays that went (#1426); deleted only with its account"),
 	(
 		"curriculum",
 		Corpus,

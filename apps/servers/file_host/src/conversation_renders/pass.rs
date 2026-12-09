@@ -128,6 +128,9 @@ pub struct Pass {
 	/// Steps it could not give or write back, each tried again next pass:
 	/// what `failure::Step::ConversationRendersStep` holds open.
 	pub failed: usize,
+	/// Versions withdrawn this pass, for a take they play that went
+	/// ([`withdraw_deleted`]).
+	pub withdrawn: usize,
 	/// Entries [`tidy`] took off the drive (each input, render, work folder
 	/// and log counted once).
 	pub tidied: usize,
@@ -136,6 +139,7 @@ pub struct Pass {
 /// What became of one conversation this pass.
 enum Outcome {
 	Given,
+	Withdrawn,
 	Heard,
 	Waiting,
 	Nothing,
@@ -148,13 +152,15 @@ enum Outcome {
 /// A storage failure listing the candidates; one conversation's failure is
 /// counted in [`Pass::failed`] and the others still go on.
 pub async fn run_once(db: &SqlitePool, folders: &Folders, deletion: &DeletionLock, voice: Voice, now: chrono::DateTime<chrono::Utc>) -> Result<Pass, sqlx::Error> {
+	let stamp = now.to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+	let withdrew = withdraw_deleted(db, deletion, &stamp).await?;
 	let tidied = tidy(db, folders).await?;
 	let mut done = Pass {
+		withdrawn: withdrew.withdrawn,
 		tidied: tidied.gone + tidied.takes + tidied.left,
-		failed: tidied.failed,
+		failed: tidied.failed + withdrew.failed,
 		..Pass::default()
 	};
-	let stamp = now.to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
 	for (subject, conversation) in candidates(db).await? {
 		let outcome = match one(db, folders, deletion, voice, &subject, &conversation, &stamp).await {
 			Ok(outcome) => outcome,
@@ -165,6 +171,7 @@ pub async fn run_once(db: &SqlitePool, folders: &Folders, deletion: &DeletionLoc
 		};
 		match outcome {
 			Outcome::Given => done.given += 1,
+			Outcome::Withdrawn => done.withdrawn += 1,
 			Outcome::Heard => done.heard += 1,
 			Outcome::Waiting => done.waiting += 1,
 			Outcome::Nothing => {}
@@ -192,12 +199,16 @@ async fn candidates(db: &SqlitePool) -> Result<Vec<(String, String)>, sqlx::Erro
 		  AND NOT EXISTS (SELECT 1 FROM conversation_event h
 		      WHERE h.event = 'heard' AND h.subject_id = e.subject_id AND h.conversation_id = e.conversation_id
 		        AND json_extract(h.body, '$.version') = json_extract(e.body, '$.version.n'))
+		  AND NOT EXISTS (SELECT 1 FROM conversation_render_withdrawal w
+		      WHERE w.subject_id = e.subject_id AND w.conversation_id = e.conversation_id AND w.version = json_extract(e.body, '$.version.n'))
 		UNION
 		SELECT g.subject_id, g.conversation_id
 		FROM conversation_event g
 		WHERE g.event = 'green-light'
 		  AND NOT EXISTS (SELECT 1 FROM conversation_render r
-		      WHERE r.subject_id = g.subject_id AND r.conversation_id = g.conversation_id AND r.stage = 'video')"#
+		      WHERE r.subject_id = g.subject_id AND r.conversation_id = g.conversation_id AND r.stage = 'video')
+		  AND NOT EXISTS (SELECT 1 FROM conversation_render_withdrawal w
+		      WHERE w.subject_id = g.subject_id AND w.conversation_id = g.conversation_id AND w.version = json_extract(g.body, '$.version'))"#
 	)
 	.fetch_all(db)
 	.await?;
@@ -230,6 +241,18 @@ async fn one(db: &SqlitePool, folders: &Folders, deletion: &DeletionLock, voice:
 		feed: state.feed(),
 		voice,
 	};
+	if withdrawn(&mut conn, &step).await? {
+		return Ok(Outcome::Nothing);
+	}
+	// A take this version plays went before it was given: withdrawn as a
+	// given one is, so it never waits on a take that will not come back.
+	if let Some(note) = deleted_take(&mut conn, subject, &version_takes(&values, version)).await? {
+		return Ok(if keep_withdrawal(&mut conn, deletion, &step, &note, stamp).await? {
+			Outcome::Withdrawn
+		} else {
+			Outcome::Nothing
+		});
+	}
 	if state.phase() == Phase::GreenLit {
 		if given(&mut conn, &step, Stage::Video).await? {
 			return Ok(Outcome::Nothing);
@@ -312,6 +335,135 @@ async fn superseded(conn: &mut SqliteConnection, step: &Step<'_>) -> Result<bool
 	.fetch_one(&mut *conn)
 	.await?;
 	Ok(found)
+}
+
+/// Whether `step`'s version was withdrawn.
+async fn withdrawn(conn: &mut SqliteConnection, step: &Step<'_>) -> Result<bool, sqlx::Error> {
+	let version = step.version()?;
+	let found = sqlx::query_scalar!(
+		r#"SELECT EXISTS (SELECT 1 FROM conversation_render_withdrawal WHERE subject_id = ?1 AND conversation_id = ?2 AND version = ?3) AS "found!: bool""#,
+		step.subject,
+		step.conversation,
+		version
+	)
+	.fetch_one(&mut *conn)
+	.await?;
+	Ok(found)
+}
+
+/// The first of `takes` that `subject` deleted from My data or whose
+/// recording was let go: its receipt (`voice_repo::delete::receipt`), the
+/// owner's act, kept for good. A receipt that does not read back is still
+/// one, as `cards_essays`' is.
+async fn deleted_take(conn: &mut SqliteConnection, subject: &str, takes: &[String]) -> Result<Option<String>, sqlx::Error> {
+	for take in takes {
+		match voice_repo::delete::receipt(conn, subject, take).await {
+			Ok(None) => {}
+			Err(voice_repo::VoiceError::Storage(err)) => return Err(err),
+			Ok(Some(_)) | Err(_) => return Ok(Some(take.clone())),
+		}
+	}
+	Ok(None)
+}
+
+/// Keeps `step`'s version's withdrawal for `note`, once, holding the lock in
+/// a statement that checks the subject's `account` row (docs/identity.md
+/// invariant 9). Whether it was kept now; the files go with [`tidy`].
+async fn keep_withdrawal(conn: &mut SqliteConnection, deletion: &DeletionLock, step: &Step<'_>, note: &str, stamp: &str) -> Result<bool, sqlx::Error> {
+	let version = step.version()?;
+	let _hold = deletion.hold().await;
+	let kept = sqlx::query!(
+		"INSERT INTO conversation_render_withdrawal (subject_id, conversation_id, version, cause, note_id, withdrawn_at)
+		SELECT ?1, ?2, ?3, 'take-deleted', ?4, ?5
+		WHERE EXISTS (SELECT 1 FROM account WHERE subject_id = ?1)
+		  AND NOT EXISTS (SELECT 1 FROM conversation_render_withdrawal WHERE subject_id = ?1 AND conversation_id = ?2 AND version = ?3)",
+		step.subject,
+		step.conversation,
+		version,
+		note,
+		stamp
+	)
+	.execute(&mut *conn)
+	.await?;
+	Ok(kept.rows_affected() == 1)
+}
+
+/// What [`withdraw_deleted`] did.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct Withdrew {
+	pub withdrawn: usize,
+	/// Conversations whose record did not read, each tried again next pass.
+	pub failed: usize,
+}
+
+/// Withdraws every given version that plays a take that went.
+///
+/// Rule (c) of the recording exception (C1980, #1426): every version given
+/// to the render worker and not withdrawn whose takes include one the
+/// subject deleted from My data, or whose recording was let go, is
+/// withdrawn, its receipt kept; [`tidy`] then takes its files, its
+/// podcast's and its video's, whether its render has not started, is under
+/// way or is done, and it is never given again.
+///
+/// Cost, each minute: one read of every version ever given and not
+/// withdrawn, and per such conversation its record and one indexed read per
+/// take its given versions play. It grows with the versions ever given, as
+/// `cards_essays`' tidy grows with the essays held and [`candidates`] with
+/// the versions written: a few a conversation, all home's own, read on one
+/// connection. A version done (measured and its video made) stays in it,
+/// since a take it plays may be deleted at any time after.
+///
+/// # Errors
+/// A storage failure.
+pub async fn withdraw_deleted(db: &SqlitePool, deletion: &DeletionLock, stamp: &str) -> Result<Withdrew, sqlx::Error> {
+	let mut done = Withdrew::default();
+	let given = sqlx::query!(
+		r#"SELECT DISTINCT r.subject_id AS "subject!: String", r.conversation_id AS "conversation!: String", r.version AS "version!: i64"
+		FROM conversation_render r
+		WHERE NOT EXISTS (SELECT 1 FROM conversation_render_withdrawal w
+		    WHERE w.subject_id = r.subject_id AND w.conversation_id = r.conversation_id AND w.version = r.version)
+		ORDER BY r.subject_id, r.conversation_id, r.version"#
+	)
+	.fetch_all(db)
+	.await?;
+	// The conversation last read: its record, or `None` when it did not read
+	// (counted once, however many of its versions were given).
+	let mut read: Option<(String, String, Option<Vec<Value>>)> = None;
+	let mut conn = db.acquire().await?;
+	for row in given {
+		let Ok(version) = u64::try_from(row.version) else {
+			done.failed += 1;
+			continue;
+		};
+		if read.as_ref().is_none_or(|(s, c, _)| *s != row.subject || *c != row.conversation) {
+			let values = match conversation_repo::values(&mut conn, &row.subject, &row.conversation).await {
+				Ok(values) => Some(values),
+				Err(conversation_repo::ConversationError::Storage(err)) => return Err(err),
+				Err(_unreadable) => {
+					done.failed += 1;
+					None
+				}
+			};
+			read = Some((row.subject.clone(), row.conversation.clone(), values));
+		}
+		let Some((_, _, Some(values))) = read.as_ref() else {
+			continue;
+		};
+		let Some(note) = deleted_take(&mut conn, &row.subject, &version_takes(values, version)).await? else {
+			continue;
+		};
+		let step = Step {
+			subject: &row.subject,
+			conversation: &row.conversation,
+			version,
+			feed: Feed::CardsEssay,
+			voice: Voice::Kokoro,
+		};
+		if keep_withdrawal(&mut conn, deletion, &step, &note, stamp).await? {
+			done.withdrawn += 1;
+		}
+	}
+	Ok(done)
 }
 
 /// The green light's day by home's clock: when home kept it, never the
@@ -569,13 +721,17 @@ pub async fn wav_ms(path: &Path) -> std::io::Result<Option<u64>> {
 /// What [`tidy`] did.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub struct Tidied {
-	/// Input entries that went (its job file, voice and takes each): no row,
-	/// or a half a stopped write left.
+	/// Entries that went, each counted once: an input's (its job file, voice
+	/// and takes) with no row, a half a stopped write left, a superseded
+	/// podcast's unmade input or a withdrawn version's; a withdrawn version's
+	/// render or work; and the worker log of a step whose input is gone (so a
+	/// deleted account's logs count here, its input having gone first).
 	pub gone: usize,
 	/// Copies of takes that went once their podcast was measured (`heard`
 	/// kept) or superseded by a newer version.
 	pub takes: usize,
-	/// A deleted account's renders, work and worker logs that went.
+	/// A deleted account's renders and work that went (its logs go as
+	/// [`Self::gone`], its input first).
 	pub left: usize,
 	/// Entries it could not read or remove, each tried again next pass.
 	pub failed: usize,
@@ -646,7 +802,6 @@ fn step_of(name: &str) -> Option<(&str, &str, u64, Stage)> {
 pub async fn tidy(db: &SqlitePool, folders: &Folders) -> Result<Tidied, sqlx::Error> {
 	let mut done = Tidied::default();
 	let mut conn = db.acquire().await?;
-	let mut held: Vec<(String, bool)> = Vec::new();
 	for name in names(&folders.inputs, &mut done).await {
 		let path = folders.inputs.join(&name);
 		let partial = name.starts_with('.') && name.ends_with(".partial");
@@ -660,7 +815,7 @@ pub async fn tidy(db: &SqlitePool, folders: &Folders) -> Result<Tidied, sqlx::Er
 			feed: Feed::CardsEssay,
 			voice: Voice::Kokoro,
 		};
-		let kept = !partial && given(&mut conn, &step, stage).await?;
+		let kept = !partial && given(&mut conn, &step, stage).await? && !withdrawn(&mut conn, &step).await?;
 		if !kept {
 			match remove(&path).await {
 				Ok(()) => done.gone += 1,
@@ -700,11 +855,37 @@ pub async fn tidy(db: &SqlitePool, folders: &Folders) -> Result<Tidied, sqlx::Er
 			}
 		}
 	}
+	tidy_worker_folders(&mut conn, folders, &mut done).await?;
+	Ok(done)
+}
+
+/// [`tidy`]'s worker folders: a withdrawn version's render and work, the
+/// worker log of a step whose input is gone, and a deleted account's renders
+/// and work.
+async fn tidy_worker_folders(conn: &mut SqliteConnection, folders: &Folders, done: &mut Tidied) -> Result<(), sqlx::Error> {
+	// Whether each subject seen still has its account, read once a subject.
+	let mut held: Vec<(String, bool)> = Vec::new();
 	for folder in [&folders.renders, &folders.work, &folders.status] {
-		for name in names(folder, &mut done).await {
+		for name in names(folder, done).await {
 			let Some((subject, conversation, version, stage)) = step_of(&name) else {
 				continue;
 			};
+			// A withdrawn version's render and work go, made, under way or
+			// not; a render a worker finishes later goes the next minute.
+			let step = Step {
+				subject,
+				conversation,
+				version,
+				feed: Feed::CardsEssay,
+				voice: Voice::Kokoro,
+			};
+			if folder != &folders.status && withdrawn(conn, &step).await? {
+				match remove(&folder.join(&name)).await {
+					Ok(()) => done.gone += 1,
+					Err(_unremoved) => done.failed += 1,
+				}
+				continue;
+			}
 			// A worker log of a step no longer given (its input gone: superseded
 			// unmade, or never kept) goes too, or its failure would read as one
 			// for good: the worker clears a log only once the step is made.
@@ -746,7 +927,7 @@ pub async fn tidy(db: &SqlitePool, folders: &Folders) -> Result<Tidied, sqlx::Er
 			}
 		}
 	}
-	Ok(done)
+	Ok(())
 }
 
 #[cfg(test)]
