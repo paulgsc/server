@@ -95,7 +95,9 @@ record, from 1, with no gap.
    moving it (`moves`), and setting a rule another preview's pick set only by moving that one.
    Home does not port the content rules that rest on some-ui's closed vocabularies: the cast
    and its roles, each character's emotions, the flag kinds' voices, scopes and answers,
-   Kokoro's voices, and how one version's turns differ from the last's. Home keeps `/2`
+   Kokoro's voices, and how one version's turns differ from the last's. The one
+   closed vocabulary home does hold is the topic's `feed` (invariant 14),
+   because home routes on it: which feed lists the episode. Home keeps `/2`
    records only, so a `/1` record's lift (`lifted`) is never one of its rules. A second copy of those
    lists would drift from the first. Every writer runs `stepConversation` before it sends, and
    home trusts it for those. So an event home refuses is one `stepConversation` refuses, with

@@ -447,3 +447,31 @@ async fn the_table_is_append_only_takes_a_video_key_of_its_conversations_shape_a
 	let left: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM conversation_render").fetch_one(&pool).await.unwrap();
 	assert_eq!(left, 0);
 }
+
+#[tokio::test]
+async fn a_superseded_versions_takes_go_and_its_unmade_podcast_is_never_rendered() {
+	let home = home().await;
+	put(&home.pool, topic("cards-essay"), "2026-12-06T18:00:00.000Z").await;
+	put(&home.pool, version(1, None), "2026-12-06T18:01:00.000Z").await;
+	home.pass().await;
+	let v1 = "subject-a.why-a-log.v1.podcast";
+	let takes = home.folders.inputs.join(String::from(v1) + ".takes");
+	std::fs::create_dir_all(&takes).unwrap();
+	// The owner flags v1 before its podcast is made, and the agent writes v2:
+	// v1 is never measured now.
+	put(
+		&home.pool,
+		json!({ "event": "flag", "by": "owner", "version": 1, "at": "2026-12-06T18:02:00.000Z", "flag": { "id": "f1", "on": { "scope": "turn", "turn": "t1" }, "kinds": ["echo"] } }),
+		"2026-12-06T18:02:00.000Z",
+	)
+	.await;
+	let mut v2 = version(2, None);
+	v2["version"]["answers"] = json!([{ "how": "rewrote", "flag": "f1" }]);
+	put(&home.pool, v2, "2026-12-06T18:03:00.000Z").await;
+	let tidied = tidy(&home.pool, &home.folders).await.unwrap();
+	assert_eq!((tidied.takes, tidied.gone, tidied.failed), (1, 2, 0), "its takes, job file and voice");
+	assert!(!takes.exists());
+	assert!(!home.folders.inputs.join(String::from(v1) + ".json").exists(), "never rendered");
+	assert_eq!(home.pass().await.given, 1, "v2 is given");
+	assert!(home.folders.inputs.join("subject-a.why-a-log.v2.podcast.json").exists());
+}

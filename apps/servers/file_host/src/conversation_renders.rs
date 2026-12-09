@@ -41,8 +41,10 @@
 //! each minute how many of the worker's attempts failed: the
 //! `ConversationRender*` alerts in `infra/prometheus/rules/home.yml`.
 //!
-//! Cost: each minute, one indexed read of the logs' versions, measures and
-//! green lights, and a listing of its inputs folder; per conversation
+//! Cost: each minute, one read over the logs' version and green-light
+//! events (`conversation_event_by_event`), each checked against its log's
+//! later versions and measures, so it grows with the versions ever written,
+//! a few a conversation; a listing of its four folders; per conversation
 //! waiting on its podcast, a replay of its log and one `stat`.
 
 pub mod pass;

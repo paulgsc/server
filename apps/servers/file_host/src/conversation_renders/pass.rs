@@ -3,7 +3,8 @@
 //! worker, and the `heard` it writes back.
 //!
 //! For each conversation whose newest version home has not measured, or that
-//! is green-lit with no video given ([`candidates`], one indexed read), the
+//! is green-lit with no video given ([`candidates`], one read over the
+//! logs' version and green-light events by `conversation_event_by_event`), the
 //! record is replayed through `conversation_repo::step` and:
 //!
 //! - **its newest version, not yet given:** the job is written for the
@@ -176,7 +177,9 @@ pub async fn run_once(db: &SqlitePool, folders: &Folders, deletion: &DeletionLoc
 
 /// Each conversation that may need a step: its newest version not yet
 /// measured, or green-lit with no video given. One indexed read
-/// (`conversation_event_by_event`); an idle pass reads nothing more.
+/// (`conversation_event_by_event`): each version and green light kept,
+/// each checked against its log's later versions and measures, so an idle
+/// pass grows with the versions ever written, a few a conversation.
 async fn candidates(db: &SqlitePool) -> Result<Vec<(String, String)>, sqlx::Error> {
 	let rows = sqlx::query!(
 		r#"SELECT e.subject_id AS "subject!: String", e.conversation_id AS "conversation!: String"
@@ -285,6 +288,21 @@ async fn heard(conn: &mut SqliteConnection, step: &Step<'_>) -> Result<bool, sql
 	let version = step.version()?;
 	let found = sqlx::query_scalar!(
 		r#"SELECT EXISTS (SELECT 1 FROM conversation_event WHERE event = 'heard' AND subject_id = ?1 AND conversation_id = ?2 AND json_extract(body, '$.version') = ?3) AS "found!: bool""#,
+		step.subject,
+		step.conversation,
+		version
+	)
+	.fetch_one(&mut *conn)
+	.await?;
+	Ok(found)
+}
+
+/// Whether a newer version than `step`'s is in the record: the step then
+/// never takes `heard` of it.
+async fn superseded(conn: &mut SqliteConnection, step: &Step<'_>) -> Result<bool, sqlx::Error> {
+	let version = step.version()?;
+	let found = sqlx::query_scalar!(
+		r#"SELECT EXISTS (SELECT 1 FROM conversation_event WHERE event = 'version' AND subject_id = ?1 AND conversation_id = ?2 AND json_extract(body, '$.version.n') > ?3) AS "found!: bool""#,
 		step.subject,
 		step.conversation,
 		version
@@ -490,11 +508,11 @@ pub async fn wav_ms(path: &Path) -> std::io::Result<Option<u64>> {
 			}
 			b"data" => {
 				let rate = byte_rate.filter(|rate| *rate > 0).ok_or_else(|| invalid("no byte rate before its data"))?;
-				// A streamed WAV's size may be unset (all ones): what the file
-				// holds. Any other size past the file's end is a cut-off file,
+				// A streamed WAV's size may be unset (all ones, or 0): what the
+				// file holds. Any other size past the file's end is a cut-off file,
 				// and `heard` is kept once, so it is never measured.
 				let remaining = length.saturating_sub(at);
-				let bytes = if size == u64::from(u32::MAX) {
+				let bytes = if size == u64::from(u32::MAX) || size == 0 {
 					remaining
 				} else if size > remaining {
 					return Err(invalid("a data chunk past the file's end"));
@@ -605,12 +623,37 @@ pub async fn tidy(db: &SqlitePool, folders: &Folders) -> Result<Tidied, sqlx::Er
 				Ok(()) => done.gone += 1,
 				Err(_unremoved) => done.failed += 1,
 			}
-		} else if name.strip_suffix(".takes").is_some() && stage == Stage::Podcast && heard(&mut conn, &step).await? {
-			// Kept until the podcast is measured, not only made: a podcast
-			// that does not read is made again from them.
-			match remove(&path).await {
-				Ok(()) => done.takes += 1,
-				Err(_unremoved) => done.failed += 1,
+		} else if stage == Stage::Podcast {
+			// A podcast's takes are kept until it is measured, not only made,
+			// so one that does not read is made again from them; and until a
+			// newer version supersedes it, after which it is never measured
+			// (the step takes `heard` of the newest only). A superseded
+			// podcast not yet made is never rendered: its input goes whole.
+			let superseded = superseded(&mut conn, &step).await?;
+			let takes = name.strip_suffix(".takes").is_some();
+			let made = || async {
+				let key = name.split('.').take(4).collect::<Vec<_>>().join(".");
+				tokio::fs::try_exists(folders.renders.join(key).join("podcast.wav")).await
+			};
+			let goes = if takes {
+				superseded || heard(&mut conn, &step).await?
+			} else if superseded {
+				match made().await {
+					Ok(made) => !made,
+					Err(_unreadable) => {
+						done.failed += 1;
+						false
+					}
+				}
+			} else {
+				false
+			};
+			if goes {
+				match remove(&path).await {
+					Ok(()) if takes => done.takes += 1,
+					Ok(()) => done.gone += 1,
+					Err(_unremoved) => done.failed += 1,
+				}
 			}
 		}
 	}
