@@ -223,8 +223,10 @@ record, from 1, with no gap.
     version is withdrawn; its files are found from its own row
     (`conversation_render`), never from a path the caller gave. A cards
     essay's key has a video episode's shape, and the feed's routes name an
-    episode by key alone, so the pass never gives a video a key a cards
-    essay holds (`key-taken`, counted each pass). Its let go removes its own
+    episode by key alone, so one holds a key (a call by claude, the coordinator's
+    (a), 2026-12-09): the pass never gives a video a key a cards essay
+    holds (`key-taken`, a failed step each pass, which
+    `ConversationRendersFailing` says). Its let go removes its own
     input first, so the worker never renders it again. *Enforced by*
     `feeds::conversation`'s
     `a_conversation_episode_is_listed_in_its_topics_feed_with_its_origin_and_both_cuts`,
@@ -234,8 +236,11 @@ record, from 1, with no gap.
     `a_withdrawn_versions_episode_is_not_listed_or_served` and
     `the_link_and_deletion_tables_are_append_only_ordered_and_leave_with_the_account`,
     and `conversation_renders::pass`'
-    `a_video_is_never_given_a_key_a_cards_essay_holds_and_says_so`. *Not
-    enforced:* a cards essay that arrives after a conversation took its key
-    is listed beside it under one key; the routes then reach the
-    conversation's. Rare (the same name on the same day), and
-    paulgsc/server#1435's to close, with the episode's assets.
+    `a_video_is_never_given_a_key_a_cards_essay_holds_and_says_so`, and
+    `cards_essays::pass`'
+    `an_essay_whose_key_a_conversation_episode_holds_is_refused_and_said_until_it_is_withdrawn`:
+    a cut-list essay whose key a conversation episode holds is refused and
+    said as every refused essay is (`reason=key-taken`) until that episode is
+    withdrawn, and the feed lists the conversation's. *Not enforced:* a
+    conversation episode's thumbnail, Generate and Run again, which address
+    an episode in its feed's own folder (paulgsc/server#1435).

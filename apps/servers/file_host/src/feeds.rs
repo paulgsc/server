@@ -277,11 +277,15 @@ impl Feed {
 			// superseded by a later essay of their slug.
 			Self::CardsEssay => {
 				let gone = cards_essay_repo::gone(conn).await?;
+				let conversations = conversation_held(conn, subject, self).await?;
+				// A cut-list essay whose key a conversation episode holds is
+				// refused (`cards_essays::pass`, `key-taken`), and the feed
+				// names an episode by key alone: the conversation's is listed.
 				let mut held: Vec<HeldEpisode> = cards_essay_repo::held(conn)
 					.await?
 					.into_iter()
 					.rev()
-					.filter(|essay| !gone.contains(&essay.key))
+					.filter(|essay| !gone.contains(&essay.key) && !conversations.iter().any(|episode| episode.key == essay.key))
 					.map(|essay| HeldEpisode {
 						origin: Some(Origin::CutList),
 						key: essay.key,
@@ -289,7 +293,7 @@ impl Feed {
 					})
 					.collect();
 				// Its conversation episodes among them, newest day first.
-				held.extend(conversation_held(conn, subject, self).await?);
+				held.extend(conversations);
 				held.sort_by(|a, b| b.date.cmp(&a.date));
 				held
 			}
