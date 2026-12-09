@@ -232,15 +232,16 @@ pub(crate) async fn get_briefs(subject: SubjectId, State(db): State<SqlitePool>,
 	}
 	let mut conn = db.acquire().await?;
 	let held = mailbox_repo::briefs_after(&mut conn, subject.as_str(), query.after.as_deref(), BRIEFS_PER_ANSWER).await?;
+	// The cause, never the file: it names a company and a role.
+	let unreadable = |why: String| FileHostError::OperationError(String::from("a held brief does not read back: ") + &why);
 	let briefs = held
 		.into_iter()
 		.map(|held| {
-			let text = String::from_utf8(held.body).map_err(|_| ())?;
-			let body = RawValue::from_string(text).map_err(|_| ())?;
+			let text = String::from_utf8(held.body).map_err(|err| unreadable(err.utf8_error().to_string()))?;
+			let body = RawValue::from_string(text).map_err(|err| unreadable(err.to_string()))?;
 			Ok(HeldBrief { name: held.name, body })
 		})
-		.collect::<Result<Vec<_>, ()>>()
-		.map_err(|()| FileHostError::OperationError("a held brief does not read back".to_owned()))?;
+		.collect::<Result<Vec<_>, FileHostError>>()?;
 	Ok(Json(Briefs { briefs }))
 }
 
@@ -642,7 +643,7 @@ mod tests {
 				)
 			})
 			.collect();
-		assert_eq!(routes.len(), 7, "{routes:?}");
+		assert_eq!(routes.len(), 8, "{routes:?}");
 		for (method, path) in routes {
 			assert_eq!(call(&app, method.clone(), &path, None, &json!({})).await.0, StatusCode::UNAUTHORIZED, "{method} {path}");
 		}
@@ -889,7 +890,7 @@ mod tests {
 		let brief = hold_brief(&state, A, "job-brief-mail-1.json", 2).await;
 		let correction = hold_brief(&state, A, "job-brief-mail-1-r2.json", 3).await;
 		for n in 0..20 {
-			hold_brief(&state, A, &(String::from("job-prep-mail-9") + &format!("{n:02}") + ".json"), 10 + n).await;
+			hold_brief(&state, A, &(String::from("job-prep-mail-") + &(900 + n).to_string() + ".json"), 10 + n).await;
 		}
 		hold_brief(&state, B, "job-brief-mail-b.json", 1).await;
 		let app = app(state);

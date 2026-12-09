@@ -1,6 +1,8 @@
-//! A brief or a prep plan the Jobs brief routine wrote for a job that waits
-//! on the owner (`some-ui.job-brief/1`, paulgsc/some-ui `packages/job-desk`
-//! `brief.ts`, JOBMAIL-BRIEF, paulgsc/some-ui#3789). Pure: no database.
+//! What the Jobs brief routine writes for a job that waits on the owner.
+//!
+//! A brief or a prep plan (`some-ui.job-brief/1`, paulgsc/some-ui
+//! `packages/job-desk` `brief.ts`, JOBMAIL-BRIEF, paulgsc/some-ui#3789).
+//! Pure: no database.
 //!
 //! Home keeps each file the routine puts in the mailbox's `brief` folder as
 //! `job-brief-<outcomeId>.json` or `job-prep-<outcomeId>.json` (`-r<n>` on
@@ -210,7 +212,8 @@ struct Point {
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Card {
-	card: CardName,
+	#[serde(rename = "card")]
+	name: CardName,
 	#[serde(default, deserialize_with = "present")]
 	call: Option<Call>,
 	points: Vec<Point>,
@@ -298,7 +301,7 @@ fn cards_ok(cards: &[Card]) -> bool {
 		&& cards
 			.iter()
 			.zip(CARDS)
-			.all(|(card, name)| card.card == name && (card.call.is_some() == (name == CardName::Verdict)) && points_ok(&card.points))
+			.all(|(card, name)| card.name == name && (card.call.is_some() == (name == CardName::Verdict)) && points_ok(&card.points))
 }
 
 fn steps_ok(steps: &[PrepStep]) -> bool {
@@ -308,9 +311,11 @@ fn steps_ok(steps: &[PrepStep]) -> bool {
 			.all(|step| is_line(&step.title, MAX_STEP_TITLE) && STEP_MINUTES.contains(&step.minutes) && points_ok(&step.points))
 }
 
-/// Whether `name` is the file of `kind` for `outcome_id`: its first version,
-/// or a correction (`-r2` and on), as `isBriefFileFor` reads one. Read for
-/// one id, never parsed from the name alone: an id may itself end in `-r2`.
+/// Whether `name` is the file of `kind` for `outcome_id`.
+///
+/// Its first version, or a correction (`-r2` and on), as `isBriefFileFor`
+/// reads one. Read for one id, never parsed from the name alone: an id may
+/// itself end in `-r2`.
 #[must_use]
 pub fn is_file_for(name: &str, kind: Kind, outcome_id: &str) -> bool {
 	let stem = String::from(kind.prefix()) + outcome_id;
@@ -465,6 +470,9 @@ mod tests {
 		let mut far = brief();
 		far["cards"][0]["points"][0]["cites"] = json!([{ "source": "s13" }]);
 		off.push(("a source past s12", far));
+		let mut long = brief();
+		long["cards"][0]["points"][0]["text"] = json!("a".repeat(241));
+		off.push(("a point past 240 code points", long));
 		let mut four = brief();
 		let point = four["cards"][1]["points"][0].clone();
 		four["cards"][1]["points"] = json!([point.clone(), point.clone(), point.clone(), point]);
@@ -495,9 +503,13 @@ mod tests {
 	}
 
 	/// What the schema leaves open reads: a fingerprint, a role or a
-	/// readiness of `null`, an instant to the minute, and a correction.
+	/// readiness of `null`, an instant to the minute, and a point of 240 code
+	/// points (`MAX_POINT`, C1972), however many bytes they take.
 	#[test]
 	fn what_the_schema_leaves_open_reads() {
+		let mut longest = brief();
+		longest["cards"][0]["points"][0]["text"] = json!("\u{1F600}".repeat(240));
+		assert!(takes(&named("brief"), &longest), "240 code points");
 		let mut open = brief();
 		open["fingerprint"] = Value::Null;
 		open["role"] = Value::Null;
