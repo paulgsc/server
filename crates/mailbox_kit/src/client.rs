@@ -56,10 +56,12 @@ pub enum Folder {
 	/// What home's deploy did to a release, `deployed-<serial>(-<n>).json`:
 	/// put by envctl's relay on home, never by `file_host`.
 	Deployed,
-	/// What came of an application, as the owner's Jobs routine read it in
-	/// their mail, `outcome-<id>.json` (`some-ui.job-outcome/1`,
-	/// paulgsc/some-ui#3789): read by `file_host`, which records each as the
-	/// Jobs record's `outcome` event.
+	/// What the owner's Jobs routine read in their mail of their
+	/// applications (paulgsc/some-ui#3789), told apart by `schema`: an
+	/// application, `applied-<id>.json` (`some-ui.job-application/1`), and
+	/// what came of one, `outcome-<id>.json` (`some-ui.job-outcome/1`). Read
+	/// by `file_host`, which records each as the Jobs record's `applied` or
+	/// `outcome` event. Named for the outcomes it held first.
 	Outcome,
 }
 

@@ -53,7 +53,7 @@
 //! routine found in their mail of an application: a rejection, a reply, an
 //! interview. Home keeps it and records it as the Jobs record's `outcome`
 //! event, `"source": "mail"`, in the same transaction, only against an
-//! application the record holds, never matched to another ([`keep_outcome`],
+//! application the record holds, never matched to another ([`keep_mail_read`],
 //! docs/identity.md invariant 16). One whose application has not reached
 //! home yet is kept and waits: the first pass of each process records those
 //! whose application has arrived since ([`record_waiting_outcomes`]).
@@ -175,7 +175,7 @@ pub const ASKS: [Folder; 10] = [
 ///
 /// And the outcomes the Jobs routine read in the owner's mail (`outcome`),
 /// each recorded as the Jobs record's `outcome` event as it is kept
-/// ([`keep_outcome`]).
+/// ([`keep_mail_read`]).
 ///
 /// The routine's digests (`GET /jobs/digests`), its word sets, dramas and run
 /// records (`GET /routine/files`), its `LeetType` session files
@@ -187,6 +187,11 @@ pub const READS: [Folder; 7] = [Folder::Brief, Folder::Scene, Folder::Drama, Fol
 /// What an outcome the Jobs routine read in the owner's mail, in the
 /// mailbox's `outcome` folder, is (paulgsc/some-ui#3789, `@some-ui/job-desk`).
 pub const OUTCOME_SCHEMA: &str = "some-ui.job-outcome/1";
+
+/// What an application the Jobs routine read in the owner's mail, in the
+/// same `outcome` folder, is (paulgsc/some-ui#3789, `@some-ui/job-desk`): a
+/// confirmation that the owner applied, through Indeed or anywhere.
+pub const APPLICATION_SCHEMA: &str = mailbox_repo::APPLICATION_SCHEMA;
 
 /// What a transcript put to the mailbox's `transcript` folder is
 /// (paulgsc/some-ui `apps/mailbox/README.md`, "What a put must satisfy").
@@ -296,7 +301,7 @@ pub struct Outcome {
 	pub kept: usize,
 	/// Files refused this pass, each by why: `mismatch`, `bad_name`,
 	/// `not_json` or `rewritten` for a file read, `not_an_outcome` for an
-	/// outcome read in mail that is not one ([`keep_outcome`]), and
+	/// outcome read in mail that is not one ([`keep_mail_read`]), and
 	/// `unreadable`, `no_file`
 	/// or `too_big` for a `LeetType` session's log not filed
 	/// (`metrics::mailbox::REFUSALS`).
@@ -676,7 +681,7 @@ async fn read_one<T: MailboxTransport>(
 		body: &body,
 	};
 	let kept = if folder == Folder::Outcome {
-		match keep_outcome(db, deletion, subject, kept, &now()).await {
+		match keep_mail_read(db, deletion, subject, kept, &now()).await {
 			Ok(Recorded::Kept(change)) => Ok(change),
 			Ok(Recorded::Refused(why)) => {
 				outcome.refused.push(why);
@@ -738,10 +743,10 @@ async fn queue_held_weeks(db: &SqlitePool, subject: &str, deletion: &DeletionLoc
 /// application for it reached home, and whose application has reached it
 /// since (paulgsc/some-ui#3789): the oldest [`ITEMS_PER_PASS`] of them, under
 /// the deletion hold in one `BEGIN IMMEDIATE` transaction, as
-/// [`keep_outcome`] records a new one. `true` when none was left beyond
+/// [`keep_mail_read`] records a new one. `true` when none was left beyond
 /// them, or none of them could be recorded, so the process sweeps no more.
 /// A head batch of files no build takes any more is read again by every
-/// later process, and holds back those behind it: latent, as `keep_outcome`
+/// later process, and holds back those behind it: latent, as `keep_mail_read`
 /// keeps only what [`mail_outcome`] takes (paulgsc/server#1414).
 ///
 /// Each one still waiting is said in an info line, as a count: never a
@@ -750,21 +755,8 @@ async fn record_waiting_outcomes(db: &SqlitePool, subject: &str, deletion: &Dele
 	let at = now();
 	let _hold = deletion.hold().await;
 	let mut tx = db.begin_with("BEGIN IMMEDIATE").await.map_err(Failure::Storage)?;
-	let waiting = mailbox_repo::waiting_outcomes(&mut tx, subject, i64::from(ITEMS_PER_PASS)).await.map_err(storage)?;
-	let mut recorded = 0;
-	for file in &waiting {
-		// Kept because it read as an outcome then: one a later build no
-		// longer takes is counted, by why alone, and skipped.
-		let Some(outcome) = mail_outcome(&file.name, &file.body) else {
-			Counted::alone(Step::MailboxReadBody, &"outcome: a held outcome read in mail no longer reads as one, and is not recorded");
-			continue;
-		};
-		match jobs_repo::put_event(&mut tx, jobs_repo::Writer::Mail, subject, &outcome.id, &outcome.body, &at).await {
-			Ok(_) => recorded += 1,
-			Err(jobs_repo::JobsError::Storage(err)) => return Err(Failure::Storage(err)),
-			Err(err) => Counted::alone(Step::MailboxReadBody, &format_args!("outcome: a held outcome read in mail is not recorded: {err}")),
-		}
-	}
+	let waiting = mailbox_repo::waiting_outcomes(&mut tx, subject, None, i64::from(ITEMS_PER_PASS)).await.map_err(storage)?;
+	let recorded = record_held_outcomes(&mut tx, subject, &waiting, &at).await.map_err(Failure::Storage)?;
 	let unrecorded = mailbox_repo::outcomes_unrecorded(&mut tx, subject).await.map_err(storage)?;
 	tx.commit().await.map_err(Failure::Storage)?;
 	if recorded > 0 || unrecorded > 0 {
@@ -777,6 +769,32 @@ async fn record_waiting_outcomes(db: &SqlitePool, subject: &str, deletion: &Dele
 	// Done when the batch was not full, or recorded nothing: a full batch of
 	// files no build takes any more would otherwise be read every pass.
 	Ok(waiting.len() < ITEMS_PER_PASS as usize || recorded == 0)
+}
+
+/// Records each of `waiting`, outcomes read in mail that home holds and the
+/// Jobs record does not, as the record's `outcome` event, in `tx`, and
+/// answers how many it recorded. One a later build no longer takes, or the
+/// record refuses, is counted by why alone and skipped: never the posting,
+/// the company or the outcome.
+///
+/// # Errors
+/// Any `sqlx` failure.
+async fn record_held_outcomes(tx: &mut sqlx::SqliteConnection, subject: &str, waiting: &[mailbox_repo::WaitingOutcome], at: &str) -> Result<u32, sqlx::Error> {
+	let mut recorded = 0;
+	for file in waiting {
+		// Kept because it read as an outcome then: one a later build no
+		// longer takes is counted, by why alone, and skipped.
+		let Some(outcome) = mail_outcome(&file.name, &file.body) else {
+			Counted::alone(Step::MailboxReadBody, &"outcome: a held outcome read in mail no longer reads as one, and is not recorded");
+			continue;
+		};
+		match jobs_repo::put_event(tx, jobs_repo::Writer::Mail, subject, &outcome.id, &outcome.body, at).await {
+			Ok(_) => recorded += 1,
+			Err(jobs_repo::JobsError::Storage(err)) => return Err(err),
+			Err(err) => Counted::alone(Step::MailboxReadBody, &format_args!("outcome: a held outcome read in mail is not recorded: {err}")),
+		}
+	}
+	Ok(recorded)
 }
 
 /// The SHA-256 `mailbox_item` holds for `subject`'s (`folder`, `name`), if any.
@@ -1407,7 +1425,24 @@ struct MailOutcome {
 	note: String,
 }
 
-/// What [`keep_outcome`] did with a file it read.
+/// An application the Jobs routine read in the owner's mail,
+/// `some-ui.job-application/1` (paulgsc/some-ui `packages/job-desk`): the
+/// Jobs record's `applied` event, under its id (`mail-<message>`, one per
+/// message), with the schema it was put as. Its note is the routine's one
+/// fixed line, never the message's words.
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct MailApplication {
+	schema: String,
+	id: String,
+	fingerprint: String,
+	on: String,
+	/// When the message was sent: the event's `at`.
+	sent: String,
+	note: String,
+}
+
+/// What [`keep_mail_read`] did with a file it read.
 enum Recorded {
 	/// Kept, and recorded when it is new.
 	Kept(Change),
@@ -1421,6 +1456,51 @@ struct ToRecord {
 	fingerprint: String,
 	/// The `outcome` event, as `jobs_repo::put_event` takes it.
 	body: Vec<u8>,
+}
+
+/// A file of the `outcome` folder as the Jobs record takes it: the folder
+/// holds what the mail pass read, told apart by `schema`.
+enum MailRead {
+	/// An application: the record's `applied` event.
+	Application(ToRecord),
+	/// What came of one: the record's `outcome` event.
+	Outcome(ToRecord),
+}
+
+/// `item` as what the mail pass read, if it reads as an application under
+/// its own name (`applied-<id>.json`) or an outcome under its own
+/// (`outcome-<id>.json`), and holds every rule the record holds.
+fn mail_read(name: &str, bytes: &[u8]) -> Option<MailRead> {
+	mail_application(name, bytes)
+		.map(MailRead::Application)
+		.or_else(|| mail_outcome(name, bytes).map(MailRead::Outcome))
+}
+
+/// `item` as the Jobs record's `applied` event, if it reads as one under its
+/// own name and holds every rule the record holds.
+fn mail_application(name: &str, bytes: &[u8]) -> Option<ToRecord> {
+	let Ok(file) = serde_json::from_slice::<MailApplication>(bytes) else {
+		return None;
+	};
+	let named = String::from("applied-") + &file.id + ".json";
+	if file.schema != APPLICATION_SCHEMA || named != name || !is_sent(&file.sent) {
+		return None;
+	}
+	let body = serde_json::json!({
+		"id": &file.id,
+		"at": file.sent,
+		"type": "applied",
+		"fingerprint": &file.fingerprint,
+		"on": file.on,
+		"note": file.note,
+		"source": jobs_repo::Source::Mail,
+	});
+	let body = body.to_string().into_bytes();
+	jobs_repo::parse_event(&file.id, &body).is_ok().then_some(ToRecord {
+		id: file.id,
+		fingerprint: file.fingerprint,
+		body,
+	})
 }
 
 /// `item` as the Jobs record's `outcome` event, if it reads as one under its
@@ -1469,25 +1549,31 @@ fn is_sent(text: &str) -> bool {
 	shape && bytes[17] < b'6' && DateTime::parse_from_rfc3339(text).is_ok()
 }
 
-/// Keeps an outcome the Jobs routine read in the owner's mail, and records it
-/// as the Jobs record's `outcome` event in the same transaction, as [`keep`]
-/// does a pickup's answer (paulgsc/some-ui#3789).
+/// Keeps what the Jobs routine read in the owner's mail, and records it in
+/// the Jobs record in the same transaction, as [`keep`] does a pickup's
+/// answer (paulgsc/some-ui#3789): an application as the record's `applied`
+/// event, and what came of one as its `outcome` event.
 ///
-/// Refused, and neither kept nor recorded, as a broken file is: one that does
-/// not read as an outcome under its own name (`not_an_outcome`), and one
-/// whose id the record holds as another event (`rewritten`).
+/// Refused, and neither kept nor recorded, as a broken file is: one that
+/// reads as neither under its own name (`not_an_outcome`, the folder's
+/// refusal), and one whose id the record holds as another event
+/// (`rewritten`).
 ///
-/// One about a posting the owner holds no application for yet (no `taken`
-/// event with its fingerprint, `jobs_repo::applied_to`; never matched to
-/// another) is a normal state, not a failure: the phone may not have sent
-/// the pick taken home yet. It is kept and not recorded, and says so in an
-/// info line; [`record_waiting_outcomes`] records it once its application
-/// has reached home, on the first pass of a later process.
+/// An outcome about a posting the owner holds no application for yet (no
+/// `taken` or `applied` event with its fingerprint, `jobs_repo::applied_to`;
+/// never matched to another) is a normal state, not a failure: the phone may
+/// not have sent the pick taken home yet, or the routine not read the
+/// confirmation yet. It is kept and not recorded, and says so in an info
+/// line. An application recorded here records, in the same transaction, the
+/// outcomes held and waiting on its posting (the oldest [`ITEMS_PER_PASS`]
+/// of them), so the order the two were read in never matters;
+/// [`record_waiting_outcomes`] records the rest, and those whose pick taken
+/// reached home since, on the first pass of a later process.
 ///
 /// Idempotent on the event's id: the record takes the same event again as
 /// `unchanged` and writes nothing.
-async fn keep_outcome(db: &SqlitePool, deletion: &DeletionLock, subject: &str, item: ItemIn<'_>, now: &str) -> Result<Recorded, mailbox_repo::MailboxError> {
-	let Some(outcome) = mail_outcome(item.name, item.body) else {
+async fn keep_mail_read(db: &SqlitePool, deletion: &DeletionLock, subject: &str, item: ItemIn<'_>, now: &str) -> Result<Recorded, mailbox_repo::MailboxError> {
+	let Some(read) = mail_read(item.name, item.body) else {
 		return Ok(Recorded::Refused("not_an_outcome"));
 	};
 	let _hold = deletion.hold().await;
@@ -1497,20 +1583,26 @@ async fn keep_outcome(db: &SqlitePool, deletion: &DeletionLock, subject: &str, i
 		tx.commit().await?;
 		return Ok(Recorded::Kept(change));
 	}
-	if !jobs_repo::applied_to(&mut tx, subject, &outcome.fingerprint).await? {
-		if jobs_repo::holds(&mut tx, subject, &outcome.id).await? {
-			tx.rollback().await?;
-			return Ok(Recorded::Refused("rewritten"));
+	let (event, application) = match read {
+		MailRead::Application(application) => (application, true),
+		MailRead::Outcome(outcome) => {
+			if !jobs_repo::applied_to(&mut tx, subject, &outcome.fingerprint).await? {
+				if jobs_repo::holds(&mut tx, subject, &outcome.id).await? {
+					tx.rollback().await?;
+					return Ok(Recorded::Refused("rewritten"));
+				}
+				tx.commit().await?;
+				// The folder alone: never the posting, the company or the outcome.
+				tracing::info!(
+					folder = "outcome",
+					"kept an outcome read in mail whose application has not reached home; recorded once it has"
+				);
+				return Ok(Recorded::Kept(change));
+			}
+			(outcome, false)
 		}
-		tx.commit().await?;
-		// The folder alone: never the posting, the company or the outcome.
-		tracing::info!(
-			folder = "outcome",
-			"kept an outcome read in mail whose application has not reached home; recorded once it has"
-		);
-		return Ok(Recorded::Kept(change));
-	}
-	match jobs_repo::put_event(&mut tx, jobs_repo::Writer::Mail, subject, &outcome.id, &outcome.body, now).await {
+	};
+	match jobs_repo::put_event(&mut tx, jobs_repo::Writer::Mail, subject, &event.id, &event.body, now).await {
 		Ok(_) => {}
 		Err(jobs_repo::JobsError::Rewritten) => {
 			tx.rollback().await?;
@@ -1519,7 +1611,19 @@ async fn keep_outcome(db: &SqlitePool, deletion: &DeletionLock, subject: &str, i
 		Err(jobs_repo::JobsError::Storage(err)) => return Err(mailbox_repo::MailboxError::Storage(err)),
 		Err(other) => return Err(mailbox_repo::MailboxError::Storage(sqlx::Error::Protocol(other.to_string()))),
 	}
+	// An outcome waits on its application, never the other way: only an
+	// application can let held outcomes be recorded.
+	let recorded = if application {
+		let waiting = mailbox_repo::waiting_outcomes(&mut tx, subject, Some(&event.fingerprint), i64::from(ITEMS_PER_PASS)).await?;
+		record_held_outcomes(&mut tx, subject, &waiting, now).await?
+	} else {
+		0
+	};
 	tx.commit().await?;
+	if recorded > 0 {
+		// A count alone: never the posting, the company or the outcome.
+		tracing::info!(recorded, "outcomes read in mail recorded once the application read in mail reached home");
+	}
 	Ok(Recorded::Kept(change))
 }
 
@@ -3543,6 +3647,132 @@ mod tests {
 		third.add_outcome(3, &name, &body);
 		let outcome = pass_at(&pool, &third, "2026-12-08T15:30:00.000Z").await.unwrap();
 		assert_eq!((outcome.kept, outcome.refused), (0, vec!["rewritten"]));
+		assert!(held(&pool).await.is_empty());
+	}
+
+	/// A posting applied to through Indeed: no pick on the phone, no `taken`.
+	const INDEED: &str = "indeed co|data analyst|remote";
+
+	fn mail_application(id: &str, fingerprint: &str) -> (String, String) {
+		(
+			String::from("applied-") + id + ".json",
+			serde_json::json!({
+				"schema": "some-ui.job-application/1", "id": id, "fingerprint": fingerprint,
+				"on": "2026-12-08", "sent": "2026-12-08T13:00:00Z", "note": "Applied, by email"
+			})
+			.to_string(),
+		)
+	}
+
+	async fn applications(pool: &SqlitePool) -> Vec<(String, String)> {
+		sqlx::query_as("SELECT event_id, body FROM jobs_event WHERE subject_id = ?1 AND json_extract(body, '$.type') = 'applied' ORDER BY rowid")
+			.bind(OWNER)
+			.fetch_all(pool)
+			.await
+			.unwrap()
+	}
+
+	/// paulgsc/some-ui#3789 (the owner, 2026-12-09: "Indeed will
+	/// automatically generate the email confirming the application. So we
+	/// need that routine to read that and do the reconciliation"): an
+	/// application the Jobs routine read in the owner's mail, in the same
+	/// `outcome` folder, is kept and recorded as the record's `applied`
+	/// event, from mail, for a posting the phone never picked. An outcome
+	/// read before it waits, and is recorded with it in the same pass; one
+	/// read after it is recorded at once. Read again, nothing more is written.
+	#[tokio::test]
+	async fn an_application_read_in_mail_is_recorded_and_its_replies_match_it() {
+		let (pool, fake) = (pool().await, Fake::default());
+		// This process has swept already: what follows is recorded as it is read.
+		pass_at(&pool, &fake, "2026-12-08T14:45:00.000Z").await.unwrap();
+		let (early, body) = mail_outcome("mail-21", INDEED, "viewed");
+		fake.add_outcome(1, &early, &body);
+		let (name, body) = mail_application("mail-20", INDEED);
+		fake.add_outcome(2, &name, &body);
+		let outcome = pass_at(&pool, &fake, "2026-12-08T15:00:00.000Z").await.unwrap();
+		assert_eq!((outcome.kept, outcome.refused.len(), outcome.open_incoming), (2, 0, 0));
+		let applied = applications(&pool).await;
+		assert_eq!(applied.len(), 1);
+		assert_eq!(
+			serde_json::from_str::<serde_json::Value>(&applied[0].1).unwrap(),
+			serde_json::json!({
+				"id": "mail-20", "at": "2026-12-08T13:00:00Z", "type": "applied", "fingerprint": INDEED,
+				"on": "2026-12-08", "note": "Applied, by email", "source": "mail"
+			}),
+			"the record's application, from mail, with no pick behind it"
+		);
+		let recorded = outcomes(&pool).await;
+		assert_eq!(recorded.len(), 1, "the outcome read before its application, recorded with it");
+		assert_eq!(recorded[0].0, "mail-21");
+
+		let (later, body) = mail_outcome("mail-22", INDEED, "screen");
+		fake.add_outcome(3, &later, &body);
+		pass_at(&pool, &fake, "2026-12-08T15:15:00.000Z").await.unwrap();
+		let ids: Vec<String> = outcomes(&pool).await.into_iter().map(|(id, _)| id).collect();
+		assert_eq!(ids, ["mail-21", "mail-22"], "one read after it, recorded at once");
+
+		// Read by a home that no longer holds the files: nothing more.
+		sqlx::query("DELETE FROM mailbox_item").execute(&pool).await.unwrap();
+		let again = Fake::default();
+		again.add_outcome(4, &name, &mail_application("mail-20", INDEED).1);
+		let outcome = pass_at(&pool, &again, "2026-12-08T15:30:00.000Z").await.unwrap();
+		assert_eq!((outcome.kept, outcome.refused.len()), (1, 0));
+		assert_eq!(applications(&pool).await, applied);
+	}
+
+	/// An outcome a process kept before its application was read in mail is
+	/// found by the sweep of a later process once one is: an `applied` event
+	/// is an application as a `taken` one is (C1908).
+	#[tokio::test]
+	async fn the_sweep_records_an_outcome_whose_application_was_read_in_mail() {
+		let pool = pool().await;
+		let (name, body) = mail_outcome("mail-31", INDEED, "rejected");
+		sqlx::query("INSERT INTO mailbox_item (subject_id, folder, name, seq, sha256, size, body, pulled_at) VALUES (?1, 'outcome', ?2, 1, 's', 0, ?3, 'now')")
+			.bind(OWNER)
+			.bind(&name)
+			.bind(body.as_bytes())
+			.execute(&pool)
+			.await
+			.unwrap();
+		let applied = serde_json::json!({
+			"id": "mail-30", "at": "2026-12-08T13:00:00Z", "type": "applied", "fingerprint": INDEED,
+			"on": "2026-12-08", "note": "Applied, by email", "source": "mail"
+		});
+		let mut conn = pool.acquire().await.unwrap();
+		jobs_repo::put_event(
+			&mut conn,
+			jobs_repo::Writer::Mail,
+			OWNER,
+			"mail-30",
+			applied.to_string().as_bytes(),
+			"2026-12-08T13:00:01.000Z",
+		)
+		.await
+		.unwrap();
+		drop(conn);
+		pass_at(&pool, &Fake::default(), "2026-12-08T15:00:00.000Z").await.unwrap();
+		let recorded = outcomes(&pool).await;
+		assert_eq!(recorded.len(), 1);
+		assert_eq!(recorded[0].0, "mail-31");
+	}
+
+	/// An application that is not one under its own name is refused as the
+	/// folder's other files are; one under an id the record holds otherwise
+	/// is refused as rewritten, and neither is kept or recorded.
+	#[tokio::test]
+	async fn an_application_that_does_not_read_or_rewrites_is_refused() {
+		let (pool, fake) = (pool().await, Fake::default());
+		taken(&pool, "mail-40", APPLIED).await;
+		let (_, body) = mail_application("mail-41", INDEED);
+		fake.add_outcome(1, "outcome-mail-41.json", &body);
+		let (name, body) = mail_application("mail-42", INDEED);
+		fake.add_outcome(2, &name, &body.replace("\"note\"", "\"pickId\":\"blu-7f2a\",\"note\""));
+		let (name, body) = mail_application("mail-40", INDEED);
+		fake.add_outcome(3, &name, &body);
+		let outcome = pass_at(&pool, &fake, "2026-12-08T15:00:00.000Z").await.unwrap();
+		assert_eq!(outcome.refused, ["not_an_outcome", "not_an_outcome", "rewritten"]);
+		assert_eq!(outcome.kept, 0);
+		assert!(applications(&pool).await.is_empty());
 		assert!(held(&pool).await.is_empty());
 	}
 

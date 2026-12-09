@@ -740,8 +740,8 @@ nowhere is marked as such and belongs to review.
     `handlers::aph`'s `refusals_name_their_fields_and_records_stay_apart`.
 
 16. **The Jobs record is append-only, and holds what the owner recorded,
-    and what their own Jobs routine read in their mail of what came of an
-    application.**
+    and what their own Jobs routine read in their mail of their
+    applications and what came of them.**
     `jobs_event` keeps the owner's Jobs log once the phone is paired
     (paulgsc/some-ui `apps/www/src/lib/jobs`): every event,
     as the phone recorded it, checked and re-serialised (picks taken, passed
@@ -765,16 +765,29 @@ nowhere is marked as such and belongs to review.
     (`some-ui.job-outcome/1`; the owner, 2026-12-08,
     https://github.com/paulgsc/some-ui/issues/3789#issuecomment-7531555673:
     "that routine needs to update the mailbox, then home needs to pull from
-    the mailbox. So it updates the job record."; call C1907). Each is recorded
-    only against an application the record holds (a `taken` event with its
-    fingerprint, `jobs_repo::applied_to`), never matched to another (one
+    the mailbox. So it updates the job record."; call C1907). And, only as
+    `applied` events, which always say `"source": "mail"`, the applications
+    the routine read in their mail (a confirmation that they applied, through
+    Indeed or anywhere, to a posting the phone may never have picked), put to
+    the same folder as `some-ui.job-application/1` (the owner, 2026-12-09,
+    https://github.com/paulgsc/some-ui/issues/3789#issuecomment-7537938911:
+    "Indeed will automatically generate the email confirming the
+    application. So we need that routine to read that and do the
+    reconciliation, to do the data entry, to add that one there. And yes, it
+    scans for all jobs, regardless of whether they're on home or not."; call
+    C1950). An application names its posting by fingerprint alone, since no
+    digest's pick is behind it. Each outcome is recorded only against an
+    application the record holds (a `taken` event with its fingerprint, or
+    an `applied` one, `jobs_repo::applied_to`), never matched to another (one
     whose application has not reached home yet is kept and waits for it,
-    recorded on the first passes of a later process,
-    `mailbox::pass::record_waiting_outcomes`); under
+    recorded with the application when that is read in mail,
+    `mailbox::pass::keep_mail_read`, or else on the first passes of a later
+    process, `mailbox::pass::record_waiting_outcomes`). Each, application
+    or outcome, is recorded under
     the id the routine gave it, one per message, so a re-read writes nothing;
     with the routine's few words as its note, never the message's text; and
     it passes the same checks as the phone's (`jobs_repo::parse_event`). The
-    owner takes one back as any outcome, with `outcome-withdrawn`. Nothing
+    owner takes an outcome back as any outcome, with `outcome-withdrawn`. Nothing
     announces one: it is appended, and only the record shows it. An event is never updated
     (a trigger aborts an `UPDATE`) or replaced (a different body under a held
     id is a `409`), and never deleted but with the account. It names voice
@@ -784,10 +797,11 @@ nowhere is marked as such and belongs to review.
     `PUT /jobs/events/:id` and `POST /sync/jobs/batch` (each event as that
     route), which refuse a new event that says where it came from (one held
     already, sent back unchanged, is `unchanged`), and by the
-    `mailbox` poller (`mailbox::pass`, its `keep_outcome` and
-    `record_waiting_outcomes`) for a mail outcome alone
+    `mailbox` poller (`mailbox::pass`, its `keep_mail_read` and
+    `record_waiting_outcomes`) for a mail application or outcome alone
     (`jobs_repo::Writer`), readable only by its own subject (`GET /jobs`,
-    and `GET /jobs?source=mail` for its mail outcomes alone), and deleted with
+    and `GET /jobs?source=mail` for its mail applications and outcomes
+    alone), and deleted with
     the account by both the sweep and the migration's trigger (invariant 12).
     The one figure that leaves it in aggregate is Applying's debrief friction
     (`jobs_repo::debrief_frictions`, 1 to 5 only): its count and median over
@@ -800,7 +814,9 @@ nowhere is marked as such and belongs to review.
     `an_event_is_stored_once_and_never_replaced`,
     `the_record_leaves_with_the_account`,
     `an_outcome_from_mail_says_so_and_no_other_source_is_one`,
+    `an_application_from_mail_names_its_posting_and_always_says_mail`,
     `only_the_mail_writer_says_an_outcome_came_from_mail`,
+    `only_the_mail_writer_records_an_application_from_mail`,
     `an_answer_says_why_with_a_no_go_and_how_ready_only_with_a_go`,
     and `an_answer_names_an_outcome_the_record_holds`,
     `handlers::jobs`'s `refusals_name_their_fields_and_records_stay_apart`
@@ -809,8 +825,11 @@ nowhere is marked as such and belongs to review.
     `an_outcome_read_in_mail_is_recorded_once_as_the_records_outcome`,
     `an_outcome_that_does_not_read_is_refused_and_one_with_no_application_waits_for_it`,
     `waiting_outcomes_are_recorded_a_batch_a_pass`,
-    `the_sweep_skips_a_held_outcome_it_no_longer_takes`
-    and `an_outcome_under_an_id_the_record_holds_otherwise_is_refused_as_rewritten`.
+    `the_sweep_skips_a_held_outcome_it_no_longer_takes`,
+    `an_outcome_under_an_id_the_record_holds_otherwise_is_refused_as_rewritten`,
+    `an_application_read_in_mail_is_recorded_and_its_replies_match_it`,
+    `the_sweep_records_an_outcome_whose_application_was_read_in_mail`
+    and `an_application_that_does_not_read_or_rewrites_is_refused`.
 
 17. *Retired (2026-10-31).* It held home's record of what each paired phone
     chose to keep sending (`sharing_choice`, one row per change of a choice,
@@ -908,9 +927,11 @@ nowhere is marked as such and belongs to review.
     Studio take's pickup, `some-ui.take-picked/1`: the take's id, its ready
     move's number and the issue it was filed as; paulgsc/some-ui#2875,
     CONVEYOR3) and its `outcome` folder (what the Jobs routine read in the
-    owner's mail of an application, `some-ui.job-outcome/1`: the message's
-    id, the posting's fingerprint, the outcome, the day and instant it was
-    sent and the routine's few words; paulgsc/some-ui#3789, invariant 16),
+    owner's mail of their applications, told apart by `schema`: an
+    application, `some-ui.job-application/1`, and what came of one,
+    `some-ui.job-outcome/1`; each the message's id, the posting's
+    fingerprint, the day and instant it was sent and the routine's few
+    words, and an outcome its outcome; paulgsc/some-ui#3789, invariant 16),
     `mailbox::pass::READS`, and puts only to
     `decisions`, `scout`, `opened`, `transcript` (what home heard in a voice
     note, as text, for the routines to read instead of transcribing;
@@ -970,11 +991,16 @@ nowhere is marked as such and belongs to review.
       take it names moves to `picked-up` with its issue
       (`voice_repo::conveyor::pick_up`, invariant 23) only while the take's
       newest move is still the ready move it names by number, and nothing
-      else of it is kept beyond the file itself. An outcome read in mail is
-      read by the poller from the bytes it is keeping, in the transaction
-      that keeps it: it is recorded in `jobs_event` as an `outcome` event
-      with `"source": "mail"` (invariant 16) when the record holds its
-      application. Otherwise it waits, kept, and a later process's first
+      else of it is kept beyond the file itself. An application read in mail
+      is read by the poller from the bytes it is keeping, in the transaction
+      that keeps it: it is recorded in `jobs_event` as an `applied` event
+      with `"source": "mail"` (invariant 16), and in that transaction the
+      outcomes kept and waiting on its posting are read back from
+      `mailbox_item` and recorded (`ITEMS_PER_PASS` of them). An outcome read
+      in mail is read the same way: it is recorded in `jobs_event` as an
+      `outcome` event with `"source": "mail"` when the record holds its
+      application. Otherwise it waits, kept, until an application read in
+      mail records it, or a later process's first
       passes read it back from `mailbox_item` once the record holds its
       application, and record it then (`record_waiting_outcomes`,
       `ITEMS_PER_PASS` a pass; a head batch no build takes any more holds

@@ -16,9 +16,9 @@
 //!
 //! **One other writer.** [`put_event`] and a batch's events
 //! (`handlers::sync`) are the phone's callers of `jobs_repo::put_event`; the
-//! only other is the `mailbox` poller, for an outcome the owner's Jobs
-//! routine read in their mail, and nothing else (`mailbox::pass`,
-//! docs/identity.md invariant 16).
+//! only other is the `mailbox` poller, for an application or an outcome the
+//! owner's Jobs routine read in their mail, and nothing else
+//! (`mailbox::pass`, docs/identity.md invariant 16).
 //!
 //! **Digests come from the mailbox copy.** [`get_digests`] serves the daily
 //! job digests home read from the Jobs mailbox, which only the `mailbox`
@@ -76,14 +76,15 @@ fn refusal(err: JobsError) -> FileHostError {
 #[derive(Debug, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct RecordQuery {
-	/// `mail`: only the outcomes home recorded from the owner's mail, the
+	/// `mail`: only the applications and outcomes home recorded from the
+	/// owner's mail, the
 	/// part of the record a phone holding the rest lacks
 	/// (paulgsc/some-ui#3789). Absent: the whole record.
 	source: Option<jobs_repo::Source>,
 }
 
-/// `GET /jobs`, or `GET /jobs?source=mail` for the outcomes home recorded
-/// from the owner's mail alone, in the same shape.
+/// `GET /jobs`, or `GET /jobs?source=mail` for the applications and
+/// outcomes home recorded from the owner's mail alone, in the same shape.
 ///
 /// # Errors
 /// 400 for any other query, 401 without a session, and 500 for a storage

@@ -16,13 +16,14 @@
 //!   notes themselves stay on the phone and in the owner's Drive.
 //! - **Per subject, and only per subject.** Every query takes the subject and
 //!   filters on it; nothing reads across subjects.
-//! - **One background writer, for mail outcomes alone.** The callers are
+//! - **One background writer, for what mail said alone.** The callers are
 //!   `file_host`'s `handlers::jobs` (`PUT /api/v1/jobs/events/:id`) and
 //!   `handlers::sync` (`POST /api/v1/sync/jobs/batch`, each event as that
 //!   route), which the phone sends once paired, and its `mailbox::pass`,
-//!   which records an outcome the owner's Jobs routine read in their mail as
-//!   an `outcome` event with `"source": "mail"` (docs/identity.md invariant
-//!   16, paulgsc/some-ui#3789). A `git grep -n put_event -- '*.rs'` shows no
+//!   which records what the owner's Jobs routine read in their mail, each
+//!   with `"source": "mail"`: an application, as an `applied` event, and
+//!   what came of one, as an `outcome` event (docs/identity.md invariant 16,
+//!   paulgsc/some-ui#3789). A `git grep -n put_event -- '*.rs'` shows no
 //!   other writer.
 
 mod model;
@@ -112,9 +113,9 @@ pub enum Writer {
 	/// The phone (`file_host`'s `handlers::jobs` and `handlers::sync`): any
 	/// event, but never one that says where it came from.
 	Phone,
-	/// `file_host`'s mailbox poller: an `outcome` the owner's Jobs routine
-	/// read in their mail, saying so, and nothing else (docs/identity.md
-	/// invariant 16).
+	/// `file_host`'s mailbox poller: an application (`applied`) or an
+	/// `outcome` the owner's Jobs routine read in their mail, saying so, and
+	/// nothing else (docs/identity.md invariant 16).
 	Mail,
 }
 
@@ -122,8 +123,8 @@ impl Writer {
 	/// Whether `event` is one this writer may write.
 	const fn may_write(self, event: &Event) -> bool {
 		match self {
-			Self::Phone => !matches!(event, Event::Outcome { source: Some(_), .. }),
-			Self::Mail => matches!(event, Event::Outcome { source: Some(Source::Mail), .. }),
+			Self::Phone => !matches!(event, Event::Outcome { source: Some(_), .. } | Event::Applied { .. }),
+			Self::Mail => matches!(event, Event::Outcome { source: Some(Source::Mail), .. } | Event::Applied { source: Source::Mail, .. }),
 		}
 	}
 }
@@ -158,7 +159,7 @@ pub async fn put_event(conn: &mut SqliteConnection, writer: Writer, subject: &st
 	// After the held event: the phone sending back one home recorded from
 	// mail, unchanged, writes nothing and is no refusal.
 	if !writer.may_write(&event) {
-		return Err(JobsError::Invalid(vec![("source", "is said only of an outcome the Jobs routine read in mail, by home")]));
+		return Err(JobsError::Invalid(vec![("source", "is said only of what the Jobs routine read in mail, by home")]));
 	}
 	if let Event::Answered { outcome_id, .. } = &event {
 		if !holds_outcome(conn, subject, outcome_id).await? {
@@ -196,9 +197,10 @@ pub async fn record(conn: &mut SqliteConnection, subject: &str) -> Result<Record
 	Ok(Record { events })
 }
 
-/// `subject`'s outcomes from mail, in the order [`record`] serves them.
+/// `subject`'s events from mail, in the order [`record`] serves them.
 ///
-/// Those with `"source": "mail"`, which `file_host`'s mailbox poller alone
+/// Those with `"source": "mail"` (the applications and the outcomes the
+/// Jobs routine read in mail), which `file_host`'s mailbox poller alone
 /// writes: the part of the record the phone did not write, so a phone that
 /// holds the rest reads only these (`GET /jobs?source=mail`,
 /// paulgsc/some-ui#3789).
@@ -274,7 +276,10 @@ async fn holds_outcome(conn: &mut SqliteConnection, subject: &str, id: &str) -> 
 ///
 /// That is a `taken` event for the posting `fingerprint` names, as the
 /// phone's `applicationsOf` finds one (paulgsc/some-ui `apps/www/src/lib/jobs`,
-/// which keys an application's outcomes by the fingerprint of the pick taken).
+/// which keys an application's outcomes by the fingerprint of the pick taken),
+/// or an `applied` event for it: an application the Jobs routine read in the
+/// owner's mail, through Indeed or anywhere the phone never picked
+/// (paulgsc/some-ui#3789, the owner, 2026-12-09).
 ///
 /// What the Jobs routine read in the owner's mail is recorded only against
 /// one (`file_host`'s `mailbox::pass`, paulgsc/some-ui#3789): never guessed.
@@ -285,7 +290,8 @@ async fn holds_outcome(conn: &mut SqliteConnection, subject: &str, id: &str) -> 
 pub async fn applied_to(conn: &mut SqliteConnection, subject: &str, fingerprint: &str) -> Result<bool, sqlx::Error> {
 	sqlx::query_scalar!(
 		r#"SELECT EXISTS (SELECT 1 FROM jobs_event
-			WHERE subject_id = ?1 AND json_extract(body, '$.type') = 'taken' AND json_extract(body, '$.fingerprint') = ?2) AS "held!: bool""#,
+			WHERE subject_id = ?1 AND json_extract(body, '$.type') IN ('taken', 'applied')
+				AND json_extract(body, '$.fingerprint') = ?2) AS "held!: bool""#,
 		subject,
 		fingerprint
 	)
@@ -449,6 +455,36 @@ mod tests {
 		assert!(matches!(mail, Err(JobsError::Invalid(_))), "home's mail pass never answers");
 		drop(conn);
 		assert_eq!(rows(&pool).await, 4);
+	}
+
+	/// Only home's mailbox poller writes an application read in mail, and it
+	/// is an application as a pick taken is (docs/identity.md invariant 16,
+	/// paulgsc/some-ui#3789).
+	#[tokio::test]
+	async fn only_the_mail_writer_records_an_application_from_mail() {
+		let pool = pool().await;
+		let applied = json!({
+			"id": "mail-2", "at": "2026-12-08T14:00:00Z", "type": "applied", "fingerprint": "indeed co|analyst|remote",
+			"on": "2026-12-08", "note": "Applied, by email", "source": "mail"
+		});
+		let body = applied.to_string();
+		let mut conn = pool.acquire().await.unwrap();
+		let phone = put_event(&mut conn, Writer::Phone, A, "mail-2", body.as_bytes(), NOW).await;
+		assert!(matches!(phone, Err(JobsError::Invalid(problems)) if problems.iter().any(|(field, _)| *field == "source")));
+		assert!(!super::applied_to(&mut conn, A, "indeed co|analyst|remote").await.unwrap());
+		assert_eq!(put_event(&mut conn, Writer::Mail, A, "mail-2", body.as_bytes(), NOW).await.unwrap().0, Change::Added);
+		assert!(
+			super::applied_to(&mut conn, A, "indeed co|analyst|remote").await.unwrap(),
+			"an application, as a pick taken is"
+		);
+		assert!(!super::applied_to(&mut conn, B, "indeed co|analyst|remote").await.unwrap(), "A's alone");
+		assert_eq!(
+			put_event(&mut conn, Writer::Phone, A, "mail-2", body.as_bytes(), NOW).await.unwrap().0,
+			Change::Unchanged,
+			"the phone sending back what home recorded writes nothing"
+		);
+		let ids: Vec<String> = super::from_mail(&mut conn, A).await.unwrap().events.iter().map(|event| event.id().to_owned()).collect();
+		assert_eq!(ids, ["mail-2"]);
 	}
 
 	#[tokio::test]

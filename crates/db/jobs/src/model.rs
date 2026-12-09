@@ -73,9 +73,10 @@ pub enum Outcome {
 	NoReply30d,
 }
 
-/// Where an outcome came from, when it was not the phone: only the owner's
+/// Where an event came from, when it was not the phone: only the owner's
 /// Jobs routine, from their mail (paulgsc/some-ui#3789). An outcome the
-/// owner recorded on the phone says none.
+/// owner recorded on the phone says none; an application read in mail
+/// always says it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum Source {
@@ -267,6 +268,20 @@ pub enum Event {
 		#[serde(default, skip_serializing_if = "Option::is_none")]
 		source: Option<Source>,
 	},
+	/// An application the owner's Jobs routine read in their mail: a
+	/// confirmation that they applied, through Indeed or anywhere, to a
+	/// posting the phone may never have picked (paulgsc/some-ui#3789, the
+	/// owner, 2026-12-09). It names the posting by fingerprint alone, since
+	/// no digest's pick is behind it, and only `file_host`'s mailbox poller
+	/// writes one (docs/identity.md invariant 16), so it always says `mail`.
+	Applied {
+		id: String,
+		at: String,
+		fingerprint: String,
+		on: String,
+		note: String,
+		source: Source,
+	},
 	/// An outcome I said and take back, named by the phone's id for it: it
 	/// was a mistake, or it no longer stands. The outcome stays in the record.
 	#[serde(rename_all = "camelCase")]
@@ -339,6 +354,7 @@ impl Event {
 			| Self::Read { id, .. }
 			| Self::Debrief { id, .. }
 			| Self::Outcome { id, .. }
+			| Self::Applied { id, .. }
 			| Self::OutcomeWithdrawn { id, .. }
 			| Self::Answered { id, .. }
 			| Self::Disagree { id, .. }
@@ -361,6 +377,7 @@ impl Event {
 			| Self::Read { at, .. }
 			| Self::Debrief { at, .. }
 			| Self::Outcome { at, .. }
+			| Self::Applied { at, .. }
 			| Self::OutcomeWithdrawn { at, .. }
 			| Self::Answered { at, .. }
 			| Self::Disagree { at, .. }
@@ -578,7 +595,7 @@ fn payload(event: &Event, problems: &mut Vec<Problem>) {
 			pick_ref(problems, day, pick_id, fingerprint);
 			debrief_ok(problems, *minutes, *friction, chips, what, voice);
 		}
-		Event::Outcome { fingerprint, on, note, .. } => {
+		Event::Outcome { fingerprint, on, note, .. } | Event::Applied { fingerprint, on, note, .. } => {
 			fingerprint_ok(problems, fingerprint);
 			if !is_day(on) {
 				problems.push(("on", "must be a calendar day, YYYY-MM-DD"));
@@ -874,5 +891,29 @@ mod tests {
 		let mut other = mail;
 		other["source"] = json!("phone");
 		assert_eq!(fields("mail-18c2a", &other), ["body"]);
+	}
+
+	/// An application read in mail (paulgsc/some-ui#3789, the owner,
+	/// 2026-12-09) names its posting by fingerprint alone, reads and writes
+	/// back as it came, and always says it came from mail.
+	#[test]
+	fn an_application_from_mail_names_its_posting_and_always_says_mail() {
+		let applied = json!({
+			"id": "mail-18c2b", "at": "2026-12-08T14:00:00Z", "type": "applied", "fingerprint": "a|b|c",
+			"on": "2026-12-08", "note": "Applied, by email", "source": "mail"
+		});
+		let event = parse_event("mail-18c2b", applied.to_string().as_bytes()).unwrap();
+		assert_eq!(serde_json::to_value(&event).unwrap(), applied);
+		let mut unsaid = applied.clone();
+		unsaid.as_object_mut().unwrap().remove("source");
+		assert_eq!(fields("mail-18c2b", &unsaid), ["body"], "it always says where it came from");
+		let mut picked = applied.clone();
+		picked["pickId"] = json!("blu-7f2a");
+		assert_eq!(fields("mail-18c2b", &picked), ["body"], "no pick is behind it");
+		let mut wrong = applied;
+		wrong["fingerprint"] = json!("a|b");
+		wrong["on"] = json!("2026-02-30");
+		wrong["note"] = json!("x".repeat(2_001));
+		assert_eq!(fields("mail-18c2b", &wrong), ["fingerprint", "note", "on"]);
 	}
 }
