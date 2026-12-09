@@ -185,6 +185,65 @@ pub(crate) async fn get_digests(subject: SubjectId, State(db): State<SqlitePool>
 	Ok(Json(Digests { digests }))
 }
 
+/// The most briefs and prep plans one answer holds: a page, read again from
+/// the last name for more.
+pub(crate) const BRIEFS_PER_ANSWER: i64 = 20;
+
+/// `GET /jobs/briefs`' query: the last name the phone holds, if any.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct BriefsQuery {
+	after: Option<String>,
+}
+
+/// `GET /jobs/briefs`
+#[derive(Debug, Serialize)]
+pub(crate) struct Briefs {
+	/// In name order.
+	pub briefs: Vec<HeldBrief>,
+}
+
+#[derive(Debug, Serialize)]
+pub(crate) struct HeldBrief {
+	/// `job-brief-<outcomeId>(-r<n>).json` or `job-prep-…`.
+	pub name: String,
+	/// The file as the mailbox held it, verbatim.
+	pub body: Box<RawValue>,
+}
+
+/// `GET /jobs/briefs?after=<name>`: the briefs and prep plans the Jobs brief
+/// routine wrote for jobs that wait on the caller (paulgsc/some-ui#3789,
+/// JOBMAIL-BRIEF), in name order, at most [`BRIEFS_PER_ANSWER`]: after
+/// `after`, or from the first without it. A correction comes under a new
+/// name, beside the file it corrects. Read only: the `mailbox` poller is
+/// their one writer, and keeps only those that read as one.
+///
+/// # Errors
+/// 401 without a session, 422 for an `after` that is not a brief's or a prep
+/// plan's name, and 500 for a storage failure or a held file that does not
+/// read back.
+#[axum::debug_handler(state = crate::AppState)]
+#[instrument(name = "jobs_briefs", skip_all, fields(otel.kind = "server"))]
+pub(crate) async fn get_briefs(subject: SubjectId, State(db): State<SqlitePool>, Query(query): Query<BriefsQuery>) -> Result<Json<Briefs>, FileHostError> {
+	if let Some(after) = &query.after {
+		if !jobs_repo::brief::is_brief_name(after) || after.len() > 128 {
+			return Err(FileHostError::unprocessable_entity([("after", "not a brief's or a prep plan's name")]));
+		}
+	}
+	let mut conn = db.acquire().await?;
+	let held = mailbox_repo::briefs_after(&mut conn, subject.as_str(), query.after.as_deref(), BRIEFS_PER_ANSWER).await?;
+	let briefs = held
+		.into_iter()
+		.map(|held| {
+			let text = String::from_utf8(held.body).map_err(|_| ())?;
+			let body = RawValue::from_string(text).map_err(|_| ())?;
+			Ok(HeldBrief { name: held.name, body })
+		})
+		.collect::<Result<Vec<_>, ()>>()
+		.map_err(|()| FileHostError::OperationError("a held brief does not read back".to_owned()))?;
+	Ok(Json(Briefs { briefs }))
+}
+
 /// The most run records one answer holds: a week of mornings, as many as the
 /// phone keeps (`RUNS_KEPT` in paulgsc/some-ui `apps/www/src/lib/jobs/model.ts`).
 pub(crate) const RUNS_PER_ANSWER: i64 = 7;
@@ -798,6 +857,60 @@ mod tests {
 			let (status, answer) = call(&app, Method::GET, &(String::from("/jobs/digests?after=") + after), Some(&phone), &Value::Null).await;
 			assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{after}: {answer}");
 			assert!(answer["error"]["details"]["after"].is_array(), "{answer}");
+		}
+	}
+
+	/// A brief or prep plan home read from the mailbox's `brief` folder for
+	/// `subject`, as the poller keeps one.
+	async fn hold_brief(state: &TestState, subject: &str, name: &str, seq: i64) -> Value {
+		let body = json!({ "schema": "some-ui.job-brief/1", "name": name });
+		sqlx::query("INSERT INTO mailbox_item (subject_id, folder, name, seq, sha256, size, body, pulled_at) VALUES (?1, 'brief', ?2, ?3, 's', 0, ?4, 'now')")
+			.bind(subject)
+			.bind(name)
+			.bind(seq)
+			.bind(body.to_string().into_bytes())
+			.execute(&state.pool)
+			.await
+			.unwrap();
+		json!({ "name": name, "body": body })
+	}
+
+	/// paulgsc/some-ui#3789 (JOBMAIL-BRIEF): the phone reads the briefs and
+	/// prep plans home holds, verbatim, in name order after the last it
+	/// holds, a page at a time; only its own, never a digest, and `after`
+	/// must be one's name.
+	#[tokio::test]
+	async fn briefs_are_served_verbatim_in_name_order_a_page_at_a_time() {
+		let state = state().await;
+		let a = session(&state, A, Carrier::Bearer).await;
+		let b = session(&state, B, Carrier::Bearer).await;
+		hold(&state, A, "2026-12-09").await;
+		let prep = hold_brief(&state, A, "job-prep-mail-1.json", 1).await;
+		let brief = hold_brief(&state, A, "job-brief-mail-1.json", 2).await;
+		let correction = hold_brief(&state, A, "job-brief-mail-1-r2.json", 3).await;
+		for n in 0..20 {
+			hold_brief(&state, A, &(String::from("job-prep-mail-9") + &format!("{n:02}") + ".json"), 10 + n).await;
+		}
+		hold_brief(&state, B, "job-brief-mail-b.json", 1).await;
+		let app = app(state);
+		assert_eq!(call(&app, Method::GET, "/jobs/briefs", None, &Value::Null).await.0, StatusCode::UNAUTHORIZED);
+
+		let (status, first) = call(&app, Method::GET, "/jobs/briefs", Some(&a), &Value::Null).await;
+		assert_eq!(status, StatusCode::OK, "{first}");
+		let held = first["briefs"].as_array().unwrap();
+		assert_eq!(held.len(), 20, "a page");
+		assert_eq!(held[..3], [correction, brief, prep], "in name order, each as the mailbox held it");
+		let last = held[19]["name"].as_str().unwrap();
+		let (_, next) = call(&app, Method::GET, &(String::from("/jobs/briefs?after=") + last), Some(&a), &Value::Null).await;
+		let rest: Vec<&str> = next["briefs"].as_array().unwrap().iter().map(|held| held["name"].as_str().unwrap()).collect();
+		assert_eq!(rest, ["job-prep-mail-917.json", "job-prep-mail-918.json", "job-prep-mail-919.json"]);
+		let (_, theirs) = call(&app, Method::GET, "/jobs/briefs", Some(&b), &Value::Null).await;
+		assert_eq!(theirs["briefs"][0]["name"], "job-brief-mail-b.json", "B reads only B's");
+		assert_eq!(theirs["briefs"].as_array().unwrap().len(), 1);
+
+		for after in ["digest-2026-12-09.json", "", "mail-1"] {
+			let (status, answer) = call(&app, Method::GET, &(String::from("/jobs/briefs?after=") + after), Some(&a), &Value::Null).await;
+			assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{after}: {answer}");
 		}
 	}
 

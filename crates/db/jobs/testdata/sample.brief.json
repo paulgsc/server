@@ -1,0 +1,91 @@
+{
+  "schema": "some-ui.job-brief/1",
+  "kind": "brief",
+  "outcomeId": "mail-18c2f0a9b3d4e5f7",
+  "fingerprint": "acme|data analyst|remote",
+  "step": "screen",
+  "written": "2026-12-09T16:05:00Z",
+  "sources": [
+    {
+      "id": "s1",
+      "url": "https://acme.example/about",
+      "title": "About Acme"
+    },
+    {
+      "id": "s2",
+      "url": "https://news.example/acme-series-b",
+      "title": "Acme raises a Series B"
+    },
+    {
+      "id": "s3",
+      "url": "https://reviews.example/acme",
+      "title": "Acme employee reviews"
+    }
+  ],
+  "company": "Acme",
+  "role": "Data Analyst",
+  "cards": [
+    {
+      "card": "about",
+      "points": [
+        {
+          "text": "Acme makes scheduling software for small clinics, about 200 people, remote-first.",
+          "cites": [{ "source": "s1" }]
+        }
+      ]
+    },
+    {
+      "card": "highlights",
+      "points": [
+        {
+          "text": "Raised a Series B this year, so the team is hiring, not cutting.",
+          "cites": [{ "source": "s2" }]
+        },
+        {
+          "text": "Reviews praise a written, async way of working.",
+          "cites": [{ "source": "s3" }]
+        }
+      ]
+    },
+    {
+      "card": "lowlights",
+      "points": [
+        {
+          "text": "Several reviews say on-call weeks run long.",
+          "cites": [{ "source": "s3" }]
+        }
+      ]
+    },
+    {
+      "card": "fit-for",
+      "points": [
+        {
+          "text": "The role asks for SQL dashboards on clinic data, which my lab work covered.",
+          "cites": [{ "evidence": "personal · Natera, 2019–2020" }]
+        }
+      ]
+    },
+    {
+      "card": "fit-against",
+      "points": [
+        {
+          "text": "It wants Looker by name, which I haven't used.",
+          "cites": [{ "evidence": "resume · data.ts, toolbox" }]
+        }
+      ]
+    },
+    {
+      "card": "verdict",
+      "call": "go",
+      "points": [
+        {
+          "text": "A good fit on the data, a growing company, and one tool to learn.",
+          "cites": [
+            { "source": "s2" },
+            { "evidence": "personal · Natera, 2019–2020" }
+          ]
+        }
+      ]
+    }
+  ]
+}
