@@ -1693,6 +1693,8 @@ mod tests {
 		"INSERT INTO conversation_event (subject_id, conversation_id, seq, event, at, body, stored_at) VALUES (?1, 'c', 1, 'topic', 'then', '{\"event\":\"topic\",\"at\":\"then\"}', 'now')",
 		"INSERT INTO conversation_render (subject_id, conversation_id, version, stage, key, feed, voice, given_at) VALUES (?1, 'c', 1, 'video', 'c-2026-12-06', 'playoff-delta', 'kokoro', 'now')",
 		"INSERT INTO conversation_render_withdrawal (subject_id, conversation_id, version, cause, note_id, withdrawn_at) VALUES (?1, 'c', 1, 'take-deleted', 'n', 'now')",
+		"INSERT INTO conversation_render_link (subject_id, episode_key, youtube_id, recorded_at) VALUES (?1, 'c-2026-12-06', 'dQw4w9WgXcQ', 'now')",
+		"INSERT INTO conversation_render_deletion (subject_id, episode_key, step, youtube_id, size, deleted_at) VALUES (?1, 'c-2026-12-06', 'video', 'dQw4w9WgXcQ', 1, 'now')",
 		"INSERT INTO phrase_hunch (subject_id, hunch, words, asked_at) VALUES (?1, 'h-1', 'w', 'now')",
 		"INSERT INTO episode_note (subject_id, note_id, feed, episode_key, at_ms, categories, take_id, written_at, stored_at) VALUES (?1, 'n', 'call', '2026-10-30', 0, '[\"shallow\"]', NULL, 'then', 'now')",
 		"INSERT INTO studio_take_on_drive (subject_id, note_id, listed_at, list_name, kept_at) VALUES (?1, 't', 'then', 'drive-takes-20261101T000000Z.json', 'now')",

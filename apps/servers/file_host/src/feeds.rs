@@ -38,6 +38,7 @@
 //! writes the feed's tables takes the caller's subject, and those feeds
 //! answer only that subject's weeks.
 
+pub(crate) mod conversation;
 pub mod mp4;
 pub(crate) mod playoff_delta;
 pub mod renders;
@@ -230,21 +231,24 @@ impl Feed {
 				.await?
 				.into_iter()
 				.map(|week| HeldEpisode {
+					origin: None,
 					date: Some(week.from.clone()),
 					key: week.from,
 				})
 				.collect(),
 			// The day home took its fill, by home's clock: its key names the
 			// game's week by number, which home holds no date for.
-			Self::PlayoffDelta => pd_fill_repo::held(conn)
-				.await?
-				.iter()
-				.rev()
-				.map(|fill| HeldEpisode {
+			// Its conversation episodes first, newest first, then the legacy
+			// weeks (frozen since the show was retired), newest first.
+			Self::PlayoffDelta => {
+				let mut held = conversation_held(conn, subject, self).await?;
+				held.extend(pd_fill_repo::held(conn).await?.iter().rev().map(|fill| HeldEpisode {
+					origin: Some(Origin::WeeklyLegacy),
 					key: fill.key(),
 					date: day_taken(&fill.taken_at),
-				})
-				.collect(),
+				}));
+				held
+			}
 			Self::RustEssay => essays_held(conn, crate::rust_essays::Kind::RustRounds, subject)
 				.await?
 				.into_iter()
@@ -263,6 +267,7 @@ impl Feed {
 				.into_iter()
 				.rev()
 				.map(|week| HeldEpisode {
+					origin: None,
 					date: app_event_repo::IsoWeek::parse(&week).map(|week| week.monday().format("%Y-%m-%d").to_string()),
 					key: week,
 				})
@@ -272,16 +277,21 @@ impl Feed {
 			// superseded by a later essay of their slug.
 			Self::CardsEssay => {
 				let gone = cards_essay_repo::gone(conn).await?;
-				cards_essay_repo::held(conn)
+				let mut held: Vec<HeldEpisode> = cards_essay_repo::held(conn)
 					.await?
 					.into_iter()
 					.rev()
 					.filter(|essay| !gone.contains(&essay.key))
 					.map(|essay| HeldEpisode {
+						origin: Some(Origin::CutList),
 						key: essay.key,
 						date: Some(essay.day),
 					})
-					.collect()
+					.collect();
+				// Its conversation episodes among them, newest day first.
+				held.extend(conversation_held(conn, subject, self).await?);
+				held.sort_by(|a, b| b.date.cmp(&a.date));
+				held
 			}
 		})
 	}
@@ -298,12 +308,13 @@ impl Feed {
 			},
 			Self::PlayoffDelta => match pd_fill_repo::parse_key(key) {
 				Some((season, team, week)) => pd_fill_repo::bodies(conn, &season, &team, week).await?.is_some(),
-				None => false,
+				None => conversation::find(conn, subject, self.as_str(), key).await?.is_some(),
 			},
 			Self::RustEssay => essays_held(conn, crate::rust_essays::Kind::RustRounds, subject).await?.iter().any(|week| week == key),
 			Self::InterviewEssay => essays_held(conn, crate::rust_essays::Kind::Interview, subject).await?.iter().any(|week| week == key),
 			Self::CardsEssay => {
-				crate::cards_essays::pass::is_key(key) && cards_essay_repo::holds(conn, key).await? && !cards_essay_repo::gone(conn).await?.iter().any(|gone| gone == key)
+				(crate::cards_essays::pass::is_key(key) && cards_essay_repo::holds(conn, key).await? && !cards_essay_repo::gone(conn).await?.iter().any(|gone| gone == key))
+					|| conversation::find(conn, subject, self.as_str(), key).await?.is_some()
 			}
 			Self::Report => app_event_repo::report::holds(conn, subject, key).await?,
 		})
@@ -316,13 +327,17 @@ impl Feed {
 	pub async fn links(self, conn: &mut SqliteConnection, subject: &str) -> Result<BTreeMap<String, Link>, sqlx::Error> {
 		match self {
 			Self::Call => call_week_repo::video::links(conn).await,
-			Self::PlayoffDelta => pd_fill_repo::video::links(conn).await,
+			Self::PlayoffDelta => {
+				let mut links = pd_fill_repo::video::links(conn).await?;
+				links.extend(conversation::links(conn, subject, self.as_str()).await?);
+				Ok(links)
+			}
 			Self::RustEssay => rust_round_repo::essay_video::links(conn, crate::rust_essays::Kind::RustRounds, subject).await,
 			Self::InterviewEssay => rust_round_repo::essay_video::links(conn, crate::rust_essays::Kind::Interview, subject).await,
 			Self::Report => app_event_repo::report_video::links(conn, subject).await,
 			// Oldest first within each essay, so the newest is the one left.
-			Self::CardsEssay => Ok(
-				cards_essay_repo::links(conn)
+			Self::CardsEssay => {
+				let mut links: BTreeMap<String, Link> = cards_essay_repo::links(conn)
 					.await?
 					.into_iter()
 					.map(|link| {
@@ -334,8 +349,10 @@ impl Feed {
 							},
 						)
 					})
-					.collect(),
-			),
+					.collect();
+				links.extend(conversation::links(conn, subject, self.as_str()).await?);
+				Ok(links)
+			}
 		}
 	}
 
@@ -346,7 +363,8 @@ impl Feed {
 	pub async fn record_link(self, conn: &mut SqliteConnection, subject: &str, key: &str, youtube_id: &str, now: &str) -> Result<Recorded, sqlx::Error> {
 		match self {
 			Self::Call => call_week_repo::video::record_link(conn, key, youtube_id, now).await,
-			Self::PlayoffDelta => pd_fill_repo::video::record_link(conn, key, youtube_id, now).await,
+			Self::PlayoffDelta if pd_fill_repo::parse_key(key).is_some() => pd_fill_repo::video::record_link(conn, key, youtube_id, now).await,
+			Self::PlayoffDelta => conversation::record_link(conn, subject, self.as_str(), key, youtube_id, now).await,
 			Self::RustEssay => {
 				let held = self.holds(conn, subject, key).await?;
 				rust_round_repo::essay_video::record_link(conn, crate::rust_essays::Kind::RustRounds, subject, key, held, youtube_id, now).await
@@ -357,6 +375,9 @@ impl Feed {
 			}
 			Self::Report => app_event_repo::report_video::record_link(conn, subject, key, youtube_id, now).await,
 			// A withdrawn essay has no video to link, as a withdrawn week has none.
+			Self::CardsEssay if conversation::find(conn, subject, self.as_str(), key).await?.is_some() => {
+				conversation::record_link(conn, subject, self.as_str(), key, youtube_id, now).await
+			}
 			Self::CardsEssay if !self.holds(conn, subject, key).await? => Ok(Recorded::NoWeek),
 			Self::CardsEssay => Ok(match cards_essay_repo::record_link(conn, key, youtube_id, now).await? {
 				cards_essay_repo::Linked::Added => Recorded::Added,
@@ -373,9 +394,15 @@ impl Feed {
 	pub async fn receipts(self, conn: &mut SqliteConnection, subject: &str) -> Result<Vec<Receipt>, sqlx::Error> {
 		match self {
 			Self::Call => call_week_repo::video::receipts(conn).await,
-			Self::PlayoffDelta => pd_fill_repo::video::receipts(conn).await,
+			Self::PlayoffDelta => {
+				let mut receipts = pd_fill_repo::video::receipts(conn).await?;
+				receipts.extend(conversation::receipts(conn, subject, self.as_str()).await?);
+				Ok(receipts)
+			}
 			Self::RustEssay => rust_round_repo::essay_video::receipts(conn, crate::rust_essays::Kind::RustRounds, subject).await,
 			Self::InterviewEssay => rust_round_repo::essay_video::receipts(conn, crate::rust_essays::Kind::Interview, subject).await,
+			// A cards essay is never let go; a conversation episode in its feed
+			// neither, by the feed's rule ([`Self::lets_go`]).
 			Self::CardsEssay => Ok(Vec::new()),
 			Self::Report => app_event_repo::report_video::receipts(conn, subject).await,
 		}
@@ -388,7 +415,8 @@ impl Feed {
 	pub async fn receipt(self, conn: &mut SqliteConnection, subject: &str, key: &str, step: Step) -> Result<Option<Receipt>, sqlx::Error> {
 		match self {
 			Self::Call => call_week_repo::video::receipt(conn, key, step).await,
-			Self::PlayoffDelta => pd_fill_repo::video::receipt(conn, key, step).await,
+			Self::PlayoffDelta if pd_fill_repo::parse_key(key).is_some() => pd_fill_repo::video::receipt(conn, key, step).await,
+			Self::PlayoffDelta => conversation::receipt(conn, subject, key, step).await,
 			Self::RustEssay => rust_round_repo::essay_video::receipt(conn, crate::rust_essays::Kind::RustRounds, subject, key, step).await,
 			Self::InterviewEssay => rust_round_repo::essay_video::receipt(conn, crate::rust_essays::Kind::Interview, subject, key, step).await,
 			Self::CardsEssay => Ok(None),
@@ -404,7 +432,8 @@ impl Feed {
 	pub async fn write_receipt(self, conn: &mut SqliteConnection, subject: &str, receipt: &Receipt, of: u32) -> Result<(), sqlx::Error> {
 		match self {
 			Self::Call => call_week_repo::video::write_receipt(conn, receipt, of).await,
-			Self::PlayoffDelta => pd_fill_repo::video::write_receipt(conn, receipt).await,
+			Self::PlayoffDelta if pd_fill_repo::parse_key(&receipt.from).is_some() => pd_fill_repo::video::write_receipt(conn, receipt).await,
+			Self::PlayoffDelta => conversation::write_receipt(conn, subject, receipt).await,
 			Self::RustEssay => rust_round_repo::essay_video::write_receipt(conn, crate::rust_essays::Kind::RustRounds, subject, receipt).await,
 			Self::InterviewEssay => rust_round_repo::essay_video::write_receipt(conn, crate::rust_essays::Kind::Interview, subject, receipt).await,
 			Self::Report => app_event_repo::report_video::write_receipt(conn, subject, receipt).await,
@@ -419,6 +448,9 @@ impl Feed {
 pub struct HeldEpisode {
 	/// Its key: for the call, the week's (its first part's).
 	pub key: String,
+	/// What made it, on the feeds that list more than one kind
+	/// (`playoff-delta`, `cards-essay`); `None` on every other feed.
+	pub origin: Option<Origin>,
 	/// Its date, `YYYY-MM-DD`, by what its feed knows (server#906): the call's
 	/// week's first day; Playoff Delta's, the day home took its fill, by
 	/// home's clock (`renders::HOME_ZONE`); an essay's or a report's, the
@@ -431,10 +463,63 @@ impl HeldEpisode {
 	/// An essay's, keyed by the ISO week it is of (`2026-w46`).
 	fn of_iso_week(week: String) -> Self {
 		Self {
+			origin: None,
 			date: iso_monday(&week).map(|day| day.format("%Y-%m-%d").to_string()),
 			key: week,
 		}
 	}
+}
+
+/// What made an episode, on the feeds that list more than one kind
+/// (paulgsc/some-ui#3599 §0): a closed union, both repos holding the same
+/// members.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Origin {
+	/// A Playoff Delta week its retired show made (`pd_fill`).
+	WeeklyLegacy,
+	/// A cards essay's cut list (`cards_essay`).
+	CutList,
+	/// A conversation essay's green-lit version (`conversation_render`).
+	Conversation,
+}
+
+/// The frame a file of an episode is drawn in (some-ui's `CUTS`, burn-ins'
+/// frames): a closed union, in this order.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Cut {
+	Portrait,
+	Landscape,
+}
+
+impl Cut {
+	/// Every cut, in `CUTS` order.
+	pub const ALL: [Self; 2] = [Self::Portrait, Self::Landscape];
+
+	/// Its file in a conversation episode's folder.
+	#[must_use]
+	pub const fn file(self) -> &'static str {
+		match self {
+			Self::Portrait => "portrait.mp4",
+			Self::Landscape => "landscape.mp4",
+		}
+	}
+}
+
+/// The subject's conversation episodes of `feed`, as held episodes.
+async fn conversation_held(conn: &mut SqliteConnection, subject: &str, feed: Feed) -> Result<Vec<HeldEpisode>, sqlx::Error> {
+	Ok(
+		conversation::held(conn, subject, feed.as_str())
+			.await?
+			.into_iter()
+			.map(|episode| HeldEpisode {
+				origin: Some(Origin::Conversation),
+				date: episode.date(),
+				key: episode.key,
+			})
+			.collect(),
+	)
 }
 
 /// The Monday of the ISO week `week` names (`2026-w46`), if it names one.

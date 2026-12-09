@@ -47,6 +47,16 @@ The agent's lines are said in a closed choice of voice, `kokoro` or
 `chatterbox-turbo`, home's policy (`conversation_renders::VOICE`), never the
 environment's.
 
+**In its feed** (PDG2 d2b, paulgsc/server#1343): the green-lit version's
+video is an episode of the feed its topic names (`feeds::conversation`):
+`playoff-delta` beside the legacy weeks, `cards-essay` beside the cut-list
+essays. Each of those two feeds' episodes says its `origin` (`weekly-legacy`,
+`cut-list` or `conversation`) and its `cuts` (`portrait`, `landscape`, each
+with its bytes and length), and `GET /feeds/:feed/videos/:key/video?cut=…`
+serves one. Its link is `conversation_render_link` and, in Playoff Delta's
+feed, its let go's receipts are `conversation_render_deletion`; a cards
+essay's feed lets nothing go.
+
 
 
 No existing log takes it. `studio_sitting_event` and `leetype_session_event` are per-record
@@ -207,3 +217,25 @@ record, from 1, with no gap.
     `a_green_lit_versions_video_is_withdrawn_with_its_podcast_and_never_given_again`,
     `a_version_whose_take_went_before_it_was_given_is_withdrawn_not_refused_each_pass`
     and `a_withdrawal_is_kept_once_is_append_only_and_leaves_with_the_account`.
+16. **A conversation episode is its subject's, in its topic's feed only, and
+    never takes a cut-list essay's key.** The feeds list and serve it only
+    to its subject, only in the feed its topic names, and never once its
+    version is withdrawn; its files are found from its own row
+    (`conversation_render`), never from a path the caller gave. A cards
+    essay's key has a video episode's shape, and the feed's routes name an
+    episode by key alone, so the pass never gives a video a key a cards
+    essay holds (`key-taken`, counted each pass). Its let go removes its own
+    input first, so the worker never renders it again. *Enforced by*
+    `feeds::conversation`'s
+    `a_conversation_episode_is_listed_in_its_topics_feed_with_its_origin_and_both_cuts`,
+    `each_cut_is_served_by_its_name_and_a_cut_it_lacks_or_another_subject_is_not_found`,
+    `a_conversation_episode_is_linked_and_let_go_both_cuts_and_its_input_first`,
+    `a_cards_essay_feeds_conversation_is_listed_by_its_day_beside_the_essays_and_never_let_go`,
+    `a_withdrawn_versions_episode_is_not_listed_or_served` and
+    `the_link_and_deletion_tables_are_append_only_ordered_and_leave_with_the_account`,
+    and `conversation_renders::pass`'
+    `a_video_is_never_given_a_key_a_cards_essay_holds_and_says_so`. *Not
+    enforced:* a cards essay that arrives after a conversation took its key
+    is listed beside it under one key; the routes then reach the
+    conversation's. Rare (the same name on the same day), and
+    paulgsc/server#1435's to close, with the episode's assets.

@@ -518,6 +518,15 @@ async fn give(
 	let Some(key) = step.key(stage) else {
 		return Ok(Outcome::Failed("not-an-id"));
 	};
+	// In the cards-essay feed a cut-list essay's key has a video episode's
+	// shape (`<slug>-<YYYY-MM-DD>`), and the feed's routes name an episode
+	// by key alone: a video is never given a key a cards essay holds. Said
+	// and counted each pass until the topic or the day differs (#1343).
+	if let (Stage::Video, Some(episode), Feed::CardsEssay) = (stage, episode, step.feed) {
+		if cards_essay_repo::holds(conn, episode).await? {
+			return Ok(Outcome::Failed("key-taken"));
+		}
+	}
 	if stage == Stage::Podcast {
 		let takes = version_takes(values, step.version);
 		if !takes.is_empty() {
