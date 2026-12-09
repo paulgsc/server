@@ -48,7 +48,8 @@
 //! home holds it, and each table holds only keys of digits, capitals and
 //! dashes, so a path never leaves the feed's renders folder.
 
-use super::Feed;
+use super::conversation::{self, Episode};
+use super::{Cut, Feed, Origin};
 use crate::call_weeks::render::bytes_under;
 use call_week_repo::video::{self, Receipt, Recorded, Step};
 use sqlx::SqlitePool;
@@ -89,6 +90,97 @@ pub struct EpisodeVideo {
 	/// The whole week's length in milliseconds, every part's together, while
 	/// home has every part's video: a part's own for an episode of one.
 	pub week_duration_ms: Option<u64>,
+	/// What made it, on the feeds that list more than one kind
+	/// (`playoff-delta`, `cards-essay`); `None` on every other feed.
+	pub origin: Option<Origin>,
+	/// Each cut's file, in `CUTS` order, on those two feeds: a legacy week's
+	/// one portrait, a cut-list essay's one landscape, a conversation's
+	/// both. Empty on every other feed. `video_bytes` and `duration_ms` are
+	/// the first cut's, so an older phone still plays it.
+	pub cuts: Vec<CutFile>,
+}
+
+/// One cut's file of an episode.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CutFile {
+	pub cut: Cut,
+	/// Bytes of its file, while home has it.
+	pub video_bytes: Option<u64>,
+	/// Its length in milliseconds, as the mp4 says it, while home has it.
+	pub duration_ms: Option<u64>,
+}
+
+/// Where an episode's files are on home's drive: its folder, and its video
+/// files, each by its cut where its feed names one (in `CUTS` order), else
+/// the feed's one video.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Files {
+	pub folder: PathBuf,
+	pub videos: Vec<(Option<Cut>, PathBuf)>,
+	pub origin: Option<Origin>,
+	/// A conversation episode's input for the worker: its job file and
+	/// voice, which let go removes first so the video is never rendered
+	/// again. `None` for a feed's own episode, whose input is the feed's.
+	pub conversation_input: Option<Vec<PathBuf>>,
+}
+
+/// The files of `key`, of `origin`, of `feed`: a conversation episode's in
+/// the conversation worker's folder (`episode`, beside `renders`), any
+/// other in `renders`. `None` for a conversation whose names are not ids.
+fn files_of(feed: Feed, subject: &str, renders: &Path, input: &Path, key: &str, origin: Option<Origin>, episode: Option<&Episode>) -> Option<Files> {
+	if let Some(episode) = episode {
+		let worker = episode.worker_key(subject)?;
+		let folder = episode.folder(subject, renders)?;
+		let inputs = conversation::inputs_of(input);
+		return Some(Files {
+			videos: Cut::ALL.iter().map(|cut| (Some(*cut), folder.join(cut.file()))).collect(),
+			folder,
+			origin: Some(Origin::Conversation),
+			// The job file first: the worker no longer holds the step once it
+			// is gone (render-calls.sh's `holds`).
+			conversation_input: Some(vec![inputs.join(worker.clone() + ".json"), inputs.join(worker + ".voice")]),
+		});
+	}
+	let folder = renders.join(key);
+	let cut = match origin {
+		Some(Origin::WeeklyLegacy) => Some(Cut::Portrait),
+		Some(Origin::CutList) => Some(Cut::Landscape),
+		Some(Origin::Conversation) | None => None,
+	};
+	Some(Files {
+		videos: vec![(cut, folder.join(feed.video()))],
+		folder,
+		origin,
+		conversation_input: None,
+	})
+}
+
+/// The files of the episode `key` names, if the subject holds it in `feed`:
+/// a conversation episode where the feed lists them and the key is no
+/// legacy week's, else the feed's own.
+///
+/// # Errors
+/// A storage failure.
+pub(crate) async fn located(conn: &mut sqlx::SqliteConnection, feed: Feed, subject: &str, renders: &Path, input: &Path, key: &str) -> Result<Option<Files>, sqlx::Error> {
+	let conversations = match feed {
+		Feed::PlayoffDelta => pd_fill_repo::parse_key(key).is_none(),
+		Feed::CardsEssay => true,
+		Feed::Call | Feed::RustEssay | Feed::InterviewEssay | Feed::Report => false,
+	};
+	if conversations {
+		if let Some(episode) = conversation::find(conn, subject, feed.as_str(), key).await? {
+			return Ok(files_of(feed, subject, renders, input, key, Some(Origin::Conversation), Some(&episode)));
+		}
+	}
+	if !feed.holds(conn, subject, key).await? {
+		return Ok(None);
+	}
+	let origin = match feed {
+		Feed::PlayoffDelta => Some(Origin::WeeklyLegacy),
+		Feed::CardsEssay => Some(Origin::CutList),
+		Feed::Call | Feed::RustEssay | Feed::InterviewEssay | Feed::Report => None,
+	};
+	Ok(files_of(feed, subject, renders, input, key, origin, None))
 }
 
 /// The most characters of a title the phone is given: a cut list's title
@@ -118,17 +210,38 @@ async fn part_of(feed: Feed, renders: &Path, key: &str) -> Option<(String, u32, 
 	}
 }
 
+/// The subject's conversation episodes `feed` lists, by key, and their own
+/// links: none where the feed lists none.
+async fn conversations_of(
+	conn: &mut sqlx::SqliteConnection,
+	feed: Feed,
+	subject: &str,
+) -> Result<(std::collections::BTreeMap<String, Episode>, std::collections::BTreeMap<String, call_week_repo::video::Link>), sqlx::Error> {
+	match feed {
+		Feed::PlayoffDelta | Feed::CardsEssay => {
+			let held = conversation::held(&mut *conn, subject, feed.as_str())
+				.await?
+				.into_iter()
+				.map(|episode| (episode.key.clone(), episode))
+				.collect();
+			Ok((held, conversation::links(conn, subject, feed.as_str()).await?))
+		}
+		Feed::Call | Feed::RustEssay | Feed::InterviewEssay | Feed::Report => Ok((std::collections::BTreeMap::new(), std::collections::BTreeMap::new())),
+	}
+}
+
 /// Each episode of `feed` home holds, newest first: a call's week as each of
 /// its parts, first to last.
 ///
 /// # Errors
 /// A storage failure.
 pub async fn list(db: &SqlitePool, feed: Feed, subject: &str, renders: &Path) -> Result<Vec<EpisodeVideo>, sqlx::Error> {
-	let (held, links, receipts, titles) = {
+	let (held, links, receipts, titles, conversations, conversation_links) = {
 		let mut tx = db.begin().await?;
 		let held = feed.held(&mut tx, subject).await?;
 		let links = feed.links(&mut tx, subject).await?;
 		let receipts = feed.receipts(&mut tx, subject).await?;
+		let (conversations, conversation_links) = conversations_of(&mut tx, feed, subject).await?;
 		let titles: std::collections::BTreeMap<String, String> = match feed {
 			Feed::CardsEssay => cards_essay_repo::titles(&mut tx)
 				.await?
@@ -138,10 +251,10 @@ pub async fn list(db: &SqlitePool, feed: Feed, subject: &str, renders: &Path) ->
 			Feed::Call | Feed::PlayoffDelta | Feed::RustEssay | Feed::InterviewEssay | Feed::Report => std::collections::BTreeMap::new(),
 		};
 		tx.commit().await?;
-		(held, links, receipts, titles)
+		(held, links, receipts, titles, conversations, conversation_links)
 	};
 	let mut listed = Vec::with_capacity(held.len());
-	for super::HeldEpisode { key: week, date } in held {
+	for super::HeldEpisode { key: week, date, origin } in held {
 		let keys = match feed {
 			Feed::Call => crate::call_weeks::render::part_keys(renders, &week).await,
 			Feed::PlayoffDelta | Feed::RustEssay | Feed::InterviewEssay | Feed::CardsEssay | Feed::Report => vec![week.clone()],
@@ -150,16 +263,40 @@ pub async fn list(db: &SqlitePool, feed: Feed, subject: &str, renders: &Path) ->
 		let first = listed.len();
 		let mut week_millis = Some(0_u64);
 		for (part, key) in (1..).zip(keys) {
-			let folder = renders.join(&key);
-			let video = folder.join(feed.video());
-			let video_bytes = tokio::fs::metadata(&video).await.ok().filter(std::fs::Metadata::is_file).map(|meta| meta.len());
-			let millis = match video_bytes {
-				Some(_) => super::mp4::millis(&video).await,
-				None => None,
+			// The input folder is only for letting go; a list reads none.
+			let Some(files) = files_of(feed, subject, renders, Path::new(""), &key, origin, conversations.get(&key)) else {
+				continue;
 			};
+			let mut cuts = Vec::with_capacity(files.videos.len());
+			// The first file's bytes and length, as the episode's own.
+			let (mut first_bytes, mut millis, mut first) = (None, None, true);
+			let mut cut_bytes = 0_u64;
+			for (cut, video) in &files.videos {
+				// A cut not there (not rendered, or let go) has no bytes, as a
+				// video was read before cuts: the same recorded erasure
+				// (#1189's baseline), never hidden behind another shape.
+				let video_bytes = tokio::fs::metadata(&video).await.ok().filter(std::fs::Metadata::is_file).map(|meta| meta.len());
+				let bytes = video_bytes;
+				let this_millis = match bytes {
+					Some(_) => super::mp4::millis(video).await,
+					None => None,
+				};
+				cut_bytes = cut_bytes.saturating_add(bytes.map_or(0, |bytes| bytes));
+				if first {
+					(first_bytes, millis, first) = (bytes, this_millis, false);
+				}
+				if let Some(cut) = cut {
+					cuts.push(CutFile {
+						cut: *cut,
+						video_bytes: bytes,
+						duration_ms: this_millis,
+					});
+				}
+			}
 			week_millis = week_millis.zip(millis).map(|(sum, millis)| sum.saturating_add(millis));
-			let rest_bytes = if tokio::fs::metadata(&folder).await.is_ok_and(|meta| meta.is_dir()) {
-				Some(bytes_under(&folder).await.saturating_sub(video_bytes.unwrap_or(0)))
+			let folder = &files.folder;
+			let rest_bytes = if tokio::fs::metadata(folder).await.is_ok_and(|meta| meta.is_dir()) {
+				Some(bytes_under(folder).await.saturating_sub(cut_bytes))
 			} else {
 				None
 			};
@@ -167,22 +304,30 @@ pub async fn list(db: &SqlitePool, feed: Feed, subject: &str, renders: &Path) ->
 			// Playoff Delta's lane is retired: a fill it never rendered has no
 			// video coming, so it is listed only once rendered or let go, as
 			// Studio › Renders shows it (`playoff_delta::rendered`).
-			if matches!(feed, Feed::PlayoffDelta) && video_bytes.is_none() && mine.is_empty() {
+			if origin == Some(Origin::WeeklyLegacy) && first_bytes.is_none() && mine.is_empty() {
 				continue;
 			}
 			listed.push(EpisodeVideo {
-				title: titles.get(&key).cloned(),
-				link: links.get(&key).cloned(),
+				// A conversation episode's title and link are its own alone:
+				// a withdrawn essay's that once held its key are never shown.
+				title: if origin == Some(Origin::Conversation) { None } else { titles.get(&key).cloned() },
+				link: if origin == Some(Origin::Conversation) {
+					conversation_links.get(&key).cloned()
+				} else {
+					links.get(&key).cloned()
+				},
 				week: week.clone(),
 				date: date.clone(),
 				part,
 				of,
 				key,
-				video_bytes,
+				video_bytes: first_bytes,
 				rest_bytes,
 				receipts: mine,
 				duration_ms: millis,
 				week_duration_ms: None,
+				origin,
+				cuts,
 			});
 		}
 		for episode in listed.get_mut(first..).unwrap_or_default() {
@@ -192,22 +337,30 @@ pub async fn list(db: &SqlitePool, feed: Feed, subject: &str, renders: &Path) ->
 	Ok(listed)
 }
 
-/// Where a rendered episode's video is, if home holds it and its video.
+/// Where a rendered episode's video is, if home holds it and its video: its
+/// first file, or `cut`'s where its feed names one (a cut it doesn't have
+/// is none).
 ///
 /// # Errors
 /// A storage failure.
-pub async fn video_file(db: &SqlitePool, feed: Feed, subject: &str, renders: &Path, key: &str) -> Result<Option<PathBuf>, sqlx::Error> {
+pub async fn video_file(db: &SqlitePool, feed: Feed, subject: &str, renders: &Path, key: &str, cut: Option<Cut>) -> Result<Option<PathBuf>, sqlx::Error> {
 	if part_of(feed, renders, key).await.is_none() {
 		return Ok(None);
 	}
-	let holds = {
+	let files = {
 		let mut conn = db.acquire().await?;
-		feed.holds(&mut conn, subject, key).await?
+		located(&mut conn, feed, subject, renders, Path::new(""), key).await?
 	};
-	if !holds {
+	let Some(files) = files else {
 		return Ok(None);
-	}
-	let file = renders.join(key).join(feed.video());
+	};
+	let file = match cut {
+		None => files.videos.into_iter().next(),
+		Some(cut) => files.videos.into_iter().find(|(made, _)| *made == Some(cut)),
+	};
+	let Some((_, file)) = file else {
+		return Ok(None);
+	};
 	Ok(tokio::fs::metadata(&file).await.is_ok_and(|meta| meta.is_file()).then_some(file))
 }
 
@@ -246,14 +399,14 @@ pub async fn description(db: &SqlitePool, feed: Feed, subject: &str, renders: &P
 	if part_of(feed, renders, key).await.is_none() {
 		return Ok(Description::Absent);
 	}
-	let holds = {
+	let files = {
 		let mut conn = db.acquire().await?;
-		feed.holds(&mut conn, subject, key).await?
+		located(&mut conn, feed, subject, renders, Path::new(""), key).await?
 	};
-	if !holds {
+	let Some(files) = files else {
 		return Ok(Description::Absent);
-	}
-	let path = renders.join(key).join(DESCRIPTION);
+	};
+	let path = files.folder.join(DESCRIPTION);
 	// The recorder writes a plain file: a link, a folder or anything else
 	// under its name is not one, and is never followed.
 	match tokio::fs::symlink_metadata(&path).await {
@@ -389,31 +542,59 @@ pub async fn let_go(db: &SqlitePool, feed: Feed, subject: &str, folders: Folders
 	let mut tx = db.begin_with("BEGIN IMMEDIATE").await?;
 	// A receipt names an episode home holds (its foreign key), so the path
 	// below is one of the feed's renders.
+	let located = located(&mut tx, feed, subject, folders.renders, folders.input, key).await?;
+	// A step already let go is finished again first, whatever home holds of
+	// its episode now: a step whose files did not all go is finished the next
+	// time it is asked for. Its key is one a receipt in the feed's table
+	// names, so the feed's own folder is one of its renders.
 	if let Some(receipt) = feed.receipt(&mut tx, subject, key, step).await? {
 		let whole = whole(feed, &mut tx, &week).await?;
 		tx.commit().await?;
-		finish(feed, folders, key, step, gone, whole).await?;
+		// The feed's own folders only for a key of its own: a conversation
+		// key (no legacy week's) names nothing there, so a version withdrawn
+		// since leaves its files to the conversation pass's tidy.
+		let own = match feed {
+			Feed::PlayoffDelta => pd_fill_repo::parse_key(key).is_some(),
+			Feed::Call | Feed::RustEssay | Feed::InterviewEssay | Feed::CardsEssay | Feed::Report => true,
+		};
+		let files = located.or_else(|| {
+			if own {
+				files_of(feed, subject, folders.renders, folders.input, key, None, None)
+			} else {
+				None
+			}
+		});
+		if let Some(files) = files {
+			finish(feed, folders, key, &files, step, gone, whole).await?;
+		}
 		return Ok(LetGo::Gone(receipt));
 	}
-	if !feed.holds(&mut tx, subject, key).await? {
+	let Some(files) = located else {
 		return Ok(LetGo::NoEpisode);
-	}
+	};
 	let Some(link) = feed.links(&mut tx, subject).await?.remove(key) else {
 		return Ok(LetGo::NoLink);
 	};
-	let folder = folders.renders.join(key);
 	let size = match step {
+		// Every cut it has: one at least, or it isn't rendered.
 		Step::Video => {
-			let Ok(meta) = tokio::fs::metadata(folder.join(feed.video())).await else {
+			let (mut size, mut rendered) = (0_u64, false);
+			for (_, video) in &files.videos {
+				if let Ok(meta) = tokio::fs::metadata(video).await {
+					size = size.saturating_add(meta.len());
+					rendered = true;
+				}
+			}
+			if !rendered {
 				return Ok(LetGo::NotRendered);
-			};
-			meta.len()
+			}
+			size
 		}
 		Step::Rest => {
 			if feed.receipt(&mut tx, subject, key, Step::Video).await?.is_none() {
 				return Ok(LetGo::VideoFirst);
 			}
-			bytes_under(&folder).await
+			bytes_under(&files.folder).await
 		}
 	};
 	let receipt = Receipt {
@@ -426,7 +607,7 @@ pub async fn let_go(db: &SqlitePool, feed: Feed, subject: &str, folders: Folders
 	feed.write_receipt(&mut tx, subject, &receipt, of).await?;
 	let whole = whole(feed, &mut tx, &week).await?;
 	tx.commit().await?;
-	finish(feed, folders, key, step, gone, whole).await?;
+	finish(feed, folders, key, &files, step, gone, whole).await?;
 	Ok(LetGo::Gone(receipt))
 }
 
@@ -447,9 +628,19 @@ async fn whole(feed: Feed, conn: &mut sqlx::SqliteConnection, week: &str) -> Res
 }
 
 /// Removes what a step lets go; what is already gone is fine.
-async fn finish(feed: Feed, folders: Folders<'_>, key: &str, step: Step, gone: Gone<'_>, whole: bool) -> std::io::Result<()> {
-	let folder = folders.renders.join(key);
+async fn finish(feed: Feed, folders: Folders<'_>, key: &str, files: &Files, step: Step, gone: Gone<'_>, whole: bool) -> std::io::Result<()> {
 	match step {
+		// A conversation episode's input is its own (its job file and voice),
+		// then every cut.
+		Step::Video if files.conversation_input.is_some() => {
+			for input in files.conversation_input.iter().flatten() {
+				remove_file(input).await?;
+			}
+			for (_, video) in &files.videos {
+				remove_file(video).await?;
+			}
+			Ok(())
+		}
 		Step::Video => {
 			// The episode's input first: the worker renders any episode it is
 			// given that has no video. A part of a week whose other parts
@@ -470,9 +661,9 @@ async fn finish(feed: Feed, folders: Folders<'_>, key: &str, step: Step, gone: G
 				// A cards essay is never let go (`let_go` refuses it first).
 				Feed::CardsEssay | Feed::Report => remove_file(&input).await?,
 			}
-			remove_file(&folder.join(feed.video())).await
+			remove_file(&files.folder.join(feed.video())).await
 		}
-		Step::Rest => remove_dir(&folder).await,
+		Step::Rest => remove_dir(&files.folder).await,
 	}
 }
 
@@ -573,11 +764,11 @@ mod tests {
 		let listed = list(&pool, Feed::Call, "", &renders).await.unwrap();
 		assert_eq!(listed[1].link.as_ref().map(|link| link.youtube_id.as_str()), Some("dQw4w9WgXcQ"));
 		assert_eq!(
-			video_file(&pool, Feed::Call, "", &renders, "2026-10-30").await.unwrap(),
+			video_file(&pool, Feed::Call, "", &renders, "2026-10-30", None).await.unwrap(),
 			Some(renders.join("2026-10-30").join(Feed::Call.video()))
 		);
-		assert_eq!(video_file(&pool, Feed::Call, "", &renders, "2026-11-06").await.unwrap(), None, "not rendered");
-		assert_eq!(video_file(&pool, Feed::Call, "", &renders, "2026-01-02").await.unwrap(), None, "not held");
+		assert_eq!(video_file(&pool, Feed::Call, "", &renders, "2026-11-06", None).await.unwrap(), None, "not rendered");
+		assert_eq!(video_file(&pool, Feed::Call, "", &renders, "2026-01-02", None).await.unwrap(), None, "not held");
 	}
 
 	#[tokio::test]
@@ -719,11 +910,11 @@ mod tests {
 		);
 		std::fs::remove_dir_all(renders.join("2026-11-06-p3")).unwrap();
 		assert_eq!(
-			video_file(&pool, Feed::Call, "", &renders, "2026-11-06-p2").await.unwrap(),
+			video_file(&pool, Feed::Call, "", &renders, "2026-11-06-p2", None).await.unwrap(),
 			Some(renders.join("2026-11-06-p2").join(Feed::Call.video()))
 		);
 		for key in ["2026-11-06-p4", "2026-11-06-p1", "2026-10-30-p2"] {
-			assert_eq!(video_file(&pool, Feed::Call, "", &renders, key).await.unwrap(), None, "{key} is no part");
+			assert_eq!(video_file(&pool, Feed::Call, "", &renders, key, None).await.unwrap(), None, "{key} is no part");
 			assert_eq!(
 				record_link(&pool, Feed::Call, "", &renders, key, "https://youtu.be/dQw4w9WgXcQ", NOW).await.unwrap(),
 				LinkRecorded::NoEpisode,
@@ -946,11 +1137,15 @@ mod tests {
 		assert_eq!((listed[2].week.as_str(), listed[2].part, listed[2].of), ("zfs-2026-11-02", 1, 1));
 		assert_eq!(listed[2].title.as_deref(), Some("Snapshots, not backups"));
 		assert_eq!(
-			video_file(&pool, Feed::CardsEssay, "", &renders, "zfs-2026-11-02").await.unwrap(),
+			video_file(&pool, Feed::CardsEssay, "", &renders, "zfs-2026-11-02", None).await.unwrap(),
 			Some(folder.join("cards.mp4"))
 		);
-		assert_eq!(video_file(&pool, Feed::CardsEssay, "", &renders, "ext4-2026-11-03").await.unwrap(), None, "not made yet");
-		assert_eq!(video_file(&pool, Feed::CardsEssay, "", &renders, "btrfs-2026-11-03").await.unwrap(), None, "not held");
+		assert_eq!(
+			video_file(&pool, Feed::CardsEssay, "", &renders, "ext4-2026-11-03", None).await.unwrap(),
+			None,
+			"not made yet"
+		);
+		assert_eq!(video_file(&pool, Feed::CardsEssay, "", &renders, "btrfs-2026-11-03", None).await.unwrap(), None, "not held");
 		assert_eq!(
 			description(&pool, Feed::CardsEssay, "", &renders, "zfs-2026-11-02").await.unwrap(),
 			Description::Text(b"0:00 Snapshots".to_vec())
@@ -1025,7 +1220,7 @@ mod tests {
 		assert_eq!(listed.iter().map(|e| (e.key.as_str(), e.video_bytes)).collect::<Vec<_>>(), [("2026-w46", Some(10))]);
 		assert_eq!(listed[0].date.as_deref(), Some("2026-11-09"), "the Monday of ISO week 46");
 		assert!(list(&pool, feed, "them", &renders).await.unwrap().is_empty(), "another subject's is not theirs");
-		assert_eq!(video_file(&pool, feed, "them", &renders, "2026-w46").await.unwrap(), None);
+		assert_eq!(video_file(&pool, feed, "them", &renders, "2026-w46", None).await.unwrap(), None);
 		assert_eq!(
 			record_link(&pool, feed, "them", &renders, "2026-w46", "https://youtu.be/dQw4w9WgXcQ", NOW).await.unwrap(),
 			LinkRecorded::NoEpisode
@@ -1079,8 +1274,8 @@ mod tests {
 		assert_eq!(listed.iter().map(|e| (e.key.as_str(), e.video_bytes)).collect::<Vec<_>>(), [("2026-W46", Some(10))]);
 		assert_eq!(listed[0].date.as_deref(), Some("2026-11-09"), "the Monday of ISO week 46");
 		assert!(list(&pool, Feed::Report, "them", &renders).await.unwrap().is_empty(), "another subject's is not theirs");
-		assert_eq!(video_file(&pool, Feed::Report, "them", &renders, "2026-W46").await.unwrap(), None);
-		assert!(video_file(&pool, Feed::Report, "me", &renders, "2026-W46").await.unwrap().is_some());
+		assert_eq!(video_file(&pool, Feed::Report, "them", &renders, "2026-W46", None).await.unwrap(), None);
+		assert!(video_file(&pool, Feed::Report, "me", &renders, "2026-W46", None).await.unwrap().is_some());
 		let folders = Folders {
 			renders: &renders,
 			input: &reports,

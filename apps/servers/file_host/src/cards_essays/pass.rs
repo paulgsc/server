@@ -699,6 +699,9 @@ async fn export(db: &SqlitePool, given: &Given, clock: &(dyn Fn() -> DateTime<Ut
 				continue;
 			}
 		}
+		if refused_for_its_key(db, given, &essay.key, pass).await? {
+			continue;
+		}
 		let named = {
 			let essay = serde_json::from_slice::<Value>(&body).unwrap_or(Value::Null);
 			let mut conn = db.acquire().await?;
@@ -791,6 +794,55 @@ fn refusal_files(refusal: &essay_media::Refusal) -> (String, String) {
 /// row's time is when the refusal was first said.
 async fn say_refused(status: &Path, key: &str, refusal: &essay_media::Refusal) -> std::io::Result<()> {
 	let (refused, log) = refusal_files(refusal);
+	say_refused_as(status, key, refused, log).await
+}
+
+/// Whether `key` is refused because a conversation episode of the feed
+/// holds it, said as every refusal is, until that episode is withdrawn
+/// (#1343); one no longer taken has its refusal cleared.
+async fn refused_for_its_key(db: &SqlitePool, given: &Given, key: &str, pass: &mut Pass) -> Result<bool, sqlx::Error> {
+	if key_taken(db, key).await? {
+		pass.refused += 1;
+		if say_refused_as(&given.status, key, String::from("reason=key-taken\n"), String::from(KEY_TAKEN))
+			.await
+			.is_err()
+		{
+			pass.failures.push("export");
+		}
+		return Ok(true);
+	}
+	if tokio::fs::read(given.status.join(String::from(key) + ".refused"))
+		.await
+		.is_ok_and(|said| said == b"reason=key-taken\n")
+	{
+		clear_refused(&given.status, key).await;
+	}
+	Ok(false)
+}
+
+/// The words of an essay whose key a conversation episode holds (#1343): a
+/// failed render as the board and `CardsEssayRenderFailed` read every one,
+/// its reason named in its `.refused`, never a word the board's closed set
+/// has to learn.
+const KEY_TAKEN: &str = "home refused this essay before the render: a conversation episode in the cards-essay feed holds its key (a green-lit conversation of the same name on the same day), and the feed names an episode by its key alone: write the essay again under another slug or day\n";
+
+/// Whether a conversation episode of the cards-essay feed holds `key`: given
+/// its video and not withdrawn (`feeds::conversation`).
+async fn key_taken(db: &SqlitePool, key: &str) -> Result<bool, sqlx::Error> {
+	let mut conn = db.acquire().await?;
+	sqlx::query_scalar!(
+		r#"SELECT EXISTS (SELECT 1 FROM conversation_render r
+		    WHERE r.stage = 'video' AND r.feed = 'cards-essay' AND r.key = ?1
+		      AND NOT EXISTS (SELECT 1 FROM conversation_render_withdrawal w
+		          WHERE w.subject_id = r.subject_id AND w.conversation_id = r.conversation_id AND w.version = r.version)) AS "taken!: bool""#,
+		key
+	)
+	.fetch_one(&mut *conn)
+	.await
+}
+
+/// Writes a refusal's failed log, then its `.refused`, as [`say_refused`].
+async fn say_refused_as(status: &Path, key: &str, refused: String, log: String) -> std::io::Result<()> {
 	tokio::fs::create_dir_all(status).await?;
 	for (name, text) in [(String::from(key) + ".failed.log", log), (String::from(key) + ".refused", refused)] {
 		let file = status.join(&name);
@@ -1299,6 +1351,39 @@ mod tests {
 	/// once home holds it, and the essay is taken back once the frame is gone.
 	/// A snip refuses its essay when home fetches none (no token). No subject:
 	/// neither is a person's.
+	#[tokio::test]
+	async fn an_essay_whose_key_a_conversation_episode_holds_is_refused_and_said_until_it_is_withdrawn() {
+		let (pool, dir) = (pool().await, tempfile::tempdir().unwrap());
+		let mine = given(dir.path());
+		let fake = Fake::default();
+		fake.ok("index.json", &index(&["zfs-2026-11-02"]));
+		fake.ok("zfs-2026-11-02.json", &showing_essay("2026-11-02", &[]));
+		sqlx::query("INSERT INTO conversation_render (subject_id, conversation_id, version, stage, key, feed, voice, given_at) VALUES ('s', 'zfs', 1, 'video', 'zfs-2026-11-02', 'cards-essay', 'kokoro', 'then')")
+			.execute(&pool)
+			.await
+			.unwrap();
+		let status = dir.path().join("status");
+		let refused = run_once(&pool, &fake, &mine, &clock).await.unwrap();
+		assert_eq!((refused.exported, refused.refused), (0, 1));
+		assert_eq!(std::fs::read_to_string(status.join("zfs-2026-11-02.refused")).unwrap(), "reason=key-taken\n");
+		assert!(
+			std::fs::read_to_string(status.join("zfs-2026-11-02.failed.log")).unwrap().contains("holds its key"),
+			"a failed render, as the board and its alert read one"
+		);
+		sqlx::query(
+			"INSERT INTO conversation_render_withdrawal (subject_id, conversation_id, version, cause, note_id, withdrawn_at) VALUES ('s', 'zfs', 1, 'take-deleted', 'n', 'now')",
+		)
+		.execute(&pool)
+		.await
+		.unwrap();
+		let given_now = run_once(&pool, &fake, &mine, &clock).await.unwrap();
+		assert_eq!((given_now.exported, given_now.refused), (1, 0));
+		assert!(
+			!status.join("zfs-2026-11-02.refused").exists() && !status.join("zfs-2026-11-02.failed.log").exists(),
+			"its refusal goes"
+		);
+	}
+
 	#[tokio::test]
 	async fn a_scene_is_given_the_clip_frames_it_shows_and_refused_a_snip() {
 		let (pool, dir) = (pool().await, tempfile::tempdir().unwrap());

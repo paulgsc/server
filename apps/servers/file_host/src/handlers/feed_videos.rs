@@ -20,7 +20,7 @@ use crate::subject::Paired;
 use crate::FileHostError;
 use axum::{
 	body::Body,
-	extract::{Path, Request, State},
+	extract::{Path, Query, Request, State},
 	http::{
 		header::{CONTENT_DISPOSITION, CONTENT_TYPE},
 		HeaderValue, StatusCode,
@@ -174,6 +174,28 @@ pub(crate) struct EpisodeView {
 	/// while home has every part's video: the same as `durationMs` for an
 	/// episode of one part; otherwise `null`.
 	pub week_duration_ms: Option<u64>,
+	/// What made it (`weekly-legacy`, `cut-list` or `conversation`), on the
+	/// feeds that list more than one kind (`playoff-delta`, `cards-essay`);
+	/// absent on every other feed (paulgsc/some-ui#3599 §5).
+	#[serde(skip_serializing_if = "Option::is_none")]
+	pub origin: Option<crate::feeds::Origin>,
+	/// Each cut's file, in `CUTS` order (`portrait`, `landscape`), on those
+	/// two feeds; absent on every other. `videoBytes` and `durationMs` above
+	/// are the first cut's, so an older phone still plays the episode.
+	#[serde(skip_serializing_if = "Vec::is_empty")]
+	pub cuts: Vec<CutView>,
+}
+
+/// One cut's file of an episode, as the phone reads it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct CutView {
+	pub cut: crate::feeds::Cut,
+	/// Bytes of its file, while home has it.
+	pub video_bytes: Option<u64>,
+	/// Its length in milliseconds, as the mp4's own header says it, while
+	/// home has it.
+	pub duration_ms: Option<u64>,
 }
 
 impl From<EpisodeVideo> for EpisodeView {
@@ -195,6 +217,16 @@ impl From<EpisodeVideo> for EpisodeView {
 			duration_ms: episode.duration_ms,
 			week_duration_ms: episode.week_duration_ms,
 			assets: None,
+			origin: episode.origin,
+			cuts: episode
+				.cuts
+				.into_iter()
+				.map(|cut| CutView {
+					cut: cut.cut,
+					video_bytes: cut.video_bytes,
+					duration_ms: cut.duration_ms,
+				})
+				.collect(),
 		}
 	}
 }
@@ -309,8 +341,20 @@ fn again_failed(err: renders_again::Failed) -> FileHostError {
 	}
 }
 
+/// The `?cut=` of a video's route: `portrait` or `landscape`, or none for
+/// the episode's first cut (paulgsc/some-ui#3599 §5).
+#[derive(Debug, Clone, Copy, Default, serde::Deserialize)]
+pub(crate) struct WhichCut {
+	pub cut: Option<crate::feeds::Cut>,
+}
+
 /// `GET /feeds/:feed/videos/:key/video`: the episode's video, streamed from
 /// the drive (never held in memory), with ranges, as `<feed>-<key>.mp4`.
+///
+/// `?cut=portrait|landscape` picks the file of that cut, on the feeds whose
+/// episodes have cuts (`playoff-delta`, `cards-essay`); without it, the
+/// episode's first. A cut the episode lacks is a `404`, a name that is none
+/// a `400`.
 ///
 /// # Errors
 /// 401 without a session, 403 for a browser's, 404 for a feed or an episode
@@ -318,9 +362,15 @@ fn again_failed(err: renders_again::Failed) -> FileHostError {
 /// for a storage failure.
 #[axum::debug_handler(state = crate::AppState)]
 #[instrument(name = "feed_videos_video", skip_all, fields(otel.kind = "server"))]
-pub(crate) async fn get_video(paired: Paired, State(db): State<SqlitePool>, Path((feed, key)): Path<(String, String)>, request: Request) -> Result<Response, FileHostError> {
+pub(crate) async fn get_video(
+	paired: Paired,
+	State(db): State<SqlitePool>,
+	Path((feed, key)): Path<(String, String)>,
+	Query(which): Query<WhichCut>,
+	request: Request,
+) -> Result<Response, FileHostError> {
 	let feed = feed_of(&feed)?;
-	let Some(file) = videos::video_file(&db, feed, paired.subject.as_str(), feed.renders(), &key).await? else {
+	let Some(file) = videos::video_file(&db, feed, paired.subject.as_str(), feed.renders(), &key, which.cut).await? else {
 		return Err(FileHostError::NotFound);
 	};
 	let served = match ServeFile::new(file).oneshot(request).await {
@@ -598,13 +648,14 @@ mod tests {
 		assert_eq!(send(&app, Method::GET, "/feeds/drama/videos", Some(&phone), None).await.0, StatusCode::NOT_FOUND);
 
 		// A cards essay is an episode too (EXPLAIN6, #878), with its title,
-		// and is linked as every feed's (paulgsc/some-ui#2999); it is never let
-		// go, link or not, so the DELETE routes don't know it.
+		// its origin and its one landscape cut (#1343), and is linked as every
+		// feed's (paulgsc/some-ui#2999); it is never let go, link or not, so
+		// the DELETE routes don't know it.
 		let (status, cards) = send(&app, Method::GET, "/feeds/cards-essay/videos", Some(&phone), None).await;
 		assert_eq!(status, StatusCode::OK);
 		assert_eq!(
 			cards,
-			json!({ "episodes": [{ "key": "zfs-2026-11-02", "week": "zfs-2026-11-02", "part": 1, "of": 1, "videoBytes": null, "restBytes": null, "link": null, "receipts": [], "title": "Snapshots, not backups", "date": "2026-11-02", "durationMs": null, "weekDurationMs": null, "assets": { "video": { "asset": "video", "state": "waiting" }, "thumbnail": { "asset": "thumbnail", "state": "blocked", "reason": "no-video" }, "description": { "asset": "description", "state": "waiting" } } }] })
+			json!({ "episodes": [{ "key": "zfs-2026-11-02", "week": "zfs-2026-11-02", "part": 1, "of": 1, "videoBytes": null, "restBytes": null, "link": null, "receipts": [], "title": "Snapshots, not backups", "date": "2026-11-02", "durationMs": null, "weekDurationMs": null, "origin": "cut-list", "cuts": [{ "cut": "landscape", "videoBytes": null, "durationMs": null }], "assets": { "video": { "asset": "video", "state": "waiting" }, "thumbnail": { "asset": "thumbnail", "state": "blocked", "reason": "no-video" }, "description": { "asset": "description", "state": "waiting" } } }] })
 		);
 		let essay = "/feeds/cards-essay/videos/zfs-2026-11-02";
 		let pasted = Some(json!({ "link": "https://youtu.be/dQw4w9WgXcQ" }));

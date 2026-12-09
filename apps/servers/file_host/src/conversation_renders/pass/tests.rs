@@ -708,3 +708,24 @@ async fn only_a_failed_log_of_a_step_still_given_counts_as_a_failed_render() {
 	assert_eq!(crate::conversation_renders::failed(&status, &inputs).await.unwrap(), 1, "v1 is no longer given");
 	assert_eq!(crate::conversation_renders::failed(&dir.path().join("none"), &inputs).await.unwrap(), 0);
 }
+
+#[tokio::test]
+async fn a_video_is_never_given_a_key_a_cards_essay_holds_and_says_so() {
+	let home = home().await;
+	put(&home.pool, topic("cards-essay"), "2026-12-06T18:00:00.000Z").await;
+	put(&home.pool, version(1, None), "2026-12-06T18:01:00.000Z").await;
+	home.pass().await;
+	home.made("subject-a.why-a-log.v1.podcast", 1_000);
+	home.pass().await;
+	put(&home.pool, green_light(1), "2026-12-06T19:00:00.000Z").await;
+	// A cut-list essay of the same name and day: its key is the episode's.
+	sqlx::query("INSERT INTO cards_essay (essay_key, day, sha256, size, body, taken_at) VALUES ('why-a-log-2026-12-06', '2026-12-06', ?1, 2, x'7b7d', 'then')")
+		.bind("0".repeat(64))
+		.execute(&home.pool)
+		.await
+		.unwrap();
+	let refused = home.pass().await;
+	assert_eq!((refused.given, refused.failed), (0, 1), "counted, each pass");
+	assert_eq!(home.rows().await.len(), 1, "only its podcast");
+	assert!(!home.folders.inputs.join("subject-a.why-a-log.v1.video.json").exists());
+}

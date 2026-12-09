@@ -218,6 +218,8 @@ above the button that deletes (invariant 22):
 | Conversation essays' records: topics, points, podcast versions, flags, the green light, emotion notes and preview approvals | `conversation_event` |
 | What home handed its render worker of each conversation version (the podcast, the video), with its feed and voice | `conversation_render` |
 | A receipt for each conversation version withdrawn because a take it plays was deleted | `conversation_render_withdrawal` |
+| Each YouTube link recorded for a conversation episode | `conversation_render_link` |
+| A receipt for each step of a conversation episode let go | `conversation_render_deletion` |
 | Hunches no Korean phrase did, as the owner typed or said them on KPLAY's shop | `phrase_hunch` |
 | Voice notes, game bites included | `voice_note`, `voice_note_audio`, `voice_transcript`, `voice_transcript_word`, `voice_transcript_verdict`, `voice_note_attention`, `voice_note_hear_again_supersedes`, `voice_note_meaning`, `game_bite`, `bite_match`, `bite_mapping`, `studio_take_on_drive`, `voice_note_set_aside`, `studio_take_move`, `voice_note_deletion`, `stage_want`, `voice_note_fast_track` |
 | What the phone noted beside a soundbite or a LeetType spoken answer | `study_note` |
@@ -3092,7 +3094,11 @@ the way `CLAUDE.md`'s "Drift is loud" asks.
     worker to `${STORAGE}/conversation-renders/` (the record, its voice, and
     the owner's takes it plays) and keeps a `conversation_render` row per
     step (no words: the conversation, version, stage, episode key, feed and
-    voice), which leaves with the account as the record does. An event is kept
+    voice), which leaves with the account as the record does; and by the
+    feeds (`feeds::conversation`, #1343), which list and serve a green-lit
+    version's video to its subject only, in its topic's feed, and keep its
+    YouTube link (`conversation_render_link`) and its let go's receipts
+    (`conversation_render_deletion`), each leaving with the account. An event is kept
     only after the kept log and it replay through `conversation_repo::step`,
     and an offer only once home holds its clips (docs/conversations.md).
     Nothing of a record reaches a log line: each handler records only
