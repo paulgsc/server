@@ -500,6 +500,22 @@ fn answered_ok(problems: &mut Vec<Problem>, outcome_id: &str, answer: Answer, re
 	}
 }
 
+/// Problems with how applying went: the minutes and friction, when said,
+/// the chips, the words and the voice notes.
+fn debrief_ok(problems: &mut Vec<Problem>, minutes: Option<i64>, friction: Option<i64>, chips: &[Friction], what: &str, voice: &[String]) {
+	if minutes.is_some_and(|minutes| !(1..=600).contains(&minutes)) {
+		problems.push(("minutes", "is a whole number of minutes, 1 to 600, or unsaid"));
+	}
+	if friction.is_some_and(|friction| !(1..=5).contains(&friction)) {
+		problems.push(("friction", "is 1 to 5, or unsaid"));
+	}
+	if has_duplicates(chips) {
+		problems.push(("chips", "names each chip once"));
+	}
+	note_ok(problems, "what", what);
+	voice_ok(problems, voice, MAX_VOICE);
+}
+
 /// The problems with one event's payload, by its type.
 fn payload(event: &Event, problems: &mut Vec<Problem>) {
 	match event {
@@ -553,17 +569,7 @@ fn payload(event: &Event, problems: &mut Vec<Problem>) {
 			..
 		} => {
 			pick_ref(problems, day, pick_id, fingerprint);
-			if minutes.is_some_and(|minutes| !(1..=600).contains(&minutes)) {
-				problems.push(("minutes", "is a whole number of minutes, 1 to 600, or unsaid"));
-			}
-			if friction.is_some_and(|friction| !(1..=5).contains(&friction)) {
-				problems.push(("friction", "is 1 to 5, or unsaid"));
-			}
-			if has_duplicates(chips) {
-				problems.push(("chips", "names each chip once"));
-			}
-			note_ok(problems, "what", what);
-			voice_ok(problems, voice, MAX_VOICE);
+			debrief_ok(problems, *minutes, *friction, chips, what, voice);
 		}
 		Event::Outcome { fingerprint, on, note, .. } => {
 			fingerprint_ok(problems, fingerprint);
@@ -815,7 +821,10 @@ mod tests {
 			answer(json!({ "answer": "no-go", "reason": "interview" })),
 			answer(json!({ "answer": "no-go", "reason": "assessment", "note": "Timed coding" })),
 		] {
-			let parsed = parse_event("e2", good.to_string().as_bytes()).unwrap_or_else(|problems| panic!("{good}: {problems:?}"));
+			let parsed = match parse_event("e2", good.to_string().as_bytes()) {
+				Ok(parsed) => parsed,
+				Err(problems) => panic!("{good}: {problems:?}"),
+			};
 			assert_eq!(serde_json::to_value(&parsed).unwrap(), good, "{good}");
 		}
 		assert_eq!(fields("e2", &answer(json!({ "answer": "no-go" }))), ["reason"], "a no-go says why");
