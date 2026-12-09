@@ -56,7 +56,13 @@
 //! application the record holds, never matched to another ([`keep_mail_read`],
 //! docs/identity.md invariant 16). One whose application has not reached
 //! home yet is kept and waits: the first pass of each process records those
-//! whose application has arrived since ([`record_waiting_outcomes`]).
+//! whose application has arrived since ([`record_waiting_outcomes`]). The
+//! same folder holds the applications the routine read
+//! (`some-ui.job-application/1`), each recorded as the record's `applied`
+//! event with the outcomes waiting on it, and the replies waiting on the
+//! owner that match no application (`some-ui.job-waiting/1`), recorded as
+//! `mail-waiting` events as they are kept. One message is one event: a
+//! second file of it is kept and never recorded, counted once.
 //! Nothing announces one: rejections are silent (the owner, 2026-12-08), so
 //! it is only appended to the record, and a refusal is counted by why alone.
 //!
@@ -1676,6 +1682,12 @@ async fn keep_mail_read(db: &SqlitePool, deletion: &DeletionLock, subject: &str,
 		tx.commit().await?;
 		return Ok(Recorded::Kept(change));
 	}
+	// A second file of one message: its outcome was kept first, and waits
+	// under this id, which the record does not hold yet.
+	if !matches!(read, MailRead::Outcome(_)) && held_outcome_of(&mut tx, subject, &read).await? {
+		tx.commit().await?;
+		return Ok(Recorded::Unrecorded(change));
+	}
 	let (event, application) = match read {
 		MailRead::Application(application) => (application, true),
 		MailRead::Waiting(waiting) => (waiting, false),
@@ -1720,6 +1732,14 @@ async fn keep_mail_read(db: &SqlitePool, deletion: &DeletionLock, subject: &str,
 		tracing::info!(recorded, "outcomes read in mail recorded once the application read in mail reached home");
 	}
 	Ok(Recorded::Kept(change))
+}
+
+/// Whether `subject` holds the outcome file of the message `read` is of:
+/// one the mail pass read first, which waits under the same id.
+async fn held_outcome_of(tx: &mut sqlx::SqliteConnection, subject: &str, read: &MailRead) -> Result<bool, mailbox_repo::MailboxError> {
+	let (MailRead::Application(file) | MailRead::Outcome(file) | MailRead::Waiting(file)) = read;
+	let name = String::from("outcome-") + &file.id + ".json";
+	Ok(mailbox_repo::held_sha256(tx, subject, Folder::Outcome.as_str(), &name).await?.is_some())
 }
 
 /// As [`keep`], for a file about to be archived.
@@ -3751,6 +3771,22 @@ mod tests {
 		let ids: Vec<String> = outcomes(&pool).await.into_iter().map(|(id, _)| id).collect();
 		assert_eq!(ids, ["mail-1", "mail-10"]);
 		assert_eq!(failures(&snapshotter), [(String::from("read_body"), 3)], "each counted once");
+
+		// The other order: an outcome kept to wait for its application, then
+		// a second file of its message. The outcome keeps waiting; the second
+		// is kept and not recorded, counted once.
+		let (name, body) = mail_outcome("mail-11", "nobody|applied|here", "reply");
+		again.add_outcome(6, &name, &body);
+		let (name, body) = mail_waiting("mail-11", "reply");
+		again.add_outcome(7, &name, &body);
+		let outcome = pass_at(&pool, &again, "2026-12-08T15:40:00.000Z").await.unwrap();
+		assert_eq!((outcome.kept, outcome.refused.len(), outcome.open_incoming), (2, 0, 0));
+		let under_id: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM jobs_event WHERE event_id = 'mail-11'")
+			.fetch_one(&pool)
+			.await
+			.unwrap();
+		assert_eq!(under_id, 0, "neither is recorded");
+		assert_eq!(failures(&snapshotter), [(String::from("read_body"), 1)]);
 		pass_at(&pool, &again, "2026-12-08T15:45:00.000Z").await.unwrap();
 		assert!(failures(&snapshotter).is_empty(), "and never again: a snapshot holds what came since the last");
 	}
@@ -3871,7 +3907,7 @@ mod tests {
 	/// folder's other files are, neither kept nor recorded; one under an id
 	/// the record holds otherwise is kept and never recorded.
 	#[tokio::test]
-	async fn an_application_that_does_not_read_or_rewrites_is_refused() {
+	async fn an_application_that_does_not_read_is_refused_and_one_under_a_held_id_kept() {
 		let (pool, fake) = (pool().await, Fake::default());
 		taken(&pool, "mail-40", APPLIED).await;
 		let (_, body) = mail_application("mail-41", INDEED);

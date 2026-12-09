@@ -847,8 +847,8 @@ nowhere is marked as such and belongs to review.
     `the_sweep_skips_a_held_outcome_it_no_longer_takes`,
     `an_id_the_record_holds_otherwise_is_kept_unrecorded_and_counted_once`,
     `an_application_read_in_mail_is_recorded_and_its_replies_match_it`,
-    `the_sweep_records_an_outcome_whose_application_was_read_in_mail`
-    `an_application_that_does_not_read_or_rewrites_is_refused`
+    `the_sweep_records_an_outcome_whose_application_was_read_in_mail`,
+    `an_application_that_does_not_read_is_refused_and_one_under_a_held_id_kept`
     and `a_reply_waiting_on_the_owner_is_recorded_as_it_is_kept`.
 
 17. *Retired (2026-10-31).* It held home's record of what each paired phone

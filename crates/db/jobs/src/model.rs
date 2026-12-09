@@ -24,7 +24,15 @@ pub const EVENT_BODY_CEILING: usize = 256 * 1024;
 const MAX_ID_CHARS: usize = 64;
 const MAX_NOTE_CHARS: usize = 2_000;
 const MAX_ANSWER_NOTE_CHARS: usize = 500;
-const MAX_FINGERPRINT_CHARS: usize = 400;
+/// The longest fingerprint, in code points: three parts of an application
+/// read in mail at their longest ([`MAX_POSTING_PART_CHARS`]), each code
+/// point of which [`fingerprint`] may make as many as
+/// [`MAX_FINGERPRINT_GROWTH`], and the two bars between them.
+const MAX_FINGERPRINT_CHARS: usize = 3 * MAX_POSTING_PART_CHARS * MAX_FINGERPRINT_GROWTH + 2;
+/// The most code points one code point becomes in a fingerprint part:
+/// U+FDFA's eighteen, the longest compatibility decomposition (read off
+/// `@some-ui/job-desk`'s `part()` over every code point, under Node 22).
+const MAX_FINGERPRINT_GROWTH: usize = 18;
 const MAX_VOICE: usize = 20;
 const MAX_SHARED_VOICE: usize = 200;
 const MAX_FILE_CHARS: usize = 128;
@@ -506,7 +514,7 @@ fn pick_ref(problems: &mut Vec<Problem>, day: &str, pick_id: &str, fingerprint: 
 
 fn fingerprint_ok(problems: &mut Vec<Problem>, fingerprint: &str) {
 	if !is_fingerprint(fingerprint) {
-		problems.push(("fingerprint", "must be company|title|location, at most 400 characters"));
+		problems.push(("fingerprint", "must be company|title|location, at most 10802 characters"));
 	}
 }
 
@@ -626,7 +634,7 @@ fn fingerprint_part(value: &str) -> String {
 	let mut part = String::new();
 	let mut gap = false;
 	for c in bare.to_lowercase().chars() {
-		if c.is_alphabetic() || c.is_numeric() {
+		if is_letter(c) || c.is_numeric() {
 			if gap && !part.is_empty() {
 				part.push(' ');
 			}
@@ -640,6 +648,16 @@ fn fingerprint_part(value: &str) -> String {
 		part.push('-');
 	}
 	part
+}
+
+/// Whether `c` is a letter (`\p{L}`), for a character already decomposed
+/// with its marks dropped. Rust's `is_alphabetic` is `Alphabetic`, which is
+/// `\p{L}`, `\p{Nl}` and `Other_Alphabetic`; past decomposition, the only
+/// `Other_Alphabetic` characters left are the negative circled and squared
+/// Latin capitals (read off every code point under Node 22), which are not
+/// letters.
+fn is_letter(c: char) -> bool {
+	c.is_alphabetic() && !matches!(c, '\u{1F150}'..='\u{1F169}' | '\u{1F170}'..='\u{1F189}')
 }
 
 /// `company|title|location`, as `@some-ui/job-desk`'s `fingerprint()` makes
@@ -1080,6 +1098,16 @@ mod tests {
 			};
 			assert_eq!(found.iter().any(|(field, _)| *field == "company"), refused, "{part:?}");
 		}
+		let mut longest = applied.clone();
+		let (company, title, location) = ("\u{FDFA}".repeat(200), "a".repeat(200), "b".repeat(200));
+		longest["company"] = json!(company);
+		longest["title"] = json!(title);
+		longest["location"] = json!(location);
+		longest["fingerprint"] = json!(super::fingerprint(&company, &title, &location));
+		assert!(
+			parse_event("mail-18c2b", longest.to_string().as_bytes()).is_ok(),
+			"the longest an application's parts can make"
+		);
 		let mut board = applied;
 		board["board"] = json!("monster");
 		assert_eq!(fields("mail-18c2b", &board), ["body"], "a board from the list");
@@ -1101,6 +1129,12 @@ mod tests {
 		// Each read off `part()` itself, run under Node 22.
 		assert_eq!(super::fingerprint("ﬁnance ½", "İstanbul", "x²"), "finance 1 2|istanbul|x2");
 		assert_eq!(super::fingerprint("ǅemal", "Ⅻ th", "-"), "dzemal|xii th|-");
+		assert_eq!(
+			super::fingerprint("\u{1F170}cme", "\u{1F150}A", "\u{1F189}"),
+			"cme|a|-",
+			"a negative squared or circled capital is no letter"
+		);
+		assert_eq!(super::fingerprint("\u{FDFA}", "x", "y").chars().count(), 22, "U+FDFA grows the most: eighteen");
 	}
 
 	/// A reply that waits on the owner and matches no application names its
