@@ -286,13 +286,13 @@ pub enum Event {
 		outcome_id: String,
 		answer: Answer,
 		/// Why not: said with every `no-go`, and only with one.
-		#[serde(default, skip_serializing_if = "Option::is_none")]
+		#[serde(default, deserialize_with = "present", skip_serializing_if = "Option::is_none")]
 		reason: Option<DeclineReason>,
 		/// How ready: only with a `go`, and never needed.
-		#[serde(default, skip_serializing_if = "Option::is_none")]
+		#[serde(default, deserialize_with = "present", skip_serializing_if = "Option::is_none")]
 		readiness: Option<Readiness>,
 		/// The owner's own few words, if any.
-		#[serde(default, skip_serializing_if = "Option::is_none")]
+		#[serde(default, deserialize_with = "present", skip_serializing_if = "Option::is_none")]
 		note: Option<String>,
 	},
 	Disagree {
@@ -369,6 +369,13 @@ impl Event {
 			| Self::Arrived { at, .. } => at,
 		}
 	}
+}
+
+/// A field that is left out when it does not apply, never sent as `null`:
+/// present, it must hold a value (`#[serde(default)]` reads it absent as
+/// `None`).
+fn present<'de, D: serde::Deserializer<'de>, T: Deserialize<'de>>(deserializer: D) -> Result<Option<T>, D::Error> {
+	T::deserialize(deserializer).map(Some)
 }
 
 /// The phone's own ids (`crypto.randomUUID()` today): URL-safe, short.
@@ -844,6 +851,9 @@ mod tests {
 			json!({ "answer": "maybe" }),
 			json!({ "answer": "no-go", "reason": "boring" }),
 			json!({ "answer": "done", "mood": "tired" }),
+			json!({ "answer": "done", "reason": null }),
+			json!({ "answer": "go", "readiness": null }),
+			json!({ "answer": "done", "note": null }),
 		] {
 			assert_eq!(fields("e2", &answer(off.clone())), ["body"], "{off}");
 		}
