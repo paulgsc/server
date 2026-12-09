@@ -210,25 +210,38 @@ async fn part_of(feed: Feed, renders: &Path, key: &str) -> Option<(String, u32, 
 	}
 }
 
+/// The subject's conversation episodes `feed` lists, by key, and their own
+/// links: none where the feed lists none.
+async fn conversations_of(
+	conn: &mut sqlx::SqliteConnection,
+	feed: Feed,
+	subject: &str,
+) -> Result<(std::collections::BTreeMap<String, Episode>, std::collections::BTreeMap<String, call_week_repo::video::Link>), sqlx::Error> {
+	match feed {
+		Feed::PlayoffDelta | Feed::CardsEssay => {
+			let held = conversation::held(&mut *conn, subject, feed.as_str())
+				.await?
+				.into_iter()
+				.map(|episode| (episode.key.clone(), episode))
+				.collect();
+			Ok((held, conversation::links(conn, subject, feed.as_str()).await?))
+		}
+		Feed::Call | Feed::RustEssay | Feed::InterviewEssay | Feed::Report => Ok((std::collections::BTreeMap::new(), std::collections::BTreeMap::new())),
+	}
+}
+
 /// Each episode of `feed` home holds, newest first: a call's week as each of
 /// its parts, first to last.
 ///
 /// # Errors
 /// A storage failure.
 pub async fn list(db: &SqlitePool, feed: Feed, subject: &str, renders: &Path) -> Result<Vec<EpisodeVideo>, sqlx::Error> {
-	let (held, links, receipts, titles, conversations) = {
+	let (held, links, receipts, titles, conversations, conversation_links) = {
 		let mut tx = db.begin().await?;
 		let held = feed.held(&mut tx, subject).await?;
 		let links = feed.links(&mut tx, subject).await?;
 		let receipts = feed.receipts(&mut tx, subject).await?;
-		let conversations: std::collections::BTreeMap<String, Episode> = match feed {
-			Feed::PlayoffDelta | Feed::CardsEssay => conversation::held(&mut tx, subject, feed.as_str())
-				.await?
-				.into_iter()
-				.map(|episode| (episode.key.clone(), episode))
-				.collect(),
-			Feed::Call | Feed::RustEssay | Feed::InterviewEssay | Feed::Report => std::collections::BTreeMap::new(),
-		};
+		let (conversations, conversation_links) = conversations_of(&mut tx, feed, subject).await?;
 		let titles: std::collections::BTreeMap<String, String> = match feed {
 			Feed::CardsEssay => cards_essay_repo::titles(&mut tx)
 				.await?
@@ -238,7 +251,7 @@ pub async fn list(db: &SqlitePool, feed: Feed, subject: &str, renders: &Path) ->
 			Feed::Call | Feed::PlayoffDelta | Feed::RustEssay | Feed::InterviewEssay | Feed::Report => std::collections::BTreeMap::new(),
 		};
 		tx.commit().await?;
-		(held, links, receipts, titles, conversations)
+		(held, links, receipts, titles, conversations, conversation_links)
 	};
 	let mut listed = Vec::with_capacity(held.len());
 	for super::HeldEpisode { key: week, date, origin } in held {
@@ -295,8 +308,14 @@ pub async fn list(db: &SqlitePool, feed: Feed, subject: &str, renders: &Path) ->
 				continue;
 			}
 			listed.push(EpisodeVideo {
-				title: titles.get(&key).cloned(),
-				link: links.get(&key).cloned(),
+				// A conversation episode's title and link are its own alone:
+				// a withdrawn essay's that once held its key are never shown.
+				title: if origin == Some(Origin::Conversation) { None } else { titles.get(&key).cloned() },
+				link: if origin == Some(Origin::Conversation) {
+					conversation_links.get(&key).cloned()
+				} else {
+					links.get(&key).cloned()
+				},
 				week: week.clone(),
 				date: date.clone(),
 				part,
@@ -527,13 +546,24 @@ pub async fn let_go(db: &SqlitePool, feed: Feed, subject: &str, folders: Folders
 	// A step already let go is finished again first, whatever home holds of
 	// its episode now: a step whose files did not all go is finished the next
 	// time it is asked for. Its key is one a receipt in the feed's table
-	// names, so the feed's own folder is one of its renders; a conversation
-	// episode gone since (a withdrawn version) leaves its files to the
-	// conversation pass's tidy.
+	// names, so the feed's own folder is one of its renders.
 	if let Some(receipt) = feed.receipt(&mut tx, subject, key, step).await? {
 		let whole = whole(feed, &mut tx, &week).await?;
 		tx.commit().await?;
-		let files = located.or_else(|| files_of(feed, subject, folders.renders, folders.input, key, None, None));
+		// The feed's own folders only for a key of its own: a conversation
+		// key (no legacy week's) names nothing there, so a version withdrawn
+		// since leaves its files to the conversation pass's tidy.
+		let own = match feed {
+			Feed::PlayoffDelta => pd_fill_repo::parse_key(key).is_some(),
+			Feed::Call | Feed::RustEssay | Feed::InterviewEssay | Feed::CardsEssay | Feed::Report => true,
+		};
+		let files = located.or_else(|| {
+			if own {
+				files_of(feed, subject, folders.renders, folders.input, key, None, None)
+			} else {
+				None
+			}
+		});
 		if let Some(files) = files {
 			finish(feed, folders, key, &files, step, gone, whole).await?;
 		}

@@ -279,3 +279,65 @@ async fn an_essay_whose_key_anyones_conversation_holds_is_listed_to_no_one() {
 	);
 	assert_eq!(keys(B).await, [("ext4-2026-11-03".to_owned(), Some(Origin::CutList))], "the refused essay to no one");
 }
+
+#[tokio::test]
+async fn a_conversation_episode_never_shows_a_withdrawn_essays_title_or_link_for_its_key() {
+	let (pool, drive) = (pool().await, Drive::new("cards-essay"));
+	sqlx::query(
+		"INSERT INTO cards_essay (essay_key, day, sha256, size, body, taken_at) VALUES ('zfs-2026-11-02', '2026-11-02', ?1, 15, CAST('{\"title\":\"Old\"}' AS BLOB), 'then')",
+	)
+	.bind("0".repeat(64))
+	.execute(&pool)
+	.await
+	.unwrap();
+	sqlx::query("INSERT INTO cards_essay_link (essay_key, youtube_id, recorded_at) VALUES ('zfs-2026-11-02', 'oldoldoldol', 'then')")
+		.execute(&pool)
+		.await
+		.unwrap();
+	sqlx::query("INSERT INTO cards_essay_video_deletion (essay_key, step, cause, subject_id, note_id, size, deleted_at) VALUES ('zfs-2026-11-02', 'video', 'take-deleted', ?1, 'n', 0, 'then')")
+		.bind(A)
+		.execute(&pool)
+		.await
+		.unwrap();
+	given(&pool, &drive, A, "zfs", "zfs-2026-11-02", "cards-essay", 4).await;
+	let listed = list(&pool, Feed::CardsEssay, A, &drive.renders).await.unwrap();
+	assert_eq!(
+		listed
+			.iter()
+			.map(|episode| (episode.key.as_str(), episode.origin, episode.title.as_deref(), episode.link.is_some()))
+			.collect::<Vec<_>>(),
+		[("zfs-2026-11-02", Some(Origin::Conversation), None, false)],
+		"its own, unlinked until it is"
+	);
+}
+
+#[tokio::test]
+async fn a_withdrawn_conversation_episodes_step_finished_again_leaves_the_feeds_own_folders_alone() {
+	let (pool, drive) = (pool().await, Drive::new("playoff-delta"));
+	given(&pool, &drive, A, "pd-sf-offense", KEY, "playoff-delta", 10).await;
+	record_link(&pool, Feed::PlayoffDelta, A, &drive.renders, KEY, "https://youtu.be/dQw4w9WgXcQ", NOW)
+		.await
+		.unwrap();
+	assert!(matches!(
+		let_go(&pool, Feed::PlayoffDelta, A, drive.folders(), KEY, Step::Video, NOW).await.unwrap(),
+		LetGo::Gone(_)
+	));
+	sqlx::query(
+		"INSERT INTO conversation_render_withdrawal (subject_id, conversation_id, version, cause, note_id, withdrawn_at) VALUES (?1, 'pd-sf-offense', 1, 'take-deleted', 'n', ?2)",
+	)
+	.bind(A)
+	.bind(NOW)
+	.execute(&pool)
+	.await
+	.unwrap();
+	// What a feed folder of the key's name would hold: none of the episode's.
+	let (own, own_input) = (drive.renders.join(KEY), drive.input.join(KEY));
+	std::fs::create_dir_all(&own).unwrap();
+	std::fs::create_dir_all(&own_input).unwrap();
+	std::fs::write(own.join(Feed::PlayoffDelta.video()), [0_u8; 1]).unwrap();
+	assert!(matches!(
+		let_go(&pool, Feed::PlayoffDelta, A, drive.folders(), KEY, Step::Video, NOW).await.unwrap(),
+		LetGo::Gone(_)
+	));
+	assert!(own.join(Feed::PlayoffDelta.video()).exists() && own_input.exists());
+}
