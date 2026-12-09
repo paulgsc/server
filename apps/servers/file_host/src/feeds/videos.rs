@@ -136,6 +136,8 @@ fn files_of(feed: Feed, subject: &str, renders: &Path, input: &Path, key: &str, 
 			videos: Cut::ALL.iter().map(|cut| (Some(*cut), folder.join(cut.file()))).collect(),
 			folder,
 			origin: Some(Origin::Conversation),
+			// The job file first: the worker no longer holds the step once it
+			// is gone (render-calls.sh's `holds`).
 			conversation_input: Some(vec![inputs.join(worker.clone() + ".json"), inputs.join(worker + ".voice")]),
 		});
 	}
@@ -254,21 +256,21 @@ pub async fn list(db: &SqlitePool, feed: Feed, subject: &str, renders: &Path) ->
 			};
 			let mut cuts = Vec::with_capacity(files.videos.len());
 			// The first file's bytes and length, as the episode's own.
-			let (mut video_bytes, mut millis, mut first) = (None, None, true);
+			let (mut first_bytes, mut millis, mut first) = (None, None, true);
 			let mut cut_bytes = 0_u64;
 			for (cut, video) in &files.videos {
-				// A cut not there (not rendered, or let go) has no bytes.
-				let bytes = match tokio::fs::metadata(video).await {
-					Ok(meta) if meta.is_file() => Some(meta.len()),
-					Ok(_) | Err(_) => None,
-				};
+				// A cut not there (not rendered, or let go) has no bytes, as a
+				// video was read before cuts: the same recorded erasure
+				// (#1189's baseline), never hidden behind another shape.
+				let video_bytes = tokio::fs::metadata(&video).await.ok().filter(std::fs::Metadata::is_file).map(|meta| meta.len());
+				let bytes = video_bytes;
 				let this_millis = match bytes {
 					Some(_) => super::mp4::millis(video).await,
 					None => None,
 				};
 				cut_bytes = cut_bytes.saturating_add(bytes.map_or(0, |bytes| bytes));
 				if first {
-					(video_bytes, millis, first) = (bytes, this_millis, false);
+					(first_bytes, millis, first) = (bytes, this_millis, false);
 				}
 				if let Some(cut) = cut {
 					cuts.push(CutFile {
@@ -289,7 +291,7 @@ pub async fn list(db: &SqlitePool, feed: Feed, subject: &str, renders: &Path) ->
 			// Playoff Delta's lane is retired: a fill it never rendered has no
 			// video coming, so it is listed only once rendered or let go, as
 			// Studio › Renders shows it (`playoff_delta::rendered`).
-			if origin == Some(Origin::WeeklyLegacy) && video_bytes.is_none() && mine.is_empty() {
+			if origin == Some(Origin::WeeklyLegacy) && first_bytes.is_none() && mine.is_empty() {
 				continue;
 			}
 			listed.push(EpisodeVideo {
@@ -300,7 +302,7 @@ pub async fn list(db: &SqlitePool, feed: Feed, subject: &str, renders: &Path) ->
 				part,
 				of,
 				key,
-				video_bytes,
+				video_bytes: first_bytes,
 				rest_bytes,
 				receipts: mine,
 				duration_ms: millis,
@@ -521,17 +523,25 @@ pub async fn let_go(db: &SqlitePool, feed: Feed, subject: &str, folders: Folders
 	let mut tx = db.begin_with("BEGIN IMMEDIATE").await?;
 	// A receipt names an episode home holds (its foreign key), so the path
 	// below is one of the feed's renders.
-	let Some(files) = located(&mut tx, feed, subject, folders.renders, folders.input, key).await? else {
-		// A receipt names an episode home held: one let go and since gone
-		// (its account's rows, a withdrawn version) has nothing left to remove.
-		return Ok(feed.receipt(&mut tx, subject, key, step).await?.map_or(LetGo::NoEpisode, LetGo::Gone));
-	};
+	let located = located(&mut tx, feed, subject, folders.renders, folders.input, key).await?;
+	// A step already let go is finished again first, whatever home holds of
+	// its episode now: a step whose files did not all go is finished the next
+	// time it is asked for. Its key is one a receipt in the feed's table
+	// names, so the feed's own folder is one of its renders; a conversation
+	// episode gone since (a withdrawn version) leaves its files to the
+	// conversation pass's tidy.
 	if let Some(receipt) = feed.receipt(&mut tx, subject, key, step).await? {
 		let whole = whole(feed, &mut tx, &week).await?;
 		tx.commit().await?;
-		finish(feed, folders, key, &files, step, gone, whole).await?;
+		let files = located.or_else(|| files_of(feed, subject, folders.renders, folders.input, key, None, None));
+		if let Some(files) = files {
+			finish(feed, folders, key, &files, step, gone, whole).await?;
+		}
 		return Ok(LetGo::Gone(receipt));
 	}
+	let Some(files) = located else {
+		return Ok(LetGo::NoEpisode);
+	};
 	let Some(link) = feed.links(&mut tx, subject).await?.remove(key) else {
 		return Ok(LetGo::NoLink);
 	};

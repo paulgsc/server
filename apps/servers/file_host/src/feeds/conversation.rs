@@ -114,6 +114,24 @@ pub(crate) async fn held(conn: &mut SqliteConnection, subject: &str, feed: &str)
 	)
 }
 
+/// Every key a conversation episode of `feed` holds, whoever's: what the
+/// cards pass refuses an essay for (`key-taken`), so no subject lists one.
+///
+/// # Errors
+/// A storage failure.
+pub(crate) async fn taken(conn: &mut SqliteConnection, feed: &str) -> Result<Vec<String>, sqlx::Error> {
+	sqlx::query_scalar!(
+		r#"SELECT r.key AS "key!: String"
+		FROM conversation_render r
+		WHERE r.stage = 'video' AND r.feed = ?1 AND r.key IS NOT NULL
+		  AND NOT EXISTS (SELECT 1 FROM conversation_render_withdrawal w
+		      WHERE w.subject_id = r.subject_id AND w.conversation_id = r.conversation_id AND w.version = r.version)"#,
+		feed
+	)
+	.fetch_all(&mut *conn)
+	.await
+}
+
 /// The episode `key` names, if the subject holds it in `feed`.
 ///
 /// # Errors

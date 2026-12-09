@@ -248,3 +248,34 @@ async fn the_link_and_deletion_tables_are_append_only_ordered_and_leave_with_the
 		assert_eq!(left, 0, "{table}");
 	}
 }
+
+#[tokio::test]
+async fn an_essay_whose_key_anyones_conversation_holds_is_listed_to_no_one() {
+	let (pool, drive) = (pool().await, Drive::new("cards-essay"));
+	given(&pool, &drive, A, "zfs", "zfs-2026-11-02", "cards-essay", 4).await;
+	sqlx::query("INSERT INTO cards_essay (essay_key, day, sha256, size, body, taken_at) VALUES ('zfs-2026-11-02', '2026-11-02', ?1, 2, x'7b7d', 'then'), ('ext4-2026-11-03', '2026-11-03', ?1, 2, x'7b7d', 'then')")
+		.bind("0".repeat(64))
+		.execute(&pool)
+		.await
+		.unwrap();
+	let keys = |subject: &'static str| {
+		let (pool, renders) = (pool.clone(), drive.renders.clone());
+		async move {
+			list(&pool, Feed::CardsEssay, subject, &renders)
+				.await
+				.unwrap()
+				.into_iter()
+				.map(|episode| (episode.key, episode.origin))
+				.collect::<Vec<_>>()
+		}
+	};
+	assert_eq!(
+		keys(A).await,
+		[
+			("ext4-2026-11-03".to_owned(), Some(Origin::CutList)),
+			("zfs-2026-11-02".to_owned(), Some(Origin::Conversation))
+		],
+		"its own conversation's, by its day among the essays"
+	);
+	assert_eq!(keys(B).await, [("ext4-2026-11-03".to_owned(), Some(Origin::CutList))], "the refused essay to no one");
+}

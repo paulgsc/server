@@ -278,23 +278,28 @@ impl Feed {
 			Self::CardsEssay => {
 				let gone = cards_essay_repo::gone(conn).await?;
 				let conversations = conversation_held(conn, subject, self).await?;
-				// A cut-list essay whose key a conversation episode holds is
-				// refused (`cards_essays::pass`, `key-taken`), and the feed
-				// names an episode by key alone: the conversation's is listed.
+				let taken = conversation::taken(conn, self.as_str()).await?;
+				// A cut-list essay whose key a conversation episode holds,
+				// anyone's, is refused (`cards_essays::pass`, `key-taken`) and
+				// never made, and the feed names an episode by key alone: the
+				// conversation's is listed to its subject, the essay to none.
 				let mut held: Vec<HeldEpisode> = cards_essay_repo::held(conn)
 					.await?
 					.into_iter()
 					.rev()
-					.filter(|essay| !gone.contains(&essay.key) && !conversations.iter().any(|episode| episode.key == essay.key))
+					.filter(|essay| !gone.contains(&essay.key) && !taken.contains(&essay.key))
 					.map(|essay| HeldEpisode {
 						origin: Some(Origin::CutList),
 						key: essay.key,
 						date: Some(essay.day),
 					})
 					.collect();
-				// Its conversation episodes among them, newest day first.
-				held.extend(conversations);
-				held.sort_by(|a, b| b.date.cmp(&a.date));
+				// Each conversation episode before the first essay older than
+				// it, the essays' own order kept.
+				for episode in conversations {
+					let at = held.iter().position(|essay| essay.date < episode.date).map_or(held.len(), |at| at);
+					held.insert(at, episode);
+				}
 				held
 			}
 		})

@@ -523,7 +523,7 @@ async fn give(
 	// by key alone: a video is never given a key a cards essay holds. Said
 	// and counted each pass until the topic or the day differs (#1343).
 	if let (Stage::Video, Some(episode), Feed::CardsEssay) = (stage, episode, step.feed) {
-		if cards_essay_repo::holds(conn, episode).await? {
+		if cards_essay_repo::holds(conn, episode).await? && !cards_essay_repo::gone(conn).await?.iter().any(|gone| gone == episode) {
 			return Ok(Outcome::Failed("key-taken"));
 		}
 	}

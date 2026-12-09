@@ -344,7 +344,6 @@ fn again_failed(err: renders_again::Failed) -> FileHostError {
 /// The `?cut=` of a video's route: `portrait` or `landscape`, or none for
 /// the episode's first cut (paulgsc/some-ui#3599 §5).
 #[derive(Debug, Clone, Copy, Default, serde::Deserialize)]
-#[serde(deny_unknown_fields)]
 pub(crate) struct WhichCut {
 	pub cut: Option<crate::feeds::Cut>,
 }
