@@ -27,9 +27,11 @@
 //! and a step with a row is never given again. Before anything is given,
 //! each pass's [`tidy`] takes out files written whose row was not kept (a
 //! pass stopped between, or an account deleted), every partial a stopped
-//! write left, the copy of a podcast's takes once its `heard` is kept, and a
-//! deleted account's renders, work and worker logs: so within a pass no
-//! input outlives its row.
+//! write left, the copy of a podcast's takes once its `heard` is kept or a
+//! newer version supersedes it, the whole input of a superseded podcast not
+//! yet made, the worker log of a step no longer given, and a deleted
+//! account's renders, work and worker logs: so within a pass no input
+//! outlives its row.
 //!
 //! **Deletion** (docs/identity.md invariant 9): each row and each `heard` is
 //! written holding `auth::DeletionLock`, in a statement or transaction that
@@ -508,11 +510,11 @@ pub async fn wav_ms(path: &Path) -> std::io::Result<Option<u64>> {
 			}
 			b"data" => {
 				let rate = byte_rate.filter(|rate| *rate > 0).ok_or_else(|| invalid("no byte rate before its data"))?;
-				// A streamed WAV's size may be unset (all ones, or 0): what the
-				// file holds. Any other size past the file's end is a cut-off file,
+				// A streamed WAV's size may be unset (all ones): what the file
+				// holds. Any other size past the file's end is a cut-off file,
 				// and `heard` is kept once, so it is never measured.
 				let remaining = length.saturating_sub(at);
-				let bytes = if size == u64::from(u32::MAX) || size == 0 {
+				let bytes = if size == u64::from(u32::MAX) {
 					remaining
 				} else if size > remaining {
 					return Err(invalid("a data chunk past the file's end"));
@@ -533,7 +535,8 @@ pub struct Tidied {
 	/// Input entries that went (its job file, voice and takes each): no row,
 	/// or a half a stopped write left.
 	pub gone: usize,
-	/// Copies of takes that went once their podcast was measured (`heard` kept).
+	/// Copies of takes that went once their podcast was measured (`heard`
+	/// kept) or superseded by a newer version.
 	pub takes: usize,
 	/// A deleted account's renders, work and worker logs that went.
 	pub left: usize,
@@ -594,8 +597,11 @@ fn step_of(name: &str) -> Option<(&str, &str, u64, Stage)> {
 ///   its account deleted since), and every `.`-led partial a stopped write
 ///   left, which may hold the record's words;
 /// - the copy of the owner's takes a podcast was given, once its `heard` is
-///   kept (a podcast that does not read is made again from them): after
-///   that they are only in the podcast and in `voice_note_audio`;
+///   kept (a podcast that does not read is made again from them) or a newer
+///   version supersedes it (it is never measured then): after that they are
+///   only in the podcast, if made, and in `voice_note_audio`;
+/// - a superseded podcast's whole input while it is not made, so it is never
+///   rendered, and the worker log of any step whose input is gone;
 /// - a deleted account's renders, work and worker logs.
 ///
 /// # Errors
@@ -659,9 +665,33 @@ pub async fn tidy(db: &SqlitePool, folders: &Folders) -> Result<Tidied, sqlx::Er
 	}
 	for folder in [&folders.renders, &folders.work, &folders.status] {
 		for name in names(folder, &mut done).await {
-			let Some((subject, ..)) = step_of(&name) else {
+			let Some((subject, conversation, version, stage)) = step_of(&name) else {
 				continue;
 			};
+			// A worker log of a step no longer given (its input gone: superseded
+			// unmade, or never kept) goes too, or its failure would read as one
+			// for good: the worker clears a log only once the step is made.
+			if folder == &folders.status {
+				let input = worker_key(subject, conversation, version, stage).map(|key| folders.inputs.join(key + ".json"));
+				let given = match input {
+					Some(input) => tokio::fs::try_exists(&input).await,
+					None => Ok(false),
+				};
+				match given {
+					Ok(true) => {}
+					Ok(false) => {
+						match remove(&folder.join(&name)).await {
+							Ok(()) => done.gone += 1,
+							Err(_unremoved) => done.failed += 1,
+						}
+						continue;
+					}
+					Err(_unreadable) => {
+						done.failed += 1;
+						continue;
+					}
+				}
+			}
 			let account = if let Some((_, account)) = held.iter().find(|(seen, _)| seen == subject) {
 				*account
 			} else {

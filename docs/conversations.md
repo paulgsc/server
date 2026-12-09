@@ -164,13 +164,16 @@ record, from 1, with no gap.
     `conversation_render` row is kept (append-only, leaving with the
     account); a step with a row is never given again. Before the pass gives
     anything it takes out an input with no row and every half a stopped
-    write left, the copy of a podcast's takes once its `heard` is kept, and
-    a deleted account's renders, work and worker logs.
+    write left, the copy of a podcast's takes once its `heard` is kept or a
+    newer version supersedes it, the whole input of a superseded podcast not
+    yet made (so it is never rendered) and the worker log of any step whose
+    input is gone, and a deleted account's renders, work and worker logs.
     *Enforced by* `a_versions_podcast_is_given_once_in_the_jobs_voice_with_its_record`,
     `a_green_lit_version_is_given_for_its_video_keyed_by_the_green_lights_day_on_homes_clock`,
     `nothing_is_given_or_heard_for_a_deleted_account_and_its_inputs_go`,
     `a_write_for_an_account_gone_since_the_read_keeps_nothing`,
-    `an_input_without_its_row_or_half_written_goes_and_a_made_podcasts_takes_go` and
+    `an_input_without_its_row_or_half_written_goes_and_a_made_podcasts_takes_go`,
+    `a_superseded_versions_takes_go_and_its_unmade_podcast_is_never_rendered` and
     `the_table_is_append_only_takes_a_video_key_of_its_conversations_shape_and_leaves_with_the_account`.
 14. **A topic's feed is a closed union both repos hold.** `cards-essay` or
     `playoff-delta`; a topic without one is a cards essay, so every record

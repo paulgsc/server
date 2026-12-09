@@ -475,3 +475,43 @@ async fn a_superseded_versions_takes_go_and_its_unmade_podcast_is_never_rendered
 	assert_eq!(home.pass().await.given, 1, "v2 is given");
 	assert!(home.folders.inputs.join("subject-a.why-a-log.v2.podcast.json").exists());
 }
+
+#[tokio::test]
+async fn a_superseded_podcast_already_made_keeps_its_input_and_a_failed_one_its_log_goes() {
+	let home = home().await;
+	put(&home.pool, topic("cards-essay"), "2026-12-06T18:00:00.000Z").await;
+	put(&home.pool, version(1, None), "2026-12-06T18:01:00.000Z").await;
+	home.pass().await;
+	put(
+		&home.pool,
+		json!({ "event": "flag", "by": "owner", "version": 1, "at": "2026-12-06T18:02:00.000Z", "flag": { "id": "f1", "on": { "scope": "turn", "turn": "t1" }, "kinds": ["echo"] } }),
+		"2026-12-06T18:02:00.000Z",
+	)
+	.await;
+	let mut v2 = version(2, None);
+	v2["version"]["answers"] = json!([{ "how": "rewrote", "flag": "f1" }]);
+	put(&home.pool, v2, "2026-12-06T18:03:00.000Z").await;
+	home.pass().await;
+	// v2 was made before v3 came; v2's input stays with its podcast.
+	home.made("subject-a.why-a-log.v2.podcast", 1_000);
+	// v1's failed attempt left a log, and its input went with v2.
+	std::fs::create_dir_all(&home.folders.status).unwrap();
+	std::fs::write(home.folders.status.join("subject-a.why-a-log.v1.podcast.failed.log"), "the speaker was down").unwrap();
+	std::fs::write(home.folders.status.join("subject-a.why-a-log.v2.podcast.failed.log"), "an old attempt").unwrap();
+	put(
+		&home.pool,
+		json!({ "event": "flag", "by": "owner", "version": 2, "at": "2026-12-06T18:04:00.000Z", "flag": { "id": "f2", "on": { "scope": "turn", "turn": "t1" }, "kinds": ["echo"] } }),
+		"2026-12-06T18:04:00.000Z",
+	)
+	.await;
+	let mut v3 = version(3, None);
+	v3["version"]["answers"] = json!([{ "how": "rewrote", "flag": "f2" }]);
+	put(&home.pool, v3, "2026-12-06T18:05:00.000Z").await;
+	tidy(&home.pool, &home.folders).await.unwrap();
+	assert!(home.folders.inputs.join("subject-a.why-a-log.v2.podcast.json").exists(), "made: kept");
+	assert!(
+		!home.folders.status.join("subject-a.why-a-log.v1.podcast.failed.log").exists(),
+		"no longer given: its log goes"
+	);
+	assert!(home.folders.status.join("subject-a.why-a-log.v2.podcast.failed.log").exists(), "still given: its log stays");
+}
