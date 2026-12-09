@@ -1586,7 +1586,28 @@ nowhere is marked as such and belongs to review.
     `an_essay_never_given_is_withdrawn_by_the_pass_not_refused`
     and `only_a_deleted_take_an_essay_plays_withdraws_it`, and
     `cards_essay_repo`'s
-    `an_essay_whose_take_is_deleted_is_withdrawn_both_steps_at_once_linked_or_not_and_leaves_with_the_account`. A note
+    `an_essay_whose_take_is_deleted_is_withdrawn_both_steps_at_once_linked_or_not_and_leaves_with_the_account`.
+    **A conversation essay's podcast and video are the same exception, under
+    the same four rules** (the owner, 2026-12-09, on paulgsc/server#1345,
+    verbatim: "go with 1"; PDG2 d2, paulgsc/some-ui#3599): a version the
+    pass gives the render worker (`conversation_renders::pass`) is given the
+    owner's takes it plays in `conversation-renders/<key>.takes/`, through the
+    one take hand-off every essay uses, and the worker writes the owner's
+    conditioned voice into its `podcast.wav`, `turns/` and both cuts under
+    `renders/conversation-essay/`. (a) holds: the takes are the subject's
+    own (the record's), and a deleted account's inputs, renders, work and
+    worker logs go by the next minute's pass; (b) holds: the takes folder goes
+    once the version's podcast is measured (its `heard` kept), not only made,
+    so a podcast that does not read is made again from it, and a folder a
+    stopped write left half written goes too; (c) is paulgsc/server#1426: a
+    take a version plays that is deleted from My data, or whose recording is
+    let go, withdraws that version's podcast and video, with receipts in
+    `conversation_render_withdrawal`, and *until it lands a deleted take does
+    not withdraw them*; (d) is some-ui's side (what My data says of a
+    conversation episode). *Enforced by* `conversation_renders::pass`'
+    `nothing_is_given_or_heard_for_a_deleted_account_and_its_inputs_go`,
+    `a_write_for_an_account_gone_since_the_read_keeps_nothing` and
+    `an_input_without_its_row_or_half_written_goes_and_a_made_podcasts_takes_go`. A note
     is never updated (each table's trigger aborts an `UPDATE`) or replaced
     (other bytes or another description under a held id is a `409`), and
     never deleted but with the account, after it is transcribed as before

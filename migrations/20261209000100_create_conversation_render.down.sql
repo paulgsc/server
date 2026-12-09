@@ -1,4 +1,4 @@
--- Reverses 20261206000100_create_conversation_render.up.sql.
+-- Reverses 20261209000100_create_conversation_render.up.sql.
 --
 -- **It refuses rather than discards,** as the conversation record's own down
 -- migration does: once a step was given, this fails on the CHECK below and
