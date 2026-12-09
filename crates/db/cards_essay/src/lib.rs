@@ -107,6 +107,25 @@ pub async fn holds(conn: &mut SqliteConnection, key: &str) -> Result<bool, sqlx:
 	)
 }
 
+/// Whether an essay holds `key` and its video is not gone (withdrawn,
+/// superseded or let go): the key is still its, so nothing else is given it.
+///
+/// # Errors
+/// A storage failure.
+pub async fn holds_live(conn: &mut SqliteConnection, key: &str) -> Result<bool, sqlx::Error> {
+	Ok(
+		sqlx::query_scalar!(
+			r#"SELECT 1 AS "one!: i64" FROM cards_essay
+		   WHERE essay_key = ?1
+		     AND NOT EXISTS (SELECT 1 FROM cards_essay_video_deletion WHERE essay_key = ?1 AND step = 'video')"#,
+			key
+		)
+		.fetch_optional(&mut *conn)
+		.await?
+		.is_some(),
+	)
+}
+
 /// Each essay's title, by key.
 ///
 /// Its cut list's top-level `title` when that is a string, extracted by
