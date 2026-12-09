@@ -583,16 +583,16 @@ async fn given_with_files(home: &Home, version: i64, stage: &str, key: Option<&s
 	.execute(&home.pool)
 	.await
 	.unwrap();
-	let step = format!("{A}.{C}.v{version}.{stage}");
-	std::fs::create_dir_all(home.folders.inputs.join(format!("{step}.takes"))).unwrap();
+	let step = [A, ".", C, ".v", &version.to_string(), ".", stage].concat();
+	std::fs::create_dir_all(home.folders.inputs.join([step.as_str(), ".takes"].concat())).unwrap();
 	for end in [".json", ".voice"] {
-		std::fs::write(home.folders.inputs.join(format!("{step}{end}")), "{}").unwrap();
+		std::fs::write(home.folders.inputs.join([step.as_str(), end].concat()), "{}").unwrap();
 	}
 	for folder in [&home.folders.renders, &home.folders.work] {
 		std::fs::create_dir_all(folder.join(&step)).unwrap();
 	}
 	std::fs::create_dir_all(&home.folders.status).unwrap();
-	std::fs::write(home.folders.status.join(format!("{step}.failed.log")), "x").unwrap();
+	std::fs::write(home.folders.status.join([step.as_str(), ".failed.log"].concat()), "x").unwrap();
 }
 
 async fn withdrawals(pool: &SqlitePool) -> Vec<(i64, String, String)> {
@@ -613,14 +613,14 @@ async fn a_deleted_take_withdraws_the_given_version_that_plays_it_and_its_files_
 	let withdrew = home.pass().await;
 	assert_eq!((withdrew.withdrawn, withdrew.given, withdrew.failed), (1, 0, 0));
 	assert_eq!(withdrawals(&home.pool).await, vec![(1, "take-deleted".to_owned(), "note-1".to_owned())]);
-	let step = format!("{A}.{C}.v1.podcast");
+	let step = [A, ".", C, ".v1.podcast"].concat();
 	for gone in [
-		home.folders.inputs.join(format!("{step}.json")),
-		home.folders.inputs.join(format!("{step}.voice")),
-		home.folders.inputs.join(format!("{step}.takes")),
+		home.folders.inputs.join([step.as_str(), ".json"].concat()),
+		home.folders.inputs.join([step.as_str(), ".voice"].concat()),
+		home.folders.inputs.join([step.as_str(), ".takes"].concat()),
 		home.folders.renders.join(&step),
 		home.folders.work.join(&step),
-		home.folders.status.join(format!("{step}.failed.log")),
+		home.folders.status.join([step.as_str(), ".failed.log"].concat()),
 	] {
 		assert!(!gone.exists(), "{gone:?}");
 	}
@@ -649,8 +649,8 @@ async fn a_green_lit_versions_video_is_withdrawn_with_its_podcast_and_never_give
 	let withdrew = home.pass().await;
 	assert_eq!((withdrew.withdrawn, withdrew.given), (1, 0), "one receipt for the version");
 	for stage in ["podcast", "video"] {
-		assert!(!home.folders.renders.join(format!("{A}.{C}.v1.{stage}")).exists(), "{stage}");
-		assert!(!home.folders.inputs.join(format!("{A}.{C}.v1.{stage}.json")).exists(), "{stage}");
+		assert!(!home.folders.renders.join([A, ".", C, ".v1.", stage].concat()).exists(), "{stage}");
+		assert!(!home.folders.inputs.join([A, ".", C, ".v1.", stage, ".json"].concat()).exists(), "{stage}");
 	}
 	assert_eq!(home.pass().await, Pass::default());
 }

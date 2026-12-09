@@ -395,6 +395,8 @@ pub struct Withdrew {
 	pub failed: usize,
 }
 
+/// Withdraws every given version that plays a take that went.
+///
 /// Rule (c) of the recording exception (C1980, #1426): every version given
 /// to the render worker and not withdrawn whose takes include one the
 /// subject deleted from My data, or whose recording was let go, is
@@ -791,7 +793,6 @@ fn step_of(name: &str) -> Option<(&str, &str, u64, Stage)> {
 pub async fn tidy(db: &SqlitePool, folders: &Folders) -> Result<Tidied, sqlx::Error> {
 	let mut done = Tidied::default();
 	let mut conn = db.acquire().await?;
-	let mut held: Vec<(String, bool)> = Vec::new();
 	for name in names(&folders.inputs, &mut done).await {
 		let path = folders.inputs.join(&name);
 		let partial = name.starts_with('.') && name.ends_with(".partial");
@@ -845,8 +846,18 @@ pub async fn tidy(db: &SqlitePool, folders: &Folders) -> Result<Tidied, sqlx::Er
 			}
 		}
 	}
+	tidy_worker_folders(&mut conn, folders, &mut done).await?;
+	Ok(done)
+}
+
+/// [`tidy`]'s worker folders: a withdrawn version's render and work, the
+/// worker log of a step whose input is gone, and a deleted account's renders
+/// and work.
+async fn tidy_worker_folders(conn: &mut SqliteConnection, folders: &Folders, done: &mut Tidied) -> Result<(), sqlx::Error> {
+	// Whether each subject seen still has its account, read once a subject.
+	let mut held: Vec<(String, bool)> = Vec::new();
 	for folder in [&folders.renders, &folders.work, &folders.status] {
-		for name in names(folder, &mut done).await {
+		for name in names(folder, done).await {
 			let Some((subject, conversation, version, stage)) = step_of(&name) else {
 				continue;
 			};
@@ -859,7 +870,7 @@ pub async fn tidy(db: &SqlitePool, folders: &Folders) -> Result<Tidied, sqlx::Er
 				feed: Feed::CardsEssay,
 				voice: Voice::Kokoro,
 			};
-			if folder != &folders.status && withdrawn(&mut conn, &step).await? {
+			if folder != &folders.status && withdrawn(conn, &step).await? {
 				match remove(&folder.join(&name)).await {
 					Ok(()) => done.gone += 1,
 					Err(_unremoved) => done.failed += 1,
@@ -907,7 +918,7 @@ pub async fn tidy(db: &SqlitePool, folders: &Folders) -> Result<Tidied, sqlx::Er
 			}
 		}
 	}
-	Ok(done)
+	Ok(())
 }
 
 #[cfg(test)]

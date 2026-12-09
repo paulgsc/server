@@ -142,9 +142,11 @@ pub fn start(state: &AppState) {
 	});
 }
 
-/// How many of the worker's steps failed their last attempt: each
-/// `<key>.failed.log` in its status folder, as every job keeps one, removed
-/// once the step is made, of a step still given (its input in `inputs`): a
+/// How many of the worker's steps still given failed their last attempt.
+///
+/// Each `<key>.failed.log` in its status folder, as every job keeps one,
+/// removed once the step is made, of a step still given (its input in
+/// `inputs`): a
 /// log whose step is no longer given is the pass's tidy's to remove, and
 /// never a failure that waits on anyone.
 ///
