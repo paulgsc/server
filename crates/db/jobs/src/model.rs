@@ -562,10 +562,13 @@ fn on_ok(problems: &mut Vec<Problem>, on: &str) {
 }
 
 /// A company, title or place as the mail pass read it: 1 to 200
-/// characters, as written, with nothing blank at either end.
+/// characters, as written, with no control character (U+0000 to U+001F,
+/// U+007F to U+009F) and no white space at either end (Unicode
+/// `White_Space`, as `str::trim` knows it: U+FEFF is not one). Refused, never
+/// trimmed: the phone holds the same rule.
 fn posting_part_ok(problems: &mut Vec<Problem>, field: &'static str, part: &str) {
-	if part.is_empty() || part.trim() != part || too_long(part, MAX_POSTING_PART_CHARS) {
-		problems.push((field, "is 1 to 200 characters, with nothing blank at either end"));
+	if part.is_empty() || part.trim() != part || part.chars().any(char::is_control) || too_long(part, MAX_POSTING_PART_CHARS) {
+		problems.push((field, "is 1 to 200 characters, with no control character and nothing blank at either end"));
 	}
 }
 
@@ -1046,6 +1049,20 @@ mod tests {
 		let mut elsewhere = applied.clone();
 		elsewhere["fingerprint"] = json!("a|b|d");
 		assert_eq!(fields("mail-18c2b", &elsewhere), ["fingerprint"], "the fingerprint is its posting's");
+		for (part, refused) in [
+			("A\u{a0}", true),
+			("\u{3000}A", true),
+			("A\tB", true),
+			("A\u{9f}B", true),
+			("A\u{7f}", true),
+			("\u{feff}A", false),
+		] {
+			let mut odd = applied.clone();
+			odd["company"] = json!(part);
+			odd["fingerprint"] = json!(super::fingerprint(part, "B", "C"));
+			let found = parse_event("mail-18c2b", odd.to_string().as_bytes()).err().unwrap_or_default();
+			assert_eq!(found.iter().any(|(field, _)| *field == "company"), refused, "{part:?}");
+		}
 		let mut board = applied;
 		board["board"] = json!("monster");
 		assert_eq!(fields("mail-18c2b", &board), ["body"], "a board from the list");
@@ -1090,7 +1107,7 @@ mod tests {
 			assert_eq!(fields("mail-18c2c", &off), ["body"], "{key}");
 		}
 		let mut wrong = waiting;
-		wrong["company"] = json!("Acme ");
+		wrong["company"] = json!("Acme\u{85}");
 		wrong["note"] = json!("x".repeat(201));
 		wrong["on"] = json!("12/08/2026");
 		assert_eq!(fields("mail-18c2c", &wrong), ["company", "note", "on"]);

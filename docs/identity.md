@@ -794,7 +794,9 @@ nowhere is marked as such and belongs to review.
     `mailbox::pass::keep_mail_read`, or else on the first passes of a later
     process, `mailbox::pass::record_waiting_outcomes`). Each, application,
     outcome or waiting reply, is recorded under
-    the id the routine gave it, one per message, so a re-read writes nothing;
+    the id the routine gave it, one per message, so a re-read writes nothing
+    and a second file under an id held as another event is kept, never
+    recorded, and counted once (call C1954);
     with the routine's few words as its note, never the message's text; and
     it passes the same checks as the phone's (`jobs_repo::parse_event`). The
     owner takes an outcome back as any outcome, with `outcome-withdrawn`. Nothing
@@ -839,7 +841,7 @@ nowhere is marked as such and belongs to review.
     `an_outcome_that_does_not_read_is_refused_and_one_with_no_application_waits_for_it`,
     `waiting_outcomes_are_recorded_a_batch_a_pass`,
     `the_sweep_skips_a_held_outcome_it_no_longer_takes`,
-    `an_outcome_under_an_id_the_record_holds_otherwise_is_refused_as_rewritten`,
+    `an_id_the_record_holds_otherwise_is_kept_unrecorded_and_counted_once`,
     `an_application_read_in_mail_is_recorded_and_its_replies_match_it`,
     `the_sweep_records_an_outcome_whose_application_was_read_in_mail`
     `an_application_that_does_not_read_or_rewrites_is_refused`

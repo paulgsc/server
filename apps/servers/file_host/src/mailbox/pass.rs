@@ -691,6 +691,15 @@ async fn read_one<T: MailboxTransport>(
 	let kept = if folder == Folder::Outcome {
 		match keep_mail_read(db, deletion, subject, kept, &now()).await {
 			Ok(Recorded::Kept(change)) => Ok(change),
+			Ok(Recorded::Unrecorded(change)) => {
+				// Kept, so the cursor moves on and nothing stays open; counted
+				// once, here, by why alone.
+				Counted::alone(
+					Step::MailboxReadBody,
+					&"outcome: a file read in mail under an id the Jobs record holds as another event is kept and not recorded",
+				);
+				Ok(change)
+			}
 			Ok(Recorded::Refused(why)) => {
 				outcome.refused.push(why);
 				return Ok(true);
@@ -1475,6 +1484,11 @@ struct MailWaiting {
 enum Recorded {
 	/// Kept, and recorded when it is new.
 	Kept(Change),
+	/// Kept and not recorded: the record holds its id as another event
+	/// (`rewritten`). One message is one event, and the record is never
+	/// rewritten; the file is kept so the cursor moves on, and it is counted
+	/// once, as a failure, never held open.
+	Unrecorded(Change),
 	/// Neither kept nor recorded, and why (`metrics::mailbox::REFUSALS`).
 	Refused(&'static str),
 }
@@ -1630,9 +1644,11 @@ fn is_sent(text: &str) -> bool {
 /// waits on nothing.
 ///
 /// Refused, and neither kept nor recorded, as a broken file is: one that
-/// reads as neither under its own name (`not_an_outcome`, the folder's
-/// refusal), and one whose id the record holds as another event
-/// (`rewritten`).
+/// reads as none of them under its own name (`not_an_outcome`, the folder's
+/// refusal). One whose id the record holds as another event (an outcome
+/// and a waiting reply read of one message, say) is kept and not recorded,
+/// and counted once ([`Recorded::Unrecorded`]): one message is one event,
+/// and a file the record can never take must not hold the folder open.
 ///
 /// An outcome about a posting the owner holds no application for yet (no
 /// `taken` or `applied` event with its fingerprint, `jobs_repo::applied_to`;
@@ -1664,8 +1680,8 @@ async fn keep_mail_read(db: &SqlitePool, deletion: &DeletionLock, subject: &str,
 		MailRead::Outcome(outcome) => {
 			if !jobs_repo::applied_to(&mut tx, subject, &outcome.fingerprint).await? {
 				if jobs_repo::holds(&mut tx, subject, &outcome.id).await? {
-					tx.rollback().await?;
-					return Ok(Recorded::Refused("rewritten"));
+					tx.commit().await?;
+					return Ok(Recorded::Unrecorded(change));
 				}
 				tx.commit().await?;
 				// The folder alone: never the posting, the company or the outcome.
@@ -1681,8 +1697,9 @@ async fn keep_mail_read(db: &SqlitePool, deletion: &DeletionLock, subject: &str,
 	match jobs_repo::put_event(&mut tx, jobs_repo::Writer::Mail, subject, &event.id, &event.body, now).await {
 		Ok(_) => {}
 		Err(jobs_repo::JobsError::Rewritten) => {
-			tx.rollback().await?;
-			return Ok(Recorded::Refused("rewritten"));
+			// `put_event` decides before it writes: only the file is kept.
+			tx.commit().await?;
+			return Ok(Recorded::Unrecorded(change));
 		}
 		Err(jobs_repo::JobsError::Storage(err)) => return Err(mailbox_repo::MailboxError::Storage(err)),
 		Err(other) => return Err(mailbox_repo::MailboxError::Storage(sqlx::Error::Protocol(other.to_string()))),
@@ -3694,11 +3711,15 @@ mod tests {
 		assert_eq!(failures(&snapshotter), [(String::from("read_body"), 1)]);
 	}
 
-	/// The id the record already holds as another event is refused as
-	/// rewritten: the record is append-only, and a mail outcome never
-	/// replaces what is held.
+	/// A file read in mail under an id the record already holds as another
+	/// event is kept and not recorded: the record is append-only, and one
+	/// message is one event. It is counted once and the cursor moves on, so
+	/// nothing stays open (C1906's refusal would alert while it is newest).
 	#[tokio::test]
-	async fn an_outcome_under_an_id_the_record_holds_otherwise_is_refused_as_rewritten() {
+	async fn an_id_the_record_holds_otherwise_is_kept_unrecorded_and_counted_once() {
+		let recorder = metrics_util::debugging::DebuggingRecorder::new();
+		let snapshotter = recorder.snapshotter();
+		let _recorder = metrics::set_default_local_recorder(&recorder);
 		let (pool, fake) = (pool().await, Fake::default());
 		taken(&pool, "e-1", APPLIED).await;
 		let (name, body) = mail_outcome("mail-1", APPLIED, "screen");
@@ -3709,21 +3730,27 @@ mod tests {
 		again.add_outcome(2, "outcome-mail-1.json", &other);
 		sqlx::query("DELETE FROM mailbox_item").execute(&pool).await.unwrap();
 		let outcome = pass_at(&pool, &again, "2026-12-08T15:15:00.000Z").await.unwrap();
-		assert_eq!(outcome.refused, ["rewritten"]);
-		assert!(held(&pool).await.is_empty(), "neither kept nor recorded");
+		assert_eq!((outcome.kept, outcome.refused.len(), outcome.open_incoming), (1, 0, 0));
 		let recorded = outcomes(&pool).await;
 		assert_eq!(recorded.len(), 1);
-		assert!(recorded[0].1.contains("\"screen\""));
+		assert!(recorded[0].1.contains("\"screen\""), "the record is never rewritten");
 
-		// The same, for one whose application has not reached home: refused,
-		// not kept to wait under an id the record holds otherwise.
+		// One message read as an outcome and as a waiting reply: the second is
+		// kept and not recorded, whatever it waits on.
 		taken(&pool, "mail-9", "acme|qa|remote").await;
 		let (name, body) = mail_outcome("mail-9", "other|posting|remote", "reply");
-		let third = Fake::default();
-		third.add_outcome(3, &name, &body);
-		let outcome = pass_at(&pool, &third, "2026-12-08T15:30:00.000Z").await.unwrap();
-		assert_eq!((outcome.kept, outcome.refused), (0, vec!["rewritten"]));
-		assert!(held(&pool).await.is_empty());
+		again.add_outcome(3, &name, &body);
+		let (_, body) = mail_outcome("mail-10", APPLIED, "screen");
+		again.add_outcome(4, "outcome-mail-10.json", &body);
+		let (name, body) = mail_waiting("mail-10", "screen");
+		again.add_outcome(5, &name, &body);
+		let outcome = pass_at(&pool, &again, "2026-12-08T15:30:00.000Z").await.unwrap();
+		assert_eq!((outcome.kept, outcome.refused.len(), outcome.open_incoming), (3, 0, 0));
+		let ids: Vec<String> = outcomes(&pool).await.into_iter().map(|(id, _)| id).collect();
+		assert_eq!(ids, ["mail-1", "mail-10"]);
+		assert_eq!(failures(&snapshotter), [(String::from("read_body"), 3)], "each counted once");
+		pass_at(&pool, &again, "2026-12-08T15:45:00.000Z").await.unwrap();
+		assert!(failures(&snapshotter).is_empty(), "and never again: a snapshot holds what came since the last");
 	}
 
 	/// A posting applied to through Indeed: no pick on the phone, no `taken`.
@@ -3839,8 +3866,8 @@ mod tests {
 	}
 
 	/// An application that is not one under its own name is refused as the
-	/// folder's other files are; one under an id the record holds otherwise
-	/// is refused as rewritten, and neither is kept or recorded.
+	/// folder's other files are, neither kept nor recorded; one under an id
+	/// the record holds otherwise is kept and never recorded.
 	#[tokio::test]
 	async fn an_application_that_does_not_read_or_rewrites_is_refused() {
 		let (pool, fake) = (pool().await, Fake::default());
@@ -3860,11 +3887,9 @@ mod tests {
 		let (name, body) = mail_application("mail-40", INDEED);
 		fake.add_outcome(7, &name, &body);
 		let outcome = pass_at(&pool, &fake, "2026-12-08T15:00:00.000Z").await.unwrap();
-		let refused = ["not_an_outcome"; 6].into_iter().chain(["rewritten"]).collect::<Vec<_>>();
-		assert_eq!(outcome.refused, refused, "its name, its shape, its fingerprint, its day, its note, its board; then its id");
-		assert_eq!(outcome.kept, 0);
+		assert_eq!(outcome.refused, ["not_an_outcome"; 6], "its name, its shape, its fingerprint, its day, its note, its board");
+		assert_eq!(outcome.kept, 1, "the one under an id held otherwise is kept, and not recorded");
 		assert!(applications(&pool).await.is_empty());
-		assert!(held(&pool).await.is_empty());
 	}
 
 	fn mail_waiting(id: &str, outcome: &str) -> (String, String) {
@@ -3881,8 +3906,8 @@ mod tests {
 	/// A reply that waits on the owner and matches no application is kept
 	/// and recorded at once as the record's `mail-waiting` event, waiting on
 	/// nothing, dated by the owner's day (`sent` at 03:00 UTC is the 7th in
-	/// Los Angeles). A rejection or a view is never one, and an id held
-	/// otherwise is refused as rewritten.
+	/// Los Angeles). A rejection or a view is never one, and one under an id
+	/// held otherwise is kept and not recorded.
 	#[tokio::test]
 	async fn a_reply_waiting_on_the_owner_is_recorded_as_it_is_kept() {
 		let (pool, fake) = (pool().await, Fake::default());
@@ -3898,8 +3923,8 @@ mod tests {
 		let (name, body) = mail_waiting("mail-54", "reply");
 		fake.add_outcome(5, &name, &body);
 		let outcome = pass_at(&pool, &fake, "2026-12-08T15:00:00.000Z").await.unwrap();
-		assert_eq!(outcome.refused, ["not_an_outcome", "not_an_outcome", "not_an_outcome", "rewritten"]);
-		assert_eq!(outcome.kept, 1);
+		assert_eq!(outcome.refused, ["not_an_outcome", "not_an_outcome", "not_an_outcome"]);
+		assert_eq!(outcome.kept, 2, "mail-54 is kept, and not recorded: the record holds it as a pick taken");
 		let waiting: Vec<(String, String)> = sqlx::query_as("SELECT event_id, body FROM jobs_event WHERE subject_id = ?1 AND json_extract(body, '$.type') = 'mail-waiting'")
 			.bind(OWNER)
 			.fetch_all(&pool)
