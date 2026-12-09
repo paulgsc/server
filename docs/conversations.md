@@ -156,10 +156,11 @@ record, from 1, with no gap.
     through `conversation_repo::append` in a `BEGIN IMMEDIATE` transaction,
     as `POST …/events` keeps an event: the step refuses a measure of any
     version but the newest, or a second one (invariant 1). A `podcast.wav`
-    that does not read is never measured: home records it as the worker's
+    that does not parse as a WAV is never measured: home records it as the worker's
     failed attempt (`<key>.failed.log`) and takes its folder away, so the
     worker renders it again on its retry clock from the takes kept until its
-    `heard` (C1980). *Enforced by*
+    `heard` (C1980). A read that fails otherwise (the drive) removes nothing
+    and is tried again next pass. *Enforced by*
     `conversation_renders::pass`'
     `a_made_podcast_is_measured_and_kept_as_homes_heard_through_the_records_step`,
     `a_podcast_that_does_not_read_is_never_measured_and_is_made_again_from_its_takes`

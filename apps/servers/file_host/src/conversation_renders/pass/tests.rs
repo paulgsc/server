@@ -309,14 +309,14 @@ async fn a_podcast_that_does_not_read_is_never_measured_and_is_made_again_from_i
 	std::fs::create_dir_all(&takes).unwrap();
 	let folder = home.folders.renders.join(key);
 	std::fs::create_dir_all(&folder).unwrap();
-	std::fs::write(folder.join("podcast.wav"), b"not a wav").unwrap();
+	std::fs::write(folder.join("podcast.wav"), b"not a wav file at all").unwrap();
 	let failed = home.pass().await;
 	assert_eq!((failed.heard, failed.failed), (0, 1));
 	assert_eq!(home.events().await.len(), 2, "no heard is kept");
 	// Recorded as the worker's failed attempt, and no longer made: the worker
 	// renders it again, from the takes kept until its heard.
 	let log = std::fs::read_to_string(home.folders.status.join(String::from(key) + ".failed.log")).unwrap();
-	assert!(log.contains("rendered again"), "{log}");
+	assert!(log.contains("not a WAV this reads") && log.contains("rendered again"), "{log}");
 	assert!(!folder.exists());
 	assert!(takes.exists(), "kept to make it again");
 	assert!(home.folders.inputs.join(String::from(key) + ".json").exists(), "still given");
@@ -325,6 +325,30 @@ async fn a_podcast_that_does_not_read_is_never_measured_and_is_made_again_from_i
 	home.made(key, 1_000);
 	assert_eq!(home.pass().await.heard, 1);
 	assert_eq!(tidy(&home.pool, &home.folders).await.unwrap().takes, 1);
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_podcast_that_cannot_be_opened_is_kept_and_tried_again() {
+	use std::os::unix::fs::PermissionsExt;
+	let home = home().await;
+	put(&home.pool, topic("cards-essay"), "2026-12-06T18:00:00.000Z").await;
+	put(&home.pool, version(1, None), "2026-12-06T18:01:00.000Z").await;
+	home.pass().await;
+	let key = "subject-a.why-a-log.v1.podcast";
+	home.made(key, 1_000);
+	let wav = home.folders.renders.join(key).join("podcast.wav");
+	std::fs::set_permissions(&wav, std::fs::Permissions::from_mode(0o000)).unwrap();
+	// Root reads any file: the case is only reachable as another user.
+	if std::fs::read(&wav).is_ok() {
+		return;
+	}
+	let failed = home.pass().await;
+	assert_eq!((failed.heard, failed.failed), (0, 1));
+	assert!(wav.exists(), "a read that fails is no reason to remove a render");
+	assert!(!home.folders.status.join(String::from(key) + ".failed.log").exists());
+	std::fs::set_permissions(&wav, std::fs::Permissions::from_mode(0o644)).unwrap();
+	assert_eq!(home.pass().await.heard, 1);
 }
 
 #[tokio::test]

@@ -447,7 +447,19 @@ async fn hear(db: &SqlitePool, folders: &Folders, deletion: &DeletionLock, step:
 	let made = folders.renders.join(&key);
 	let ms = match wav_ms(&made.join("podcast.wav")).await {
 		Ok(None) => return Ok(Outcome::Waiting),
-		Ok(Some(0)) | Err(_) => return Ok(Outcome::Failed(remake(folders, &key, &made).await)),
+		// Only a file that does not read as a WAV is made again; any other
+		// error (the drive, a permission) leaves a render that may be good,
+		// and is tried again next pass.
+		Ok(Some(0)) => return Ok(Outcome::Failed(remake(folders, &key, &made, "it has no length").await)),
+		Err(err) if matches!(err.kind(), std::io::ErrorKind::InvalidData | std::io::ErrorKind::UnexpectedEof) => {
+			let why = if err.kind() == std::io::ErrorKind::UnexpectedEof {
+				"it ends before its data"
+			} else {
+				"it is not a WAV this reads"
+			};
+			return Ok(Outcome::Failed(remake(folders, &key, &made, why).await));
+		}
+		Err(_unread) => return Ok(Outcome::Failed("podcast-unread")),
 		Ok(Some(ms)) => ms,
 	};
 	if state.heard_ms(step.version).is_some() {
@@ -480,11 +492,14 @@ async fn hear(db: &SqlitePool, folders: &Folders, deletion: &DeletionLock, step:
 /// (`<status>/<key>.failed.log`, so it is tried again on the worker's own
 /// retry clock and `ConversationRenderFailed` says so), then its folder goes,
 /// so the worker no longer counts it made and renders it again from the takes
-/// [`tidy`] keeps until its `heard` (C1980). Why it failed, for the count.
-async fn remake(folders: &Folders, key: &str, made: &Path) -> &'static str {
+/// [`tidy`] keeps until its `heard` (C1980). Only a file that does not parse
+/// is: a read that fails otherwise never removes a render. `why` is the
+/// parse's reason, never a path. Why it failed, for the count.
+async fn remake(folders: &Folders, key: &str, made: &Path, why: &str) -> &'static str {
 	let said = [
-		"file_host could not read the podcast.wav this render made (no RIFF WAVE header, no byte rate before its data, ",
-		"a data chunk past its end, or no length): it is rendered again from its takes\n",
+		"file_host could not read the podcast.wav this render made (",
+		why,
+		"): it is rendered again from its takes\n",
 	]
 	.concat();
 	if whole(&folders.status, &[key, ".failed.log"].concat(), said.as_bytes()).await.is_err() {
