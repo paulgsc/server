@@ -760,7 +760,11 @@ nowhere is marked as such and belongs to review.
     https://github.com/paulgsc/some-ui/issues/3789#issuecomment-7538081218:
     "we are also studying me. I'm a first-class artifact. So what I say,
     especially when I reject a follow-up on a next step, is very important:
-    why?"); only the phone writes one. Beside those, and only as `outcome` events
+    why?"); only the phone writes one. An outcome may be answered again:
+    every answer is kept, since a changed mind (a `go`, then a `no-go`) is
+    itself the data the owner asked to keep, and the newest stands, as the
+    phone reads it. An answer to a withdrawn outcome is kept, and means
+    nothing while the outcome stays withdrawn. Beside those, and only as `outcome` events
     marked `"source": "mail"`, the outcomes the owner's Jobs routine read in
     their mail and put to the Jobs mailbox's `outcome` folder
     (`some-ui.job-outcome/1`; the owner, 2026-12-08,
@@ -833,7 +837,7 @@ nowhere is marked as such and belongs to review.
     `a_reply_waiting_from_mail_asks_only_what_waits_on_the_owner`,
     `a_reply_waiting_from_mail_is_the_mail_writers_and_can_be_answered`,
     `an_answer_says_why_with_a_no_go_and_how_ready_only_with_a_go`,
-    and `an_answer_names_an_outcome_the_record_holds`,
+    `an_answer_names_an_outcome_the_record_holds`,
     `handlers::jobs`'s `refusals_name_their_fields_and_records_stay_apart`
     and `the_phone_reads_what_home_recorded_from_mail_and_cannot_write_it`,
     and `mailbox::pass`'s

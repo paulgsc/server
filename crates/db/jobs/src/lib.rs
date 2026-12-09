@@ -518,6 +518,22 @@ mod tests {
 		let answered = json!({ "id": "a1", "at": "2026-12-09T10:00:00.000Z", "type": "answered", "outcomeId": "mail-3", "answer": "go", "readiness": "unsure" });
 		assert_eq!(put(&pool, A, &answered).await.unwrap(), Change::Added);
 		assert!(matches!(put(&pool, B, &answered).await, Err(JobsError::Invalid(_))), "A's alone");
+
+		// Under an application's id, as under a pick taken's, there is
+		// nothing to answer.
+		let applied = json!({
+			"id": "mail-4", "at": "2026-12-08T14:00:00Z", "type": "applied", "fingerprint": "acme|analyst|remote",
+			"company": "Acme", "title": "Analyst", "location": "Remote", "board": "lever",
+			"on": "2026-12-08", "note": "Applied, by email", "source": "mail"
+		});
+		let mut conn = pool.acquire().await.unwrap();
+		put_event(&mut conn, Writer::Mail, A, "mail-4", applied.to_string().as_bytes(), NOW).await.unwrap();
+		drop(conn);
+		let mut answered = answered;
+		answered["id"] = json!("a2");
+		answered["outcomeId"] = json!("mail-4");
+		let refused = put(&pool, A, &answered).await;
+		assert!(matches!(refused, Err(JobsError::Invalid(problems)) if problems.iter().any(|(field, _)| *field == "outcomeId")));
 	}
 
 	#[tokio::test]
