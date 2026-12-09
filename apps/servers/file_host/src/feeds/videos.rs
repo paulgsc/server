@@ -253,36 +253,35 @@ pub async fn list(db: &SqlitePool, feed: Feed, subject: &str, renders: &Path) ->
 				continue;
 			};
 			let mut cuts = Vec::with_capacity(files.videos.len());
-			let mut first: Option<(Option<u64>, Option<u64>)> = None;
-			let mut videos_bytes = 0_u64;
+			// The first file's bytes and length, as the episode's own.
+			let (mut video_bytes, mut millis, mut first) = (None, None, true);
+			let mut cut_bytes = 0_u64;
 			for (cut, video) in &files.videos {
 				// A cut not there (not rendered, or let go) has no bytes.
 				let bytes = match tokio::fs::metadata(video).await {
 					Ok(meta) if meta.is_file() => Some(meta.len()),
 					Ok(_) | Err(_) => None,
 				};
-				let millis = match bytes {
+				let this_millis = match bytes {
 					Some(_) => super::mp4::millis(video).await,
 					None => None,
 				};
-				videos_bytes = videos_bytes.saturating_add(bytes.map_or(0, |bytes| bytes));
-				first.get_or_insert((bytes, millis));
+				cut_bytes = cut_bytes.saturating_add(bytes.map_or(0, |bytes| bytes));
+				if first {
+					(video_bytes, millis, first) = (bytes, this_millis, false);
+				}
 				if let Some(cut) = cut {
 					cuts.push(CutFile {
 						cut: *cut,
 						video_bytes: bytes,
-						duration_ms: millis,
+						duration_ms: this_millis,
 					});
 				}
 			}
-			let (video_bytes, millis) = match first {
-				Some(first) => first,
-				None => (None, None),
-			};
 			week_millis = week_millis.zip(millis).map(|(sum, millis)| sum.saturating_add(millis));
 			let folder = &files.folder;
 			let rest_bytes = if tokio::fs::metadata(folder).await.is_ok_and(|meta| meta.is_dir()) {
-				Some(bytes_under(folder).await.saturating_sub(videos_bytes))
+				Some(bytes_under(folder).await.saturating_sub(cut_bytes))
 			} else {
 				None
 			};
@@ -525,10 +524,7 @@ pub async fn let_go(db: &SqlitePool, feed: Feed, subject: &str, folders: Folders
 	let Some(files) = located(&mut tx, feed, subject, folders.renders, folders.input, key).await? else {
 		// A receipt names an episode home held: one let go and since gone
 		// (its account's rows, a withdrawn version) has nothing left to remove.
-		return Ok(match feed.receipt(&mut tx, subject, key, step).await? {
-			Some(receipt) => LetGo::Gone(receipt),
-			None => LetGo::NoEpisode,
-		});
+		return Ok(feed.receipt(&mut tx, subject, key, step).await?.map_or(LetGo::NoEpisode, LetGo::Gone));
 	};
 	if let Some(receipt) = feed.receipt(&mut tx, subject, key, step).await? {
 		let whole = whole(feed, &mut tx, &week).await?;

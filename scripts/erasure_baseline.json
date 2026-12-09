@@ -725,8 +725,7 @@
         "size: i64::try_from(size).unwrap_or(i64::MAX),": 1
       },
       "fn list": {
-        "let of = u32::try_from(keys.len()).unwrap_or(u32::MAX);": 1,
-        "let video_bytes = tokio::fs::metadata(&video).await.ok().filter(std::fs::Metadata::is_file).map(|meta| meta.len());": 1
+        "let of = u32::try_from(keys.len()).unwrap_or(u32::MAX);": 1
       }
     }
   },

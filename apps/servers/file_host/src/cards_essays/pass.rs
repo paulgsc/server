@@ -699,24 +699,8 @@ async fn export(db: &SqlitePool, given: &Given, clock: &(dyn Fn() -> DateTime<Ut
 				continue;
 			}
 		}
-		// A conversation episode of this feed holds its key: refused, said as
-		// every refusal is, until that episode is withdrawn (#1343).
-		if key_taken(db, &essay.key).await? {
-			pass.refused += 1;
-			if say_refused_as(&given.status, &essay.key, String::from("reason=key-taken\n"), String::from(KEY_TAKEN))
-				.await
-				.is_err()
-			{
-				pass.failures.push("export");
-			}
+		if refused_for_its_key(db, given, &essay.key, pass).await? {
 			continue;
-		}
-		// No longer taken (that episode withdrawn): its refusal goes.
-		if tokio::fs::read(given.status.join(String::from(&essay.key) + ".refused"))
-			.await
-			.is_ok_and(|said| said == b"reason=key-taken\n")
-		{
-			clear_refused(&given.status, &essay.key).await;
 		}
 		let named = {
 			let essay = serde_json::from_slice::<Value>(&body).unwrap_or(Value::Null);
@@ -811,6 +795,29 @@ fn refusal_files(refusal: &essay_media::Refusal) -> (String, String) {
 async fn say_refused(status: &Path, key: &str, refusal: &essay_media::Refusal) -> std::io::Result<()> {
 	let (refused, log) = refusal_files(refusal);
 	say_refused_as(status, key, refused, log).await
+}
+
+/// Whether `key` is refused because a conversation episode of the feed
+/// holds it, said as every refusal is, until that episode is withdrawn
+/// (#1343); one no longer taken has its refusal cleared.
+async fn refused_for_its_key(db: &SqlitePool, given: &Given, key: &str, pass: &mut Pass) -> Result<bool, sqlx::Error> {
+	if key_taken(db, key).await? {
+		pass.refused += 1;
+		if say_refused_as(&given.status, key, String::from("reason=key-taken\n"), String::from(KEY_TAKEN))
+			.await
+			.is_err()
+		{
+			pass.failures.push("export");
+		}
+		return Ok(true);
+	}
+	if tokio::fs::read(given.status.join(String::from(key) + ".refused"))
+		.await
+		.is_ok_and(|said| said == b"reason=key-taken\n")
+	{
+		clear_refused(&given.status, key).await;
+	}
+	Ok(false)
 }
 
 /// The words of an essay whose key a conversation episode holds (#1343): a
