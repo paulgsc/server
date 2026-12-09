@@ -70,7 +70,7 @@ fn is_source_id(text: &str) -> bool {
 /// link the phone's URL parse would take; the phone parses the rest.
 fn is_https(text: &str) -> bool {
 	let link = text.trim();
-	text.chars().count() <= MAX_URL && link.len() > 6 && link.get(..6).is_some_and(|scheme| scheme.eq_ignore_ascii_case("https:"))
+	link.chars().count() <= MAX_URL && link.len() > 6 && link.get(..6).is_some_and(|scheme| scheme.eq_ignore_ascii_case("https:"))
 }
 
 /// An instant as `z.iso.datetime()` takes one: UTC (`Z`), to the minute or

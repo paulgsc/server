@@ -997,7 +997,8 @@ nowhere is marked as such and belongs to review.
       match the listing's SHA-256 and parse as JSON), its hash, size and
       sequence number, and when home read it. Read only by
       `GET /jobs/digests` and `GET /jobs/briefs` (`brief`'s digests, and its
-      briefs and prep plans), `GET /jobs/runs` (the jobs routine's
+      briefs and prep plans, the latter in the order they arrived after the
+      one the phone last got, from the first without one), `GET /jobs/runs` (the jobs routine's
       `run-jobs-*` records in `run`), `GET /routine/files` (`scene`,
       `drama` and the other `run` records) and `GET /leetype/session-files`
       and `GET /leetype/session-files/:name` (`leetype`, invariant 27), each

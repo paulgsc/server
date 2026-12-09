@@ -215,7 +215,11 @@ pub(crate) struct HeldBrief {
 /// routine wrote for jobs that wait on the caller (paulgsc/some-ui#3789,
 /// JOBMAIL-BRIEF), in the order they arrived, at most
 /// [`BRIEFS_PER_ANSWER`]: those that arrived after the one `after` names
-/// (the last the phone holds), or from the first without it. Never in name
+/// (the last the phone holds), or from the very first without it: the phone
+/// sends the name of the last file it got, and on a `422` (it names a file
+/// home holds for no one by that name, as after an account is made anew)
+/// starts over with no `after`. An `after` naming a file home holds always
+/// answers. Never in name
 /// order: a correction (`-r2`) sorts before the file it corrects, and
 /// would never be served after it. A correction comes under a new name,
 /// beside the file it corrects. Read only: the `mailbox` poller is their one

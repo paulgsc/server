@@ -11,7 +11,9 @@
 //! GET /jobs/briefs       → { briefs }: the briefs and prep plans the Jobs
 //!                          brief routine wrote, `{ name, body }` in the
 //!                          order they arrived, at most 20; `?after=<name>`
-//!                          for those that arrived after it
+//!                          for those that arrived after it (the last one
+//!                          held), none for the first; on a 422, start over
+//!                          with no `after`
 //! GET /jobs/runs         → { runs }: the jobs routine's run records home
 //!                          holds, newest first, at most 7
 //! PUT /jobs/notice       → { change }: tell this phone, through FCM, when a
