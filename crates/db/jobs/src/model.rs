@@ -23,6 +23,7 @@ pub const EVENT_BODY_CEILING: usize = 256 * 1024;
 
 const MAX_ID_CHARS: usize = 64;
 const MAX_NOTE_CHARS: usize = 2_000;
+const MAX_ANSWER_NOTE_CHARS: usize = 500;
 const MAX_FINGERPRINT_CHARS: usize = 400;
 const MAX_VOICE: usize = 20;
 const MAX_SHARED_VOICE: usize = 200;
@@ -79,6 +80,46 @@ pub enum Outcome {
 #[serde(rename_all = "kebab-case")]
 pub enum Source {
 	Mail,
+}
+
+/// What the owner answered of an outcome that waits on them
+/// (paulgsc/some-ui#3789, JOBMAIL-FIRST and JOBMAIL-BRIEF): each stops it
+/// waiting.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Answer {
+	/// I've done my part.
+	Done,
+	/// I'll take the next step.
+	Go,
+	/// I won't, and why ([`DeclineReason`]).
+	NoGo,
+}
+
+/// Why the owner declines a next step: first-class data about them, said
+/// with every `no-go` (the owner, paulgsc/some-ui#3789, call C1955).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum DeclineReason {
+	/// I expect I won't do well at the interview.
+	Interview,
+	/// I expect I won't do well at the assessment.
+	Assessment,
+	Role,
+	Company,
+	Pay,
+	Timing,
+	Other,
+}
+
+/// How ready the owner feels for a next step they take, said with a `go`
+/// or not at all.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Readiness {
+	Ready,
+	Unsure,
+	NotReady,
 }
 
 /// How applying ended.
@@ -234,6 +275,26 @@ pub enum Event {
 		at: String,
 		outcome_id: String,
 	},
+	/// What the owner answered of an outcome that waits on them, named by
+	/// its id: they did their part (`done`), or go or not on its next step
+	/// (`go`, `no-go`). The outcome must be one the record holds; it stays,
+	/// and it waits no more.
+	#[serde(rename_all = "camelCase")]
+	Answered {
+		id: String,
+		at: String,
+		outcome_id: String,
+		answer: Answer,
+		/// Why not: said with every `no-go`, and only with one.
+		#[serde(default, skip_serializing_if = "Option::is_none")]
+		reason: Option<DeclineReason>,
+		/// How ready: only with a `go`, and never needed.
+		#[serde(default, skip_serializing_if = "Option::is_none")]
+		readiness: Option<Readiness>,
+		/// The owner's own few words, if any.
+		#[serde(default, skip_serializing_if = "Option::is_none")]
+		note: Option<String>,
+	},
 	Disagree {
 		id: String,
 		at: String,
@@ -279,6 +340,7 @@ impl Event {
 			| Self::Debrief { id, .. }
 			| Self::Outcome { id, .. }
 			| Self::OutcomeWithdrawn { id, .. }
+			| Self::Answered { id, .. }
 			| Self::Disagree { id, .. }
 			| Self::Scout { id, .. }
 			| Self::Shared { id, .. }
@@ -300,6 +362,7 @@ impl Event {
 			| Self::Debrief { at, .. }
 			| Self::Outcome { at, .. }
 			| Self::OutcomeWithdrawn { at, .. }
+			| Self::Answered { at, .. }
 			| Self::Disagree { at, .. }
 			| Self::Scout { at, .. }
 			| Self::Shared { at, .. }
@@ -420,6 +483,23 @@ fn shared_ok(problems: &mut Vec<Problem>, day: &str, file: &str, through: i64, v
 	voice_ok(problems, voice, MAX_SHARED_VOICE);
 }
 
+/// Problems with an answer to an outcome: the outcome's id, and which of
+/// `reason` and `readiness` go with the answer given.
+fn answered_ok(problems: &mut Vec<Problem>, outcome_id: &str, answer: Answer, reason: Option<DeclineReason>, readiness: Option<Readiness>, note: Option<&str>) {
+	if !is_event_id(outcome_id) {
+		problems.push(("outcomeId", "must be the id of an outcome"));
+	}
+	if (answer == Answer::NoGo) != reason.is_some() {
+		problems.push(("reason", "is said with every no-go, and only with one"));
+	}
+	if readiness.is_some() && answer != Answer::Go {
+		problems.push(("readiness", "is said only with a go"));
+	}
+	if note.is_some_and(|note| too_long(note, MAX_ANSWER_NOTE_CHARS)) {
+		problems.push(("note", "is at most 500 characters"));
+	}
+}
+
 /// The problems with one event's payload, by its type.
 fn payload(event: &Event, problems: &mut Vec<Problem>) {
 	match event {
@@ -497,6 +577,14 @@ fn payload(event: &Event, problems: &mut Vec<Problem>) {
 				problems.push(("outcomeId", "must be the phone's id for an outcome"));
 			}
 		}
+		Event::Answered {
+			outcome_id,
+			answer,
+			reason,
+			readiness,
+			note,
+			..
+		} => answered_ok(problems, outcome_id, *answer, *reason, *readiness, note.as_deref()),
 		Event::Disagree { day, fingerprint, note, .. } => {
 			if !is_day(day) {
 				problems.push(("day", "must be a calendar day, YYYY-MM-DD"));
@@ -705,6 +793,51 @@ mod tests {
 		assert_eq!(instant("2026-10-18"), None);
 		let event: Event = parse_event("e1", debrief().to_string().as_bytes()).unwrap();
 		assert_eq!((event.id(), event.at()), ("e1", "2026-10-18T22:10:00.000Z"));
+	}
+
+	/// An answer to an outcome names it, and says why with every `no-go`
+	/// and only then; how ready only with a `go` (C1955). Each shape reads
+	/// and writes back as it came.
+	#[test]
+	fn an_answer_says_why_with_a_no_go_and_how_ready_only_with_a_go() {
+		let answer = |extra: Value| {
+			let mut event = json!({ "id": "e2", "at": "2026-12-09T10:00:00.000Z", "type": "answered", "outcomeId": "mail-18c2a" });
+			for (key, value) in extra.as_object().unwrap() {
+				event[key] = value.clone();
+			}
+			event
+		};
+		for good in [
+			answer(json!({ "answer": "done" })),
+			answer(json!({ "answer": "done", "note": "Sent the form back" })),
+			answer(json!({ "answer": "go" })),
+			answer(json!({ "answer": "go", "readiness": "not-ready", "note": "Need a week" })),
+			answer(json!({ "answer": "no-go", "reason": "interview" })),
+			answer(json!({ "answer": "no-go", "reason": "assessment", "note": "Timed coding" })),
+		] {
+			let parsed = parse_event("e2", good.to_string().as_bytes()).unwrap_or_else(|problems| panic!("{good}: {problems:?}"));
+			assert_eq!(serde_json::to_value(&parsed).unwrap(), good, "{good}");
+		}
+		assert_eq!(fields("e2", &answer(json!({ "answer": "no-go" }))), ["reason"], "a no-go says why");
+		assert_eq!(fields("e2", &answer(json!({ "answer": "done", "reason": "pay" }))), ["reason"], "only a no-go says why");
+		assert_eq!(fields("e2", &answer(json!({ "answer": "go", "reason": "pay" }))), ["reason"]);
+		assert_eq!(
+			fields("e2", &answer(json!({ "answer": "no-go", "reason": "pay", "readiness": "ready" }))),
+			["readiness"],
+			"only a go says how ready"
+		);
+		assert_eq!(fields("e2", &answer(json!({ "answer": "done", "readiness": "unsure" }))), ["readiness"]);
+		assert_eq!(fields("e2", &answer(json!({ "answer": "done", "note": "x".repeat(501) }))), ["note"]);
+		let mut far = answer(json!({ "answer": "done" }));
+		far["outcomeId"] = json!("../e0");
+		assert_eq!(fields("e2", &far), ["outcomeId"]);
+		for off in [
+			json!({ "answer": "maybe" }),
+			json!({ "answer": "no-go", "reason": "boring" }),
+			json!({ "answer": "done", "mood": "tired" }),
+		] {
+			assert_eq!(fields("e2", &answer(off.clone())), ["body"], "{off}");
+		}
 	}
 
 	/// An outcome the owner's Jobs routine read in their mail says so
