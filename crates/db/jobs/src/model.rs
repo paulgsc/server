@@ -555,6 +555,21 @@ fn shared_ok(problems: &mut Vec<Problem>, day: &str, file: &str, through: i64, v
 	voice_ok(problems, voice, MAX_SHARED_VOICE);
 }
 
+/// Problems with an application read in mail: its fingerprint, which must
+/// be its company's, title's and place's, each of those, its day and its
+/// note.
+fn applied_ok(problems: &mut Vec<Problem>, fingerprint: &str, [company, title, location]: [&str; 3], on: &str, note: &str) {
+	fingerprint_ok(problems, fingerprint);
+	for (field, part) in [("company", company), ("title", title), ("location", location)] {
+		posting_part_ok(problems, field, part);
+	}
+	if fingerprint != self::fingerprint(company, title, location) {
+		problems.push(("fingerprint", "must be the fingerprint of its company, title and location"));
+	}
+	on_ok(problems, on);
+	mail_note_ok(problems, note);
+}
+
 fn on_ok(problems: &mut Vec<Problem>, on: &str) {
 	if !is_day(on) {
 		problems.push(("on", "must be a calendar day, YYYY-MM-DD"));
@@ -712,18 +727,7 @@ fn payload(event: &Event, problems: &mut Vec<Problem>) {
 			on,
 			note,
 			..
-		} => {
-			fingerprint_ok(problems, fingerprint);
-			let parts = [("company", company), ("title", title), ("location", location)];
-			for (field, part) in parts {
-				posting_part_ok(problems, field, part);
-			}
-			if *fingerprint != self::fingerprint(company, title, location) {
-				problems.push(("fingerprint", "must be the fingerprint of its company, title and location"));
-			}
-			on_ok(problems, on);
-			mail_note_ok(problems, note);
-		}
+		} => applied_ok(problems, fingerprint, [company, title, location], on, note),
 		Event::MailWaiting { company, on, note, .. } => {
 			posting_part_ok(problems, "company", company);
 			on_ok(problems, on);
@@ -1060,7 +1064,10 @@ mod tests {
 			let mut odd = applied.clone();
 			odd["company"] = json!(part);
 			odd["fingerprint"] = json!(super::fingerprint(part, "B", "C"));
-			let found = parse_event("mail-18c2b", odd.to_string().as_bytes()).err().unwrap_or_default();
+			let found = match parse_event("mail-18c2b", odd.to_string().as_bytes()) {
+				Ok(_) => Vec::new(),
+				Err(problems) => problems,
+			};
 			assert_eq!(found.iter().any(|(field, _)| *field == "company"), refused, "{part:?}");
 		}
 		let mut board = applied;
