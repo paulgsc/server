@@ -62,7 +62,9 @@
 //! event with the outcomes waiting on it, and the replies waiting on the
 //! owner that match no application (`some-ui.job-waiting/1`), recorded as
 //! `mail-waiting` events as they are kept. One message is one event: a
-//! second file of it is kept and never recorded, counted once.
+//! second file of it is kept and never recorded, counted once, but for an
+//! application whose message's outcome still waits under its id, which is
+//! recorded, that outcome then never recorded and counted once.
 //! Nothing announces one: rejections are silent (the owner, 2026-12-08), so
 //! it is only appended to the record, and a refusal is counted by why alone.
 //!
@@ -1666,6 +1668,11 @@ fn is_sent(text: &str) -> bool {
 /// [`record_waiting_outcomes`] records the rest, and those whose pick taken
 /// reached home since, on the first pass of a later process.
 ///
+/// A second file of a message whose outcome was kept first and still waits
+/// under its id: a waiting reply is kept and not recorded, so the outcome
+/// keeps waiting; an application is recorded, since the outcome may wait on
+/// it alone, and that outcome is then never recorded. Each is counted once.
+///
 /// Idempotent on the event's id: the record takes the same event again as
 /// `unchanged` and writes nothing.
 async fn keep_mail_read(db: &SqlitePool, deletion: &DeletionLock, subject: &str, item: ItemIn<'_>, now: &str) -> Result<Recorded, mailbox_repo::MailboxError> {
@@ -1747,12 +1754,14 @@ const SECOND_FILE: &str = "a second file of one message, whose outcome waits und
 /// its own message took its id.
 const SHADOWED: &str = "an outcome kept to wait is never recorded: an application read of its own message took its id";
 
-/// Whether `subject` holds the outcome file of the message `read` is of:
-/// one the mail pass read first, which waits under the same id.
+/// Whether `subject` holds the outcome file of the message `read` is of,
+/// still waiting: one the mail pass read first, under the same id, which the
+/// record holds no event under yet.
 async fn held_outcome_of(tx: &mut sqlx::SqliteConnection, subject: &str, read: &MailRead) -> Result<bool, mailbox_repo::MailboxError> {
 	let (MailRead::Application(file) | MailRead::Outcome(file) | MailRead::Waiting(file)) = read;
 	let name = String::from("outcome-") + &file.id + ".json";
-	Ok(mailbox_repo::held_sha256(tx, subject, Folder::Outcome.as_str(), &name).await?.is_some())
+	let held = mailbox_repo::held_sha256(tx, subject, Folder::Outcome.as_str(), &name).await?.is_some();
+	Ok(held && !jobs_repo::holds(tx, subject, &file.id).await?)
 }
 
 /// As [`keep`], for a file about to be archived.

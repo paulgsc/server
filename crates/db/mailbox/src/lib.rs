@@ -1118,8 +1118,9 @@ pub struct WaitingOutcome {
 ///
 /// What one is put to the `outcome` folder as (paulgsc/some-ui
 /// `packages/job-desk`). The folder holds what the mail pass read: these,
-/// which never wait, the outcomes (`some-ui.job-outcome/1`) and the replies
-/// waiting on the owner (`some-ui.job-waiting/1`), which never wait either.
+/// which never wait, the outcomes (`some-ui.job-outcome/1`), which may wait
+/// on their application, and the replies waiting on the owner
+/// (`some-ui.job-waiting/1`), which never wait.
 pub const APPLICATION_SCHEMA: &str = "some-ui.job-application/1";
 
 /// The schema of a reply read in mail that waits on the owner and matches
