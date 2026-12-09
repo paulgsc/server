@@ -185,7 +185,9 @@ pub const ASKS: [Folder; 10] = [
 /// each recorded as the Jobs record's `outcome` event as it is kept
 /// ([`keep_mail_read`]).
 ///
-/// The routine's digests (`GET /jobs/digests`), its word sets, dramas and run
+/// The routine's digests (`GET /jobs/digests`) and the Jobs brief routine's
+/// briefs and prep plans (`GET /jobs/briefs`, kept only when each reads as
+/// one, `jobs_repo::brief`), its word sets, dramas and run
 /// records (`GET /routine/files`), its `LeetType` session files
 /// (`GET /leetype/session-files`), and its answers to Studio takes' pickups
 /// (`picked`), each of which moves its take to `picked-up` as it is kept
@@ -689,6 +691,12 @@ async fn read_one<T: MailboxTransport>(
 	};
 	if serde_json::from_slice::<IgnoredAny>(&body).is_err() {
 		outcome.refused.push("not_json");
+		return Ok(true);
+	}
+	// A brief or a prep plan the Jobs brief routine wrote is kept only if it
+	// reads as one under its own name (paulgsc/some-ui#3789, JOBMAIL-BRIEF).
+	if folder == Folder::Brief && jobs_repo::brief::is_brief_name(&item.name) && !jobs_repo::brief::reads(&item.name, &body) {
+		outcome.refused.push("not_a_brief");
 		return Ok(true);
 	}
 	let kept = ItemIn {
@@ -2119,6 +2127,34 @@ mod tests {
 
 	async fn held(pool: &SqlitePool) -> Vec<String> {
 		sqlx::query_scalar("SELECT name FROM mailbox_item ORDER BY seq").fetch_all(pool).await.unwrap()
+	}
+
+	/// paulgsc/some-ui#3789 (JOBMAIL-BRIEF): a brief or a prep plan the Jobs
+	/// brief routine wrote is kept, verbatim, when it reads as one under its
+	/// own name; one that does not, or is named for another outcome, is
+	/// refused, neither kept nor counted as read, as a broken file is.
+	#[tokio::test]
+	async fn a_brief_is_kept_only_when_it_reads_as_one() {
+		const BRIEF: &str = include_str!("../../../../../crates/db/jobs/testdata/sample.brief.json");
+		const PREP: &str = include_str!("../../../../../crates/db/jobs/testdata/sample.prep.json");
+		let (pool, fake) = (pool().await, Fake::default());
+		fake.add(1, "job-brief-mail-18c2f0a9b3d4e5f7.json", BRIEF);
+		fake.add(2, "job-prep-mail-18c2f0a9b3d4e5f7-r2.json", PREP);
+		fake.add(3, "job-brief-mail-other.json", BRIEF);
+		fake.add(4, "job-prep-mail-18c2f0a9b3d4e5f7.json", &PREP.replacen('{', "{\"mood\": \"tired\",", 1));
+		let (name, body) = digest("2026-12-09");
+		fake.add(5, &name, &body);
+		let outcome = pass(&pool, &fake).await.unwrap();
+		assert_eq!(outcome.refused, ["not_a_brief", "not_a_brief"]);
+		assert_eq!(
+			held(&pool).await,
+			["job-brief-mail-18c2f0a9b3d4e5f7.json", "job-prep-mail-18c2f0a9b3d4e5f7-r2.json", name.as_str()]
+		);
+		let body: Vec<u8> = sqlx::query_scalar("SELECT body FROM mailbox_item WHERE name = 'job-brief-mail-18c2f0a9b3d4e5f7.json'")
+			.fetch_one(&pool)
+			.await
+			.unwrap();
+		assert_eq!(body, BRIEF.as_bytes(), "verbatim");
 	}
 
 	#[tokio::test]

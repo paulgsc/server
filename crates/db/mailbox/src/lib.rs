@@ -145,6 +145,69 @@ pub struct Digest {
 	pub body: Vec<u8>,
 }
 
+/// One held brief or prep plan: its name, and the file's bytes as the
+/// mailbox held them.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Brief {
+	/// `job-brief-<outcomeId>(-r<n>).json` or `job-prep-…`.
+	pub name: String,
+	pub body: Vec<u8>,
+}
+
+/// The briefs and prep plans `subject` holds from the Jobs brief routine.
+///
+/// Those `brief` holds as `job-brief-*.json` or `job-prep-*.json`
+/// (paulgsc/some-ui#3789, JOBMAIL-BRIEF), which the mailbox poller keeps
+/// only when each reads as one under its own name, in the order they
+/// arrived (the mailbox's `seq`, which only grows): those that arrived after
+/// the one named `after`, or from the first without it, at most `limit`.
+/// `None` when `after` names no brief or prep plan `subject` holds.
+///
+/// Arrival order, never name order: a correction (`-r2`) sorts before the
+/// file it corrects, and every brief's name before every prep plan's, so a
+/// phone reading on from the last name it holds by name would never be
+/// served either. A correction comes under a new name and never replaces
+/// one held: the phone reads them all.
+///
+/// # Errors
+/// Any `sqlx` failure.
+pub async fn briefs_after(conn: &mut SqliteConnection, subject: &str, after: Option<&str>, limit: i64) -> Result<Option<Vec<Brief>>, MailboxError> {
+	let from = match after {
+		None => 0,
+		Some(name) => {
+			let held = sqlx::query_scalar!(
+				r#"SELECT seq AS "seq!: i64" FROM mailbox_item
+				   WHERE subject_id = ?1 AND folder = 'brief' AND name = ?2
+				     AND (name GLOB 'job-brief-*.json' OR name GLOB 'job-prep-*.json')"#,
+				subject,
+				name
+			)
+			.fetch_optional(&mut *conn)
+			.await?;
+			let Some(seq) = held else {
+				return Ok(None);
+			};
+			seq
+		}
+	};
+	let briefs = sqlx::query_as!(
+		Brief,
+		r#"SELECT name AS "name!: String", body
+		   FROM mailbox_item
+		   WHERE subject_id = ?1 AND folder = 'brief'
+		     AND (name GLOB 'job-brief-*.json' OR name GLOB 'job-prep-*.json')
+		     AND seq > ?2
+		   ORDER BY seq, name
+		   LIMIT ?3"#,
+		subject,
+		from,
+		limit
+	)
+	.fetch_all(&mut *conn)
+	.await?;
+	Ok(Some(briefs))
+}
+
 /// The highest `seq` `subject`'s copy holds from `folder`, or 0 when it holds
 /// nothing: the mailbox is asked for items after this.
 ///
@@ -1932,7 +1995,7 @@ pub async fn reflections_as_of(conn: &mut SqliteConnection, subject: &str) -> Re
 #[cfg(test)]
 mod tests {
 	use super::{
-		archived_body, cursor, digests_after, file_leetype_log, file_outgoing, file_transcript, keep_archived, keep_item, leetype_files, leetype_log_name,
+		archived_body, briefs_after, cursor, digests_after, file_leetype_log, file_outgoing, file_transcript, keep_archived, keep_item, leetype_files, leetype_log_name,
 		next_leetype_log_number, next_transcript_number, pending_outgoing, record_handed, refuse_leetype_log, set_aside_from_routines, unfiled_leetype_logs, unfiled_transcripts,
 		Answer, ArchiveIn, Change, ItemIn, MailboxError, BRIEF, LEETYPE,
 	};
@@ -1991,6 +2054,63 @@ mod tests {
 
 	fn digest(day: &str) -> String {
 		String::from("digest-") + day + ".json"
+	}
+
+	/// The briefs and prep plans, in the order they arrived after the one
+	/// named, only the subject's own, and no other file of `brief`: a
+	/// correction and a brief arriving after a prep plan are still served.
+	#[tokio::test]
+	async fn briefs_after_answers_briefs_and_preps_in_arrival_order() {
+		let pool = pool().await;
+		for (seq, name) in [
+			(1, "job-prep-mail-1.json"),
+			(2, "job-brief-mail-1.json"),
+			(3, "digest-2026-12-09.json"),
+			(4, "job-brief-mail-1-r2.json"),
+			(5, "job-brief-mail-2.json"),
+			(6, "job-briefs.txt"),
+		] {
+			keep(&pool, A, name, seq, name).await.unwrap();
+		}
+		keep(&pool, B, "job-brief-mail-9.json", 1, "b").await.unwrap();
+		let names = |after: Option<&'static str>, limit: i64| {
+			let pool = pool.clone();
+			async move {
+				briefs_after(&mut pool.acquire().await.unwrap(), A, after, limit)
+					.await
+					.unwrap()
+					.unwrap()
+					.into_iter()
+					.map(|brief| brief.name)
+					.collect::<Vec<_>>()
+			}
+		};
+		assert_eq!(
+			names(None, 10).await,
+			["job-prep-mail-1.json", "job-brief-mail-1.json", "job-brief-mail-1-r2.json", "job-brief-mail-2.json"]
+		);
+		assert_eq!(
+			names(Some("job-brief-mail-1.json"), 10).await,
+			["job-brief-mail-1-r2.json", "job-brief-mail-2.json"],
+			"the correction, though its name sorts first"
+		);
+		assert_eq!(names(Some("job-prep-mail-1.json"), 10).await.len(), 3, "the briefs after a prep plan");
+		assert_eq!(names(None, 2).await, ["job-prep-mail-1.json", "job-brief-mail-1.json"], "at most the limit");
+		let held = briefs_after(&mut pool.acquire().await.unwrap(), A, Some("job-brief-mail-1-r2.json"), 10)
+			.await
+			.unwrap()
+			.unwrap();
+		assert_eq!(held[0].body, b"job-brief-mail-2.json", "the body as the mailbox held it");
+		for unknown in ["job-brief-mail-9.json", "digest-2026-12-09.json"] {
+			assert!(briefs_after(&mut pool.acquire().await.unwrap(), A, Some(unknown), 10).await.unwrap().is_none(), "{unknown}");
+		}
+		assert!(
+			briefs_after(&mut pool.acquire().await.unwrap(), B, Some("job-brief-mail-1.json"), 10)
+				.await
+				.unwrap()
+				.is_none(),
+			"A's name is not B's"
+		);
 	}
 
 	#[tokio::test]
