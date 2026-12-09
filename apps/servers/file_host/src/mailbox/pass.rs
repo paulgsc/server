@@ -204,7 +204,7 @@ pub const APPLICATION_SCHEMA: &str = mailbox_repo::APPLICATION_SCHEMA;
 /// What a reply the Jobs routine read in the owner's mail that waits on them
 /// but matches no application, in the same `outcome` folder, is
 /// (paulgsc/some-ui#3789, `@some-ui/job-desk`).
-pub const WAITING_SCHEMA: &str = "some-ui.job-waiting/1";
+pub const WAITING_SCHEMA: &str = mailbox_repo::WAITING_SCHEMA;
 
 /// The one note an application read in mail carries (`@some-ui/job-desk`).
 const APPLIED_NOTE: &str = "Applied, by email";
@@ -699,13 +699,10 @@ async fn read_one<T: MailboxTransport>(
 	let kept = if folder == Folder::Outcome {
 		match keep_mail_read(db, deletion, subject, kept, &now()).await {
 			Ok(Recorded::Kept(change)) => Ok(change),
-			Ok(Recorded::Unrecorded(change)) => {
+			Ok(Recorded::Unrecorded(change, why)) => {
 				// Kept, so the cursor moves on and nothing stays open; counted
 				// once, here, by why alone.
-				Counted::alone(
-					Step::MailboxReadBody,
-					&"outcome: a file read in mail under an id the Jobs record holds as another event is kept and not recorded",
-				);
+				Counted::alone(Step::MailboxReadBody, &format_args!("outcome: {why}"));
 				Ok(change)
 			}
 			Ok(Recorded::Refused(why)) => {
@@ -1492,11 +1489,11 @@ struct MailWaiting {
 enum Recorded {
 	/// Kept, and recorded when it is new.
 	Kept(Change),
-	/// Kept and not recorded: the record holds its id as another event
-	/// (`rewritten`). One message is one event, and the record is never
-	/// rewritten; the file is kept so the cursor moves on, and it is counted
-	/// once, as a failure, never held open.
-	Unrecorded(Change),
+	/// Kept and not recorded, and why: the record holds its id as another
+	/// event, or its message's outcome waits under it. One message is one
+	/// event, and the record is never rewritten; the file is kept so the
+	/// cursor moves on, and it is counted once, as a failure, never held open.
+	Unrecorded(Change, &'static str),
 	/// Neither kept nor recorded, and why (`metrics::mailbox::REFUSALS`).
 	Refused(&'static str),
 }
@@ -1682,11 +1679,15 @@ async fn keep_mail_read(db: &SqlitePool, deletion: &DeletionLock, subject: &str,
 		tx.commit().await?;
 		return Ok(Recorded::Kept(change));
 	}
-	// A second file of one message: its outcome was kept first, and waits
-	// under this id, which the record does not hold yet.
-	if !matches!(read, MailRead::Outcome(_)) && held_outcome_of(&mut tx, subject, &read).await? {
+	// A second file of one message whose outcome was kept first and waits
+	// under this id, which the record does not hold yet. A waiting reply is
+	// kept and not recorded: the outcome keeps waiting. An application is
+	// recorded, since the outcome may wait on it alone, and the outcome under
+	// its id is then never recorded, counted once below.
+	let shadowed = !matches!(read, MailRead::Outcome(_)) && held_outcome_of(&mut tx, subject, &read).await?;
+	if shadowed && matches!(read, MailRead::Waiting(_)) {
 		tx.commit().await?;
-		return Ok(Recorded::Unrecorded(change));
+		return Ok(Recorded::Unrecorded(change, SECOND_FILE));
 	}
 	let (event, application) = match read {
 		MailRead::Application(application) => (application, true),
@@ -1695,7 +1696,7 @@ async fn keep_mail_read(db: &SqlitePool, deletion: &DeletionLock, subject: &str,
 			if !jobs_repo::applied_to(&mut tx, subject, &outcome.fingerprint).await? {
 				if jobs_repo::holds(&mut tx, subject, &outcome.id).await? {
 					tx.commit().await?;
-					return Ok(Recorded::Unrecorded(change));
+					return Ok(Recorded::Unrecorded(change, HELD_OTHERWISE));
 				}
 				tx.commit().await?;
 				// The folder alone: never the posting, the company or the outcome.
@@ -1713,7 +1714,7 @@ async fn keep_mail_read(db: &SqlitePool, deletion: &DeletionLock, subject: &str,
 		Err(jobs_repo::JobsError::Rewritten) => {
 			// `put_event` decides before it writes: only the file is kept.
 			tx.commit().await?;
-			return Ok(Recorded::Unrecorded(change));
+			return Ok(Recorded::Unrecorded(change, HELD_OTHERWISE));
 		}
 		Err(jobs_repo::JobsError::Storage(err)) => return Err(mailbox_repo::MailboxError::Storage(err)),
 		Err(other) => return Err(mailbox_repo::MailboxError::Storage(sqlx::Error::Protocol(other.to_string()))),
@@ -1727,12 +1728,24 @@ async fn keep_mail_read(db: &SqlitePool, deletion: &DeletionLock, subject: &str,
 		0
 	};
 	tx.commit().await?;
+	if shadowed {
+		Counted::alone(Step::MailboxReadBody, &format_args!("outcome: {SHADOWED}"));
+	}
 	if recorded > 0 {
 		// A count alone: never the posting, the company or the outcome.
 		tracing::info!(recorded, "outcomes read in mail recorded once the application read in mail reached home");
 	}
 	Ok(Recorded::Kept(change))
 }
+
+/// Why a file read in mail is kept and never recorded: the record holds its
+/// id as another event.
+const HELD_OTHERWISE: &str = "a file read in mail under an id the Jobs record holds as another event is kept and not recorded";
+/// Why: its message's outcome was kept first and waits under its id.
+const SECOND_FILE: &str = "a second file of one message, whose outcome waits under its id, is kept and not recorded";
+/// Why an outcome kept to wait is never recorded: an application read of
+/// its own message took its id.
+const SHADOWED: &str = "an outcome kept to wait is never recorded: an application read of its own message took its id";
 
 /// Whether `subject` holds the outcome file of the message `read` is of:
 /// one the mail pass read first, which waits under the same id.
@@ -3787,6 +3800,20 @@ mod tests {
 			.unwrap();
 		assert_eq!(under_id, 0, "neither is recorded");
 		assert_eq!(failures(&snapshotter), [(String::from("read_body"), 1)]);
+
+		// An application of the outcome's own message is recorded, since the
+		// outcome may wait on it alone: the outcome under its id is then never
+		// recorded, and is counted once.
+		let (name, body) = mail_outcome("mail-12", INDEED, "screen");
+		again.add_outcome(8, &name, &body);
+		let (name, body) = mail_application("mail-12", INDEED);
+		again.add_outcome(9, &name, &body);
+		let outcome = pass_at(&pool, &again, "2026-12-08T15:42:00.000Z").await.unwrap();
+		assert_eq!((outcome.kept, outcome.refused.len(), outcome.open_incoming), (2, 0, 0));
+		let ids: Vec<String> = applications(&pool).await.into_iter().map(|(id, _)| id).collect();
+		assert_eq!(ids, ["mail-12"], "the application stands");
+		assert!(!outcomes(&pool).await.iter().any(|(id, _)| id == "mail-12"));
+		assert_eq!(failures(&snapshotter), [(String::from("read_body"), 1)], "the outcome, counted once");
 		pass_at(&pool, &again, "2026-12-08T15:45:00.000Z").await.unwrap();
 		assert!(failures(&snapshotter).is_empty(), "and never again: a snapshot holds what came since the last");
 	}

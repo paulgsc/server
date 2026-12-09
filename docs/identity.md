@@ -799,8 +799,11 @@ nowhere is marked as such and belongs to review.
     process, `mailbox::pass::record_waiting_outcomes`). Each, application,
     outcome or waiting reply, is recorded under
     the id the routine gave it, one per message, so a re-read writes nothing
-    and a second file under an id held as another event is kept, never
-    recorded, and counted once (call C1954);
+    and a second file of one message is kept, never recorded, and counted
+    once (call C1954): one under an id the record holds as another event, or
+    a waiting reply whose message's outcome waits under its id; an
+    application whose message's outcome waits under its id is recorded, and
+    that outcome is then never recorded, counted once;
     with the routine's few words as its note, never the message's text; and
     it passes the same checks as the phone's (`jobs_repo::parse_event`). The
     owner takes an outcome back as any outcome, with `outcome-withdrawn`. Nothing

@@ -1122,6 +1122,10 @@ pub struct WaitingOutcome {
 /// waiting on the owner (`some-ui.job-waiting/1`), which never wait either.
 pub const APPLICATION_SCHEMA: &str = "some-ui.job-application/1";
 
+/// The schema of a reply read in mail that waits on the owner and matches
+/// no application.
+pub const WAITING_SCHEMA: &str = "some-ui.job-waiting/1";
+
 /// The oldest `limit` held outcomes the mailbox poller can record now, of
 /// every posting, or of the one `fingerprint` names.
 ///
@@ -1169,9 +1173,13 @@ pub async fn waiting_outcomes(conn: &mut SqliteConnection, subject: &str, finger
 	Ok(waiting)
 }
 
-/// How many outcomes `subject` holds in `outcome` that the Jobs record holds
-/// no event under the id of: kept, and not recorded yet, whether waiting on
-/// their application or on a pass to record them.
+/// How many outcomes `subject` holds that are not recorded yet.
+///
+/// Those it holds in `outcome` that the Jobs record holds no event under the
+/// id of, whether waiting on their application or on a pass to record them.
+/// An application or a
+/// waiting reply is never one: each is recorded as it is kept, or kept and
+/// never recorded.
 ///
 /// # Errors
 /// Any `sqlx` failure.
@@ -1179,11 +1187,17 @@ pub async fn outcomes_unrecorded(conn: &mut SqliteConnection, subject: &str) -> 
 	let count = sqlx::query_scalar!(
 		r#"SELECT COUNT(*) AS "count!: i64" FROM mailbox_item
 		   WHERE subject_id = ?1 AND folder = 'outcome'
+		     AND (CASE WHEN json_valid(CAST(mailbox_item.body AS TEXT))
+		       THEN json_extract(CAST(mailbox_item.body AS TEXT), '$.schema') END) IS NOT ?2
+		     AND (CASE WHEN json_valid(CAST(mailbox_item.body AS TEXT))
+		       THEN json_extract(CAST(mailbox_item.body AS TEXT), '$.schema') END) IS NOT ?3
 		     AND NOT EXISTS (SELECT 1 FROM jobs_event
 		       WHERE jobs_event.subject_id = ?1
 		         AND jobs_event.event_id = CASE WHEN json_valid(CAST(mailbox_item.body AS TEXT))
 		           THEN json_extract(CAST(mailbox_item.body AS TEXT), '$.id') END)"#,
-		subject
+		subject,
+		APPLICATION_SCHEMA,
+		WAITING_SCHEMA
 	)
 	.fetch_one(&mut *conn)
 	.await?;
