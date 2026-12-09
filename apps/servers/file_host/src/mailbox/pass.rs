@@ -193,6 +193,14 @@ pub const OUTCOME_SCHEMA: &str = "some-ui.job-outcome/1";
 /// confirmation that the owner applied, through Indeed or anywhere.
 pub const APPLICATION_SCHEMA: &str = mailbox_repo::APPLICATION_SCHEMA;
 
+/// What a reply the Jobs routine read in the owner's mail that waits on them
+/// but matches no application, in the same `outcome` folder, is
+/// (paulgsc/some-ui#3789, `@some-ui/job-desk`).
+pub const WAITING_SCHEMA: &str = "some-ui.job-waiting/1";
+
+/// The one note an application read in mail carries (`@some-ui/job-desk`).
+const APPLIED_NOTE: &str = "Applied, by email";
+
 /// What a transcript put to the mailbox's `transcript` folder is
 /// (paulgsc/some-ui `apps/mailbox/README.md`, "What a put must satisfy").
 pub const TRANSCRIPT_SCHEMA: &str = "some-ui.voice-transcript/1";
@@ -1436,6 +1444,27 @@ struct MailApplication {
 	schema: String,
 	id: String,
 	fingerprint: String,
+	company: String,
+	title: String,
+	location: String,
+	board: jobs_repo::Board,
+	on: String,
+	/// When the message was sent: the event's `at`.
+	sent: String,
+	note: String,
+}
+
+/// A reply the Jobs routine read in the owner's mail that waits on them and
+/// matches no application, `some-ui.job-waiting/1` (paulgsc/some-ui
+/// `packages/job-desk`): the Jobs record's `mail-waiting` event, under its
+/// id, with the schema it was put as.
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct MailWaiting {
+	schema: String,
+	id: String,
+	company: String,
+	outcome: jobs_repo::Waiting,
 	on: String,
 	/// When the message was sent: the event's `at`.
 	sent: String,
@@ -1465,15 +1494,55 @@ enum MailRead {
 	Application(ToRecord),
 	/// What came of one: the record's `outcome` event.
 	Outcome(ToRecord),
+	/// A reply that waits on the owner and matches no application: the
+	/// record's `mail-waiting` event, recorded as it is kept.
+	Waiting(ToRecord),
 }
 
 /// `item` as what the mail pass read, if it reads as an application under
-/// its own name (`applied-<id>.json`) or an outcome under its own
-/// (`outcome-<id>.json`), and holds every rule the record holds.
+/// its own name (`applied-<id>.json`), an outcome under its own
+/// (`outcome-<id>.json`) or a reply waiting on the owner under its own
+/// (`waiting-<id>.json`), and holds every rule the record holds.
 fn mail_read(name: &str, bytes: &[u8]) -> Option<MailRead> {
 	mail_application(name, bytes)
 		.map(MailRead::Application)
 		.or_else(|| mail_outcome(name, bytes).map(MailRead::Outcome))
+		.or_else(|| mail_waiting(name, bytes).map(MailRead::Waiting))
+}
+
+/// Whether `on` is the day `sent` fell on where the Jobs routine dates the
+/// owner's day ([`super::index::JOBS_ZONE`]), as `@some-ui/job-desk` holds an
+/// application or a waiting reply to.
+fn sent_on(sent: &str, on: &str) -> bool {
+	DateTime::parse_from_rfc3339(sent).is_ok_and(|sent| sent.with_timezone(&super::index::JOBS_ZONE).format("%Y-%m-%d").to_string() == on)
+}
+
+/// `item` as the Jobs record's `mail-waiting` event, if it reads as one
+/// under its own name and holds every rule the record holds.
+fn mail_waiting(name: &str, bytes: &[u8]) -> Option<ToRecord> {
+	let Ok(file) = serde_json::from_slice::<MailWaiting>(bytes) else {
+		return None;
+	};
+	let named = String::from("waiting-") + &file.id + ".json";
+	if file.schema != WAITING_SCHEMA || named != name || !is_sent(&file.sent) || !sent_on(&file.sent, &file.on) {
+		return None;
+	}
+	let body = serde_json::json!({
+		"id": &file.id,
+		"at": file.sent,
+		"type": "mail-waiting",
+		"company": file.company,
+		"event": file.outcome,
+		"on": file.on,
+		"note": file.note,
+		"source": jobs_repo::Source::Mail,
+	});
+	let body = body.to_string().into_bytes();
+	jobs_repo::parse_event(&file.id, &body).is_ok().then_some(ToRecord {
+		id: file.id,
+		fingerprint: String::new(),
+		body,
+	})
 }
 
 /// `item` as the Jobs record's `applied` event, if it reads as one under its
@@ -1483,7 +1552,7 @@ fn mail_application(name: &str, bytes: &[u8]) -> Option<ToRecord> {
 		return None;
 	};
 	let named = String::from("applied-") + &file.id + ".json";
-	if file.schema != APPLICATION_SCHEMA || named != name || !is_sent(&file.sent) {
+	if file.schema != APPLICATION_SCHEMA || named != name || !is_sent(&file.sent) || !sent_on(&file.sent, &file.on) || file.note != APPLIED_NOTE {
 		return None;
 	}
 	let body = serde_json::json!({
@@ -1491,6 +1560,10 @@ fn mail_application(name: &str, bytes: &[u8]) -> Option<ToRecord> {
 		"at": file.sent,
 		"type": "applied",
 		"fingerprint": &file.fingerprint,
+		"company": file.company,
+		"title": file.title,
+		"location": file.location,
+		"board": file.board,
 		"on": file.on,
 		"note": file.note,
 		"source": jobs_repo::Source::Mail,
@@ -1552,7 +1625,9 @@ fn is_sent(text: &str) -> bool {
 /// Keeps what the Jobs routine read in the owner's mail, and records it in
 /// the Jobs record in the same transaction, as [`keep`] does a pickup's
 /// answer (paulgsc/some-ui#3789): an application as the record's `applied`
-/// event, and what came of one as its `outcome` event.
+/// event, what came of one as its `outcome` event, and a reply that waits on
+/// the owner but matches no application as its `mail-waiting` event, which
+/// waits on nothing.
 ///
 /// Refused, and neither kept nor recorded, as a broken file is: one that
 /// reads as neither under its own name (`not_an_outcome`, the folder's
@@ -1585,6 +1660,7 @@ async fn keep_mail_read(db: &SqlitePool, deletion: &DeletionLock, subject: &str,
 	}
 	let (event, application) = match read {
 		MailRead::Application(application) => (application, true),
+		MailRead::Waiting(waiting) => (waiting, false),
 		MailRead::Outcome(outcome) => {
 			if !jobs_repo::applied_to(&mut tx, subject, &outcome.fingerprint).await? {
 				if jobs_repo::holds(&mut tx, subject, &outcome.id).await? {
@@ -3653,11 +3729,15 @@ mod tests {
 	/// A posting applied to through Indeed: no pick on the phone, no `taken`.
 	const INDEED: &str = "indeed co|data analyst|remote";
 
+	/// An application to the posting [`INDEED`] names, as the mail pass puts
+	/// it (`some-ui.job-application/1`).
 	fn mail_application(id: &str, fingerprint: &str) -> (String, String) {
+		assert_eq!(fingerprint, INDEED, "its company, title and location are INDEED's");
 		(
 			String::from("applied-") + id + ".json",
 			serde_json::json!({
 				"schema": "some-ui.job-application/1", "id": id, "fingerprint": fingerprint,
+				"company": "Indeed Co.", "title": "Data Analyst", "location": "Remote", "board": "indeed",
 				"on": "2026-12-08", "sent": "2026-12-08T13:00:00Z", "note": "Applied, by email"
 			})
 			.to_string(),
@@ -3697,6 +3777,7 @@ mod tests {
 			serde_json::from_str::<serde_json::Value>(&applied[0].1).unwrap(),
 			serde_json::json!({
 				"id": "mail-20", "at": "2026-12-08T13:00:00Z", "type": "applied", "fingerprint": INDEED,
+				"company": "Indeed Co.", "title": "Data Analyst", "location": "Remote", "board": "indeed",
 				"on": "2026-12-08", "note": "Applied, by email", "source": "mail"
 			}),
 			"the record's application, from mail, with no pick behind it"
@@ -3736,6 +3817,7 @@ mod tests {
 			.unwrap();
 		let applied = serde_json::json!({
 			"id": "mail-30", "at": "2026-12-08T13:00:00Z", "type": "applied", "fingerprint": INDEED,
+			"company": "Indeed Co.", "title": "Data Analyst", "location": "Remote", "board": "indeed",
 			"on": "2026-12-08", "note": "Applied, by email", "source": "mail"
 		});
 		let mut conn = pool.acquire().await.unwrap();
@@ -3767,13 +3849,70 @@ mod tests {
 		fake.add_outcome(1, "outcome-mail-41.json", &body);
 		let (name, body) = mail_application("mail-42", INDEED);
 		fake.add_outcome(2, &name, &body.replace("\"note\"", "\"pickId\":\"blu-7f2a\",\"note\""));
+		let (name, body) = mail_application("mail-43", INDEED);
+		fake.add_outcome(3, &name, &body.replace("Data Analyst", "Data Scientist"));
+		let (name, body) = mail_application("mail-44", INDEED);
+		fake.add_outcome(4, &name, &body.replace("\"on\":\"2026-12-08\"", "\"on\":\"2026-12-07\""));
+		let (name, body) = mail_application("mail-45", INDEED);
+		fake.add_outcome(5, &name, &body.replace("Applied, by email", "Thanks for applying, Paul"));
+		let (name, body) = mail_application("mail-46", INDEED);
+		fake.add_outcome(6, &name, &body.replace("\"indeed\"", "\"monster\""));
 		let (name, body) = mail_application("mail-40", INDEED);
-		fake.add_outcome(3, &name, &body);
+		fake.add_outcome(7, &name, &body);
 		let outcome = pass_at(&pool, &fake, "2026-12-08T15:00:00.000Z").await.unwrap();
-		assert_eq!(outcome.refused, ["not_an_outcome", "not_an_outcome", "rewritten"]);
+		let refused = ["not_an_outcome"; 6].into_iter().chain(["rewritten"]).collect::<Vec<_>>();
+		assert_eq!(outcome.refused, refused, "its name, its shape, its fingerprint, its day, its note, its board; then its id");
 		assert_eq!(outcome.kept, 0);
 		assert!(applications(&pool).await.is_empty());
 		assert!(held(&pool).await.is_empty());
+	}
+
+	fn mail_waiting(id: &str, outcome: &str) -> (String, String) {
+		(
+			String::from("waiting-") + id + ".json",
+			serde_json::json!({
+				"schema": "some-ui.job-waiting/1", "id": id, "company": "Acme", "outcome": outcome,
+				"on": "2026-12-07", "sent": "2026-12-08T03:00:00Z", "note": "An interview asked for by email"
+			})
+			.to_string(),
+		)
+	}
+
+	/// A reply that waits on the owner and matches no application is kept
+	/// and recorded at once as the record's `mail-waiting` event, waiting on
+	/// nothing, dated by the owner's day (`sent` at 03:00 UTC is the 7th in
+	/// Los Angeles). A rejection or a view is never one, and an id held
+	/// otherwise is refused as rewritten.
+	#[tokio::test]
+	async fn a_reply_waiting_on_the_owner_is_recorded_as_it_is_kept() {
+		let (pool, fake) = (pool().await, Fake::default());
+		let (name, body) = mail_waiting("mail-50", "interview");
+		fake.add_outcome(1, &name, &body);
+		let (name, body) = mail_waiting("mail-51", "rejected");
+		fake.add_outcome(2, &name, &body);
+		let (name, body) = mail_waiting("mail-52", "screen");
+		fake.add_outcome(3, &name, &body.replace("2026-12-07", "2026-12-08"));
+		let (_, body) = mail_waiting("mail-53", "offer");
+		fake.add_outcome(4, "outcome-mail-53.json", &body);
+		taken(&pool, "mail-54", APPLIED).await;
+		let (name, body) = mail_waiting("mail-54", "reply");
+		fake.add_outcome(5, &name, &body);
+		let outcome = pass_at(&pool, &fake, "2026-12-08T15:00:00.000Z").await.unwrap();
+		assert_eq!(outcome.refused, ["not_an_outcome", "not_an_outcome", "not_an_outcome", "rewritten"]);
+		assert_eq!(outcome.kept, 1);
+		let waiting: Vec<(String, String)> = sqlx::query_as("SELECT event_id, body FROM jobs_event WHERE subject_id = ?1 AND json_extract(body, '$.type') = 'mail-waiting'")
+			.bind(OWNER)
+			.fetch_all(&pool)
+			.await
+			.unwrap();
+		assert_eq!(waiting.len(), 1);
+		assert_eq!(
+			serde_json::from_str::<serde_json::Value>(&waiting[0].1).unwrap(),
+			serde_json::json!({
+				"id": "mail-50", "at": "2026-12-08T03:00:00Z", "type": "mail-waiting", "company": "Acme",
+				"event": "interview", "on": "2026-12-07", "note": "An interview asked for by email", "source": "mail"
+			})
+		);
 	}
 
 	#[tokio::test]

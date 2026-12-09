@@ -31,6 +31,8 @@ const MAX_FILE_CHARS: usize = 128;
 const MAX_URL_CHARS: usize = 2_048;
 const MAX_TITLE_CHARS: usize = 300;
 const MAX_POSTING_CHARS: usize = 20_000;
+const MAX_POSTING_PART_CHARS: usize = 200;
+const MAX_MAIL_NOTE_CHARS: usize = 200;
 
 /// Why a pick was passed (`PASS_REASONS`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -121,6 +123,31 @@ pub enum Readiness {
 	Ready,
 	Unsure,
 	NotReady,
+}
+
+/// Where an application read in mail was made (`BOARDS` in
+/// `@some-ui/job-desk`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Board {
+	Indeed,
+	Linkedin,
+	Greenhouse,
+	Lever,
+	Ashby,
+	Workday,
+	Other,
+}
+
+/// What a reply read in mail that matches no application asks of the
+/// owner: only what waits on them, never a rejection or a view.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Waiting {
+	Reply,
+	Screen,
+	Interview,
+	Offer,
 }
 
 /// How applying ended.
@@ -271,13 +298,32 @@ pub enum Event {
 	/// An application the owner's Jobs routine read in their mail: a
 	/// confirmation that they applied, through Indeed or anywhere, to a
 	/// posting the phone may never have picked (paulgsc/some-ui#3789, the
-	/// owner, 2026-12-09). It names the posting by fingerprint alone, since
-	/// no digest's pick is behind it, and only `file_host`'s mailbox poller
-	/// writes one (docs/identity.md invariant 16), so it always says `mail`.
+	/// owner, 2026-12-09). No digest's pick is behind it, so it says the
+	/// posting's company, title and place itself, and its fingerprint is
+	/// theirs ([`fingerprint`]). Only `file_host`'s mailbox poller writes
+	/// one (docs/identity.md invariant 16), so it always says `mail`.
 	Applied {
 		id: String,
 		at: String,
 		fingerprint: String,
+		company: String,
+		title: String,
+		location: String,
+		board: Board,
+		on: String,
+		note: String,
+		source: Source,
+	},
+	/// A reply the owner's Jobs routine read in their mail that waits on
+	/// them but matches no application the record holds: kept as itself,
+	/// named by its company alone, so it still waits on them
+	/// (paulgsc/some-ui#3789). An `answered` names it as it names an
+	/// outcome. Only `file_host`'s mailbox poller writes one.
+	MailWaiting {
+		id: String,
+		at: String,
+		company: String,
+		event: Waiting,
 		on: String,
 		note: String,
 		source: Source,
@@ -355,6 +401,7 @@ impl Event {
 			| Self::Debrief { id, .. }
 			| Self::Outcome { id, .. }
 			| Self::Applied { id, .. }
+			| Self::MailWaiting { id, .. }
 			| Self::OutcomeWithdrawn { id, .. }
 			| Self::Answered { id, .. }
 			| Self::Disagree { id, .. }
@@ -378,6 +425,7 @@ impl Event {
 			| Self::Debrief { at, .. }
 			| Self::Outcome { at, .. }
 			| Self::Applied { at, .. }
+			| Self::MailWaiting { at, .. }
 			| Self::OutcomeWithdrawn { at, .. }
 			| Self::Answered { at, .. }
 			| Self::Disagree { at, .. }
@@ -507,6 +555,59 @@ fn shared_ok(problems: &mut Vec<Problem>, day: &str, file: &str, through: i64, v
 	voice_ok(problems, voice, MAX_SHARED_VOICE);
 }
 
+fn on_ok(problems: &mut Vec<Problem>, on: &str) {
+	if !is_day(on) {
+		problems.push(("on", "must be a calendar day, YYYY-MM-DD"));
+	}
+}
+
+/// A company, title or place as the mail pass read it: 1 to 200
+/// characters, as written, with nothing blank at either end.
+fn posting_part_ok(problems: &mut Vec<Problem>, field: &'static str, part: &str) {
+	if part.is_empty() || part.trim() != part || too_long(part, MAX_POSTING_PART_CHARS) {
+		problems.push((field, "is 1 to 200 characters, with nothing blank at either end"));
+	}
+}
+
+fn mail_note_ok(problems: &mut Vec<Problem>, note: &str) {
+	if too_long(note, MAX_MAIL_NOTE_CHARS) {
+		problems.push(("note", "is at most 200 characters"));
+	}
+}
+
+/// One part of a fingerprint, as `@some-ui/job-desk`'s `part()` makes it:
+/// decomposed (NFKD) with its combining marks dropped, lower-cased, each run
+/// of what is neither a letter nor a digit one space, trimmed, and `-` when
+/// nothing is left.
+fn fingerprint_part(value: &str) -> String {
+	use unicode_normalization::{char::is_combining_mark, UnicodeNormalization};
+	let bare: String = value.nfkd().filter(|c| !is_combining_mark(*c)).collect();
+	let mut part = String::new();
+	let mut gap = false;
+	for c in bare.to_lowercase().chars() {
+		if c.is_alphabetic() || c.is_numeric() {
+			if gap && !part.is_empty() {
+				part.push(' ');
+			}
+			gap = false;
+			part.push(c);
+		} else {
+			gap = true;
+		}
+	}
+	if part.is_empty() {
+		part.push('-');
+	}
+	part
+}
+
+/// `company|title|location`, as `@some-ui/job-desk`'s `fingerprint()` makes
+/// it: how a posting is known across boards.
+#[must_use]
+pub fn fingerprint(company: &str, title: &str, location: &str) -> String {
+	[company, title, location].map(fingerprint_part).join("|")
+}
+
 /// Problems with an answer to an outcome: the outcome's id, and which of
 /// `reason` and `readiness` go with the answer given.
 fn answered_ok(problems: &mut Vec<Problem>, outcome_id: &str, answer: Answer, reason: Option<DeclineReason>, readiness: Option<Readiness>, note: Option<&str>) {
@@ -595,12 +696,35 @@ fn payload(event: &Event, problems: &mut Vec<Problem>) {
 			pick_ref(problems, day, pick_id, fingerprint);
 			debrief_ok(problems, *minutes, *friction, chips, what, voice);
 		}
-		Event::Outcome { fingerprint, on, note, .. } | Event::Applied { fingerprint, on, note, .. } => {
+		Event::Outcome { fingerprint, on, note, .. } => {
 			fingerprint_ok(problems, fingerprint);
-			if !is_day(on) {
-				problems.push(("on", "must be a calendar day, YYYY-MM-DD"));
-			}
+			on_ok(problems, on);
 			note_ok(problems, "note", note);
+		}
+		Event::Applied {
+			fingerprint,
+			company,
+			title,
+			location,
+			on,
+			note,
+			..
+		} => {
+			fingerprint_ok(problems, fingerprint);
+			let parts = [("company", company), ("title", title), ("location", location)];
+			for (field, part) in parts {
+				posting_part_ok(problems, field, part);
+			}
+			if *fingerprint != self::fingerprint(company, title, location) {
+				problems.push(("fingerprint", "must be the fingerprint of its company, title and location"));
+			}
+			on_ok(problems, on);
+			mail_note_ok(problems, note);
+		}
+		Event::MailWaiting { company, on, note, .. } => {
+			posting_part_ok(problems, "company", company);
+			on_ok(problems, on);
+			mail_note_ok(problems, note);
 		}
 		Event::OutcomeWithdrawn { outcome_id, .. } => {
 			if !is_event_id(outcome_id) {
@@ -900,6 +1024,7 @@ mod tests {
 	fn an_application_from_mail_names_its_posting_and_always_says_mail() {
 		let applied = json!({
 			"id": "mail-18c2b", "at": "2026-12-08T14:00:00Z", "type": "applied", "fingerprint": "a|b|c",
+			"company": "A", "title": "B", "location": "C", "board": "indeed",
 			"on": "2026-12-08", "note": "Applied, by email", "source": "mail"
 		});
 		let event = parse_event("mail-18c2b", applied.to_string().as_bytes()).unwrap();
@@ -910,10 +1035,64 @@ mod tests {
 		let mut picked = applied.clone();
 		picked["pickId"] = json!("blu-7f2a");
 		assert_eq!(fields("mail-18c2b", &picked), ["body"], "no pick is behind it");
-		let mut wrong = applied;
+		let mut wrong = applied.clone();
 		wrong["fingerprint"] = json!("a|b");
 		wrong["on"] = json!("2026-02-30");
-		wrong["note"] = json!("x".repeat(2_001));
-		assert_eq!(fields("mail-18c2b", &wrong), ["fingerprint", "note", "on"]);
+		wrong["note"] = json!("x".repeat(201));
+		wrong["company"] = json!(" A");
+		wrong["title"] = json!("");
+		wrong["location"] = json!("x".repeat(201));
+		assert_eq!(fields("mail-18c2b", &wrong), ["company", "fingerprint", "fingerprint", "location", "note", "on", "title"]);
+		let mut elsewhere = applied.clone();
+		elsewhere["fingerprint"] = json!("a|b|d");
+		assert_eq!(fields("mail-18c2b", &elsewhere), ["fingerprint"], "the fingerprint is its posting's");
+		let mut board = applied;
+		board["board"] = json!("monster");
+		assert_eq!(fields("mail-18c2b", &board), ["body"], "a board from the list");
+	}
+
+	/// The fingerprint `@some-ui/job-desk` makes, part for part: decomposed,
+	/// marks dropped, lower-cased, each run of anything else one space, and
+	/// `-` for nothing.
+	#[test]
+	fn a_fingerprint_is_made_as_the_job_desk_makes_it() {
+		assert_eq!(super::fingerprint("Bluesight", "Data Analyst", "Remote"), "bluesight|data analyst|remote");
+		assert_eq!(
+			super::fingerprint("Café Société", "Sr. Engineer — II", "São Paulo, BR"),
+			"cafe societe|sr engineer ii|sao paulo br"
+		);
+		assert_eq!(super::fingerprint("ＡＣＭＥ", "C++/Rust", "!!!"), "acme|c rust|-");
+		assert_eq!(super::fingerprint("  Ⓐ  Co.  ", "Ünïcode", "Zürich"), "a co|unicode|zurich");
+		assert_eq!(super::fingerprint("ΟΔΟΣ", "Δ", "東京"), "\u{3bf}\u{3b4}\u{3bf}\u{3c2}|\u{3b4}|東京", "a final sigma");
+		// Each read off `part()` itself, run under Node 22.
+		assert_eq!(super::fingerprint("ﬁnance ½", "İstanbul", "x²"), "finance 1 2|istanbul|x2");
+		assert_eq!(super::fingerprint("ǅemal", "Ⅻ th", "-"), "dzemal|xii th|-");
+	}
+
+	/// A reply that waits on the owner and matches no application names its
+	/// company, asks only what waits on them, and always says mail.
+	#[test]
+	fn a_reply_waiting_from_mail_asks_only_what_waits_on_the_owner() {
+		let waiting = json!({
+			"id": "mail-18c2c", "at": "2026-12-08T14:00:00Z", "type": "mail-waiting", "company": "Acme",
+			"event": "screen", "on": "2026-12-08", "note": "A screen or an assessment by email that waits on you", "source": "mail"
+		});
+		let event = parse_event("mail-18c2c", waiting.to_string().as_bytes()).unwrap();
+		assert_eq!(serde_json::to_value(&event).unwrap(), waiting);
+		for (key, value) in [
+			("event", json!("rejected")),
+			("event", json!("viewed")),
+			("source", Value::Null),
+			("fingerprint", json!("a|b|c")),
+		] {
+			let mut off = waiting.clone();
+			off[key] = value;
+			assert_eq!(fields("mail-18c2c", &off), ["body"], "{key}");
+		}
+		let mut wrong = waiting;
+		wrong["company"] = json!("Acme ");
+		wrong["note"] = json!("x".repeat(201));
+		wrong["on"] = json!("12/08/2026");
+		assert_eq!(fields("mail-18c2c", &wrong), ["company", "note", "on"]);
 	}
 }
