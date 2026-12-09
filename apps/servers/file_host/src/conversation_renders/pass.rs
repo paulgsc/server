@@ -444,9 +444,10 @@ async fn hear(db: &SqlitePool, folders: &Folders, deletion: &DeletionLock, step:
 	let Some(key) = step.key(Stage::Podcast) else {
 		return Ok(Outcome::Failed("not-an-id"));
 	};
-	let ms = match wav_ms(&folders.renders.join(key).join("podcast.wav")).await {
+	let made = folders.renders.join(&key);
+	let ms = match wav_ms(&made.join("podcast.wav")).await {
 		Ok(None) => return Ok(Outcome::Waiting),
-		Ok(Some(0)) | Err(_) => return Ok(Outcome::Failed("podcast-unreadable")),
+		Ok(Some(0)) | Err(_) => return Ok(Outcome::Failed(remake(folders, &key, &made).await)),
 		Ok(Some(ms)) => ms,
 	};
 	if state.heard_ms(step.version).is_some() {
@@ -471,6 +472,27 @@ async fn hear(db: &SqlitePool, folders: &Folders, deletion: &DeletionLock, step:
 		Err(conversation_repo::ConversationError::Storage(err)) => Err(err),
 		Err(conversation_repo::ConversationError::Refused { .. }) => Ok(Outcome::Failed("heard-refused")),
 		Err(_) => Ok(Outcome::Failed("unreplayable")),
+	}
+}
+
+/// A made podcast that does not read is made again, never measured: its
+/// attempt is recorded as the worker records a failed one
+/// (`<status>/<key>.failed.log`, so it is tried again on the worker's own
+/// retry clock and `ConversationRenderFailed` says so), then its folder goes,
+/// so the worker no longer counts it made and renders it again from the takes
+/// [`tidy`] keeps until its `heard` (C1980). Why it failed, for the count.
+async fn remake(folders: &Folders, key: &str, made: &Path) -> &'static str {
+	let said = [
+		"file_host could not read the podcast.wav this render made (no RIFF WAVE header, no byte rate before its data, ",
+		"a data chunk past its end, or no length): it is rendered again from its takes\n",
+	]
+	.concat();
+	if whole(&folders.status, &[key, ".failed.log"].concat(), said.as_bytes()).await.is_err() {
+		return "podcast-unreadable-unrecorded";
+	}
+	match remove(made).await {
+		Ok(()) => "podcast-unreadable",
+		Err(_unremoved) => "podcast-unreadable-unremoved",
 	}
 }
 
