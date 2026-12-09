@@ -1,57 +1,58 @@
 {
-  "schema": "some-ui.job-brief/1",
-  "kind": "brief",
+  "schema": "some-ui.job-brief/2",
   "outcomeId": "mail-18c2f0a9b3d4e5f7",
   "fingerprint": "acme|data analyst|remote",
-  "step": "screen",
+  "outcome": "screen",
   "written": "2026-12-09T16:05:00Z",
   "sources": [
     {
       "id": "s1",
+      "url": "https://acme.example/careers/data-analyst",
+      "title": "Data Analyst at Acme"
+    },
+    {
+      "id": "s2",
       "url": "https://acme.example/about",
       "title": "About Acme"
     },
     {
-      "id": "s2",
+      "id": "s3",
       "url": "https://news.example/acme-series-b",
       "title": "Acme raises a Series B"
-    },
-    {
-      "id": "s3",
-      "url": "https://reviews.example/acme",
-      "title": "Acme employee reviews"
     }
   ],
   "company": "Acme",
   "role": "Data Analyst",
   "cards": [
     {
-      "card": "about",
+      "card": "step",
+      "kind": "assessment",
+      "by": "2026-12-12",
+      "minutes": 60,
+      "portal": "https://assess.example/acme/start"
+    },
+    {
+      "card": "job",
       "points": [
         {
-          "text": "Acme makes scheduling software for small clinics, about 200 people, remote-first.",
+          "text": "SQL dashboards on clinic scheduling data, reporting to the head of operations.",
+          "cites": [{ "source": "s1" }]
+        },
+        {
+          "text": "Remote in the US, with Looker named as the main tool.",
           "cites": [{ "source": "s1" }]
         }
       ]
     },
     {
-      "card": "highlights",
+      "card": "company",
       "points": [
         {
-          "text": "Raised a Series B this year, so the team is hiring, not cutting.",
+          "text": "Acme makes scheduling software for small clinics, about 200 people, remote-first.",
           "cites": [{ "source": "s2" }]
         },
         {
-          "text": "Reviews praise a written, async way of working.",
-          "cites": [{ "source": "s3" }]
-        }
-      ]
-    },
-    {
-      "card": "lowlights",
-      "points": [
-        {
-          "text": "Several reviews say on-call weeks run long.",
+          "text": "Raised a Series B this year, so the team is hiring, not cutting.",
           "cites": [{ "source": "s3" }]
         }
       ]
@@ -75,13 +76,13 @@
       ]
     },
     {
-      "card": "verdict",
+      "card": "suggestion",
       "call": "go",
       "points": [
         {
-          "text": "A good fit on the data, a growing company, and one tool to learn.",
+          "text": "A good fit on the data and a growing company; the test is SQL, which is my strength.",
           "cites": [
-            { "source": "s2" },
+            { "source": "s1" },
             { "evidence": "personal · Natera, 2019–2020" }
           ]
         }
