@@ -746,8 +746,20 @@ nowhere is marked as such and belongs to review.
     (paulgsc/some-ui `apps/www/src/lib/jobs`): every event,
     as the phone recorded it, checked and re-serialised (picks taken, passed
     or archived and why, postings read, why the owner fits one taken, how
-    applying went, outcomes, postings found by hand), when the phone recorded
-    it and when it reached home. Beside those, and only as `outcome` events
+    applying went, outcomes, postings found by hand, and what the owner
+    answered of an outcome that waits on them), when the phone recorded
+    it and when it reached home. An answer (`answered`, call C1955) names an
+    outcome the record holds, of its own subject, by id
+    (`jobs_repo::put_event` refuses `outcomeId` otherwise), and says `done`,
+    `go` or `no-go`: a `no-go` always says why (`interview` or `assessment`,
+    "I expect I won't do well at it", `role`, `company`, `pay`, `timing`,
+    `other`), a `go` may say how ready, and either may carry the owner's own
+    words. Why a next step is declined is kept as data about the owner (the
+    owner, 2026-12-09, close paraphrase,
+    https://github.com/paulgsc/some-ui/issues/3789#issuecomment-7538081218:
+    "we are also studying me. I'm a first-class artifact. So what I say,
+    especially when I reject a follow-up on a next step, is very important:
+    why?"); only the phone writes one. Beside those, and only as `outcome` events
     marked `"source": "mail"`, the outcomes the owner's Jobs routine read in
     their mail and put to the Jobs mailbox's `outcome` folder
     (`some-ui.job-outcome/1`; the owner, 2026-12-08,
@@ -787,8 +799,10 @@ nowhere is marked as such and belongs to review.
     *Enforced by* `jobs_repo`'s `the_table_holds_exactly_its_described_columns`,
     `an_event_is_stored_once_and_never_replaced`,
     `the_record_leaves_with_the_account`,
-    `an_outcome_from_mail_says_so_and_no_other_source_is_one` and
+    `an_outcome_from_mail_says_so_and_no_other_source_is_one`,
     `only_the_mail_writer_says_an_outcome_came_from_mail`,
+    `an_answer_says_why_with_a_no_go_and_how_ready_only_with_a_go`,
+    and `an_answer_names_an_outcome_the_record_holds`,
     `handlers::jobs`'s `refusals_name_their_fields_and_records_stay_apart`
     and `the_phone_reads_what_home_recorded_from_mail_and_cannot_write_it`,
     and `mailbox::pass`'s
