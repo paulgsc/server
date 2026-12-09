@@ -678,14 +678,19 @@ async fn a_withdrawal_is_kept_once_is_append_only_and_leaves_with_the_account() 
 		.execute(&home.pool)
 		.await
 		.is_err());
-	assert!(sqlx::query(
-		"INSERT INTO conversation_render_withdrawal (subject_id, conversation_id, version, cause, note_id, withdrawn_at) VALUES (?1, ?2, 1, 'let-go', 'n', 'now')"
-	)
-	.bind(A)
-	.bind(C)
-	.execute(&home.pool)
-	.await
-	.is_err());
+	assert_eq!(home.pass().await.withdrawn, 0, "kept once, however many passes");
+	assert_eq!(withdrawals(&home.pool).await.len(), 1);
+	assert!(
+		sqlx::query(
+			"INSERT INTO conversation_render_withdrawal (subject_id, conversation_id, version, cause, note_id, withdrawn_at) VALUES (?1, ?2, 1, 'take-deleted', 'n', 'now')"
+		)
+		.bind(A)
+		.bind(C)
+		.execute(&home.pool)
+		.await
+		.is_err(),
+		"a version is withdrawn once"
+	);
 	sqlx::query("DELETE FROM account WHERE subject_id = ?1").bind(A).execute(&home.pool).await.unwrap();
 	assert!(withdrawals(&home.pool).await.is_empty());
 }

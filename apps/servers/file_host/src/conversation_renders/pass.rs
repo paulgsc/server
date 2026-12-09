@@ -247,8 +247,7 @@ async fn one(db: &SqlitePool, folders: &Folders, deletion: &DeletionLock, voice:
 	// A take this version plays went before it was given: withdrawn as a
 	// given one is, so it never waits on a take that will not come back.
 	if let Some(note) = deleted_take(&mut conn, subject, &version_takes(&values, version)).await? {
-		drop(conn);
-		return Ok(if keep_withdrawal(db, deletion, &step, &note, stamp).await? {
+		return Ok(if keep_withdrawal(&mut conn, deletion, &step, &note, stamp).await? {
 			Outcome::Withdrawn
 		} else {
 			Outcome::Nothing
@@ -370,19 +369,21 @@ async fn deleted_take(conn: &mut SqliteConnection, subject: &str, takes: &[Strin
 /// Keeps `step`'s version's withdrawal for `note`, once, holding the lock in
 /// a statement that checks the subject's `account` row (docs/identity.md
 /// invariant 9). Whether it was kept now; the files go with [`tidy`].
-async fn keep_withdrawal(db: &SqlitePool, deletion: &DeletionLock, step: &Step<'_>, note: &str, stamp: &str) -> Result<bool, sqlx::Error> {
+async fn keep_withdrawal(conn: &mut SqliteConnection, deletion: &DeletionLock, step: &Step<'_>, note: &str, stamp: &str) -> Result<bool, sqlx::Error> {
 	let version = step.version()?;
 	let _hold = deletion.hold().await;
 	let kept = sqlx::query!(
-		"INSERT OR IGNORE INTO conversation_render_withdrawal (subject_id, conversation_id, version, cause, note_id, withdrawn_at)
-		SELECT ?1, ?2, ?3, 'take-deleted', ?4, ?5 WHERE EXISTS (SELECT 1 FROM account WHERE subject_id = ?1)",
+		"INSERT INTO conversation_render_withdrawal (subject_id, conversation_id, version, cause, note_id, withdrawn_at)
+		SELECT ?1, ?2, ?3, 'take-deleted', ?4, ?5
+		WHERE EXISTS (SELECT 1 FROM account WHERE subject_id = ?1)
+		  AND NOT EXISTS (SELECT 1 FROM conversation_render_withdrawal WHERE subject_id = ?1 AND conversation_id = ?2 AND version = ?3)",
 		step.subject,
 		step.conversation,
 		version,
 		note,
 		stamp
 	)
-	.execute(db)
+	.execute(&mut *conn)
 	.await?;
 	Ok(kept.rows_affected() == 1)
 }
@@ -402,9 +403,15 @@ pub struct Withdrew {
 /// subject deleted from My data, or whose recording was let go, is
 /// withdrawn, its receipt kept; [`tidy`] then takes its files, its
 /// podcast's and its video's, whether its render has not started, is under
-/// way or is done, and it is never given again. Each minute, one read of the
-/// given versions not withdrawn and, per conversation, its record and one
-/// indexed read per take its given versions play.
+/// way or is done, and it is never given again.
+///
+/// Cost, each minute: one read of every version ever given and not
+/// withdrawn, and per such conversation its record and one indexed read per
+/// take its given versions play. It grows with the versions ever given, as
+/// `cards_essays`' tidy grows with the essays held and [`candidates`] with
+/// the versions written: a few a conversation, all home's own, read on one
+/// connection. A version done (measured and its video made) stays in it,
+/// since a take it plays may be deleted at any time after.
 ///
 /// # Errors
 /// A storage failure.
@@ -419,30 +426,32 @@ pub async fn withdraw_deleted(db: &SqlitePool, deletion: &DeletionLock, stamp: &
 	)
 	.fetch_all(db)
 	.await?;
-	let mut read: Option<(String, String, Vec<Value>)> = None;
+	// The conversation last read: its record, or `None` when it did not read
+	// (counted once, however many of its versions were given).
+	let mut read: Option<(String, String, Option<Vec<Value>>)> = None;
+	let mut conn = db.acquire().await?;
 	for row in given {
 		let Ok(version) = u64::try_from(row.version) else {
 			done.failed += 1;
 			continue;
 		};
-		let mut conn = db.acquire().await?;
 		if read.as_ref().is_none_or(|(s, c, _)| *s != row.subject || *c != row.conversation) {
-			match conversation_repo::values(&mut conn, &row.subject, &row.conversation).await {
-				Ok(values) => read = Some((row.subject.clone(), row.conversation.clone(), values)),
+			let values = match conversation_repo::values(&mut conn, &row.subject, &row.conversation).await {
+				Ok(values) => Some(values),
 				Err(conversation_repo::ConversationError::Storage(err)) => return Err(err),
 				Err(_unreadable) => {
 					done.failed += 1;
-					continue;
+					None
 				}
-			}
+			};
+			read = Some((row.subject.clone(), row.conversation.clone(), values));
 		}
-		let Some((_, _, values)) = read.as_ref() else {
+		let Some((_, _, Some(values))) = read.as_ref() else {
 			continue;
 		};
 		let Some(note) = deleted_take(&mut conn, &row.subject, &version_takes(values, version)).await? else {
 			continue;
 		};
-		drop(conn);
 		let step = Step {
 			subject: &row.subject,
 			conversation: &row.conversation,
@@ -450,7 +459,7 @@ pub async fn withdraw_deleted(db: &SqlitePool, deletion: &DeletionLock, stamp: &
 			feed: Feed::CardsEssay,
 			voice: Voice::Kokoro,
 		};
-		if keep_withdrawal(db, deletion, &step, &note, stamp).await? {
+		if keep_withdrawal(&mut conn, deletion, &step, &note, stamp).await? {
 			done.withdrawn += 1;
 		}
 	}
