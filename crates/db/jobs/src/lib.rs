@@ -27,7 +27,10 @@
 
 mod model;
 
-pub use model::{instant, parse_event, DebriefResult, Event, Family, Friction, Outcome, PassReason, Problem, Scout, ShareKind, Source, Track, EVENT_BODY_CEILING};
+pub use model::{
+	instant, parse_event, Answer, DebriefResult, DeclineReason, Event, Family, Friction, Outcome, PassReason, Problem, Readiness, Scout, ShareKind, Source, Track,
+	EVENT_BODY_CEILING,
+};
 use serde::Serialize;
 use sqlx::SqliteConnection;
 
@@ -134,7 +137,8 @@ impl Writer {
 /// # Errors
 /// [`JobsError::Invalid`] naming every problem [`parse_event`] finds, or
 /// `source` when `writer` may not write a new event ([`Writer`]; the same
-/// event, held already, is `unchanged` from either),
+/// event, held already, is `unchanged` from either), or `outcomeId` for an
+/// answer to an outcome the record does not hold,
 /// [`JobsError::Rewritten`] when `id` already holds a different event, and
 /// [`JobsError::Storage`] for any `sqlx` failure. A refusal is decided before
 /// anything is written, so a caller that goes on after one (a batch,
@@ -155,6 +159,11 @@ pub async fn put_event(conn: &mut SqliteConnection, writer: Writer, subject: &st
 	// mail, unchanged, writes nothing and is no refusal.
 	if !writer.may_write(&event) {
 		return Err(JobsError::Invalid(vec![("source", "is said only of an outcome the Jobs routine read in mail, by home")]));
+	}
+	if let Event::Answered { outcome_id, .. } = &event {
+		if !holds_outcome(conn, subject, outcome_id).await? {
+			return Err(JobsError::Invalid(vec![("outcomeId", "must name an outcome the record holds")]));
+		}
 	}
 	let at = instant(event.at()).ok_or(JobsError::Unreadable)?;
 	let text = serde_json::to_value(&event).map(|json| json.to_string()).map_err(|_| JobsError::Unreadable)?;
@@ -241,6 +250,19 @@ pub async fn debrief_frictions(conn: &mut SqliteConnection, subject: &str, from:
 pub async fn holds(conn: &mut SqliteConnection, subject: &str, id: &str) -> Result<bool, sqlx::Error> {
 	sqlx::query_scalar!(
 		r#"SELECT EXISTS (SELECT 1 FROM jobs_event WHERE subject_id = ?1 AND event_id = ?2) AS "held!: bool""#,
+		subject,
+		id
+	)
+	.fetch_one(&mut *conn)
+	.await
+}
+
+/// Whether `subject`'s record holds an `outcome` event under `id`: what an
+/// answer may name (C1955).
+async fn holds_outcome(conn: &mut SqliteConnection, subject: &str, id: &str) -> Result<bool, sqlx::Error> {
+	sqlx::query_scalar!(
+		r#"SELECT EXISTS (SELECT 1 FROM jobs_event
+			WHERE subject_id = ?1 AND event_id = ?2 AND json_extract(body, '$.type') = 'outcome') AS "held!: bool""#,
 		subject,
 		id
 	)
@@ -401,6 +423,32 @@ mod tests {
 		assert!(super::from_mail(&mut conn, B).await.unwrap().events.is_empty());
 		drop(conn);
 		assert_eq!(rows(&pool).await, 2);
+	}
+
+	/// An answer names an outcome the record holds, of its own subject: none
+	/// is kept for an outcome not held, or for another kind of event under
+	/// that id (C1955). Only the phone answers.
+	#[tokio::test]
+	async fn an_answer_names_an_outcome_the_record_holds() {
+		let pool = pool().await;
+		let answered = json!({ "id": "a1", "at": "2026-12-09T10:00:00.000Z", "type": "answered", "outcomeId": "o1", "answer": "no-go", "reason": "interview" });
+		let refused = |result: Result<Change, JobsError>| matches!(result, Err(JobsError::Invalid(problems)) if problems.iter().any(|(field, _)| *field == "outcomeId"));
+		assert!(refused(put(&pool, A, &answered).await), "no outcome yet");
+		put(&pool, A, &taken("o1", "2026-10-18T22:10:00.000Z")).await.unwrap();
+		assert!(refused(put(&pool, A, &answered).await), "o1 is no outcome");
+		let outcome = json!({ "id": "o2", "at": "2026-12-08T14:00:00Z", "type": "outcome", "fingerprint": "a|b|c", "event": "screen", "on": "2026-12-08", "note": "" });
+		put(&pool, B, &outcome).await.unwrap();
+		let mut answered = answered;
+		answered["outcomeId"] = json!("o2");
+		assert!(refused(put(&pool, A, &answered).await), "B's outcome is not A's");
+		put(&pool, A, &outcome).await.unwrap();
+		assert_eq!(put(&pool, A, &answered).await.unwrap(), Change::Added);
+		assert_eq!(put(&pool, A, &answered).await.unwrap(), Change::Unchanged);
+		let mut conn = pool.acquire().await.unwrap();
+		let mail = put_event(&mut conn, Writer::Mail, A, "a2", answered.to_string().replace("\"a1\"", "\"a2\"").as_bytes(), NOW).await;
+		assert!(matches!(mail, Err(JobsError::Invalid(_))), "home's mail pass never answers");
+		drop(conn);
+		assert_eq!(rows(&pool).await, 4);
 	}
 
 	#[tokio::test]
