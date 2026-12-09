@@ -9,8 +9,9 @@
 //! from 2 for a correction), verbatim, and serves it to the phone; it reads
 //! one only to refuse what is not one. This mirrors `JobBriefSchema` by hand,
 //! as the mailbox Worker does: every object strict, every list and text held
-//! to the schema's bounds. Where zod chains two maxima on a text, home takes
-//! the larger, so home never refuses a file the phone would take.
+//! to the schema's bounds, each text counted in code points as zod 4 counts
+//! them. A point is at most 240 (`MAX_POINT`, C1972, one bound since
+//! paulgsc/some-ui#3809).
 //!
 //! The routine's own findings (`briefFindings`: words per point, sources
 //! cited, a prep naming no company) are its checks before it puts a file,
@@ -36,7 +37,7 @@ const MAX_EVIDENCE: usize = 120;
 const MAX_STEP_TITLE: usize = 80;
 const MAX_URL: usize = 2_048;
 const MIN_STEPS: usize = 3;
-const STEP_MINUTES: std::ops::RangeInclusive<i64> = 5..=240;
+const STEP_MINUTES: std::ops::RangeInclusive<f64> = 5.0..=240.0;
 
 /// A text as `AppliedPartSchema` takes one: 1 to `most` code points, no
 /// control character (U+0000 to U+001F, U+007F to U+009F), and no white
@@ -63,13 +64,13 @@ fn is_source_id(text: &str) -> bool {
 		.is_some_and(|n| !n.starts_with('0') && n.len() <= 2 && n.bytes().all(|b| b.is_ascii_digit()) && n.parse::<u8>().is_ok_and(|n| (1..=12).contains(&n)))
 }
 
-/// An `https` link, at most [`MAX_URL`] characters: home checks the scheme
-/// and a host, and leaves the rest to the phone's parse.
+/// An `https` link, at most [`MAX_URL`] characters, as `z.url({ protocol:
+/// /^https$/ })` takes one: trimmed, its scheme `https` in any case, and
+/// something after it. Home checks no more than that, so it never refuses a
+/// link the phone's URL parse would take; the phone parses the rest.
 fn is_https(text: &str) -> bool {
-	text.chars().count() <= MAX_URL
-		&& text
-			.strip_prefix("https://")
-			.is_some_and(|rest| !rest.is_empty() && !rest.starts_with('/') && !text.chars().any(|c| c.is_whitespace() || c.is_control()))
+	let link = text.trim();
+	text.chars().count() <= MAX_URL && link.len() > 6 && link.get(..6).is_some_and(|scheme| scheme.eq_ignore_ascii_case("https:"))
 }
 
 /// An instant as `z.iso.datetime()` takes one: UTC (`Z`), to the minute or
@@ -231,7 +232,8 @@ struct PrepStep {
 	#[serde(rename = "part")]
 	_part: Part,
 	title: String,
-	minutes: i64,
+	/// A whole number, as `z.int()` takes one: `30` or `30.0` alike.
+	minutes: f64,
 	points: Vec<Point>,
 }
 
@@ -308,7 +310,7 @@ fn steps_ok(steps: &[PrepStep]) -> bool {
 	steps.len() >= MIN_STEPS
 		&& steps
 			.iter()
-			.all(|step| is_line(&step.title, MAX_STEP_TITLE) && STEP_MINUTES.contains(&step.minutes) && points_ok(&step.points))
+			.all(|step| is_line(&step.title, MAX_STEP_TITLE) && step.minutes.fract() == 0.0 && STEP_MINUTES.contains(&step.minutes) && points_ok(&step.points))
 }
 
 /// Whether `name` is the file of `kind` for `outcome_id`.
@@ -497,6 +499,12 @@ mod tests {
 		let mut long = prep();
 		long["steps"][0]["minutes"] = json!(241);
 		assert!(!takes(&name, &long), "a step past four hours");
+		let mut part = prep();
+		part["steps"][0]["minutes"] = json!(30.5);
+		assert!(!takes(&name, &part), "a step of part of a minute");
+		let mut plain = prep();
+		plain["sources"][0]["url"] = json!("ftp://guides.example/sql-screen");
+		assert!(!takes(&name, &plain), "a link that is not https");
 		let mut cards = prep();
 		cards["cards"] = brief()["cards"].clone();
 		assert!(!takes(&name, &cards), "a prep holds no cards");
@@ -515,7 +523,11 @@ mod tests {
 		open["role"] = Value::Null;
 		open["written"] = json!("2026-12-09T16:05Z");
 		assert!(takes(&named("brief"), &open));
+		let mut loud = brief();
+		loud["sources"][0]["url"] = json!(" HTTPS://acme.example/about ");
+		assert!(takes(&named("brief"), &loud), "a link the phone's URL parse takes");
 		let mut unsaid = prep();
+		unsaid["steps"][0]["minutes"] = json!(15.0);
 		unsaid["readiness"] = Value::Null;
 		unsaid["written"] = json!("2026-12-09T16:05:00.123456Z");
 		assert!(takes(&named("prep"), &unsaid));

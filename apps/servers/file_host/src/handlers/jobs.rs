@@ -199,7 +199,7 @@ pub(crate) struct BriefsQuery {
 /// `GET /jobs/briefs`
 #[derive(Debug, Serialize)]
 pub(crate) struct Briefs {
-	/// In name order.
+	/// In the order they arrived.
 	pub briefs: Vec<HeldBrief>,
 }
 
@@ -213,15 +213,18 @@ pub(crate) struct HeldBrief {
 
 /// `GET /jobs/briefs?after=<name>`: the briefs and prep plans the Jobs brief
 /// routine wrote for jobs that wait on the caller (paulgsc/some-ui#3789,
-/// JOBMAIL-BRIEF), in name order, at most [`BRIEFS_PER_ANSWER`]: after
-/// `after`, or from the first without it. A correction comes under a new
-/// name, beside the file it corrects. Read only: the `mailbox` poller is
-/// their one writer, and keeps only those that read as one.
+/// JOBMAIL-BRIEF), in the order they arrived, at most
+/// [`BRIEFS_PER_ANSWER`]: those that arrived after the one `after` names
+/// (the last the phone holds), or from the first without it. Never in name
+/// order: a correction (`-r2`) sorts before the file it corrects, and
+/// would never be served after it. A correction comes under a new name,
+/// beside the file it corrects. Read only: the `mailbox` poller is their one
+/// writer, and keeps only those that read as one.
 ///
 /// # Errors
-/// 401 without a session, 422 for an `after` that is not a brief's or a prep
-/// plan's name, and 500 for a storage failure or a held file that does not
-/// read back.
+/// 401 without a session, 422 for an `after` that names no brief or prep
+/// plan the caller holds, and 500 for a storage failure or a held file that
+/// does not read back.
 #[axum::debug_handler(state = crate::AppState)]
 #[instrument(name = "jobs_briefs", skip_all, fields(otel.kind = "server"))]
 pub(crate) async fn get_briefs(subject: SubjectId, State(db): State<SqlitePool>, Query(query): Query<BriefsQuery>) -> Result<Json<Briefs>, FileHostError> {
@@ -231,7 +234,9 @@ pub(crate) async fn get_briefs(subject: SubjectId, State(db): State<SqlitePool>,
 		}
 	}
 	let mut conn = db.acquire().await?;
-	let held = mailbox_repo::briefs_after(&mut conn, subject.as_str(), query.after.as_deref(), BRIEFS_PER_ANSWER).await?;
+	let Some(held) = mailbox_repo::briefs_after(&mut conn, subject.as_str(), query.after.as_deref(), BRIEFS_PER_ANSWER).await? else {
+		return Err(FileHostError::unprocessable_entity([("after", "names no brief or prep plan home holds for you")]));
+	};
 	// The cause, never the file: it names a company and a role.
 	let unreadable = |why: String| FileHostError::OperationError(String::from("a held brief does not read back: ") + &why);
 	let briefs = held
@@ -877,11 +882,11 @@ mod tests {
 	}
 
 	/// paulgsc/some-ui#3789 (JOBMAIL-BRIEF): the phone reads the briefs and
-	/// prep plans home holds, verbatim, in name order after the last it
-	/// holds, a page at a time; only its own, never a digest, and `after`
-	/// must be one's name.
+	/// prep plans home holds, verbatim, in the order they arrived after the
+	/// last it holds, a page at a time; only its own, never a digest, and
+	/// `after` must name one it holds.
 	#[tokio::test]
-	async fn briefs_are_served_verbatim_in_name_order_a_page_at_a_time() {
+	async fn briefs_are_served_verbatim_in_arrival_order_a_page_at_a_time() {
 		let state = state().await;
 		let a = session(&state, A, Carrier::Bearer).await;
 		let b = session(&state, B, Carrier::Bearer).await;
@@ -900,7 +905,7 @@ mod tests {
 		assert_eq!(status, StatusCode::OK, "{first}");
 		let held = first["briefs"].as_array().unwrap();
 		assert_eq!(held.len(), 20, "a page");
-		assert_eq!(held[..3], [correction, brief, prep], "in name order, each as the mailbox held it");
+		assert_eq!(held[..3], [prep, brief, correction], "in the order they arrived, each as the mailbox held it");
 		let last = held[19]["name"].as_str().unwrap();
 		let (_, next) = call(&app, Method::GET, &(String::from("/jobs/briefs?after=") + last), Some(&a), &Value::Null).await;
 		let rest: Vec<&str> = next["briefs"].as_array().unwrap().iter().map(|held| held["name"].as_str().unwrap()).collect();
@@ -909,7 +914,7 @@ mod tests {
 		assert_eq!(theirs["briefs"][0]["name"], "job-brief-mail-b.json", "B reads only B's");
 		assert_eq!(theirs["briefs"].as_array().unwrap().len(), 1);
 
-		for after in ["digest-2026-12-09.json", "", "mail-1"] {
+		for after in ["digest-2026-12-09.json", "", "mail-1", "job-brief-mail-b.json", "job-brief-mail-404.json"] {
 			let (status, answer) = call(&app, Method::GET, &(String::from("/jobs/briefs?after=") + after), Some(&a), &Value::Null).await;
 			assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{after}: {answer}");
 		}

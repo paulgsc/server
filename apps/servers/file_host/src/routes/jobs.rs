@@ -9,9 +9,9 @@
 //!                          oldest first, at most 7; `?after=YYYY-MM-DD` for
 //!                          the days after it
 //! GET /jobs/briefs       → { briefs }: the briefs and prep plans the Jobs
-//!                          brief routine wrote, `{ name, body }` in name
-//!                          order, at most 20; `?after=<name>` for those
-//!                          after it
+//!                          brief routine wrote, `{ name, body }` in the
+//!                          order they arrived, at most 20; `?after=<name>`
+//!                          for those that arrived after it
 //! GET /jobs/runs         → { runs }: the jobs routine's run records home
 //!                          holds, newest first, at most 7
 //! PUT /jobs/notice       → { change }: tell this phone, through FCM, when a

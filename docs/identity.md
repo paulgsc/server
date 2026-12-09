@@ -1290,8 +1290,8 @@ nowhere is marked as such and belongs to review.
     `a_brief_is_kept_only_when_it_reads_as_one`, `jobs_repo::brief`'s
     `the_job_desks_samples_read_under_their_own_names` and
     `a_file_off_the_schema_is_refused`, `mailbox_repo`'s
-    `briefs_after_answers_briefs_and_preps_in_name_order`, and
-    `handlers::jobs`'s `briefs_are_served_verbatim_in_name_order_a_page_at_a_time`, and its fake
+    `briefs_after_answers_briefs_and_preps_in_arrival_order`, and
+    `handlers::jobs`'s `briefs_are_served_verbatim_in_arrival_order_a_page_at_a_time`, and its fake
     transport, which fails a `GET` of anything but the folders home reads and
     a `PUT` of anything but `decisions`, `scout`, `opened`, `transcript`,
     `leetype-log`, `index`, `reflection`, `prompt` or `feedback`; `mailbox_kit`'s
