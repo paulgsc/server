@@ -354,7 +354,10 @@ async fn an_essay_of_a_withdrawn_linked_conversations_key_shows_its_own_link() {
 	);
 	let listed = list(&pool, Feed::CardsEssay, A, &drive.renders).await.unwrap();
 	assert_eq!(
-		listed.iter().map(|episode| (episode.origin, episode.link.as_ref().map(|link| link.youtube_id.as_str()))).collect::<Vec<_>>(),
+		listed
+			.iter()
+			.map(|episode| (episode.origin, episode.link.as_ref().map(|link| link.youtube_id.as_str())))
+			.collect::<Vec<_>>(),
 		[(Some(Origin::Conversation), Some("dQw4w9WgXcQ"))],
 		"the conversation's own, while it holds the key"
 	);
