@@ -554,3 +554,152 @@ async fn a_superseded_podcast_already_made_keeps_its_input_and_a_failed_one_its_
 	);
 	assert!(home.folders.status.join("subject-a.why-a-log.v2.podcast.failed.log").exists(), "still given: its log stays");
 }
+
+/// The owner deletes `note` from My data: its receipt, as `voice_repo`'s
+/// delete keeps it.
+async fn delete_take(pool: &SqlitePool, note: &str) {
+	sqlx::query(
+		"INSERT INTO voice_note_deletion (subject_id, note_id, of_kind, recorded_at, size, stored_at, deleted_at, went, stayed)
+		 VALUES (?1, ?2, 'studio', 'then', 4, 'then', 'now', '[]', '[]')",
+	)
+	.bind(A)
+	.bind(note)
+	.execute(pool)
+	.await
+	.unwrap();
+}
+
+/// `stage` of `version` given, as a pass keeps it, with its files on the
+/// drive: its input, its takes, and its render made.
+async fn given_with_files(home: &Home, version: i64, stage: &str, key: Option<&str>) {
+	sqlx::query(
+		"INSERT INTO conversation_render (subject_id, conversation_id, version, stage, key, feed, voice, given_at) VALUES (?1, ?2, ?3, ?4, ?5, 'cards-essay', 'kokoro', 'then')",
+	)
+	.bind(A)
+	.bind(C)
+	.bind(version)
+	.bind(stage)
+	.bind(key)
+	.execute(&home.pool)
+	.await
+	.unwrap();
+	let step = format!("{A}.{C}.v{version}.{stage}");
+	std::fs::create_dir_all(home.folders.inputs.join(format!("{step}.takes"))).unwrap();
+	for end in [".json", ".voice"] {
+		std::fs::write(home.folders.inputs.join(format!("{step}{end}")), "{}").unwrap();
+	}
+	for folder in [&home.folders.renders, &home.folders.work] {
+		std::fs::create_dir_all(folder.join(&step)).unwrap();
+	}
+	std::fs::create_dir_all(&home.folders.status).unwrap();
+	std::fs::write(home.folders.status.join(format!("{step}.failed.log")), "x").unwrap();
+}
+
+async fn withdrawals(pool: &SqlitePool) -> Vec<(i64, String, String)> {
+	sqlx::query_as("SELECT version, cause, note_id FROM conversation_render_withdrawal ORDER BY version")
+		.fetch_all(pool)
+		.await
+		.unwrap()
+}
+
+#[tokio::test]
+async fn a_deleted_take_withdraws_the_given_version_that_plays_it_and_its_files_go_whatever_its_render() {
+	let home = home().await;
+	put(&home.pool, topic("cards-essay"), "2026-12-06T18:00:00.000Z").await;
+	put(&home.pool, version(1, Some("note-1")), "2026-12-06T18:01:00.000Z").await;
+	given_with_files(&home, 1, "podcast", None).await;
+	assert_eq!(home.pass().await.withdrawn, 0, "nothing deleted: nothing withdrawn");
+	delete_take(&home.pool, "note-1").await;
+	let withdrew = home.pass().await;
+	assert_eq!((withdrew.withdrawn, withdrew.given, withdrew.failed), (1, 0, 0));
+	assert_eq!(withdrawals(&home.pool).await, vec![(1, "take-deleted".to_owned(), "note-1".to_owned())]);
+	let step = format!("{A}.{C}.v1.podcast");
+	for gone in [
+		home.folders.inputs.join(format!("{step}.json")),
+		home.folders.inputs.join(format!("{step}.voice")),
+		home.folders.inputs.join(format!("{step}.takes")),
+		home.folders.renders.join(&step),
+		home.folders.work.join(&step),
+		home.folders.status.join(format!("{step}.failed.log")),
+	] {
+		assert!(!gone.exists(), "{gone:?}");
+	}
+	// A render under way finishes after: it goes the next minute.
+	std::fs::create_dir_all(home.folders.renders.join(&step)).unwrap();
+	let again = home.pass().await;
+	assert_eq!((again.withdrawn, again.given, again.tidied), (0, 0, 1), "once, never given again");
+	assert!(!home.folders.renders.join(&step).exists());
+}
+
+#[tokio::test]
+async fn a_green_lit_versions_video_is_withdrawn_with_its_podcast_and_never_given_again() {
+	let home = home().await;
+	put(&home.pool, topic("playoff-delta"), "2026-12-06T18:00:00.000Z").await;
+	put(&home.pool, version(1, Some("note-1")), "2026-12-06T18:01:00.000Z").await;
+	given_with_files(&home, 1, "podcast", None).await;
+	put(
+		&home.pool,
+		json!({ "event": "heard", "by": "home", "at": "2026-12-06T18:02:00.000Z", "version": 1, "ms": 1000 }),
+		"2026-12-06T18:02:00.000Z",
+	)
+	.await;
+	put(&home.pool, green_light(1), "2026-12-06T18:03:00.000Z").await;
+	given_with_files(&home, 1, "video", Some("why-a-log-2026-12-06")).await;
+	delete_take(&home.pool, "note-1").await;
+	let withdrew = home.pass().await;
+	assert_eq!((withdrew.withdrawn, withdrew.given), (1, 0), "one receipt for the version");
+	for stage in ["podcast", "video"] {
+		assert!(!home.folders.renders.join(format!("{A}.{C}.v1.{stage}")).exists(), "{stage}");
+		assert!(!home.folders.inputs.join(format!("{A}.{C}.v1.{stage}.json")).exists(), "{stage}");
+	}
+	assert_eq!(home.pass().await, Pass::default());
+}
+
+#[tokio::test]
+async fn a_version_whose_take_went_before_it_was_given_is_withdrawn_not_refused_each_pass() {
+	let home = home().await;
+	put(&home.pool, topic("cards-essay"), "2026-12-06T18:00:00.000Z").await;
+	put(&home.pool, version(1, Some("note-1")), "2026-12-06T18:01:00.000Z").await;
+	delete_take(&home.pool, "note-1").await;
+	let withdrew = home.pass().await;
+	assert_eq!((withdrew.withdrawn, withdrew.given, withdrew.failed), (1, 0, 0));
+	assert!(home.rows().await.is_empty(), "never given");
+	assert_eq!(home.pass().await, Pass::default(), "and no candidate after");
+}
+
+#[tokio::test]
+async fn a_withdrawal_is_kept_once_is_append_only_and_leaves_with_the_account() {
+	let home = home().await;
+	put(&home.pool, topic("cards-essay"), "2026-12-06T18:00:00.000Z").await;
+	put(&home.pool, version(1, Some("note-1")), "2026-12-06T18:01:00.000Z").await;
+	delete_take(&home.pool, "note-1").await;
+	home.pass().await;
+	assert!(sqlx::query("UPDATE conversation_render_withdrawal SET note_id = 'other'")
+		.execute(&home.pool)
+		.await
+		.is_err());
+	assert!(sqlx::query(
+		"INSERT INTO conversation_render_withdrawal (subject_id, conversation_id, version, cause, note_id, withdrawn_at) VALUES (?1, ?2, 1, 'let-go', 'n', 'now')"
+	)
+	.bind(A)
+	.bind(C)
+	.execute(&home.pool)
+	.await
+	.is_err());
+	sqlx::query("DELETE FROM account WHERE subject_id = ?1").bind(A).execute(&home.pool).await.unwrap();
+	assert!(withdrawals(&home.pool).await.is_empty());
+}
+
+#[tokio::test]
+async fn only_a_failed_log_of_a_step_still_given_counts_as_a_failed_render() {
+	let dir = tempfile::tempdir().unwrap();
+	let (status, inputs) = (dir.path().join("status"), dir.path().join("inputs"));
+	std::fs::create_dir_all(&status).unwrap();
+	std::fs::create_dir_all(&inputs).unwrap();
+	std::fs::write(inputs.join("subject-a.c.v2.podcast.json"), "{}").unwrap();
+	for log in ["subject-a.c.v1.podcast.failed.log", "subject-a.c.v2.podcast.failed.log", "last-pass"] {
+		std::fs::write(status.join(log), "x").unwrap();
+	}
+	assert_eq!(crate::conversation_renders::failed(&status, &inputs).await.unwrap(), 1, "v1 is no longer given");
+	assert_eq!(crate::conversation_renders::failed(&dir.path().join("none"), &inputs).await.unwrap(), 0);
+}

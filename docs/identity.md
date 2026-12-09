@@ -217,6 +217,7 @@ above the button that deletes (invariant 22):
 | Notes on the feeds' episodes | `episode_note` |
 | Conversation essays' records: topics, points, podcast versions, flags, the green light, emotion notes and preview approvals | `conversation_event` |
 | What home handed its render worker of each conversation version (the podcast, the video), with its feed and voice | `conversation_render` |
+| A receipt for each conversation version withdrawn because a take it plays was deleted | `conversation_render_withdrawal` |
 | Hunches no Korean phrase did, as the owner typed or said them on KPLAY's shop | `phrase_hunch` |
 | Voice notes, game bites included | `voice_note`, `voice_note_audio`, `voice_transcript`, `voice_transcript_word`, `voice_transcript_verdict`, `voice_note_attention`, `voice_note_hear_again_supersedes`, `voice_note_meaning`, `game_bite`, `bite_match`, `bite_mapping`, `studio_take_on_drive`, `voice_note_set_aside`, `studio_take_move`, `voice_note_deletion`, `stage_want`, `voice_note_fast_track` |
 | What the phone noted beside a soundbite or a LeetType spoken answer | `study_note` |
@@ -595,7 +596,8 @@ nowhere is marked as such and belongs to review.
      `an_unknown_waiter_is_refused_and_an_unknown_item_is_not_wanted`).
    - the conversation renders' pass (`conversation_renders::pass`, PDG2 d2),
      which takes the lock around keeping each step it gave
-     (`conversation_render`), in a statement that checks the subject's
+     (`conversation_render`) and each version it withdrew
+     (`conversation_render_withdrawal`), in a statement that checks the subject's
      `account` row, and around writing a podcast's `heard` back to the
      record, in a `BEGIN IMMEDIATE` transaction that checks it first. It
      writes a step's files before that hold, so an account deleted between
@@ -1602,7 +1604,7 @@ nowhere is marked as such and belongs to review.
     `cards_essay_repo`'s
     `an_essay_whose_take_is_deleted_is_withdrawn_both_steps_at_once_linked_or_not_and_leaves_with_the_account`.
     **A conversation essay's podcast and video are the same exception, under
-    the same four rules, three of which hold today** (the owner, 2026-12-09,
+    the same four rules** (the owner, 2026-12-09,
     on paulgsc/server#1345, verbatim: "go with 1"; call C1980; PDG2 d2,
     paulgsc/some-ui#3599): a version the
     pass gives the render worker (`conversation_renders::pass`) is given the
@@ -1618,16 +1620,24 @@ nowhere is marked as such and belongs to review.
     "made"; the code keeps the folder the one pass longer until measured, so a
     podcast that does not read is made again from it (the coordinator,
     2026-12-09, C1980, both stated side by side). A folder a stopped write
-    left half written goes too; (c) is paulgsc/server#1426: a
-    take a version plays that is deleted from My data, or whose recording is
-    let go, withdraws that version's podcast and video, with receipts in
-    `conversation_render_withdrawal`, and *until it lands a deleted take does
-    not withdraw them*; (d) is some-ui's side (what My data says of a
+    left half written goes too; (c) holds (paulgsc/server#1426): a take a
+    version plays that is deleted from My data, or whose recording is let go,
+    withdraws that version, its receipt in `conversation_render_withdrawal`
+    (cause `take-deleted`, naming the note beside the note's own receipt),
+    then its podcast's and its video's input, takes, renders, work and worker
+    logs go within a minute, whether its render has not started, is under way
+    or is done (one a render finishes later goes the next minute); it is never
+    given again, and a version whose take went before it was given is
+    withdrawn the same way; (d) is some-ui's side (what My data says of a
     conversation episode). *Enforced by* `conversation_renders::pass`'
     `nothing_is_given_or_heard_for_a_deleted_account_and_its_inputs_go`,
     `a_write_for_an_account_gone_since_the_read_keeps_nothing` and
     `an_input_without_its_row_or_half_written_goes_and_a_made_podcasts_takes_go`
-    and `a_superseded_versions_takes_go_and_its_unmade_podcast_is_never_rendered`. A note
+    `a_superseded_versions_takes_go_and_its_unmade_podcast_is_never_rendered`,
+    `a_deleted_take_withdraws_the_given_version_that_plays_it_and_its_files_go_whatever_its_render`,
+    `a_green_lit_versions_video_is_withdrawn_with_its_podcast_and_never_given_again`,
+    `a_version_whose_take_went_before_it_was_given_is_withdrawn_not_refused_each_pass`
+    and `a_withdrawal_is_kept_once_is_append_only_and_leaves_with_the_account`. A note
     is never updated (each table's trigger aborts an `UPDATE`) or replaced
     (other bytes or another description under a held id is a `409`), and
     never deleted but with the account, after it is transcribed as before

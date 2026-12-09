@@ -163,7 +163,9 @@ record, from 1, with no gap.
     and is tried again next pass. *Enforced by*
     `conversation_renders::pass`'
     `a_made_podcast_is_measured_and_kept_as_homes_heard_through_the_records_step`,
-    `a_podcast_that_does_not_read_is_never_measured_and_is_made_again_from_its_takes`
+    `a_podcast_that_does_not_read_is_never_measured_and_is_made_again_from_its_takes`,
+    `a_podcast_that_cannot_be_opened_is_kept_and_tried_again` (which only runs
+    as a user that cannot read the file it makes unreadable, as CI's is)
     and `a_wavs_length_is_its_data_over_its_byte_rate`.
 13. **Each step is given to the render worker once, and no input outlives
     its row.** A step's files are written whole, then its
@@ -179,10 +181,29 @@ record, from 1, with no gap.
     `nothing_is_given_or_heard_for_a_deleted_account_and_its_inputs_go`,
     `a_write_for_an_account_gone_since_the_read_keeps_nothing`,
     `an_input_without_its_row_or_half_written_goes_and_a_made_podcasts_takes_go`,
-    `a_superseded_versions_takes_go_and_its_unmade_podcast_is_never_rendered` and
+    `a_superseded_versions_takes_go_and_its_unmade_podcast_is_never_rendered`,
+    `a_superseded_podcast_already_made_keeps_its_input_and_a_failed_one_its_log_goes`,
+    `only_a_failed_log_of_a_step_still_given_counts_as_a_failed_render` and
     `the_table_is_append_only_takes_a_video_key_of_its_conversations_shape_and_leaves_with_the_account`.
 14. **A topic's feed is a closed union both repos hold.** `cards-essay` or
     `playoff-delta`; a topic without one is a cards essay, so every record
     kept before it replays as it did, and any other value is a `422`.
     *Enforced by* `conversation_repo`'s
     `a_topic_names_its_feed_and_one_without_is_a_cards_essay`.
+15. **A version that plays a take that went is withdrawn, once, and never
+    given again** (rule (c) of the recording exception, docs/identity.md;
+    the owner's "go with 1", C1980; paulgsc/server#1426). Each pass first
+    reads the versions given and not withdrawn, and the newest version before
+    it is given: one whose takes include a note with a deletion receipt
+    (`voice_note_deletion`, deleted from My data or its recording let go) is
+    withdrawn, its receipt kept in the append-only
+    `conversation_render_withdrawal` (one a version, cause `take-deleted`,
+    naming the note), and the pass's tidy then takes every file of the
+    version, its podcast's and its video's, made, under way or not. A
+    withdrawn version is no candidate and is never given again; its record is
+    left as it is, since a refused event is never kept and the record is the
+    owner's. *Enforced by*
+    `a_deleted_take_withdraws_the_given_version_that_plays_it_and_its_files_go_whatever_its_render`,
+    `a_green_lit_versions_video_is_withdrawn_with_its_podcast_and_never_given_again`,
+    `a_version_whose_take_went_before_it_was_given_is_withdrawn_not_refused_each_pass`
+    and `a_withdrawal_is_kept_once_is_append_only_and_leaves_with_the_account`.

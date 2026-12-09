@@ -131,7 +131,7 @@ pub fn start(state: &AppState) {
 					return;
 				}
 				_ = ticker.tick() => {
-					observe(Path::new(STATUS_FOLDER)).await;
+					observe(Path::new(STATUS_FOLDER), Path::new(INPUTS_FOLDER)).await;
 					crate::metrics::conversation_renders::record_pass_started();
 					let result = pass::run_once(&db, &folders, &deletion, VOICE, chrono::Utc::now()).await;
 					crate::metrics::conversation_renders::record_pass(&result);
@@ -144,18 +144,24 @@ pub fn start(state: &AppState) {
 
 /// How many of the worker's steps failed their last attempt: each
 /// `<key>.failed.log` in its status folder, as every job keeps one, removed
-/// once the step is made.
+/// once the step is made, of a step still given (its input in `inputs`): a
+/// log whose step is no longer given is the pass's tidy's to remove, and
+/// never a failure that waits on anyone.
 ///
 /// # Errors
 /// The folder does not read.
-pub async fn failed(status: &Path) -> std::io::Result<usize> {
+pub async fn failed(status: &Path, inputs: &Path) -> std::io::Result<usize> {
 	let mut entries = match tokio::fs::read_dir(status).await {
 		Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(0),
 		read => read?,
 	};
 	let mut failed = 0;
 	while let Some(entry) = entries.next_entry().await? {
-		if entry.file_name().to_string_lossy().ends_with(".failed.log") {
+		let name = entry.file_name().to_string_lossy().into_owned();
+		let Some(key) = name.strip_suffix(".failed.log") else {
+			continue;
+		};
+		if tokio::fs::try_exists(inputs.join([key, ".json"].concat())).await? {
 			failed += 1;
 		}
 	}
@@ -164,8 +170,8 @@ pub async fn failed(status: &Path) -> std::io::Result<usize> {
 
 /// What the render worker made of the steps given, as metrics; a folder that
 /// does not read makes them unknown (`NaN`) and is held open.
-async fn observe(status: &Path) {
-	match failed(status).await {
+async fn observe(status: &Path, inputs: &Path) {
+	match failed(status, inputs).await {
 		Ok(failed) => {
 			crate::metrics::conversation_renders::record_failed(failed);
 			crate::failure::open(crate::failure::Step::ConversationRendersObserve, 0);
@@ -186,6 +192,7 @@ fn log_pass(result: &Result<pass::Pass, sqlx::Error>) {
 		Ok(done) if done.failed == 0 => info!(
 			given = done.given,
 			heard = done.heard,
+			withdrawn = done.withdrawn,
 			waiting = done.waiting,
 			tidied = done.tidied,
 			"conversation renders pass"
@@ -193,6 +200,7 @@ fn log_pass(result: &Result<pass::Pass, sqlx::Error>) {
 		Ok(done) => warn!(
 			given = done.given,
 			heard = done.heard,
+			withdrawn = done.withdrawn,
 			waiting = done.waiting,
 			tidied = done.tidied,
 			failed = done.failed,
