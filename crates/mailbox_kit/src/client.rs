@@ -61,9 +61,11 @@ pub enum Folder {
 	/// application, `applied-<id>.json` (`some-ui.job-application/1`), what
 	/// came of one, `outcome-<id>.json` (`some-ui.job-outcome/1`), and a reply
 	/// waiting on the owner that matches no application, `waiting-<id>.json`
-	/// (`some-ui.job-waiting/1`). Read by `file_host`, which records each as
-	/// the Jobs record's `applied`, `outcome` or `mail-waiting` event. Named
-	/// for the outcomes it held first.
+	/// (`some-ui.job-waiting/1`), and how a next step the owner left owed
+	/// settled, `step-<outcomeId>.json` (`some-ui.job-step/1`). Read by
+	/// `file_host`, which records each as the Jobs record's `applied`,
+	/// `outcome`, `mail-waiting` or `step-settled` event. Named for the
+	/// outcomes it held first.
 	Outcome,
 }
 

@@ -1,0 +1,92 @@
+{
+  "schema": "some-ui.job-brief/2",
+  "outcomeId": "mail-18c2f0a9b3d4e5f7",
+  "fingerprint": "acme|data analyst|remote",
+  "outcome": "screen",
+  "written": "2026-12-09T16:05:00Z",
+  "sources": [
+    {
+      "id": "s1",
+      "url": "https://acme.example/careers/data-analyst",
+      "title": "Data Analyst at Acme"
+    },
+    {
+      "id": "s2",
+      "url": "https://acme.example/about",
+      "title": "About Acme"
+    },
+    {
+      "id": "s3",
+      "url": "https://news.example/acme-series-b",
+      "title": "Acme raises a Series B"
+    }
+  ],
+  "company": "Acme",
+  "role": "Data Analyst",
+  "cards": [
+    {
+      "card": "step",
+      "kind": "assessment",
+      "by": "2026-12-12",
+      "minutes": 60,
+      "portal": "https://assess.example/acme/start"
+    },
+    {
+      "card": "job",
+      "points": [
+        {
+          "text": "SQL dashboards on clinic scheduling data, reporting to the head of operations.",
+          "cites": [{ "source": "s1" }]
+        },
+        {
+          "text": "Remote in the US, with Looker named as the main tool.",
+          "cites": [{ "source": "s1" }]
+        }
+      ]
+    },
+    {
+      "card": "company",
+      "points": [
+        {
+          "text": "Acme makes scheduling software for small clinics, about 200 people, remote-first.",
+          "cites": [{ "source": "s2" }]
+        },
+        {
+          "text": "Raised a Series B this year, so the team is hiring, not cutting.",
+          "cites": [{ "source": "s3" }]
+        }
+      ]
+    },
+    {
+      "card": "fit-for",
+      "points": [
+        {
+          "text": "The role asks for SQL dashboards on clinic data, which my lab work covered.",
+          "cites": [{ "evidence": "personal · Natera, 2019–2020" }]
+        }
+      ]
+    },
+    {
+      "card": "fit-against",
+      "points": [
+        {
+          "text": "It wants Looker by name, which I haven't used.",
+          "cites": [{ "evidence": "resume · data.ts, toolbox" }]
+        }
+      ]
+    },
+    {
+      "card": "suggestion",
+      "call": "go",
+      "points": [
+        {
+          "text": "A good fit on the data and a growing company; the test is SQL, which is my strength.",
+          "cites": [
+            { "source": "s1" },
+            { "evidence": "personal · Natera, 2019–2020" }
+          ]
+        }
+      ]
+    }
+  ]
+}
