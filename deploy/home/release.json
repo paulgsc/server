@@ -1,13 +1,13 @@
 {
-  "serial": 255,
-  "server_commit": "766c0da88bcef0b5168fe1b24d9ca52554a2e100",
+  "serial": 256,
+  "server_commit": "c08fe402fb8b21b25235a8923f7d1a3c98bb9af5",
   "services": {
     "blackbox-exporter": {"image": "prom/blackbox-exporter:v0@sha256:ea1c7aa3ef3f307cd03e85f34abb604478ccb90b567fc690da0cd9776da76b13"},
     "cadvisor": {"image": "gcr.io/cadvisor/cadvisor:v0.55.1@sha256:3de2bd5203120b866d74a9b283b2ffb8ec382fbf9dc321814700c6ea6f44ec57"},
     "dashboard-builder": {"image": "pgathondu/dashboard-builder:aa1897c46a1d5e7c6cdcccedf5917000e8cdb510@sha256:2230b7468fec766b553bc37366200797cad149bf08da034b5d6c07b578f9d3cd"},
-    "file-host": {"image": "pgathondu/server:72aa1ff4fc91126c7d113e8536fe18eea18e4070@sha256:5e610b21122d7a9e9ae5621cb5b9dfccb67c93744f85b5eec9b53948c3a44246"},
-    "file-host-migrate": {"image": "pgathondu/server:72aa1ff4fc91126c7d113e8536fe18eea18e4070@sha256:5e610b21122d7a9e9ae5621cb5b9dfccb67c93744f85b5eec9b53948c3a44246"},
-    "file-host-renders-intake": {"image": "pgathondu/server:72aa1ff4fc91126c7d113e8536fe18eea18e4070@sha256:5e610b21122d7a9e9ae5621cb5b9dfccb67c93744f85b5eec9b53948c3a44246"},
+    "file-host": {"image": "pgathondu/server:766c0da88bcef0b5168fe1b24d9ca52554a2e100@sha256:a1f2505952d8b46e04be1b2267fb782ab491d7e4692266c4be6403f1e0b93b61"},
+    "file-host-migrate": {"image": "pgathondu/server:766c0da88bcef0b5168fe1b24d9ca52554a2e100@sha256:a1f2505952d8b46e04be1b2267fb782ab491d7e4692266c4be6403f1e0b93b61"},
+    "file-host-renders-intake": {"image": "pgathondu/server:766c0da88bcef0b5168fe1b24d9ca52554a2e100@sha256:a1f2505952d8b46e04be1b2267fb782ab491d7e4692266c4be6403f1e0b93b61"},
     "grafana": {"image": "grafana/grafana-oss:13.0.2@sha256:5dad0df181cb644a14e13617b913b261a54f7d4fd4510721dba420929f35bea2"},
     "kokoro": {"image": "pgathondu/kokoro:aa1897c46a1d5e7c6cdcccedf5917000e8cdb510@sha256:75a91b8c1d41539e5c3def4ca0b6edec64b2d022153b84a5febd5ab8f84c3d9c"},
     "litestream": {"image": "litestream/litestream:0.5@sha256:513bff62a88fc0c86c73d27333c41c54c89fe890a7c32a551600adff9309b11b"},
