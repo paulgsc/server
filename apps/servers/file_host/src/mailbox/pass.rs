@@ -4137,7 +4137,7 @@ mod tests {
 		);
 	}
 
-	fn mail_step(outcome_id: &str, settled: serde_json::Value) -> (String, String) {
+	fn mail_step(outcome_id: &str, settled: &serde_json::Value) -> (String, String) {
 		let mut file = serde_json::json!({
 			"schema": "some-ui.job-step/1", "id": String::from("step-") + outcome_id,
 			"outcomeId": outcome_id, "due": "2026-12-12"
@@ -4167,10 +4167,10 @@ mod tests {
 	async fn a_step_settled_in_mail_is_recorded_as_it_is_kept() {
 		let (pool, fake) = (pool().await, Fake::default());
 		let settled = [
-			mail_step("mail-60", serde_json::json!({ "settled": "scheduled", "on": "2026-12-15", "evidence": "invite" })),
-			mail_step("mail-61", serde_json::json!({ "settled": "scheduled", "evidence": "booking" })),
-			mail_step("mail-62", serde_json::json!({ "settled": "done", "evidence": "completed" })),
-			mail_step("mail-63", serde_json::json!({ "settled": "lapsed" })),
+			mail_step("mail-60", &serde_json::json!({ "settled": "scheduled", "on": "2026-12-15", "evidence": "invite" })),
+			mail_step("mail-61", &serde_json::json!({ "settled": "scheduled", "evidence": "booking" })),
+			mail_step("mail-62", &serde_json::json!({ "settled": "done", "evidence": "completed" })),
+			mail_step("mail-63", &serde_json::json!({ "settled": "lapsed" })),
 		];
 		for (seq, (name, body)) in (1..).zip(&settled) {
 			fake.add_outcome(seq, name, body);
@@ -4178,43 +4178,43 @@ mod tests {
 		let refused = [
 			(
 				"a lapsed step with evidence",
-				mail_step("mail-70", serde_json::json!({ "settled": "lapsed", "evidence": "booking" })),
+				mail_step("mail-70", &serde_json::json!({ "settled": "lapsed", "evidence": "booking" })),
 			),
-			("a done step booked", mail_step("mail-71", serde_json::json!({ "settled": "done", "evidence": "invite" }))),
-			("a booked step with no evidence", mail_step("mail-72", serde_json::json!({ "settled": "scheduled" }))),
+			("a done step booked", mail_step("mail-71", &serde_json::json!({ "settled": "done", "evidence": "invite" }))),
+			("a booked step with no evidence", mail_step("mail-72", &serde_json::json!({ "settled": "scheduled" }))),
 			(
 				"a day on a done step",
-				mail_step("mail-73", serde_json::json!({ "settled": "done", "on": "2026-12-15", "evidence": "completed" })),
+				mail_step("mail-73", &serde_json::json!({ "settled": "done", "on": "2026-12-15", "evidence": "completed" })),
 			),
 			(
 				"a day said as null",
-				mail_step("mail-74", serde_json::json!({ "settled": "scheduled", "on": null, "evidence": "invite" })),
+				mail_step("mail-74", &serde_json::json!({ "settled": "scheduled", "on": null, "evidence": "invite" })),
 			),
 			(
 				"a way it settles the phone does not know",
-				mail_step("mail-75", serde_json::json!({ "settled": "declined" })),
+				mail_step("mail-75", &serde_json::json!({ "settled": "declined" })),
 			),
 			(
 				"a due day not on the calendar",
-				mail_step("mail-76", serde_json::json!({ "settled": "lapsed", "due": "2026-02-30" })),
+				mail_step("mail-76", &serde_json::json!({ "settled": "lapsed", "due": "2026-02-30" })),
 			),
 			(
 				"a key beyond the schema",
-				mail_step("mail-77", serde_json::json!({ "settled": "lapsed", "note": "Nothing found" })),
+				mail_step("mail-77", &serde_json::json!({ "settled": "lapsed", "note": "Nothing found" })),
 			),
 			(
 				"an id not its reply's",
-				mail_step("mail-78", serde_json::json!({ "settled": "lapsed", "id": "step-mail-79" })),
+				mail_step("mail-78", &serde_json::json!({ "settled": "lapsed", "id": "step-mail-79" })),
 			),
 			(
 				"another schema",
-				mail_step("mail-80", serde_json::json!({ "settled": "lapsed", "schema": "some-ui.job-step/2" })),
+				mail_step("mail-80", &serde_json::json!({ "settled": "lapsed", "schema": "some-ui.job-step/2" })),
 			),
 		];
 		for (seq, (_, (name, body))) in (10..).zip(&refused) {
 			fake.add_outcome(seq, name, body);
 		}
-		let (_, body) = mail_step("mail-81", serde_json::json!({ "settled": "lapsed" }));
+		let (_, body) = mail_step("mail-81", &serde_json::json!({ "settled": "lapsed" }));
 		fake.add_outcome(30, "step-mail-82.json", &body);
 		let outcome = pass_at(&pool, &fake, "2026-12-13T18:00:00.000Z").await.unwrap();
 		assert_eq!(outcome.refused, ["not_an_outcome"; 11], "{:?}", refused.map(|(why, _)| why));
@@ -4260,13 +4260,13 @@ mod tests {
 	async fn a_step_settled_under_a_held_id_is_kept_and_never_waits() {
 		let (pool, fake) = (pool().await, Fake::default());
 		taken(&pool, "step-mail-90", APPLIED).await;
-		let (name, body) = mail_step("mail-90", serde_json::json!({ "settled": "lapsed" }));
+		let (name, body) = mail_step("mail-90", &serde_json::json!({ "settled": "lapsed" }));
 		fake.add_outcome(1, &name, &body);
 		let outcome = pass_at(&pool, &fake, "2026-12-13T18:00:00.000Z").await.unwrap();
 		assert!(outcome.refused.is_empty());
 		assert_eq!(outcome.kept, 1);
 		assert!(steps_settled(&pool).await.is_empty());
-		let (name, body) = mail_step("mail-91", serde_json::json!({ "settled": "lapsed" }));
+		let (name, body) = mail_step("mail-91", &serde_json::json!({ "settled": "lapsed" }));
 		sqlx::query("INSERT INTO mailbox_item (subject_id, folder, name, seq, sha256, size, body, pulled_at) VALUES (?1, 'outcome', ?2, 2, 's', 0, ?3, 'now')")
 			.bind(OWNER)
 			.bind(&name)

@@ -377,7 +377,7 @@ pub enum Event {
 		id: String,
 		at: String,
 		outcome_id: String,
-		/// The day it fell due, in America/Los_Angeles.
+		/// The day it fell due, in `America/Los_Angeles`.
 		due: String,
 		settled: Settled,
 		/// Only with `scheduled`, and never needed.

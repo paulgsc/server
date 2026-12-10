@@ -1190,10 +1190,11 @@ pub const APPLICATION_SCHEMA: &str = "some-ui.job-application/1";
 /// no application.
 pub const WAITING_SCHEMA: &str = "some-ui.job-waiting/1";
 
-/// The schema of how a next step the owner left owed past its day settled,
-/// as the Jobs routine's mail pass found it (paulgsc/some-ui#3789,
-/// JOBMAIL-ACT). Put to the same folder, recorded as it is kept, and never
-/// waits: never an outcome.
+/// The schema of how a next step the owner left owed settled.
+///
+/// As the Jobs routine's mail pass found it past the step's day
+/// (paulgsc/some-ui#3789, JOBMAIL-ACT). Put to the same folder, recorded as
+/// it is kept, and never waits: never an outcome.
 pub const STEP_SCHEMA: &str = "some-ui.job-step/1";
 
 /// The oldest `limit` held outcomes the mailbox poller can record now, of
