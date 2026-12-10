@@ -39,9 +39,10 @@
 //!   account unless `MAILBOX_SUBJECT` names another ([`pass_subject`]), and
 //!   writes only `mailbox_item`, through [`pass::run_once`], and, for an
 //!   answer to a pickup, the take's `picked-up` move
-//!   (`voice_repo::conveyor::pick_up`), and, for an application, an outcome
-//!   or a reply waiting on the owner the Jobs routine read in mail, the Jobs
-//!   record's `applied`, `outcome` or `mail-waiting` event with
+//!   (`voice_repo::conveyor::pick_up`), and, for an application, an outcome,
+//!   a reply waiting on the owner or a step settled the Jobs routine read in
+//!   mail, the Jobs record's `applied`, `outcome`, `mail-waiting` or
+//!   `step-settled` event with
 //!   `"source": "mail"` (`jobs_repo::put_event` as `Writer::Mail`,
 //!   invariant 16).
 //! - It puts only what is filed for the mailbox: the phone's decisions,
