@@ -456,14 +456,23 @@ struct QueueOn {
 
 /// The picks of `digests` still open on what `decisions` say, and those that
 /// lapse on `today`, oldest digest first: `queueOf`. The newest share's entry
-/// for a pick stands; files shared at the same moment keep their order.
+/// for a pick stands; files shared at the same moment keep their order. But
+/// an `untouched` entry never stands over a decided one (taken, passed or
+/// archived) an earlier file gave (JD1, paulgsc/some-ui#3830): `untouched`
+/// is no decision, and a phone that lost its record shares every pick it
+/// does not know as untouched.
 fn queue_of(digests: &[&DigestFile], decisions: &[&DecisionsFile], today: &str) -> QueueOn {
 	let mut by_share = decisions.to_vec();
 	by_share.sort_by(|a, b| a.shared_at.cmp(&b.shared_at));
 	let mut stands: HashMap<(&str, &str), &DecidedPick> = HashMap::new();
 	for file in by_share {
 		for pick in &file.picks {
-			stands.insert((pick.day.as_str(), pick.pick_id.as_str()), pick);
+			let key = (pick.day.as_str(), pick.pick_id.as_str());
+			// JD1: it stands only while no file decided the pick.
+			if pick.decision == "untouched" && stands.get(&key).is_some_and(|held| held.decision != "untouched") {
+				continue;
+			}
+			stands.insert(key, pick);
 		}
 	}
 	let recorded: HashSet<(&str, &str)> = digests
@@ -1133,6 +1142,59 @@ mod tests {
 			let value = index(&inputs(&[(name, body.clone())], &files), "2026-10-19");
 			assert!(ids(&value["queue"]["open"]).contains(&"sw-0001"));
 		}
+	}
+
+	/// JD1 (paulgsc/some-ui#3830), `queue.test.ts`'s matrix: a pick's
+	/// standing decision is the newest decided entry (taken, passed or
+	/// archived) any shared file gives it; an `untouched` stands only while
+	/// no file decided it, in every order of the shares (before, after, the
+	/// same `sharedAt` either way round) and for every decided kind.
+	#[test]
+	fn untouched_is_no_decision_and_never_stands_over_one() {
+		// Late enough that an untouched pick has lapsed, so it reads apart
+		// from an open one.
+		const LATE: &str = "2027-01-01";
+		let (name, body) = sample();
+		let where_is = |files: &[(&str, Value)]| {
+			let value = index(&inputs(&[(name, body.clone())], files), LATE);
+			if ids(&value["queue"]["open"]).contains(&"sw-0001") {
+				"open"
+			} else if ids(&value["queue"]["lapsed"]).contains(&"sw-0001") {
+				"lapsed"
+			} else {
+				"done"
+			}
+		};
+		let untouched = |at: &str, name: &'static str| {
+			let mut pick = entry("2026-10-18", "sw-0001", "untouched", false);
+			pick["id"] = Value::Null;
+			(name, decisions(at, &[pick]))
+		};
+		let (t1, t2) = ("2026-10-19T10:00:00Z", "2026-10-20T10:00:00Z");
+		for (why, decision, debriefed, stands) in [
+			("taken, no debrief", "taken", false, "open"),
+			("taken and debriefed", "taken", true, "done"),
+			("passed", "passed", false, "done"),
+			("archived", "archived", false, "done"),
+		] {
+			let decided = |at: &str, name: &'static str| (name, decisions(at, &[entry("2026-10-18", "sw-0001", decision, debriefed)]));
+			// Home reads the files in their names' order, so each order of
+			// the two files is a pair of names: the untouched one's first,
+			// then the decided one's. The same `sharedAt` keeps that order.
+			for (first, second) in [("decisions-a.json", "decisions-b.json"), ("decisions-b.json", "decisions-a.json")] {
+				let (u, d) = (first, second);
+				let order = if u < d { "untouched read first" } else { "decided read first" };
+				assert_eq!(where_is(&[decided(t1, d), untouched(t2, u)]), stands, "{why}: untouched shared after, {order}");
+				assert_eq!(where_is(&[untouched(t1, u), decided(t2, d)]), stands, "{why}: untouched shared before, {order}");
+				assert_eq!(where_is(&[decided(t1, d), untouched(t1, u)]), stands, "{why}: the same instant, {order}");
+			}
+		}
+		// A later decision still changes an earlier one.
+		let taken = ("decisions-2026-10-19.json", decisions(t1, &[entry("2026-10-18", "sw-0001", "taken", false)]));
+		let passed = ("decisions-2026-10-20.json", decisions(t2, &[entry("2026-10-18", "sw-0001", "passed", false)]));
+		assert_eq!(where_is(&[taken, passed]), "done");
+		// A pick no file decided stays untouched, and lapses in time.
+		assert_eq!(where_is(&[untouched(t1, "decisions-a.json")]), "lapsed");
 	}
 
 	#[test]
