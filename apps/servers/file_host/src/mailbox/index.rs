@@ -1165,10 +1165,10 @@ mod tests {
 				"done"
 			}
 		};
-		let untouched = |at: &str| {
+		let untouched = |at: &str, name: &'static str| {
 			let mut pick = entry("2026-10-18", "sw-0001", "untouched", false);
 			pick["id"] = Value::Null;
-			("decisions-untouched.json", decisions(at, &[pick]))
+			(name, decisions(at, &[pick]))
 		};
 		let (t1, t2) = ("2026-10-19T10:00:00Z", "2026-10-20T10:00:00Z");
 		for (why, decision, debriefed, stands) in [
@@ -1177,19 +1177,24 @@ mod tests {
 			("passed", "passed", false, "done"),
 			("archived", "archived", false, "done"),
 		] {
-			let decided = |at: &str| ("decisions-decided.json", decisions(at, &[entry("2026-10-18", "sw-0001", decision, debriefed)]));
-			assert_eq!(where_is(&[decided(t1), untouched(t2)]), stands, "{why}: untouched shared after");
-			assert_eq!(where_is(&[untouched(t2), decided(t1)]), stands, "{why}: untouched shared after, listed first");
-			assert_eq!(where_is(&[untouched(t1), decided(t2)]), stands, "{why}: untouched shared before");
-			assert_eq!(where_is(&[decided(t1), untouched(t1)]), stands, "{why}: the same instant, decided first");
-			assert_eq!(where_is(&[untouched(t1), decided(t1)]), stands, "{why}: the same instant, untouched first");
+			let decided = |at: &str, name: &'static str| (name, decisions(at, &[entry("2026-10-18", "sw-0001", decision, debriefed)]));
+			// Home reads the files in their names' order, so each order of
+			// the two files is a pair of names: the untouched one's first,
+			// then the decided one's. The same `sharedAt` keeps that order.
+			for (first, second) in [("decisions-a.json", "decisions-b.json"), ("decisions-b.json", "decisions-a.json")] {
+				let (u, d) = (first, second);
+				let order = if u < d { "untouched read first" } else { "decided read first" };
+				assert_eq!(where_is(&[decided(t1, d), untouched(t2, u)]), stands, "{why}: untouched shared after, {order}");
+				assert_eq!(where_is(&[untouched(t1, u), decided(t2, d)]), stands, "{why}: untouched shared before, {order}");
+				assert_eq!(where_is(&[decided(t1, d), untouched(t1, u)]), stands, "{why}: the same instant, {order}");
+			}
 		}
 		// A later decision still changes an earlier one.
 		let taken = ("decisions-2026-10-19.json", decisions(t1, &[entry("2026-10-18", "sw-0001", "taken", false)]));
 		let passed = ("decisions-2026-10-20.json", decisions(t2, &[entry("2026-10-18", "sw-0001", "passed", false)]));
 		assert_eq!(where_is(&[taken, passed]), "done");
 		// A pick no file decided stays untouched, and lapses in time.
-		assert_eq!(where_is(&[untouched(t1)]), "lapsed");
+		assert_eq!(where_is(&[untouched(t1, "decisions-a.json")]), "lapsed");
 	}
 
 	#[test]
