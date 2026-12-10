@@ -4253,8 +4253,9 @@ mod tests {
 	}
 
 	/// A step settled under an id the record holds as another event is kept
-	/// and never recorded, counted once, and never counted as an outcome
-	/// waiting to be recorded.
+	/// and never recorded, counted once. A step file held with no event
+	/// under its id at all (none reaches that today: one is recorded as it is
+	/// kept) is never counted as an outcome waiting to be recorded either.
 	#[tokio::test]
 	async fn a_step_settled_under_a_held_id_is_kept_and_never_waits() {
 		let (pool, fake) = (pool().await, Fake::default());
@@ -4265,6 +4266,14 @@ mod tests {
 		assert!(outcome.refused.is_empty());
 		assert_eq!(outcome.kept, 1);
 		assert!(steps_settled(&pool).await.is_empty());
+		let (name, body) = mail_step("mail-91", serde_json::json!({ "settled": "lapsed" }));
+		sqlx::query("INSERT INTO mailbox_item (subject_id, folder, name, seq, sha256, size, body, pulled_at) VALUES (?1, 'outcome', ?2, 2, 's', 0, ?3, 'now')")
+			.bind(OWNER)
+			.bind(&name)
+			.bind(body.as_bytes())
+			.execute(&pool)
+			.await
+			.unwrap();
 		let mut conn = pool.acquire().await.unwrap();
 		assert_eq!(mailbox_repo::outcomes_unrecorded(&mut conn, OWNER).await.unwrap(), 0);
 	}
