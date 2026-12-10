@@ -61,7 +61,10 @@
 //! (`some-ui.job-application/1`), each recorded as the record's `applied`
 //! event with the outcomes waiting on it, and the replies waiting on the
 //! owner that match no application (`some-ui.job-waiting/1`), recorded as
-//! `mail-waiting` events as they are kept. One message is one event: a
+//! `mail-waiting` events as they are kept, and how each next step the owner
+//! left owed past its day settled (`some-ui.job-step/1`, JOBMAIL-ACT),
+//! recorded as `step-settled` events as they are kept, one per step. One
+//! message is one event: a
 //! second file of it is kept and never recorded, counted once, but for an
 //! application whose message's outcome still waits under its id, which is
 //! recorded, that outcome then never recorded and counted once.
@@ -209,6 +212,11 @@ pub const APPLICATION_SCHEMA: &str = mailbox_repo::APPLICATION_SCHEMA;
 /// but matches no application, in the same `outcome` folder, is
 /// (paulgsc/some-ui#3789, `@some-ui/job-desk`).
 pub const WAITING_SCHEMA: &str = mailbox_repo::WAITING_SCHEMA;
+
+/// What the Jobs routine's mail pass found of a next step the owner left
+/// owed past its day, in the same `outcome` folder, is (paulgsc/some-ui#3789,
+/// JOBMAIL-ACT, `@some-ui/job-desk` `step.ts`).
+pub const STEP_SCHEMA: &str = mailbox_repo::STEP_SCHEMA;
 
 /// The one note an application read in mail carries (`@some-ui/job-desk`).
 const APPLIED_NOTE: &str = "Applied, by email";
@@ -1496,6 +1504,33 @@ struct MailWaiting {
 	note: String,
 }
 
+/// How a next step the owner left owed past its day settled, as the Jobs
+/// routine's mail pass found it in their mail, `some-ui.job-step/1`
+/// (paulgsc/some-ui `packages/job-desk` `step.ts`, JOBMAIL-ACT): the Jobs
+/// record's `step-settled` event, under its id (`step-<outcomeId>`, one per
+/// step), with the schema it was put as. Each way it settles carries its own
+/// fields, which `jobs_repo::parse_event` holds; it says no word of any email.
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct MailStep {
+	schema: String,
+	id: String,
+	outcome_id: String,
+	due: String,
+	settled: jobs_repo::Settled,
+	/// Left out when it does not apply, never `null` (zod's `.optional()`).
+	#[serde(default, deserialize_with = "present")]
+	on: Option<String>,
+	#[serde(default, deserialize_with = "present")]
+	evidence: Option<jobs_repo::Evidence>,
+}
+
+/// A field that is left out when it does not apply: present, it holds a
+/// value, never `null`.
+fn present<'de, D: serde::Deserializer<'de>, T: serde::Deserialize<'de>>(deserializer: D) -> Result<Option<T>, D::Error> {
+	T::deserialize(deserializer).map(Some)
+}
+
 /// What [`keep_mail_read`] did with a file it read.
 enum Recorded {
 	/// Kept, and recorded when it is new.
@@ -1527,17 +1562,57 @@ enum MailRead {
 	/// A reply that waits on the owner and matches no application: the
 	/// record's `mail-waiting` event, recorded as it is kept.
 	Waiting(ToRecord),
+	/// How a next step the owner left owed settled: the record's
+	/// `step-settled` event, recorded as it is kept.
+	Step(ToRecord),
 }
 
 /// `item` as what the mail pass read, if it reads as an application under
 /// its own name (`applied-<id>.json`), an outcome under its own
-/// (`outcome-<id>.json`) or a reply waiting on the owner under its own
-/// (`waiting-<id>.json`), and holds every rule the record holds.
-fn mail_read(name: &str, bytes: &[u8]) -> Option<MailRead> {
+/// (`outcome-<id>.json`), a reply waiting on the owner under its own
+/// (`waiting-<id>.json`) or how a step settled under its own
+/// (`step-<outcomeId>.json`), and holds every rule the record holds. A
+/// step's file says no instant: its event is `at` home's `now`, when home
+/// kept it.
+fn mail_read(name: &str, bytes: &[u8], now: &str) -> Option<MailRead> {
 	mail_application(name, bytes)
 		.map(MailRead::Application)
 		.or_else(|| mail_outcome(name, bytes).map(MailRead::Outcome))
 		.or_else(|| mail_waiting(name, bytes).map(MailRead::Waiting))
+		.or_else(|| mail_step(name, bytes, now).map(MailRead::Step))
+}
+
+/// `item` as the Jobs record's `step-settled` event, at `now`, if it reads
+/// as one under its own name and holds every rule the record holds.
+fn mail_step(name: &str, bytes: &[u8], now: &str) -> Option<ToRecord> {
+	let Ok(file) = serde_json::from_slice::<MailStep>(bytes) else {
+		return None;
+	};
+	let named = String::from("step-") + &file.outcome_id + ".json";
+	if file.schema != STEP_SCHEMA || named != name {
+		return None;
+	}
+	let mut body = serde_json::json!({
+		"id": &file.id,
+		"at": now,
+		"type": "step-settled",
+		"outcomeId": file.outcome_id,
+		"due": file.due,
+		"settled": file.settled,
+		"source": jobs_repo::Source::Mail,
+	});
+	if let Some(on) = file.on {
+		body["on"] = serde_json::Value::String(on);
+	}
+	if let Some(evidence) = file.evidence {
+		body["evidence"] = serde_json::json!(evidence);
+	}
+	let body = body.to_string().into_bytes();
+	jobs_repo::parse_event(&file.id, &body).is_ok().then_some(ToRecord {
+		id: file.id,
+		fingerprint: String::new(),
+		body,
+	})
 }
 
 /// Whether `on` is the day `sent` fell on where the Jobs routine dates the
@@ -1655,9 +1730,10 @@ fn is_sent(text: &str) -> bool {
 /// Keeps what the Jobs routine read in the owner's mail, and records it in
 /// the Jobs record in the same transaction, as [`keep`] does a pickup's
 /// answer (paulgsc/some-ui#3789): an application as the record's `applied`
-/// event, what came of one as its `outcome` event, and a reply that waits on
-/// the owner but matches no application as its `mail-waiting` event, which
-/// waits on nothing.
+/// event, what came of one as its `outcome` event, a reply that waits on
+/// the owner but matches no application as its `mail-waiting` event, and
+/// how a step the owner left owed settled as its `step-settled` event, each
+/// of the last two waiting on nothing.
 ///
 /// Refused, and neither kept nor recorded, as a broken file is: one that
 /// reads as none of them under its own name (`not_an_outcome`, the folder's
@@ -1685,7 +1761,7 @@ fn is_sent(text: &str) -> bool {
 /// Idempotent on the event's id: the record takes the same event again as
 /// `unchanged` and writes nothing.
 async fn keep_mail_read(db: &SqlitePool, deletion: &DeletionLock, subject: &str, item: ItemIn<'_>, now: &str) -> Result<Recorded, mailbox_repo::MailboxError> {
-	let Some(read) = mail_read(item.name, item.body) else {
+	let Some(read) = mail_read(item.name, item.body, now) else {
 		return Ok(Recorded::Refused("not_an_outcome"));
 	};
 	let _hold = deletion.hold().await;
@@ -1700,14 +1776,14 @@ async fn keep_mail_read(db: &SqlitePool, deletion: &DeletionLock, subject: &str,
 	// kept and not recorded: the outcome keeps waiting. An application is
 	// recorded, since the outcome may wait on it alone, and the outcome under
 	// its id is then never recorded, counted once below.
-	let shadowed = !matches!(read, MailRead::Outcome(_)) && held_outcome_of(&mut tx, subject, &read).await?;
+	let shadowed = matches!(read, MailRead::Application(_) | MailRead::Waiting(_)) && held_outcome_of(&mut tx, subject, &read).await?;
 	if shadowed && matches!(read, MailRead::Waiting(_)) {
 		tx.commit().await?;
 		return Ok(Recorded::Unrecorded(change, SECOND_FILE));
 	}
 	let (event, application) = match read {
 		MailRead::Application(application) => (application, true),
-		MailRead::Waiting(waiting) => (waiting, false),
+		MailRead::Waiting(waiting) | MailRead::Step(waiting) => (waiting, false),
 		MailRead::Outcome(outcome) => {
 			if !jobs_repo::applied_to(&mut tx, subject, &outcome.fingerprint).await? {
 				if jobs_repo::holds(&mut tx, subject, &outcome.id).await? {
@@ -1767,7 +1843,7 @@ const SHADOWED: &str = "an outcome kept to wait is never recorded: an applicatio
 /// still waiting: one the mail pass read first, under the same id, which the
 /// record holds no event under yet.
 async fn held_outcome_of(tx: &mut sqlx::SqliteConnection, subject: &str, read: &MailRead) -> Result<bool, mailbox_repo::MailboxError> {
-	let (MailRead::Application(file) | MailRead::Outcome(file) | MailRead::Waiting(file)) = read;
+	let (MailRead::Application(file) | MailRead::Outcome(file) | MailRead::Waiting(file) | MailRead::Step(file)) = read;
 	let name = String::from("outcome-") + &file.id + ".json";
 	let held = mailbox_repo::held_sha256(tx, subject, Folder::Outcome.as_str(), &name).await?.is_some();
 	Ok(held && !jobs_repo::holds(tx, subject, &file.id).await?)
@@ -2130,28 +2206,36 @@ mod tests {
 		sqlx::query_scalar("SELECT name FROM mailbox_item ORDER BY seq").fetch_all(pool).await.unwrap()
 	}
 
-	/// paulgsc/some-ui#3789 (JOBMAIL-STEP): a next step's deck the mail pass
-	/// wrote is kept, verbatim, when it reads as `some-ui.job-brief/2` under
-	/// its own name; one that does not, one named for another outcome, the
-	/// retired /1 and a retired prep plan are refused, neither kept nor
-	/// counted as read, as a broken file is.
+	/// paulgsc/some-ui#3789 (JOBMAIL-STEP, JOBMAIL-ACT): a next step's deck
+	/// the mail pass wrote is kept, verbatim, when it reads as
+	/// `some-ui.job-brief/3` or `/2` under its own name; one that does not,
+	/// one named for another outcome, the retired /1 and a retired prep plan
+	/// are refused, neither kept nor counted as read, as a broken file is.
 	#[tokio::test]
 	async fn a_brief_is_kept_only_when_it_reads_as_one() {
 		const BRIEF: &str = include_str!("../../../../../crates/db/jobs/testdata/sample.brief.json");
+		const BRIEF_2: &str = include_str!("../../../../../crates/db/jobs/testdata/sample.brief.2.json");
 		let (pool, fake) = (pool().await, Fake::default());
 		fake.add(1, "job-brief-mail-18c2f0a9b3d4e5f7.json", BRIEF);
 		fake.add(2, "job-brief-mail-18c2f0a9b3d4e5f7-r2.json", BRIEF);
 		fake.add(3, "job-brief-mail-other.json", BRIEF);
 		fake.add(4, "job-brief-mail-18c2f0a9b3d4e5f7-r3.json", &BRIEF.replacen('{', "{\"mood\": \"tired\",", 1));
 		fake.add(5, "job-prep-mail-18c2f0a9b3d4e5f7.json", BRIEF);
-		fake.add(6, "job-brief-mail-18c2f0a9b3d4e5f7-r4.json", &BRIEF.replacen("job-brief/2", "job-brief/1", 1));
+		fake.add(6, "job-brief-mail-18c2f0a9b3d4e5f7-r4.json", &BRIEF.replacen("job-brief/3", "job-brief/1", 1));
 		let (name, body) = digest("2026-12-09");
 		fake.add(7, &name, &body);
+		fake.add(8, "job-brief-mail-18c2f0a9b3d4e5f7-r5.json", BRIEF_2);
+		fake.add(9, "job-brief-mail-18c2f0a9b3d4e5f7-r6.json", &BRIEF.replacen("job-brief/3", "job-brief/2", 1));
 		let outcome = pass(&pool, &fake).await.unwrap();
-		assert_eq!(outcome.refused, ["not_a_brief", "not_a_brief", "not_a_brief", "not_a_brief"]);
+		assert_eq!(outcome.refused, ["not_a_brief", "not_a_brief", "not_a_brief", "not_a_brief", "not_a_brief"]);
 		assert_eq!(
 			held(&pool).await,
-			["job-brief-mail-18c2f0a9b3d4e5f7.json", "job-brief-mail-18c2f0a9b3d4e5f7-r2.json", name.as_str()]
+			[
+				"job-brief-mail-18c2f0a9b3d4e5f7.json",
+				"job-brief-mail-18c2f0a9b3d4e5f7-r2.json",
+				name.as_str(),
+				"job-brief-mail-18c2f0a9b3d4e5f7-r5.json"
+			]
 		);
 		let body: Vec<u8> = sqlx::query_scalar("SELECT body FROM mailbox_item WHERE name = 'job-brief-mail-18c2f0a9b3d4e5f7.json'")
 			.fetch_one(&pool)
@@ -4051,6 +4135,147 @@ mod tests {
 				"event": "interview", "on": "2026-12-07", "note": "An interview asked for by email", "source": "mail"
 			})
 		);
+	}
+
+	fn mail_step(outcome_id: &str, settled: &serde_json::Value) -> (String, String) {
+		let mut file = serde_json::json!({
+			"schema": "some-ui.job-step/1", "id": String::from("step-") + outcome_id,
+			"outcomeId": outcome_id, "due": "2026-12-12"
+		});
+		for (key, value) in settled.as_object().unwrap() {
+			file[key] = value.clone();
+		}
+		(String::from("step-") + outcome_id + ".json", file.to_string())
+	}
+
+	async fn steps_settled(pool: &SqlitePool) -> Vec<serde_json::Value> {
+		let bodies: Vec<String> = sqlx::query_scalar("SELECT body FROM jobs_event WHERE subject_id = ?1 AND json_extract(body, '$.type') = 'step-settled' ORDER BY rowid")
+			.bind(OWNER)
+			.fetch_all(pool)
+			.await
+			.unwrap();
+		bodies.iter().map(|body| serde_json::from_str(body).unwrap()).collect()
+	}
+
+	/// paulgsc/some-ui#3789 (JOBMAIL-ACT): how a step the owner left owed
+	/// settled, as the mail pass found it (`some-ui.job-step/1`), is kept and
+	/// recorded at once as the record's `step-settled` event, `at` the pass's
+	/// now, saying it came from mail: booked (with its day or without), done,
+	/// or lapsed, each with exactly its own evidence. One that is not one
+	/// under its own name is refused, neither kept nor recorded.
+	#[tokio::test]
+	async fn a_step_settled_in_mail_is_recorded_as_it_is_kept() {
+		let (pool, fake) = (pool().await, Fake::default());
+		let settled = [
+			mail_step("mail-60", &serde_json::json!({ "settled": "scheduled", "on": "2026-12-15", "evidence": "invite" })),
+			mail_step("mail-61", &serde_json::json!({ "settled": "scheduled", "evidence": "booking" })),
+			mail_step("mail-62", &serde_json::json!({ "settled": "done", "evidence": "completed" })),
+			mail_step("mail-63", &serde_json::json!({ "settled": "lapsed" })),
+		];
+		for (seq, (name, body)) in (1..).zip(&settled) {
+			fake.add_outcome(seq, name, body);
+		}
+		let refused = [
+			(
+				"a lapsed step with evidence",
+				mail_step("mail-70", &serde_json::json!({ "settled": "lapsed", "evidence": "booking" })),
+			),
+			("a done step booked", mail_step("mail-71", &serde_json::json!({ "settled": "done", "evidence": "invite" }))),
+			("a booked step with no evidence", mail_step("mail-72", &serde_json::json!({ "settled": "scheduled" }))),
+			(
+				"a day on a done step",
+				mail_step("mail-73", &serde_json::json!({ "settled": "done", "on": "2026-12-15", "evidence": "completed" })),
+			),
+			(
+				"a day said as null",
+				mail_step("mail-74", &serde_json::json!({ "settled": "scheduled", "on": null, "evidence": "invite" })),
+			),
+			(
+				"a way it settles the phone does not know",
+				mail_step("mail-75", &serde_json::json!({ "settled": "declined" })),
+			),
+			(
+				"a due day not on the calendar",
+				mail_step("mail-76", &serde_json::json!({ "settled": "lapsed", "due": "2026-02-30" })),
+			),
+			(
+				"a key beyond the schema",
+				mail_step("mail-77", &serde_json::json!({ "settled": "lapsed", "note": "Nothing found" })),
+			),
+			(
+				"an id not its reply's",
+				mail_step("mail-78", &serde_json::json!({ "settled": "lapsed", "id": "step-mail-79" })),
+			),
+			(
+				"another schema",
+				mail_step("mail-80", &serde_json::json!({ "settled": "lapsed", "schema": "some-ui.job-step/2" })),
+			),
+		];
+		for (seq, (_, (name, body))) in (10..).zip(&refused) {
+			fake.add_outcome(seq, name, body);
+		}
+		let (_, body) = mail_step("mail-81", &serde_json::json!({ "settled": "lapsed" }));
+		fake.add_outcome(30, "step-mail-82.json", &body);
+		let outcome = pass_at(&pool, &fake, "2026-12-13T18:00:00.000Z").await.unwrap();
+		assert_eq!(outcome.refused, ["not_an_outcome"; 11], "{:?}", refused.map(|(why, _)| why));
+		assert_eq!(outcome.kept, 4);
+		let at = "2026-12-13T18:00:00.000Z";
+		assert_eq!(
+			steps_settled(&pool).await,
+			[
+				serde_json::json!({
+					"id": "step-mail-60", "at": at, "type": "step-settled", "outcomeId": "mail-60", "due": "2026-12-12",
+					"settled": "scheduled", "on": "2026-12-15", "evidence": "invite", "source": "mail"
+				}),
+				serde_json::json!({
+					"id": "step-mail-61", "at": at, "type": "step-settled", "outcomeId": "mail-61", "due": "2026-12-12",
+					"settled": "scheduled", "evidence": "booking", "source": "mail"
+				}),
+				serde_json::json!({
+					"id": "step-mail-62", "at": at, "type": "step-settled", "outcomeId": "mail-62", "due": "2026-12-12",
+					"settled": "done", "evidence": "completed", "source": "mail"
+				}),
+				serde_json::json!({
+					"id": "step-mail-63", "at": at, "type": "step-settled", "outcomeId": "mail-63", "due": "2026-12-12",
+					"settled": "lapsed", "source": "mail"
+				}),
+			]
+		);
+		// Served to the phone with what else home read in mail (`?source=mail`).
+		let mut conn = pool.acquire().await.unwrap();
+		let from_mail = jobs_repo::from_mail(&mut conn, OWNER).await.unwrap();
+		assert_eq!(from_mail.events.iter().filter(|event| matches!(event, jobs_repo::Event::StepSettled { .. })).count(), 4);
+		// Read again, it writes nothing more.
+		drop(conn);
+		let again = pass_at(&pool, &fake, "2026-12-14T18:00:00.000Z").await.unwrap();
+		assert_eq!(again.kept, 0);
+		assert_eq!(steps_settled(&pool).await.len(), 4);
+	}
+
+	/// A step settled under an id the record holds as another event is kept
+	/// and never recorded, counted once. A step file held with no event
+	/// under its id at all (none reaches that today: one is recorded as it is
+	/// kept) is never counted as an outcome waiting to be recorded either.
+	#[tokio::test]
+	async fn a_step_settled_under_a_held_id_is_kept_and_never_waits() {
+		let (pool, fake) = (pool().await, Fake::default());
+		taken(&pool, "step-mail-90", APPLIED).await;
+		let (name, body) = mail_step("mail-90", &serde_json::json!({ "settled": "lapsed" }));
+		fake.add_outcome(1, &name, &body);
+		let outcome = pass_at(&pool, &fake, "2026-12-13T18:00:00.000Z").await.unwrap();
+		assert!(outcome.refused.is_empty());
+		assert_eq!(outcome.kept, 1);
+		assert!(steps_settled(&pool).await.is_empty());
+		let (name, body) = mail_step("mail-91", &serde_json::json!({ "settled": "lapsed" }));
+		sqlx::query("INSERT INTO mailbox_item (subject_id, folder, name, seq, sha256, size, body, pulled_at) VALUES (?1, 'outcome', ?2, 2, 's', 0, ?3, 'now')")
+			.bind(OWNER)
+			.bind(&name)
+			.bind(body.as_bytes())
+			.execute(&pool)
+			.await
+			.unwrap();
+		let mut conn = pool.acquire().await.unwrap();
+		assert_eq!(mailbox_repo::outcomes_unrecorded(&mut conn, OWNER).await.unwrap(), 0);
 	}
 
 	#[tokio::test]

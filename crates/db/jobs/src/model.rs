@@ -162,6 +162,30 @@ pub enum Waiting {
 	Offer,
 }
 
+/// What the Jobs routine's mail pass found of a next step the owner left
+/// owed past its day (`some-ui.job-step/1`, paulgsc/some-ui#3789,
+/// JOBMAIL-ACT): booked, done, or nothing found.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Settled {
+	/// Their mail shows it booked: a booking or an invite.
+	Scheduled,
+	/// Their mail shows it done: a "thanks for completing".
+	Done,
+	/// Nothing in their mail shows either.
+	Lapsed,
+}
+
+/// What in the owner's mail shows how a step settled: a `booking` or an
+/// `invite` for a scheduled one, `completed` for a done one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Evidence {
+	Booking,
+	Invite,
+	Completed,
+}
+
 /// How applying ended.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
@@ -340,6 +364,30 @@ pub enum Event {
 		note: String,
 		source: Source,
 	},
+	/// What the Jobs routine's mail pass found of a next step the owner left
+	/// owed past its day, named by the reply whose step it is (`outcomeId`):
+	/// booked (`scheduled`, on the day `on` when the mail says, shown by a
+	/// `booking` or an `invite`), `done` (shown by `completed`), or `lapsed`
+	/// (nothing found). Its id is `step-<outcomeId>`: one step, one
+	/// settlement. It carries no word of any email (paulgsc/some-ui#3789,
+	/// JOBMAIL-ACT). What the owner answers on the phone stands over it, as
+	/// the phone reads them. Only `file_host`'s mailbox poller writes one.
+	#[serde(rename_all = "camelCase")]
+	StepSettled {
+		id: String,
+		at: String,
+		outcome_id: String,
+		/// The day it fell due, in `America/Los_Angeles`.
+		due: String,
+		settled: Settled,
+		/// Only with `scheduled`, and never needed.
+		#[serde(default, deserialize_with = "present", skip_serializing_if = "Option::is_none")]
+		on: Option<String>,
+		/// With `scheduled` and `done`, never with `lapsed`.
+		#[serde(default, deserialize_with = "present", skip_serializing_if = "Option::is_none")]
+		evidence: Option<Evidence>,
+		source: Source,
+	},
 	/// An outcome I said and take back, named by the phone's id for it: it
 	/// was a mistake, or it no longer stands. The outcome stays in the record.
 	#[serde(rename_all = "camelCase")]
@@ -419,6 +467,7 @@ impl Event {
 			| Self::Outcome { id, .. }
 			| Self::Applied { id, .. }
 			| Self::MailWaiting { id, .. }
+			| Self::StepSettled { id, .. }
 			| Self::OutcomeWithdrawn { id, .. }
 			| Self::Answered { id, .. }
 			| Self::Disagree { id, .. }
@@ -443,6 +492,7 @@ impl Event {
 			| Self::Outcome { at, .. }
 			| Self::Applied { at, .. }
 			| Self::MailWaiting { at, .. }
+			| Self::StepSettled { at, .. }
 			| Self::OutcomeWithdrawn { at, .. }
 			| Self::Answered { at, .. }
 			| Self::Disagree { at, .. }
@@ -579,7 +629,8 @@ fn shared_ok(problems: &mut Vec<Problem>, day: &str, file: &str, through: i64, v
 }
 
 /// Problems with what the Jobs routine read in mail and the record names by
-/// itself: an application, or a reply waiting on the owner.
+/// itself: an application, a reply waiting on the owner, or how a step it
+/// asked settled.
 fn mail_read_ok(problems: &mut Vec<Problem>, event: &Event) {
 	match event {
 		Event::Applied {
@@ -596,7 +647,44 @@ fn mail_read_ok(problems: &mut Vec<Problem>, event: &Event) {
 			on_ok(problems, on);
 			mail_note_ok(problems, note);
 		}
+		Event::StepSettled {
+			id,
+			outcome_id,
+			due,
+			settled,
+			on,
+			evidence,
+			..
+		} => step_settled_ok(problems, id, outcome_id, due, *settled, on.as_deref(), *evidence),
 		_ => {}
+	}
+}
+
+/// Problems with how a step settled: its id, which is `step-` and its
+/// reply's, the day it fell due, and the evidence and day each way it
+/// settles carries (`JobStepSchema`'s members, exactly).
+fn step_settled_ok(problems: &mut Vec<Problem>, id: &str, outcome_id: &str, due: &str, settled: Settled, on: Option<&str>, evidence: Option<Evidence>) {
+	if !is_event_id(outcome_id) {
+		problems.push(("outcomeId", "must be the id of the reply whose step it settles"));
+	} else if id.strip_prefix("step-") != Some(outcome_id) {
+		problems.push(("id", "must be step- and the reply's id"));
+	}
+	if !is_day(due) {
+		problems.push(("due", "must be a calendar day, YYYY-MM-DD"));
+	}
+	let fits = match settled {
+		Settled::Scheduled => matches!(evidence, Some(Evidence::Booking | Evidence::Invite)),
+		Settled::Done => evidence == Some(Evidence::Completed),
+		Settled::Lapsed => evidence.is_none(),
+	};
+	if !fits {
+		problems.push(("evidence", "is a booking or an invite with scheduled, completed with done, and none with lapsed"));
+	}
+	if on.is_some() && settled != Settled::Scheduled {
+		problems.push(("on", "is said only with a scheduled step"));
+	}
+	if on.is_some_and(|on| !is_day(on)) {
+		problems.push(("on", "is a day, YYYY-MM-DD"));
 	}
 }
 
@@ -788,7 +876,7 @@ fn payload(event: &Event, problems: &mut Vec<Problem>) {
 			on_ok(problems, on);
 			note_ok(problems, "note", note);
 		}
-		Event::Applied { .. } | Event::MailWaiting { .. } => mail_read_ok(problems, event),
+		Event::Applied { .. } | Event::MailWaiting { .. } | Event::StepSettled { .. } => mail_read_ok(problems, event),
 		Event::OutcomeWithdrawn { outcome_id, .. } => {
 			if !is_event_id(outcome_id) {
 				problems.push(("outcomeId", "must be the phone's id for an outcome"));
@@ -1205,5 +1293,58 @@ mod tests {
 		wrong["note"] = json!("x".repeat(201));
 		wrong["on"] = json!("12/08/2026");
 		assert_eq!(fields("mail-18c2c", &wrong), ["company", "note", "on"]);
+	}
+
+	/// paulgsc/some-ui#3789 (JOBMAIL-ACT): how a step settled reads and writes
+	/// back as it came, each way it settles with exactly its own evidence and
+	/// day (`JobStepSchema`'s members), under `step-` and its reply's id.
+	#[test]
+	fn a_step_settled_carries_exactly_what_its_way_carries() {
+		let settled = |extra: Value| {
+			let mut event = json!({
+				"id": "step-mail-1", "at": "2026-12-13T18:00:00.000Z", "type": "step-settled",
+				"outcomeId": "mail-1", "due": "2026-12-12", "source": "mail"
+			});
+			for (key, value) in extra.as_object().unwrap() {
+				event[key] = value.clone();
+			}
+			event
+		};
+		for extra in [
+			json!({ "settled": "scheduled", "on": "2026-12-15", "evidence": "invite" }),
+			json!({ "settled": "scheduled", "evidence": "booking" }),
+			json!({ "settled": "done", "evidence": "completed" }),
+			json!({ "settled": "lapsed" }),
+		] {
+			let event = settled(extra);
+			let read = parse_event("step-mail-1", event.to_string().as_bytes()).unwrap();
+			assert!(matches!(read, Event::StepSettled { .. }));
+			assert_eq!(serde_json::to_value(&read).unwrap(), event);
+		}
+		for (extra, field) in [
+			(json!({ "settled": "lapsed", "evidence": "completed" }), "evidence"),
+			(json!({ "settled": "done", "evidence": "booking" }), "evidence"),
+			(json!({ "settled": "done" }), "evidence"),
+			(json!({ "settled": "scheduled", "evidence": "completed" }), "evidence"),
+			(json!({ "settled": "scheduled" }), "evidence"),
+			(json!({ "settled": "lapsed", "on": "2026-12-15" }), "on"),
+			(json!({ "settled": "scheduled", "on": "15/12/2026", "evidence": "invite" }), "on"),
+			(json!({ "settled": "lapsed", "due": "2026-02-30" }), "due"),
+			(json!({ "settled": "lapsed", "outcomeId": "mail-2" }), "id"),
+			(json!({ "settled": "lapsed", "outcomeId": "mail 1" }), "outcomeId"),
+		] {
+			assert_eq!(fields("step-mail-1", &settled(extra.clone())), [field], "{extra}");
+		}
+		for (key, value) in [
+			("settled", json!("declined")),
+			("evidence", Value::Null),
+			("on", Value::Null),
+			("source", Value::Null),
+			("note", json!("Nothing found")),
+		] {
+			let mut off = settled(json!({ "settled": "lapsed" }));
+			off[key] = value;
+			assert_eq!(fields("step-mail-1", &off), ["body"], "{key}");
+		}
 	}
 }

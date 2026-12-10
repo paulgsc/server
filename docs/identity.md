@@ -806,7 +806,20 @@ nowhere is marked as such and belongs to review.
     an offer, never a rejection or a view) but matches no application: put
     to the same folder as `some-ui.job-waiting/1`, named by its company
     alone, and recorded as it is kept, so it waits on the owner, not on an
-    application (call C1953). Each outcome is recorded only against an
+    application (call C1953). And, only as `step-settled` events, also
+    `"source": "mail"`, how a next step the owner left owed past its day
+    settled, as the routine found it in their mail (JOBMAIL-ACT, the owner,
+    2026-12-10, on #3789: "if I haven't confirmed in the APK that I've done
+    it, that's the first gate … that routine on the deadline will also look
+    at the email"): put to the same folder as `some-ui.job-step/1`,
+    `step-<outcomeId>.json`, under the id `step-<outcomeId>` (one step, one
+    settlement), naming the reply whose step it is by its id, never matched
+    to another, with the day it fell due and how it settled from closed sets
+    (`scheduled` with a `booking` or an `invite` and maybe the day booked,
+    `done` with `completed`, or `lapsed`), and no word of any email; recorded
+    as it is kept, `at` the instant home kept it, since the file says none.
+    What the owner answers of the step on the phone (`answered`) stands over
+    it, as the phone reads them. Each outcome is recorded only against an
     application the record holds (a `taken` event with its fingerprint, or
     an `applied` one, `jobs_repo::applied_to`), never matched to another (one
     whose application has not reached home yet is kept and waits for it,
@@ -833,8 +846,8 @@ nowhere is marked as such and belongs to review.
     route), which refuse a new event that says where it came from (one held
     already, sent back unchanged, is `unchanged`), and by the
     `mailbox` poller (`mailbox::pass`, its `keep_mail_read` and
-    `record_waiting_outcomes`) for a mail application, outcome or waiting
-    reply alone
+    `record_waiting_outcomes`) for a mail application, outcome, waiting
+    reply or step settled alone
     (`jobs_repo::Writer`), readable only by its own subject (`GET /jobs`,
     and `GET /jobs?source=mail` for what mail said alone), and deleted with
     the account by both the sweep and the migration's trigger (invariant 12).
@@ -958,11 +971,15 @@ nowhere is marked as such and belongs to review.
     when it looked, nothing else; paulgsc/some-ui#2401, the owner's route a;
     and the Jobs brief routine's briefs and prep plans for jobs that wait on
     the owner, `job-brief-<outcomeId>.json` and `job-prep-<outcomeId>.json`,
-    `-r<n>` on for a correction, `some-ui.job-brief/1`: a company and role
-    researched on the web, or a generic plan for a next step, each point
-    citing a web source or the résumé evidence it restates, kept only when
+    `-r<n>` on for a correction, `some-ui.job-brief/3` or `/2`: the next
+    step's facts, and the job, the company and the fit researched on the
+    web, each point citing a web source or the résumé evidence it restates;
+    a `/3` step may carry a reply ready in the owner's mail app, the address
+    the reply came from, a subject and a body the pass wrote, the owner's
+    own mail, kept verbatim with the deck and logged nowhere; kept only when
     it reads as one under its own name, `jobs_repo::brief`, and refused as
-    `not_a_brief` otherwise; paulgsc/some-ui#3789, JOBMAIL-BRIEF),
+    `not_a_brief` otherwise, as is a retired `/1` deck or prep plan;
+    paulgsc/some-ui#3789, JOBMAIL-BRIEF, JOBMAIL-STEP and JOBMAIL-ACT),
     its `scene` and `drama` folders (the
     reflections routine's word sets and dramas) and its `run` folder (a
     record of what each routine's runs found and added, which the phone
@@ -980,7 +997,10 @@ nowhere is marked as such and belongs to review.
     a reply waiting on the owner that matches no application,
     `some-ui.job-waiting/1` (the company and what it asks); each also the
     message's id, the day and instant it was sent and the routine's few
-    words; paulgsc/some-ui#3789, invariant 16),
+    words; and how a step the owner left owed past its day settled,
+    `some-ui.job-step/1` (the reply's id, the day it fell due, and how it
+    settled from closed sets, no words; JOBMAIL-ACT);
+    paulgsc/some-ui#3789, invariant 16),
     `mailbox::pass::READS`, and puts only to
     `decisions`, `scout`, `opened`, `transcript` (what home heard in a voice
     note, as text, for the routines to read instead of transcribing;
@@ -1049,7 +1069,7 @@ nowhere is marked as such and belongs to review.
       outcomes kept and waiting on its posting are read back from
       `mailbox_item` and recorded (`ITEMS_PER_PASS` of them). A reply waiting
       on the owner is read the same way and recorded as a `mail-waiting`
-      event at once. An outcome read
+      event at once, and how a step settled as a `step-settled` event. An outcome read
       in mail is read the same way: it is recorded in `jobs_event` as an
       `outcome` event with `"source": "mail"` when the record holds its
       application. Otherwise it waits, kept, until an application read in
