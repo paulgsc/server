@@ -596,9 +596,12 @@ async fn a_mode_is_stored_once_and_read_back_by_day() {
 	let mut moved = mode("m1");
 	moved["body"]["path"] = json!("home/resting");
 	assert!(matches!(put(&pool, A, &moved).await, Err(ClockError::Rewritten)), "a different mode under a held id");
+	let mut other = mode("m3");
+	other["body"]["path"] = json!("work");
+	assert_eq!(put(&pool, B, &other).await.unwrap(), Change::Added);
 	let mut conn = pool.acquire().await.unwrap();
-	assert_eq!(records(&mut conn, A, 0, 1).await.unwrap(), [mode("m1"), closed]);
-	assert!(records(&mut conn, B, 0, 1).await.unwrap().is_empty(), "only the subject's own");
+	assert_eq!(records(&mut conn, A, 0, 1).await.unwrap(), [mode("m1"), closed], "only A's own");
+	assert_eq!(records(&mut conn, B, 0, 1).await.unwrap(), [other], "only B's own");
 }
 
 /// The mode rebuild keeps every row as it was, the index and both triggers,
