@@ -708,15 +708,15 @@ mod tests {
 	async fn a_steps_session_takes_a_send_before_its_due_and_refuses_one_after() {
 		let state = state().await;
 		let phone = session(&state, A, Carrier::Bearer).await;
-		hold_week(&state.pool, A, 1, "step-mail-18c2f", (&days(-1), &days(3))).await;
-		hold_week(&state.pool, A, 2, "step-mail-0a1b2", (&days(-9), &days(-2))).await;
+		hold_week(&state.pool, A, 2, "step-mail-18c2f", (&days(-1), &days(3))).await;
+		hold_week(&state.pool, A, 1, "step-mail-0a1b2", (&days(-9), &days(-2))).await;
 		hold_week(&state.pool, A, 3, "2026-w47", (&days(-1), &days(6))).await;
 		let app = module().into_table_router().with_state(state);
 		let (_, _, list) = call(&app, Method::GET, "/interview-weeks", Some(&phone), None, b"").await;
 		let ids: Vec<&str> = list["weeks"].as_array().unwrap().iter().map(|week| week["id"].as_str().unwrap()).collect();
 		assert_eq!(
 			ids,
-			["2026-w47", "step-mail-0a1b2", "step-mail-18c2f"],
+			["2026-w47", "step-mail-18c2f", "step-mail-0a1b2"],
 			"the weeks, then the steps the newest received first"
 		);
 		let (status, _, held) = call(&app, Method::GET, "/interview-weeks/step-mail-18c2f", Some(&phone), None, b"").await;

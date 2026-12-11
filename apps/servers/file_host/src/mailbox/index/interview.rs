@@ -5,9 +5,7 @@
 //!
 //! `{"schema":"some-ui.routine-index/1","routine":"interview","asOf","weeks":[…]}`:
 //! `weeks` is every final week among the [`NEWEST_WEEKS`] newest interview
-//! weeks home holds, newest first, then every final real job step's session
-//! among the [`NEWEST_WEEKS`] newest the mailbox received
-//! (`mailbox_repo::interview_steps`, paulgsc/some-ui#3844), each exactly as
+//! weeks home holds, newest first, each exactly as
 //! `GET /interview-weeks/:id/record` answers it
 //! (`handlers::interview_weeks::InterviewRecord`, the same struct): which
 //! take counted for each question and each card at the deadline, or a
@@ -28,14 +26,16 @@
 //! when a record changes, and once after a restart.
 //!
 //! **Bounded per pass:** one read of the newest [`NEWEST_WEEKS`] weeks off the
-//! key's range, one of the step sessions' range (O(step files held), a
-//! handful: `mailbox_repo::interview_steps` says why), one of the subject's
-//! drafts, and per closed week its send; a write only for a week with a draft
-//! past its deadline, once a week. A step's session is here so it is made
-//! final, and lets go of its middle takes, with no read, as a week is; the
-//! essay routine writes no essay for one (paulgsc/some-ui#3844), and home
-//! keeps none (`rust_round_repo::essay` reads only a week's). Under the
-//! mailbox's ceiling the steps, last, are dropped first.
+//! key's range, one of the subject's drafts, and per closed week its send; a
+//! write only for a week with a draft past its deadline, once a week.
+//!
+//! **A real job step's session** (paulgsc/some-ui#3844) is made final here
+//! too, and lets go of its middle takes, with no read of it, as a week is:
+//! each open draft of a step ([`finalize_steps`], one read by name per open
+//! step draft) is made final once its due has passed. It is never listed: the
+//! mailbox holds the index's `weeks` to ISO weeks' ids, and no essay is
+//! written for a step, nor kept by home (`rust_round_repo::essay` reads only
+//! a week's).
 //!
 //! **What it carries:** the subject's own weeks, and nothing beyond them: a
 //! take is named by its voice note's id, never audio (docs/identity.md
@@ -132,8 +132,13 @@ pub(in crate::mailbox) async fn put_interview_index<T: MailboxTransport>(
 		return Ok(());
 	};
 	let mut conn = db.acquire().await.map_err(Failure::Storage)?;
-	let mut held = mailbox_repo::interview_weeks(&mut conn, subject, NEWEST_WEEKS).await.map_err(storage)?;
-	held.extend(mailbox_repo::interview_steps(&mut conn, subject, NEWEST_WEEKS).await.map_err(storage)?);
+	let drafted: HashSet<String> = draft::drafted_weeks(&mut conn, Kind::Interview, subject)
+		.await
+		.map_err(Failure::Storage)?
+		.into_iter()
+		.collect();
+	finalize_steps(&mut conn, subject, deletion, &drafted, &at).await?;
+	let held = mailbox_repo::interview_weeks(&mut conn, subject, NEWEST_WEEKS).await.map_err(storage)?;
 	let closed: Vec<_> = held
 		.iter()
 		.filter_map(|file| reads_as_named(&file.id, &file.body))
@@ -144,11 +149,6 @@ pub(in crate::mailbox) async fn put_interview_index<T: MailboxTransport>(
 		last.nothing_to_count();
 		return Ok(());
 	}
-	let drafted: HashSet<String> = draft::drafted_weeks(&mut conn, Kind::Interview, subject)
-		.await
-		.map_err(Failure::Storage)?
-		.into_iter()
-		.collect();
 	let mut weeks = Vec::with_capacity(closed.len());
 	for week in closed {
 		if drafted.contains(&week.id) && week.window.is_some() {
@@ -181,6 +181,34 @@ pub(in crate::mailbox) async fn put_interview_index<T: MailboxTransport>(
 		valid: None,
 	};
 	put_index(mailbox, &index_name(INTERVIEW, &stamp), body, (last, computed), outcome).await
+}
+
+/// Makes final each real job step's session (paulgsc/some-ui#3844) of
+/// `subject`'s `drafted` whose due has passed, and so lets go of its middle
+/// takes, with no read of it: a step's draft found by its id, its session read
+/// by its name. Bounded by the subject's open drafts, which a final drops.
+///
+/// A step is never listed in the index: the mailbox holds each of the index's
+/// `weeks` to an ISO week's id (paulgsc/some-ui `apps/mailbox`,
+/// `index-shapes.ts`), and the essay routine, the index's only reader, writes
+/// no essay for a step.
+async fn finalize_steps(conn: &mut sqlx::SqliteConnection, subject: &str, deletion: &DeletionLock, drafted: &HashSet<String>, at: &str) -> Result<(), Failure> {
+	for id in drafted.iter().filter(|id| rust_round_repo::interview::is_step_id(id)) {
+		let Some(file) = mailbox_repo::rust_week(&mut *conn, subject, &rust_round_repo::interview::mailbox_name(id))
+			.await
+			.map_err(storage)?
+		else {
+			continue;
+		};
+		let Some(step) = reads_as_named(id, &file.body).filter(|step| is_closed(step, at)) else {
+			continue;
+		};
+		let _hold = deletion.hold().await;
+		let mut tx = conn.begin_with("BEGIN IMMEDIATE").await.map_err(Failure::Storage)?;
+		finalize(&mut tx, subject, &step, at).await.map_err(Failure::Storage)?;
+		tx.commit().await.map_err(Failure::Storage)?;
+	}
+	Ok(())
 }
 
 #[cfg(test)]

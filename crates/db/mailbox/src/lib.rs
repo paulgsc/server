@@ -1184,13 +1184,15 @@ const STEP_PAST: &str = "interview-week-step.";
 ///
 /// A step's id (`step-mail-18c2f`) says nothing of when it is, so unlike a
 /// week's name it does not sort by time, and the mailbox's `seq` orders them.
-/// **Bound: O(step files held).** The read is the primary key's range of step
-/// names (`interview-week-step-` up to `interview-week-step.`, the character
-/// after `-`), sorted by `seq` in memory, so it visits every step file the
-/// subject holds rather than only the newest `limit`. That is a handful per
-/// subject: one file per real, scheduled job step, written when the step is
-/// scheduled. A store that held thousands would need a `(subject, folder,
-/// seq)` read filtered by name instead.
+/// **Bound: O(step files held).** The read is the range of step names
+/// (`interview-week-step-` up to `interview-week-step.`, the character after
+/// `-`), sorted by `seq` in memory with each body, so it visits every step
+/// file the subject holds rather than only the newest `limit`. One file is
+/// written per real, scheduled job step and kept, so this grows with a job
+/// search: tens, not thousands. Only the phone's list reads it, never a
+/// pass (the interview index finalizes a step from its open draft,
+/// `file_host`'s `mailbox::index::interview`). Past that, it would need the
+/// `(subject, folder, seq)` index read filtered by name instead.
 ///
 /// The id is the name less `interview-week-` and `.json`; whether the body
 /// says the same is the reader's to check.

@@ -5938,9 +5938,11 @@ mod tests {
 	}
 
 	/// paulgsc/some-ui#3844: a real job step's session
-	/// (`interview-week-step-<…>.json`, `/3`) is kept as an interview week is,
-	/// not counted as unreadable, and indexed after the weeks: the first pass
-	/// past its due makes its draft final with no read of it.
+	/// (`interview-week-step-<…>.json`, `/3`) is kept as an interview week is
+	/// and not counted as unreadable; the first pass past its due makes its
+	/// draft final with no read of it, the oldest received included, and it
+	/// is never listed in the interview index (the mailbox takes only weeks
+	/// there).
 	#[tokio::test]
 	async fn a_steps_session_is_kept_and_made_final_by_the_interview_index() {
 		let recorder = metrics_util::debugging::DebuggingRecorder::new();
@@ -5986,13 +5988,7 @@ mod tests {
 			.await
 			.unwrap();
 		assert!(final_, "the pass made the step final; no read of it was needed");
-		let put = interview(&fake);
-		assert_eq!(put.len(), 1);
-		assert_eq!(put[0]["weeks"].as_array().unwrap().len(), 1, "only the closed step");
-		assert_eq!(
-			(&put[0]["weeks"][0]["week"], &put[0]["weeks"][0]["sent"]["draft"]),
-			(&serde_json::json!("step-mail-18c2f"), &serde_json::json!(false))
-		);
+		assert!(interview(&fake).is_empty(), "a step is never listed, and no week is closed");
 	}
 
 	/// A week nothing was sent of is final too: every ticket a silence.
