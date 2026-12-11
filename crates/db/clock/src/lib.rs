@@ -13,7 +13,8 @@
 //!   checked as the phone's `isClockRecord` (paulgsc/some-ui
 //!   `apps/www/src/lib/clock/record.ts`) checks it: field types, safe-integer
 //!   minutes, spans that end after they start, a plan's runs making one day,
-//!   a tune moving its parameter (`to` is not `from`).
+//!   a tune moving its parameter (`to` is not `from`), a mode's path a
+//!   non-empty word.
 //!   The vocabularies inside (what the owner was doing, a practice, a
 //!   predictor) stay the phone's, which grow with its registry: home checks
 //!   each is a word ([`Word`]), not which one (C1753). A body may carry
@@ -138,6 +139,10 @@ pub enum Kind {
 	/// (CLK11, paulgsc/some-ui#3714): the phone measures and proposes; home
 	/// only keeps the decision.
 	Tune,
+	/// The mode the owner set on the phone's dial, from when and, once it
+	/// ended, until when (paulgsc/some-ui#3845): the phone keeps the dial and
+	/// its words; home only keeps what was set.
+	Mode,
 }
 
 impl Kind {
@@ -152,6 +157,7 @@ impl Kind {
 			Self::Dropped => "dropped",
 			Self::Plan => "plan",
 			Self::Tune => "tune",
+			Self::Mode => "mode",
 		}
 	}
 }
@@ -160,7 +166,7 @@ impl TryFrom<String> for Kind {
 	type Error = &'static str;
 
 	fn try_from(name: String) -> Result<Self, Self::Error> {
-		[Self::CheckIn, Self::Skip, Self::Shift, Self::Event, Self::Dropped, Self::Plan, Self::Tune]
+		[Self::CheckIn, Self::Skip, Self::Shift, Self::Event, Self::Dropped, Self::Plan, Self::Tune, Self::Mode]
 			.into_iter()
 			.find(|kind| kind.as_str() == name)
 			.ok_or("not a kind of Clock record")
@@ -324,6 +330,23 @@ struct Tune {
 	_decision: Decision,
 }
 
+/// A mode's body: the dial's `path` (a word, `/`-separated on the phone;
+/// home does not read its parts, C1753), set `from` a minute and, once it
+/// ended, `until` one, how it was set (`via`), and the phone's own
+/// `recordedAt` and `seq`, as a check-in carries them. `until` may be
+/// absent, never `null` ([`absent_or_set`]).
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Mode {
+	path: String,
+	from: i64,
+	until: Option<i64>,
+	#[serde(rename = "via")]
+	_via: Word,
+	recorded_at: i64,
+	seq: i64,
+}
+
 /// The record's own fields, as the phone sends them: exactly these.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
@@ -463,6 +486,16 @@ fn body_is(kind: Kind, body: &Map<String, Value>) -> Result<(), Problem> {
 			} else {
 				true
 			}
+		}
+		Kind::Mode => {
+			let it: Mode = serde_json::from_value(value).map_err(|err| ("body", shape(&err, NOT)))?;
+			absent_or_set(body, &["until"])
+				&& !it.path.is_empty()
+				&& it.path.encode_utf16().count() <= MAX_WORD_UNITS
+				&& safe(it.from)
+				&& it.until.is_none_or(|until| span(it.from, until))
+				&& safe(it.recorded_at)
+				&& safe(it.seq)
 		}
 	};
 	if ok {

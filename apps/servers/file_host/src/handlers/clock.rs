@@ -247,6 +247,17 @@ mod tests {
 		assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
 		assert!(answer.to_string().contains("\"body.to\""), "the refusal names to: {answer}");
 
+		// A mode (paulgsc/some-ui#3845): kept like any record, open or
+		// closed; one that ends before it starts is a `422`.
+		let mode = json!({ "id": "m1", "kind": "mode", "day": 9, "recordedAt": "2026-12-07T09:00:00.000Z", "body": { "from": 13_020, "path": "home/studying/topik", "recordedAt": 13_020, "seq": 0, "via": "dial" } });
+		let (status, answer) = call(&state, Method::PUT, &put_path("m1"), Some(&phone), Some(mode.to_string())).await;
+		assert_eq!((status, answer), (StatusCode::OK, json!({ "record": mode, "change": "added" })));
+		let mut backwards = mode.clone();
+		backwards["id"] = json!("m2");
+		backwards["body"]["until"] = json!(13_000);
+		let (status, _) = call(&state, Method::PUT, &put_path("m2"), Some(&phone), Some(backwards.to_string())).await;
+		assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+
 		let (status, answer) = call(&state, Method::GET, "/clock/records?from=3&until=5", Some(&phone), None).await;
 		assert_eq!(status, StatusCode::OK);
 		assert_eq!(answer, json!({ "records": [sent, spaced] }));
