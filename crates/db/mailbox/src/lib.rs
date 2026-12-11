@@ -1178,9 +1178,11 @@ const STEP_PREFIX: &str = "interview-week-step-";
 /// after `-`.
 const STEP_PAST: &str = "interview-week-step.";
 
-/// The newest `limit` files `subject` holds under a real job step's mock
-/// interview session's name (paulgsc/some-ui#3844), in the order the mailbox
-/// received them, newest first; every one for a negative `limit`.
+/// The newest `limit` real job steps' mock interview sessions `subject` holds.
+///
+/// Each a file under `interview-week-step-<…>.json` (paulgsc/some-ui#3844),
+/// in the order the mailbox received them, newest first; every one for a
+/// negative `limit`.
 ///
 /// A step's id (`step-mail-18c2f`) says nothing of when it is, so unlike a
 /// week's name it does not sort by time, and the mailbox's `seq` orders them.
@@ -1194,27 +1196,23 @@ const STEP_PAST: &str = "interview-week-step.";
 /// `file_host`'s `mailbox::index::interview`). Past that, it would need the
 /// `(subject, folder, seq)` index read filtered by name instead.
 ///
-/// The id is the name less `interview-week-` and `.json`; whether the body
+/// The id is the name less `interview-week-` and `.json` (it starts at the
+/// `step-` four characters before the prefix's end); whether the body
 /// says the same is the reader's to check.
 ///
 /// # Errors
 /// Any `sqlx` failure.
 pub async fn interview_steps(conn: &mut SqliteConnection, subject: &str, limit: i64) -> Result<Vec<HeldWeek>, MailboxError> {
-	let week_prefix = WeekKind::Interview.prefix();
-	let first = i64::try_from(week_prefix.len()).unwrap_or(i64::MAX).saturating_add(1);
-	let trimmed = i64::try_from(week_prefix.len() + ".json".len()).unwrap_or(i64::MAX);
 	let steps = sqlx::query_as!(
 		HeldWeek,
-		r#"SELECT substr(name, ?4, length(name) - ?5) AS "id!: String", sha256 AS "sha256!: String", pulled_at AS "pulled_at!: String", body AS "body!: Vec<u8>"
+		r#"SELECT substr(name, length(?2) - 4, length(name) - length(?2)) AS "id!: String", sha256 AS "sha256!: String", pulled_at AS "pulled_at!: String", body AS "body!: Vec<u8>"
 		   FROM mailbox_item
 		   WHERE subject_id = ?1 AND folder = 'brief' AND name > ?2 AND name < ?3 AND name GLOB ?2 || '?*.json'
 		   ORDER BY seq DESC
-		   LIMIT ?6"#,
+		   LIMIT ?4"#,
 		subject,
 		STEP_PREFIX,
 		STEP_PAST,
-		first,
-		trimmed,
 		limit
 	)
 	.fetch_all(&mut *conn)

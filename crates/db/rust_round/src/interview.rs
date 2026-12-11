@@ -63,10 +63,11 @@ pub const WEEK_SCHEMAS: [&str; 3] = [WEEK_SCHEMA, "some-ui.interview-week/2", "s
 /// What a step's session id starts with (paulgsc/some-ui#3844).
 pub const STEP_PREFIX: &str = "step-";
 
-/// Whether `id` names a session of mock interview: an ISO week
-/// ([`is_week_id`], `2026-w47`), or a real, scheduled job step's session
-/// (paulgsc/some-ui#3844), `step-` and 1 to 64 of `A-Z`, `a-z`, `0-9`, `_`
-/// and `-` (`step-mail-18c2f`).
+/// Whether `id` names a session of mock interview, a week's or a step's.
+///
+/// An ISO week ([`is_week_id`], `2026-w47`), or a real, scheduled job step's
+/// session (paulgsc/some-ui#3844), `step-` and 1 to 64 of `A-Z`, `a-z`,
+/// `0-9`, `_` and `-` (`step-mail-18c2f`).
 ///
 /// Neither holds a `:`, so the id is the whole first part of a take's ref
 /// (`voice_repo::is_interview_ref`), and both are safe in a mailbox name.
