@@ -1197,7 +1197,8 @@ const STEP_PAST: &str = "interview-week-step.";
 /// `(subject, folder, seq)` index read filtered by name instead.
 ///
 /// The id is the name less `interview-week-` and `.json` (it starts at the
-/// `step-` four characters before the prefix's end); whether the body
+/// `step-` four characters before `STEP_PREFIX`'s end, so the SQL's `- 4`
+/// holds while that prefix ends in `step-`); whether the body
 /// says the same is the reader's to check.
 ///
 /// # Errors

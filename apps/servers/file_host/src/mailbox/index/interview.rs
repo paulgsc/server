@@ -170,7 +170,8 @@ pub(in crate::mailbox) async fn put_interview_index<T: MailboxTransport>(
 		}
 		weeks.push(record);
 	}
-	// After the weeks, so a step that fails to finalize never holds one back.
+	// After the weeks, so a step that fails to finalize never holds back a
+	// week's final (the index is still not put while it fails).
 	finalize_steps(&mut conn, subject, deletion, &drafted, &at).await?;
 	drop(conn);
 	let body = fitted(weeks);
@@ -191,7 +192,8 @@ pub(in crate::mailbox) async fn put_interview_index<T: MailboxTransport>(
 /// takes, with no read of it: a step's draft found by its id, its session read
 /// by its name. Bounded by the subject's open step drafts, which a final
 /// drops. A draft that cannot be made final (its session missing, misnamed or
-/// without a window, or a draft that no longer reads as a send) stays, and is
+/// without a window, one sent after its due, or a draft that no longer reads
+/// as a send) stays, and is
 /// read again each pass, as a week's is while among the newest.
 ///
 /// A step is never listed in the index: the mailbox holds each of the index's

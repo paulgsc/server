@@ -5973,10 +5973,11 @@ mod tests {
 		for (seq, id) in [(13, "step-mail-c1"), (14, "step-mail-c2"), (15, "step-mail-c3")] {
 			fake.add(seq, &rust_round_repo::interview::mailbox_name(id), &session(id, "2026-12-20T23:59:00-08:00"));
 		}
-		// A week, closed by the second pass, so the index is put and shows what it lists.
+		// A week, closed only by the third pass, so the second finalizes the step
+		// with no week closed and the third puts the index, showing what it lists.
 		let week = serde_json::json!({
 			"schema": "some-ui.interview-week/2", "id": "2026-w50",
-			"opens": "2026-12-07T00:00:00-08:00", "due": "2026-12-13T23:59:00-08:00",
+			"opens": "2026-12-07T00:00:00-08:00", "due": "2026-12-17T23:59:00-08:00",
 			"questions": [{ "id": "about-you" }],
 		});
 		fake.add(16, "interview-week-2026-w50.json", &week.to_string());
@@ -6003,7 +6004,9 @@ mod tests {
 		let final_ = rust_round_repo::draft::is_final(&mut pool.acquire().await.unwrap(), rust_round_repo::draft::Kind::Interview, OWNER, "step-mail-18c2f")
 			.await
 			.unwrap();
-		assert!(final_, "the pass made the oldest received step final; no read of it was needed");
+		assert!(final_, "the pass made the oldest received step final, no week closed; no read of it was needed");
+		assert!(interview(&fake).is_empty(), "no week closed: no index");
+		pass_at(&pool, &fake, "2026-12-18T09:00:00.000Z").await.unwrap();
 		let put = interview(&fake);
 		assert_eq!(put.len(), 1);
 		let listed: Vec<&str> = put[0]["weeks"].as_array().unwrap().iter().map(|week| week["week"].as_str().unwrap()).collect();
