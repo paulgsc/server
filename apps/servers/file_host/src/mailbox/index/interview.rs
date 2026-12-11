@@ -5,7 +5,9 @@
 //!
 //! `{"schema":"some-ui.routine-index/1","routine":"interview","asOf","weeks":[…]}`:
 //! `weeks` is every final week among the [`NEWEST_WEEKS`] newest interview
-//! weeks home holds, newest first, each exactly as
+//! weeks home holds, newest first, then every final real job step's session
+//! among the [`NEWEST_WEEKS`] newest the mailbox received
+//! (`mailbox_repo::interview_steps`, paulgsc/some-ui#3844), each exactly as
 //! `GET /interview-weeks/:id/record` answers it
 //! (`handlers::interview_weeks::InterviewRecord`, the same struct): which
 //! take counted for each question and each card at the deadline, or a
@@ -26,8 +28,14 @@
 //! when a record changes, and once after a restart.
 //!
 //! **Bounded per pass:** one read of the newest [`NEWEST_WEEKS`] weeks off the
-//! key's range, one of the subject's drafts, and per closed week its send; a
-//! write only for a week with a draft past its deadline, once a week.
+//! key's range, one of the step sessions' range (O(step files held), a
+//! handful: `mailbox_repo::interview_steps` says why), one of the subject's
+//! drafts, and per closed week its send; a write only for a week with a draft
+//! past its deadline, once a week. A step's session is here so it is made
+//! final, and lets go of its middle takes, with no read, as a week is; the
+//! essay routine writes no essay for one (paulgsc/some-ui#3844), and home
+//! keeps none (`rust_round_repo::essay` reads only a week's). Under the
+//! mailbox's ceiling the steps, last, are dropped first.
 //!
 //! **What it carries:** the subject's own weeks, and nothing beyond them: a
 //! take is named by its voice note's id, never audio (docs/identity.md
@@ -124,7 +132,8 @@ pub(in crate::mailbox) async fn put_interview_index<T: MailboxTransport>(
 		return Ok(());
 	};
 	let mut conn = db.acquire().await.map_err(Failure::Storage)?;
-	let held = mailbox_repo::interview_weeks(&mut conn, subject, NEWEST_WEEKS).await.map_err(storage)?;
+	let mut held = mailbox_repo::interview_weeks(&mut conn, subject, NEWEST_WEEKS).await.map_err(storage)?;
+	held.extend(mailbox_repo::interview_steps(&mut conn, subject, NEWEST_WEEKS).await.map_err(storage)?);
 	let closed: Vec<_> = held
 		.iter()
 		.filter_map(|file| reads_as_named(&file.id, &file.body))

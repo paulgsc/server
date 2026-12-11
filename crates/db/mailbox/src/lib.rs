@@ -1168,6 +1168,58 @@ pub async fn interview_weeks(conn: &mut SqliteConnection, subject: &str, limit: 
 	weeks_named(conn, subject, WeekKind::Interview, limit).await
 }
 
+/// What a real job step's mock interview session's name starts with
+/// (paulgsc/some-ui#3844): `interview-week-step-<…>.json`, a week of mock
+/// interview's prefix and the session id's `step-`
+/// (`rust_round_repo::interview::is_step_id`).
+const STEP_PREFIX: &str = "interview-week-step-";
+
+/// The first name past every [`STEP_PREFIX`] name: `.` is the character
+/// after `-`.
+const STEP_PAST: &str = "interview-week-step.";
+
+/// The newest `limit` files `subject` holds under a real job step's mock
+/// interview session's name (paulgsc/some-ui#3844), in the order the mailbox
+/// received them, newest first; every one for a negative `limit`.
+///
+/// A step's id (`step-mail-18c2f`) says nothing of when it is, so unlike a
+/// week's name it does not sort by time, and the mailbox's `seq` orders them.
+/// **Bound: O(step files held).** The read is the primary key's range of step
+/// names (`interview-week-step-` up to `interview-week-step.`, the character
+/// after `-`), sorted by `seq` in memory, so it visits every step file the
+/// subject holds rather than only the newest `limit`. That is a handful per
+/// subject: one file per real, scheduled job step, written when the step is
+/// scheduled. A store that held thousands would need a `(subject, folder,
+/// seq)` read filtered by name instead.
+///
+/// The id is the name less `interview-week-` and `.json`; whether the body
+/// says the same is the reader's to check.
+///
+/// # Errors
+/// Any `sqlx` failure.
+pub async fn interview_steps(conn: &mut SqliteConnection, subject: &str, limit: i64) -> Result<Vec<HeldWeek>, MailboxError> {
+	let week_prefix = WeekKind::Interview.prefix();
+	let first = i64::try_from(week_prefix.len()).unwrap_or(i64::MAX).saturating_add(1);
+	let trimmed = i64::try_from(week_prefix.len() + ".json".len()).unwrap_or(i64::MAX);
+	let steps = sqlx::query_as!(
+		HeldWeek,
+		r#"SELECT substr(name, ?4, length(name) - ?5) AS "id!: String", sha256 AS "sha256!: String", pulled_at AS "pulled_at!: String", body AS "body!: Vec<u8>"
+		   FROM mailbox_item
+		   WHERE subject_id = ?1 AND folder = 'brief' AND name > ?2 AND name < ?3 AND name GLOB ?2 || '?*.json'
+		   ORDER BY seq DESC
+		   LIMIT ?6"#,
+		subject,
+		STEP_PREFIX,
+		STEP_PAST,
+		first,
+		trimmed,
+		limit
+	)
+	.fetch_all(&mut *conn)
+	.await?;
+	Ok(steps)
+}
+
 /// An outcome the Jobs routine read in mail, held in `outcome` and not yet
 /// in the Jobs record (paulgsc/some-ui#3789).
 #[derive(Debug, Clone, PartialEq, Eq)]

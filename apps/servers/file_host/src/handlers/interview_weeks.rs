@@ -216,7 +216,9 @@ pub(crate) async fn finalize_at(conn: &mut SqliteConnection, subject: &str, week
 }
 
 /// `GET /interview-weeks`: the weeks the routine put in the mailbox and home
-/// read, under the caller's subject, newest first.
+/// read, under the caller's subject, newest first, then the real job steps'
+/// sessions (paulgsc/some-ui#3844), the newest the mailbox received first
+/// (`mailbox_repo::interview_steps`): a step's id does not sort by time.
 ///
 /// # Errors
 /// 401 without a session, 403 for a browser's, 500 for a storage failure.
@@ -224,7 +226,9 @@ pub(crate) async fn finalize_at(conn: &mut SqliteConnection, subject: &str, week
 #[instrument(name = "interview_weeks", skip_all, fields(otel.kind = "server"))]
 pub(crate) async fn list_weeks(paired: Paired, State(db): State<SqlitePool>) -> Result<Json<WeekList>, FileHostError> {
 	let mut conn = db.acquire().await?;
-	let held = mailbox_repo::interview_weeks(&mut conn, paired.subject.as_str(), -1).await.map_err(mailbox_failure)?;
+	let subject = paired.subject.as_str();
+	let mut held = mailbox_repo::interview_weeks(&mut conn, subject, -1).await.map_err(mailbox_failure)?;
+	held.extend(mailbox_repo::interview_steps(&mut conn, subject, LIST_LIMIT).await.map_err(mailbox_failure)?);
 	let weeks = held
 		.into_iter()
 		.filter(|held| reads_as_named(&held.id, &held.body).is_some())
@@ -532,7 +536,7 @@ mod tests {
 		});
 		if id.starts_with("step-") {
 			body["schema"] = json!("some-ui.interview-week/3");
-			body["occasion"] = json!({ "for": "step", "outcomeId": "mail-18c2f", "kind": "phone-screen", "on": "2026-12-15", "research": {} });
+			body["occasion"] = json!({ "for": "step", "outcomeId": "mail-18c2f", "kind": "phone-screen", "on": "2026-12-15", "research": [{ "url": "https://example.org/how-we-hire", "title": "How we hire" }] });
 		}
 		let body = body.to_string();
 		let sha256 = rust_round_repo::content_hash(body.as_bytes());
@@ -706,7 +710,15 @@ mod tests {
 		let phone = session(&state, A, Carrier::Bearer).await;
 		hold_week(&state.pool, A, 1, "step-mail-18c2f", (&days(-1), &days(3))).await;
 		hold_week(&state.pool, A, 2, "step-mail-0a1b2", (&days(-9), &days(-2))).await;
+		hold_week(&state.pool, A, 3, "2026-w47", (&days(-1), &days(6))).await;
 		let app = module().into_table_router().with_state(state);
+		let (_, _, list) = call(&app, Method::GET, "/interview-weeks", Some(&phone), None, b"").await;
+		let ids: Vec<&str> = list["weeks"].as_array().unwrap().iter().map(|week| week["id"].as_str().unwrap()).collect();
+		assert_eq!(
+			ids,
+			["2026-w47", "step-mail-0a1b2", "step-mail-18c2f"],
+			"the weeks, then the steps the newest received first"
+		);
 		let (status, _, held) = call(&app, Method::GET, "/interview-weeks/step-mail-18c2f", Some(&phone), None, b"").await;
 		assert_eq!(status, StatusCode::OK);
 		assert_eq!((held["id"].as_str(), held["week"]["occasion"]["for"].as_str()), (Some("step-mail-18c2f"), Some("step")));

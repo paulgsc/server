@@ -5937,6 +5937,64 @@ mod tests {
 		assert_eq!(interview(&fake).len(), 1, "nothing moved: nothing put");
 	}
 
+	/// paulgsc/some-ui#3844: a real job step's session
+	/// (`interview-week-step-<…>.json`, `/3`) is kept as an interview week is,
+	/// not counted as unreadable, and indexed after the weeks: the first pass
+	/// past its due makes its draft final with no read of it.
+	#[tokio::test]
+	async fn a_steps_session_is_kept_and_made_final_by_the_interview_index() {
+		let recorder = metrics_util::debugging::DebuggingRecorder::new();
+		let snapshotter = recorder.snapshotter();
+		let _recorder = metrics::set_default_local_recorder(&recorder);
+		let (pool, fake) = (pool().await, Fake::default());
+		let interview = |fake: &Fake| -> Vec<serde_json::Value> {
+			let puts = fake.indexes.lock().unwrap();
+			puts
+				.iter()
+				.filter(|(name, _)| name.starts_with("index-interview-"))
+				.map(|(_, body)| serde_json::from_str(body).unwrap())
+				.collect()
+		};
+		let session = |id: &str, due: &str| {
+			serde_json::json!({
+				"schema": "some-ui.interview-week/3", "id": id,
+				"opens": "2026-12-10T17:00:00.000Z", "due": due,
+				"occasion": { "for": "step", "outcomeId": "mail-18c2f", "kind": "phone-screen", "on": "2026-12-15", "research": [{ "url": "https://example.org/how-we-hire", "title": "How we hire" }] },
+				"questions": [{ "id": "pay" }],
+			})
+			.to_string()
+		};
+		fake.add(10, "interview-week-step-mail-18c2f.json", &session("step-mail-18c2f", "2026-12-15T23:59:00-08:00"));
+		fake.add(11, "interview-week-step-mail-0a1b2.json", &session("step-mail-0a1b2", "2026-12-20T23:59:00-08:00"));
+		fake.add(12, "interview-week-step-mail-ffff.json", &session("step-mail-eeee", "2026-12-20T23:59:00-08:00"));
+		assert_eq!(pass_at(&pool, &fake, "2026-12-11T17:00:00.000Z").await.unwrap().kept, 3);
+		assert_eq!(failures(&snapshotter), [(String::from("read_body"), 1)], "only the misnamed one is counted");
+		let mut conn = pool.acquire().await.unwrap();
+		let held: Vec<String> = mailbox_repo::interview_steps(&mut conn, OWNER, -1).await.unwrap().into_iter().map(|step| step.id).collect();
+		assert_eq!(held, ["step-mail-ffff", "step-mail-0a1b2", "step-mail-18c2f"], "newest received first");
+		assert!(mailbox_repo::interview_weeks(&mut conn, OWNER, -1).await.unwrap().is_empty(), "no step is a week");
+		let sent: rust_round_repo::interview::Sent = serde_json::from_value(serde_json::json!({
+			"week": "step-mail-18c2f", "at": "2026-12-11T18:00:00.000Z",
+			"answers": [{ "question": "pay", "take": "n1", "recordedAt": "2026-12-11T17:30:00.000Z" }],
+			"reads": [], "passed": [], "passedReads": [],
+		}))
+		.unwrap();
+		rust_round_repo::draft::put_draft(&mut conn, OWNER, &sent, "2026-12-11T18:00:01.000Z").await.unwrap();
+		drop(conn);
+		pass_at(&pool, &fake, "2026-12-16T09:00:00.000Z").await.unwrap();
+		let final_ = rust_round_repo::draft::is_final(&mut pool.acquire().await.unwrap(), rust_round_repo::draft::Kind::Interview, OWNER, "step-mail-18c2f")
+			.await
+			.unwrap();
+		assert!(final_, "the pass made the step final; no read of it was needed");
+		let put = interview(&fake);
+		assert_eq!(put.len(), 1);
+		assert_eq!(put[0]["weeks"].as_array().unwrap().len(), 1, "only the closed step");
+		assert_eq!(
+			(&put[0]["weeks"][0]["week"], &put[0]["weeks"][0]["sent"]["draft"]),
+			(&serde_json::json!("step-mail-18c2f"), &serde_json::json!(false))
+		);
+	}
+
 	/// A week nothing was sent of is final too: every ticket a silence.
 	#[tokio::test]
 	async fn a_silent_week_is_put_with_nothing_sent() {

@@ -839,7 +839,15 @@ mod tests {
 	fn an_interview_essay_is_named_and_read_for_its_week_and_each_questions_answer() {
 		assert_eq!(parse_name_of(Kind::Interview, "interview-essay-2026-w47.json"), Some((String::from("2026-w47"), 1)));
 		assert_eq!(parse_name_of(Kind::Interview, "interview-essay-2026-w47-r3.json"), Some((String::from("2026-w47"), 3)));
-		for not in ["rust-essay-2026-w47.json", "interview-week-2026-w47.json", "interview-essay-2026-w47-r1.json"] {
+		// A real job step's session has no essay (paulgsc/some-ui#3844): a
+		// file under its name is no essay, kept as a plain brief.
+		for not in [
+			"rust-essay-2026-w47.json",
+			"interview-week-2026-w47.json",
+			"interview-essay-2026-w47-r1.json",
+			"interview-essay-step-mail-18c2f.json",
+			"interview-essay-step-mail-18c2f-r2.json",
+		] {
 			assert_eq!(parse_name_of(Kind::Interview, not), None, "{not}");
 		}
 		assert_eq!(parse_name_of(Kind::RustRounds, "interview-essay-2026-w47.json"), None, "each kind reads its own names");

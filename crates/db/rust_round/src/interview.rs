@@ -479,7 +479,7 @@ mod tests {
 		step["id"] = json!("step-mail-18c2f");
 		step["opens"] = json!("2026-12-11T17:04:00.000Z");
 		step["due"] = json!("2026-12-15T23:59:00-08:00");
-		step["occasion"] = json!({ "for": "step", "outcomeId": "mail-18c2f", "kind": "phone-screen", "on": "2026-12-15", "research": { "notes": "x" } });
+		step["occasion"] = json!({ "for": "step", "outcomeId": "mail-18c2f", "kind": "phone-screen", "on": "2026-12-15", "research": [{ "url": "https://example.org/how-we-hire", "title": "How we hire" }] });
 		let read_step = read(step.to_string().as_bytes()).unwrap();
 		assert_eq!(read_step.id, "step-mail-18c2f");
 		assert_eq!(read_step.window.unwrap().due, "2026-12-15T23:59:00-08:00");
