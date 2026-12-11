@@ -390,7 +390,8 @@ fn rust_round(of_ref: &str) -> About {
 }
 
 /// An interview take: `<week>:<question>` or `<week>:read:<card>`
-/// ([`is_interview_ref`]), keyed by the week. A `ref` that reads as neither
+/// ([`is_interview_ref`]), keyed by its session, a week or a real job step's
+/// (`interview:step-mail-18c2f`, paulgsc/some-ui#3844). A `ref` that reads as neither
 /// (home refuses one) keeps its first part as the week.
 fn interview(of_ref: &str) -> About {
 	let mut parts = of_ref.splitn(3, ':');
@@ -622,6 +623,7 @@ mod tests {
 		assert_eq!(key(Of::RustRound, "2026-w47:ENG-12"), "rust-round:2026-w47");
 		assert_eq!(key(Of::RustRound, "indexing-01:a"), "rust-round:indexing-01");
 		assert_eq!(key(Of::Interview, "2026-w47:read:home-first"), "interview:2026-w47");
+		assert_eq!(key(Of::Interview, "step-mail-18c2f:pay"), "interview:step-mail-18c2f");
 		assert_eq!(key(Of::Leetype, "f1:s2"), "leetype:f1");
 		assert_eq!(key(Of::Hunch, "0b9c1f0e-5a3f-4c1e-9d6b-2f1d8e7a6c5b-1"), "hunch:0b9c1f0e-5a3f-4c1e-9d6b-2f1d8e7a6c5b-1");
 

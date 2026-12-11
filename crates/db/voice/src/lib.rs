@@ -116,6 +116,7 @@ pub mod verdict;
 
 use chrono::{DateTime, SecondsFormat, Utc};
 use rust_round_repo::{
+	interview::is_session_id,
 	round::is_slug,
 	week::{is_ticket_key, is_week_id},
 };
@@ -559,13 +560,15 @@ pub fn is_point(part: &str) -> bool {
 }
 
 /// Whether `of_ref` names what an [`Of::Interview`] take was said for
-/// (paulgsc/some-ui#2932, IW1): a question of a week, or a teleprompter card
-/// of a week read aloud (paulgsc/some-ui#2936).
+/// (paulgsc/some-ui#2932, IW1): a question of a session, or a teleprompter
+/// card of a session read aloud (paulgsc/some-ui#2936).
 ///
 /// - **An answer:** `<week>:<question>`, like `2026-w47:about-you`.
 /// - **A read:** `<week>:read:<card>`, like `2026-w47:read:home-first`.
 ///
-/// The week is `YYYY-wNN` (`rust_round_repo::week::is_week_id`), and a
+/// The first part names the session (`rust_round_repo::interview::is_session_id`):
+/// a week, `YYYY-wNN`, or a real job step's session, `step-mail-18c2f`
+/// (paulgsc/some-ui#3844), so `step-mail-18c2f:pay` is an answer. A
 /// question and a card are slugs (`rust_round_repo::round::is_slug`). A
 /// question is never named [`READ`], so no answer's `ref` reads as the start
 /// of a read's.
@@ -575,7 +578,7 @@ pub fn is_interview_ref(of_ref: &str) -> bool {
 	let (Some(week), Some(second)) = (parts.next(), parts.next()) else {
 		return false;
 	};
-	if !is_week_id(week) {
+	if !is_session_id(week) {
 		return false;
 	}
 	parts.next().map_or_else(|| is_slug(second) && second != READ, |card| second == READ && is_slug(card))
@@ -2624,7 +2627,14 @@ mod tests {
 	/// binds no other kind.
 	#[test]
 	fn an_interview_take_names_its_question_or_the_card_it_reads() {
-		for good in ["2026-w47:about-you", "2026-w01:q1", "2026-w47:read:home-first", "2026-w53:read:c2"] {
+		for good in [
+			"2026-w47:about-you",
+			"2026-w01:q1",
+			"2026-w47:read:home-first",
+			"2026-w53:read:c2",
+			"step-mail-18c2f:pay",
+			"step-mail-18c2f:read:epic-2931",
+		] {
 			assert!(is_interview_ref(good), "{good}");
 			let note = describe("i1", said_take("interview", good), b"said").unwrap();
 			assert_eq!((note.of, note.of_ref.as_str()), (Of::Interview, good));
@@ -2643,6 +2653,12 @@ mod tests {
 			"2026-w54:about-you",
 			"w47:about-you",
 			"2026-w47:read:c1:more",
+			"step-:pay",
+			"step-mail.18c2f:pay",
+			"Step-mail:pay",
+			"step-mail-18c2f",
+			"step-mail-18c2f:read",
+			"mail-18c2f:pay",
 		] {
 			assert!(!is_interview_ref(bad), "{bad}");
 			let refused = describe("i1", said_take("interview", bad), b"said").unwrap_err();

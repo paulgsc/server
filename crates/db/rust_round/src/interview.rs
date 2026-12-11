@@ -1,8 +1,8 @@
 //! What home reads of a week of mock interview, and what the owner sent of
 //! it (paulgsc/some-ui#2935, IW4, under epic #2931).
 //!
-//! The format is paulgsc/some-ui's `some-ui.interview-week/1` or `/2`, written by the
-//! Monday routine and held to all of it there before it is put in the
+//! The format is paulgsc/some-ui's `some-ui.interview-week/1`, `/2` or `/3`, written by the
+//! Monday routine (or, for a step's session, when the step is scheduled) and held to all of it there before it is put in the
 //! mailbox, as `interview-week-<id>.json` in `brief` ([`MAILBOX_PREFIX`]), the
 //! way a week of Rust Rounds rides (`crate::week`). Home checks only what it
 //! keeps the owner's sends against ([`read`]):
@@ -11,7 +11,10 @@
 //! - its `schema` tag, one of [`WEEK_SCHEMAS`]: `/2` adds a `ready` answer
 //!   to each question (paulgsc/some-ui#3175, IW8), which home keeps with
 //!   the rest and never reads;
-//! - its `id`, the ISO week it opens (`2026-w47`), which names it for good;
+//! - its `id`, which names it for good: the ISO week it opens (`2026-w47`),
+//!   or, under `/3`, a real, scheduled job step's session (`step-mail-18c2f`,
+//!   [`is_session_id`], paulgsc/some-ui#3844), which home keeps and answers
+//!   beside the weekly ones by the same rules;
 //! - each question's `id` and each teleprompter card's `id`, slugs
 //!   (`crate::round::is_slug`), each once, no question named `read`, so
 //!   every take's ref (`<week>:<question>`, `<week>:read:<card>`,
@@ -51,9 +54,33 @@ pub const WEEK_SCHEMA: &str = "some-ui.interview-week/1";
 /// Every tag home keeps a week under.
 ///
 /// `/2` (paulgsc/some-ui#3175, IW8) adds a `ready` object to each question;
-/// home keeps the week byte for byte, so it reads both the same way, held to
-/// the same [`WEEK_CEILING`].
-pub const WEEK_SCHEMAS: [&str; 2] = [WEEK_SCHEMA, "some-ui.interview-week/2"];
+/// `/3` (paulgsc/some-ui#3844) adds an `occasion`, the week's or a real job
+/// step's ([`is_session_id`]). Home keeps the week byte for byte, so it reads
+/// all three the same way, held to the same [`WEEK_CEILING`], and never reads
+/// the occasion.
+pub const WEEK_SCHEMAS: [&str; 3] = [WEEK_SCHEMA, "some-ui.interview-week/2", "some-ui.interview-week/3"];
+
+/// What a step's session id starts with (paulgsc/some-ui#3844).
+pub const STEP_PREFIX: &str = "step-";
+
+/// Whether `id` names a session of mock interview: an ISO week
+/// ([`is_week_id`], `2026-w47`), or a real, scheduled job step's session
+/// (paulgsc/some-ui#3844), `step-` and 1 to 64 of `A-Z`, `a-z`, `0-9`, `_`
+/// and `-` (`step-mail-18c2f`).
+///
+/// Neither holds a `:`, so the id is the whole first part of a take's ref
+/// (`voice_repo::is_interview_ref`), and both are safe in a mailbox name.
+#[must_use]
+pub fn is_session_id(id: &str) -> bool {
+	is_week_id(id) || is_step_id(id)
+}
+
+/// Whether `id` is a step's session id (see [`is_session_id`]).
+#[must_use]
+pub fn is_step_id(id: &str) -> bool {
+	id.strip_prefix(STEP_PREFIX)
+		.is_some_and(|rest| (1..=64).contains(&rest.len()) && rest.bytes().all(|byte| byte.is_ascii_alphanumeric() || byte == b'_' || byte == b'-'))
+}
 
 /// The most bytes a week may hold.
 ///
@@ -128,7 +155,7 @@ fn ids(list: &[Value], field: &str, problems: &mut Vec<Problem>) -> Vec<String> 
 ///
 /// # Errors
 /// Each [`Problem`]: a body past [`WEEK_CEILING`], not UTF-8 or not one JSON
-/// object; a missing `schema` or one not in [`WEEK_SCHEMAS`]; an `id` that is not an ISO week; no
+/// object; a missing `schema` or one not in [`WEEK_SCHEMAS`]; an `id` that is not a session's ([`is_session_id`]); no
 /// `questions`; `cards` that is there and not a list; a question or a card
 /// whose id is not a slug or is used twice, or a question named `read`.
 pub fn read(body: &[u8]) -> Result<Week, Vec<Problem>> {
@@ -144,11 +171,11 @@ pub fn read(body: &[u8]) -> Result<Week, Vec<Problem>> {
 	};
 	let mut problems = Vec::new();
 	if !week.get("schema").and_then(Value::as_str).is_some_and(|schema| WEEK_SCHEMAS.contains(&schema)) {
-		problems.push((String::from("schema"), "must be \"some-ui.interview-week/1\" or \"some-ui.interview-week/2\""));
+		problems.push((String::from("schema"), "must be \"some-ui.interview-week/1\", \"/2\" or \"/3\""));
 	}
-	let id = week.get("id").and_then(Value::as_str).filter(|id| is_week_id(id));
+	let id = week.get("id").and_then(Value::as_str).filter(|id| is_session_id(id));
 	if id.is_none() {
-		problems.push((String::from("id"), "must be an ISO year and week, like 2026-w47"));
+		problems.push((String::from("id"), "must be an ISO year and week, like 2026-w47, or a step's session, like step-mail-18c2f"));
 	}
 	let questions = match week.get("questions").and_then(Value::as_array) {
 		Some(list) if !list.is_empty() => ids(list, "questions", &mut problems),
@@ -333,7 +360,7 @@ pub fn read_sent(body: &[u8], week: &Week, now: &str) -> Result<Sent, Vec<Proble
 
 #[cfg(test)]
 mod tests {
-	use super::{mailbox_name, read, read_sent, Rung, Sent};
+	use super::{is_session_id, mailbox_name, read, read_sent, Rung, Sent};
 	use crate::draft::{finalize, is_final, put_draft, standing, DraftChange, Kind, Stored};
 	use serde_json::{json, Value};
 	use sqlx::sqlite::SqlitePoolOptions;
@@ -384,7 +411,7 @@ mod tests {
 		second["questions"][0]["ready"] = json!({ "text": "I build the tools I study with.", "cues": ["home", "phone"] });
 		let kept = read(second.to_string().as_bytes()).unwrap();
 		assert_eq!((kept.id.as_str(), kept.questions.len()), ("2026-w47", 2), "/2 reads as /1, its ready answers kept unread");
-		second["schema"] = json!("some-ui.interview-week/3");
+		second["schema"] = json!("some-ui.interview-week/4");
 		assert_eq!(fields(&read(second.to_string().as_bytes()).unwrap_err()), ["schema"], "no other tag");
 		let mut no_cards = week_body();
 		no_cards.as_object_mut().unwrap().remove("cards");
@@ -440,6 +467,40 @@ mod tests {
 			"final once home's clock is past due"
 		);
 		assert_eq!(fields(&read_sent(br#"{"week":"2026-w47","extra":1}"#, &week, OPEN).unwrap_err()), ["body"]);
+	}
+
+	/// A `/3` session is a week's or a real step's (paulgsc/some-ui#3844): its
+	/// occasion is kept unread, a step's id names it, and its window is read
+	/// as a week's.
+	#[test]
+	fn a_step_session_reads_as_a_week_does() {
+		let mut step = week_body();
+		step["schema"] = json!("some-ui.interview-week/3");
+		step["id"] = json!("step-mail-18c2f");
+		step["opens"] = json!("2026-12-11T17:04:00.000Z");
+		step["due"] = json!("2026-12-15T23:59:00-08:00");
+		step["occasion"] = json!({ "for": "step", "outcomeId": "mail-18c2f", "kind": "phone-screen", "on": "2026-12-15", "research": { "notes": "x" } });
+		let read_step = read(step.to_string().as_bytes()).unwrap();
+		assert_eq!(read_step.id, "step-mail-18c2f");
+		assert_eq!(read_step.window.unwrap().due, "2026-12-15T23:59:00-08:00");
+		assert_eq!(mailbox_name(&read_step.id), "interview-week-step-mail-18c2f.json");
+		let mut weekly = week_body();
+		weekly["schema"] = json!("some-ui.interview-week/3");
+		weekly["occasion"] = json!({ "for": "week" });
+		assert_eq!(read(weekly.to_string().as_bytes()).unwrap().id, "2026-w47", "a /3 week");
+		step["schema"] = json!("some-ui.interview-week/1");
+		assert_eq!(
+			read(step.to_string().as_bytes()).unwrap().id,
+			"step-mail-18c2f",
+			"the id is read as the schema's tag is: either kind under any tag"
+		);
+		for not in ["step-", "step-a:b", "step-a.b", "Step-a", "mail-18c2f", &("step-".to_owned() + &"a".repeat(65))] {
+			step["id"] = json!(not);
+			assert_eq!(fields(&read(step.to_string().as_bytes()).unwrap_err()), ["id"], "{not}");
+		}
+		step["id"] = json!("step-".to_owned() + &"a".repeat(64));
+		assert!(read(step.to_string().as_bytes()).is_ok(), "64 after the prefix");
+		assert!(is_session_id("2026-w47") && is_session_id("step-A_b-9") && !is_session_id("2026-w54"));
 	}
 
 	/// A question's ground is read for the record; one missing or not known

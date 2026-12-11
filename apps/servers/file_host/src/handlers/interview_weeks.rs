@@ -160,7 +160,7 @@ pub(crate) fn reads_as_named(id: &str, body: &[u8]) -> Option<Week> {
 
 /// The week `id` under `subject`, with its file, or a `404`.
 async fn held_week(conn: &mut SqliteConnection, subject: &str, id: &str) -> Result<(Week, mailbox_repo::WeekFile), FileHostError> {
-	if !rust_round_repo::week::is_week_id(id) {
+	if !interview::is_session_id(id) {
 		return Err(FileHostError::NotFound);
 	}
 	let held = mailbox_repo::rust_week(conn, subject, &interview::mailbox_name(id))
@@ -514,9 +514,11 @@ mod tests {
 
 	/// A week the routine wrote, open over `opens`..`due`, kept in
 	/// `subject`'s `brief` as the mailbox pass keeps one. It is a `/2` week
-	/// (IW8), its first question with a ready answer home never reads.
+	/// (IW8), its first question with a ready answer home never reads; a
+	/// step's session (`step-…`, paulgsc/some-ui#3844) is a `/3` one, with
+	/// the occasion home keeps and never reads.
 	async fn hold_week(pool: &SqlitePool, subject: &str, seq: i64, id: &str, (opens, due): (&str, &str)) {
-		let body = json!({
+		let mut body = json!({
 			"schema": "some-ui.interview-week/2", "id": id, "opens": opens, "due": due,
 			"company": { "name": "Fernbrook Labs" }, "role": "Platform engineer",
 			"questions": [
@@ -527,8 +529,12 @@ mod tests {
 				{ "id": "a-conflict", "prompt": "A time you disagreed." },
 			],
 			"cards": [{ "id": "home-first", "script": "I built home first." }],
-		})
-		.to_string();
+		});
+		if id.starts_with("step-") {
+			body["schema"] = json!("some-ui.interview-week/3");
+			body["occasion"] = json!({ "for": "step", "outcomeId": "mail-18c2f", "kind": "phone-screen", "on": "2026-12-15", "research": {} });
+		}
+		let body = body.to_string();
 		let sha256 = rust_round_repo::content_hash(body.as_bytes());
 		let name = rust_round_repo::interview::mailbox_name(id);
 		let item = mailbox_repo::ItemIn {
@@ -689,6 +695,36 @@ mod tests {
 			call(&app, Method::PUT, "/interview-weeks/2026-w46/sent", Some(&phone), None, &first).await.0,
 			StatusCode::NOT_FOUND
 		);
+	}
+
+	/// A real job step's session (paulgsc/some-ui#3844) is got, sent and
+	/// recorded by its id as a week is, by a week's rules: a send before its
+	/// due is the draft, one after it is refused.
+	#[tokio::test]
+	async fn a_steps_session_takes_a_send_before_its_due_and_refuses_one_after() {
+		let state = state().await;
+		let phone = session(&state, A, Carrier::Bearer).await;
+		hold_week(&state.pool, A, 1, "step-mail-18c2f", (&days(-1), &days(3))).await;
+		hold_week(&state.pool, A, 2, "step-mail-0a1b2", (&days(-9), &days(-2))).await;
+		let app = module().into_table_router().with_state(state);
+		let (status, _, held) = call(&app, Method::GET, "/interview-weeks/step-mail-18c2f", Some(&phone), None, b"").await;
+		assert_eq!(status, StatusCode::OK);
+		assert_eq!((held["id"].as_str(), held["week"]["occasion"]["for"].as_str()), (Some("step-mail-18c2f"), Some("step")));
+		let body = sent("step-mail-18c2f", &days(0), &days(-1));
+		let (status, _, written) = call(&app, Method::PUT, "/interview-weeks/step-mail-18c2f/sent", Some(&phone), None, &body).await;
+		assert_eq!((status, written["change"].as_str()), (StatusCode::CREATED, Some("added")), "{written}");
+		let (status, _, record) = call(&app, Method::GET, "/interview-weeks/step-mail-18c2f/record", Some(&phone), None, b"").await;
+		assert_eq!(status, StatusCode::OK);
+		assert_eq!(
+			(&record["week"], &record["closed"], &record["sent"]["draft"]),
+			(&json!("step-mail-18c2f"), &json!(false), &json!(true))
+		);
+		let late = sent("step-mail-0a1b2", &days(-1), &days(-1));
+		let (status, _, refused) = call(&app, Method::PUT, "/interview-weeks/step-mail-0a1b2/sent", Some(&phone), None, &late).await;
+		assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "past its due: {refused}");
+		for path in ["/interview-weeks/step-mail-0a1b3", "/interview-weeks/step-", "/interview-weeks/step-a.b"] {
+			assert_eq!(call(&app, Method::GET, path, Some(&phone), None, b"").await.0, StatusCode::NOT_FOUND, "{path}");
+		}
 	}
 
 	/// Past the deadline, the first read makes the standing draft final, a
