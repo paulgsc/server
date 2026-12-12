@@ -269,6 +269,17 @@ mod tests {
 		let (status, _) = call(&state, Method::PUT, &put_path("r2"), Some(&phone), Some(unmarked.to_string())).await;
 		assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
 
+		// The owner's answer to a change Clock proposed (paulgsc/some-ui#3845):
+		// kept like any record; an `of` home does not know is a `422`.
+		let decided = json!({ "id": "a1", "kind": "answer", "day": 9, "recordedAt": "2026-12-07T09:00:00.000Z", "body": { "decision": "declined", "missed": 4, "of": "remind", "ofRuns": 6, "path": "home/sleep/prepare/teeth", "policy": 3, "recordedAt": 14_280, "seq": 2 } });
+		let (status, answer) = call(&state, Method::PUT, &put_path("a1"), Some(&phone), Some(decided.to_string())).await;
+		assert_eq!((status, answer), (StatusCode::OK, json!({ "record": decided, "change": "added" })));
+		let mut unknown = decided.clone();
+		unknown["id"] = json!("a2");
+		unknown["body"]["of"] = json!("anchor");
+		let (status, _) = call(&state, Method::PUT, &put_path("a2"), Some(&phone), Some(unknown.to_string())).await;
+		assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+
 		let (status, answer) = call(&state, Method::GET, "/clock/records?from=3&until=5", Some(&phone), None).await;
 		assert_eq!(status, StatusCode::OK);
 		assert_eq!(answer, json!({ "records": [sent, spaced] }));
