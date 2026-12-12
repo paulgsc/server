@@ -653,15 +653,21 @@ fn a_step_is_taken_and_kept_as_sent() {
 	);
 	let mut extra = step("r1");
 	extra["body"]["seen"] = json!([1]);
-	assert!(parse("r1", extra.to_string().as_bytes()).is_ok(), "a field the phone does not check is kept");
+	assert_eq!(
+		parse("r1", extra.to_string().as_bytes()).unwrap().canonical(),
+		extra.to_string(),
+		"a field the phone does not check is kept"
+	);
 	for path in ["x".to_owned(), "p".repeat(64), "é".repeat(64)] {
 		let mut edge = step("r1");
 		edge["body"]["path"] = json!(path);
-		assert!(parse("r1", edge.to_string().as_bytes()).is_ok(), "a path of 1 to 64 characters, not bytes");
+		assert!(parse("r1", edge.to_string().as_bytes()).is_ok(), "a path of 1 to 64 UTF-16 units, not bytes");
 	}
-	let mut edge = step("r1");
-	edge["body"]["why"] = json!("é".repeat(64));
-	assert!(parse("r1", edge.to_string().as_bytes()).is_ok(), "a why of 64 characters, not bytes");
+	for why in ["é".repeat(64), "😀".repeat(32)] {
+		let mut edge = step("r1");
+		edge["body"]["why"] = json!(why);
+		assert!(parse("r1", edge.to_string().as_bytes()).is_ok(), "a why of 64 UTF-16 units, not bytes");
+	}
 }
 
 #[test]
@@ -669,6 +675,7 @@ fn a_step_the_phone_would_refuse_is_refused() {
 	for (key, value) in [
 		("path", json!("")),
 		("path", json!("p".repeat(65))),
+		("path", json!("😀".repeat(33))),
 		("path", json!(7)),
 		("path", json!(null)),
 		("routine", json!(9_007_199_254_740_992_i64)),
@@ -681,6 +688,7 @@ fn a_step_the_phone_would_refuse_is_refused() {
 		("mark", json!(null)),
 		("why", json!(null)),
 		("why", json!("w".repeat(65))),
+		("why", json!("😀".repeat(33))),
 		("why", json!(3)),
 		("recordedAt", json!(9_007_199_254_740_992_i64)),
 		("seq", json!(-9_007_199_254_740_992_i64)),
