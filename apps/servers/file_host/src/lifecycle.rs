@@ -935,6 +935,22 @@ fn voice_note_has_one_production_writer_which_holds_its_kinds() {
 	assert_eq!(insert_sites("SELECT 1 FROM voice_note"), []);
 }
 
+/// `clock_record`'s kinds are held by the type, not a CHECK, as
+/// `voice_note`'s are (S14, #512; the owner, 2026-12-12, #1451): its one
+/// production writer is `clock_repo::put_record`, which writes `Kind::as_str`
+/// of a record `parse` read. Any other `INSERT` or `REPLACE` literal into it,
+/// which could write a kind the type does not hold, fails here until it is
+/// that writer. *It does not see* SQL built at run time or read from a file,
+/// as the rewrite scan does not.
+#[test]
+fn clock_record_has_one_production_writer_which_holds_its_kinds() {
+	let repo = Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../../.."));
+	let roots = ["crates", "apps"];
+	let found = production_sites(repo, &roots, &BTreeSet::from(["clock_record"]), insert_sites);
+	let at: Vec<&str> = found.iter().map(|(file, _, _, _)| file.as_str()).collect();
+	assert_eq!(at, ["crates/db/clock/src/lib.rs"], "{found:#?}");
+}
+
 /// The scan above is only worth having if it can fail: it sees each kind of
 /// rewrite in plain and raw literals, and skips comments and every shape of
 /// test code.

@@ -123,6 +123,13 @@ pub const REWRITTEN: &str = "this Clock record id already holds a different reco
 
 /// What a record records: the table's `kind`, a closed set.
 ///
+/// This type is what holds the set, not the table: `clock_record` names no
+/// kinds (`20261212000100_hold_clock_record_kinds_in_the_type`, S14, #512;
+/// #1451), so a new kind is a variant here and no migration. [`put_record`]
+/// is the table's one production writer and writes only [`Kind::as_str`];
+/// `file_host`'s `clock_record_has_one_production_writer_which_holds_its_kinds`
+/// fails on any other.
+///
 /// Read from a string only ([`Kind::try_from`]): serde's own enum reading
 /// would also take `{ "skip": null }`, which would then be stored as sent.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
