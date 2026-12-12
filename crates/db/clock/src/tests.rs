@@ -880,3 +880,208 @@ async fn down_of_the_last_rebuild_refuses_a_held_step() {
 	assert_eq!(rows(&pool).await, held, "and discards nothing");
 	assert_eq!(schema(&pool).await, fresh, "and leaves the table as it was");
 }
+
+/// The owner's answers to two changes the phone proposed: a split (work days
+/// made their own case for the bedtime routine's target) and a reminder (a
+/// standing nudge for a step missed on 4 of the last 6 runs).
+fn split(id: &str) -> Value {
+	record(
+		id,
+		"answer",
+		0,
+		json!({ "of": "split", "decision": "accepted", "policy": 3, "recordedAt": at(0, 21, 0), "seq": 0, "path": "home/sleep/prepare", "context": "workday", "as": "target", "minutes": 40, "usual": 30, "otherwise": 25, "seen": 9, "ofDays": 14 }),
+	)
+}
+
+fn remind(id: &str) -> Value {
+	record(
+		id,
+		"answer",
+		0,
+		json!({ "of": "remind", "decision": "declined", "policy": 3, "recordedAt": at(0, 21, 5), "seq": 1, "path": "home/sleep/prepare/teeth", "missed": 4, "ofRuns": 6 }),
+	)
+}
+
+#[test]
+fn an_answer_is_taken_and_kept_as_sent() {
+	for value in [split("a1"), remind("a1")] {
+		let parsed = parse("a1", value.to_string().as_bytes()).unwrap();
+		assert_eq!(parsed.canonical(), value.to_string(), "kept as sent: {value}");
+		assert_eq!(parsed.kind().as_str(), "answer");
+	}
+	let mut flipped = split("a1");
+	flipped["body"]["decision"] = json!("declined");
+	flipped["body"]["as"] = json!("expectation");
+	assert!(parse("a1", flipped.to_string().as_bytes()).is_ok(), "a declined split, as an expectation");
+	let mut extra = remind("a1");
+	extra["body"]["shown"] = json!([1]);
+	assert_eq!(
+		parse("a1", extra.to_string().as_bytes()).unwrap().canonical(),
+		extra.to_string(),
+		"a field the phone does not check is kept"
+	);
+	let edges: [(&str, Value); 12] = [
+		("minutes", json!(1)),
+		("minutes", json!(1440)),
+		("usual", json!(0)),
+		("usual", json!(1440)),
+		("otherwise", json!(0)),
+		("otherwise", json!(1440)),
+		("seen", json!(14)),
+		("context", json!("x")),
+		("context", json!("é".repeat(64))),
+		("path", json!("😀".repeat(32))),
+		("policy", json!(1)),
+		("seq", json!(-9_007_199_254_740_991_i64)),
+	];
+	for (key, value) in edges {
+		let mut edge = split("a1");
+		edge["body"][key] = value;
+		assert!(parse("a1", edge.to_string().as_bytes()).is_ok(), "{key}: {}", edge["body"][key]);
+	}
+	for (seen, of_days) in [(1, 1), (520, 520)] {
+		let mut edge = split("a1");
+		edge["body"]["seen"] = json!(seen);
+		edge["body"]["ofDays"] = json!(of_days);
+		assert!(parse("a1", edge.to_string().as_bytes()).is_ok(), "seen {seen} of {of_days} days");
+	}
+	for (missed, of_runs) in [(1, 1), (520, 520), (1, 520)] {
+		let mut edge = remind("a1");
+		edge["body"]["missed"] = json!(missed);
+		edge["body"]["ofRuns"] = json!(of_runs);
+		assert!(parse("a1", edge.to_string().as_bytes()).is_ok(), "missed {missed} of {of_runs} runs");
+	}
+}
+
+#[test]
+fn an_answer_the_phone_would_refuse_is_refused() {
+	let common = [
+		("of", json!("anchor")),
+		("of", json!("Split")),
+		("of", json!(null)),
+		("of", json!(1)),
+		("decision", json!("maybe")),
+		("decision", json!("Accepted")),
+		("decision", json!(null)),
+		("policy", json!(0)),
+		("policy", json!(-1)),
+		("policy", json!(9_007_199_254_740_992_i64)),
+		("policy", json!(1.5)),
+		("recordedAt", json!(9_007_199_254_740_992_i64)),
+		("recordedAt", json!("1260")),
+		("seq", json!(-9_007_199_254_740_992_i64)),
+		("seq", json!(0.5)),
+		("path", json!("")),
+		("path", json!("p".repeat(65))),
+		("path", json!("😀".repeat(33))),
+		("path", json!(null)),
+	];
+	for (key, value) in common {
+		for mut body in [split("a1"), remind("a1")] {
+			body["body"][key] = value.clone();
+			assert_eq!(fields(&body), ["body"], "{key}: {}", body["body"][key]);
+		}
+	}
+	for (key, value) in [
+		("context", json!("")),
+		("context", json!("c".repeat(65))),
+		("context", json!("😀".repeat(33))),
+		("context", json!(null)),
+		("as", json!("goal")),
+		("as", json!("Target")),
+		("as", json!(null)),
+		("minutes", json!(0)),
+		("minutes", json!(1441)),
+		("minutes", json!(30.5)),
+		("usual", json!(-1)),
+		("usual", json!(1441)),
+		("otherwise", json!(-1)),
+		("otherwise", json!(1441)),
+		("seen", json!(0)),
+		("seen", json!(15)),
+		("ofDays", json!(521)),
+		("ofDays", json!(8)),
+		("ofDays", json!("14")),
+		("of_days", json!(14)),
+	] {
+		let mut body = split("a1");
+		body["body"][key] = value;
+		if key == "of_days" {
+			body["body"].as_object_mut().unwrap().remove("ofDays");
+		}
+		assert_eq!(fields(&body), ["body"], "split {key}: {}", body["body"][key]);
+	}
+	for (missed, of_runs) in [(0, 6), (7, 6), (1, 521), (521, 521), (-1, 6)] {
+		let mut body = remind("a1");
+		body["body"]["missed"] = json!(missed);
+		body["body"]["ofRuns"] = json!(of_runs);
+		assert_eq!(fields(&body), ["body"], "missed {missed} of {of_runs} runs");
+	}
+	for key in [
+		"of",
+		"decision",
+		"policy",
+		"recordedAt",
+		"seq",
+		"path",
+		"context",
+		"as",
+		"minutes",
+		"usual",
+		"otherwise",
+		"seen",
+		"ofDays",
+	] {
+		let mut body = split("a1");
+		body["body"].as_object_mut().unwrap().remove(key);
+		assert_eq!(fields(&body), ["body"], "a split has its {key}");
+	}
+	for key in ["of", "decision", "policy", "recordedAt", "seq", "path", "missed", "ofRuns"] {
+		let mut body = remind("a1");
+		body["body"].as_object_mut().unwrap().remove(key);
+		assert_eq!(fields(&body), ["body"], "a reminder has its {key}");
+	}
+	let mut crossed = remind("a1");
+	crossed["body"]["of"] = json!("split");
+	assert_eq!(fields(&crossed), ["body"], "a reminder's fields are not a split's");
+}
+
+#[tokio::test]
+async fn an_answer_is_stored_once_and_read_back_by_day() {
+	let pool = pool().await;
+	assert_eq!(put(&pool, A, &split("a1")).await.unwrap(), Change::Added);
+	assert_eq!(put(&pool, A, &remind("a2")).await.unwrap(), Change::Added);
+	assert_eq!(put(&pool, A, &split("a1")).await.unwrap(), Change::Unchanged);
+	let mut redecided = split("a1");
+	redecided["body"]["decision"] = json!("declined");
+	assert!(
+		matches!(put(&pool, A, &redecided).await, Err(ClockError::Rewritten)),
+		"a different decision under a held id"
+	);
+	let other = remind("a3");
+	assert_eq!(put(&pool, B, &other).await.unwrap(), Change::Added);
+	let mut conn = pool.acquire().await.unwrap();
+	assert_eq!(records(&mut conn, A, 0, 1).await.unwrap(), [split("a1"), remind("a2")], "only A's own");
+	assert_eq!(records(&mut conn, B, 0, 1).await.unwrap(), [other], "only B's own");
+	drop(conn);
+	let err = sqlx::query("UPDATE clock_record SET body = '{}' WHERE record_id = 'a1'").execute(&pool).await.unwrap_err();
+	assert!(err.to_string().contains("append-only"), "an answer is never updated: {err}");
+}
+
+/// Down of the last rebuild refuses while an answer is held, as it does for
+/// a step, and discards nothing.
+#[tokio::test]
+async fn down_of_the_last_rebuild_refuses_a_held_answer() {
+	let pool = pool().await;
+	put(&pool, A, &mode("m1")).await.unwrap();
+	put(&pool, A, &remind("a1")).await.unwrap();
+	let held = rows(&pool).await;
+	let fresh = schema(&pool).await;
+	let refused = MIGRATOR.undo(&pool, BEFORE_HOLD).await.unwrap_err();
+	assert!(
+		refused.to_string().contains("CHECK constraint failed: kind IN"),
+		"down refuses while an answer is held: {refused}"
+	);
+	assert_eq!(rows(&pool).await, held, "and discards nothing");
+	assert_eq!(schema(&pool).await, fresh, "and leaves the table as it was");
+}

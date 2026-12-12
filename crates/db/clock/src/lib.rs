@@ -14,7 +14,8 @@
 //!   `apps/www/src/lib/clock/record.ts`) checks it: field types, safe-integer
 //!   minutes, spans that end after they start, a plan's runs making one day,
 //!   a tune moving its parameter (`to` is not `from`), a mode's or a step's
-//!   path a non-empty word, a step's mark done or skipped.
+//!   path a non-empty word, a step's mark done or skipped, an answer's
+//!   counts within their bounds.
 //!   The vocabularies inside (what the owner was doing, a practice, a
 //!   predictor) stay the phone's, which grow with its registry: home checks
 //!   each is a word ([`Word`]), not which one (C1753). A body may carry
@@ -154,6 +155,11 @@ pub enum Kind {
 	/// skipped (paulgsc/some-ui#3845): the run it belongs to is the minute
 	/// the routine started. A step done at a known time is a [`Kind::Mode`].
 	Step,
+	/// The owner's answer to a change the phone learned and proposed
+	/// (paulgsc/some-ui#3845): a context made its own case (`split`) or a
+	/// standing nudge on the dial (`remind`). The phone learns and proposes;
+	/// home only keeps the decision.
+	Answer,
 }
 
 impl Kind {
@@ -170,6 +176,7 @@ impl Kind {
 			Self::Tune => "tune",
 			Self::Mode => "mode",
 			Self::Step => "step",
+			Self::Answer => "answer",
 		}
 	}
 }
@@ -188,6 +195,7 @@ impl TryFrom<String> for Kind {
 			Self::Tune,
 			Self::Mode,
 			Self::Step,
+			Self::Answer,
 		]
 		.into_iter()
 		.find(|kind| kind.as_str() == name)
@@ -408,6 +416,83 @@ struct Step {
 	seq: i64,
 }
 
+/// The most days a split's `ofDays` or runs a nudge's `ofRuns` may name:
+/// ten years of days, as [`TUNE_WEEKS`] bounds weeks.
+const ANSWER_COUNTS: std::ops::RangeInclusive<i64> = 1..=520;
+
+/// The minutes of one day: what a split's minutes may be at most.
+const DAY_MINUTES: i64 = 1440;
+
+/// What every answer carries, whatever it answers: the owner's `decision`,
+/// the `policy` version that proposed the change, and the phone's own
+/// `recordedAt` and `seq`, as a step carries them.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Answer {
+	#[serde(rename = "decision")]
+	_decision: Decision,
+	policy: i64,
+	recorded_at: i64,
+	seq: i64,
+}
+
+/// What a split makes of its context: the case's `target` or its
+/// `expectation`, read from a string only, as [`Kind`] is.
+#[derive(Deserialize)]
+#[serde(try_from = "String")]
+enum SplitAs {
+	Target,
+	Expectation,
+}
+
+impl TryFrom<String> for SplitAs {
+	type Error = &'static str;
+
+	fn try_from(word: String) -> Result<Self, Self::Error> {
+		match word.as_str() {
+			"target" => Ok(Self::Target),
+			"expectation" => Ok(Self::Expectation),
+			_ => Err("a split is as target or expectation"),
+		}
+	}
+}
+
+/// What an answer answers, by its `of`, the field that selects its shape. A
+/// later member is a new variant here, as a new kind is a [`Kind`] variant.
+#[derive(Deserialize)]
+#[serde(tag = "of", rename_all = "lowercase", rename_all_fields = "camelCase")]
+enum Proposal {
+	/// A `context` of the mode at `path` made its own case, as its `target`
+	/// or its `expectation`: `minutes` where the path's `usual` holds
+	/// `otherwise`, `seen` on that many of `ofDays` days. The context is a
+	/// word home checks the shape of, not which one (C1753).
+	Split {
+		path: String,
+		context: String,
+		#[serde(rename = "as")]
+		_as: SplitAs,
+		minutes: i64,
+		usual: i64,
+		otherwise: i64,
+		seen: i64,
+		of_days: i64,
+	},
+	/// A standing nudge on the dial for the mode at `path`, missed on
+	/// `missed` of `ofRuns` runs.
+	Remind { path: String, missed: i64, of_runs: i64 },
+}
+
+/// Whether `text` is a non-empty word: 1 to [`MAX_WORD_UNITS`] UTF-16 units.
+fn is_word(text: &str) -> bool {
+	!text.is_empty() && text.encode_utf16().count() <= MAX_WORD_UNITS
+}
+
+/// Whether `part` of `whole` counts are within [`ANSWER_COUNTS`], `part` at
+/// most `whole`.
+fn counts(part: i64, whole: i64) -> bool {
+	ANSWER_COUNTS.contains(&part) && ANSWER_COUNTS.contains(&whole) && part <= whole
+}
+
 /// The record's own fields, as the phone sends them: exactly these.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
@@ -561,6 +646,31 @@ fn body_is(kind: Kind, body: &Map<String, Value>) -> Result<(), Problem> {
 		Kind::Step => {
 			let it: Step = serde_json::from_value(value).map_err(|err| ("body", shape(&err, NOT)))?;
 			absent_or_set(body, &["why"]) && !it.path.is_empty() && it.path.encode_utf16().count() <= MAX_WORD_UNITS && safe(it.routine) && safe(it.recorded_at) && safe(it.seq)
+		}
+		Kind::Answer => {
+			let it: Answer = serde_json::from_value(value.clone()).map_err(|err| ("body", shape(&err, NOT)))?;
+			let of: Proposal = serde_json::from_value(value).map_err(|err| ("body", shape(&err, NOT)))?;
+			let proposal = match of {
+				Proposal::Split {
+					path,
+					context,
+					minutes,
+					usual,
+					otherwise,
+					seen,
+					of_days,
+					..
+				} => {
+					is_word(&path)
+						&& is_word(&context)
+						&& (1..=DAY_MINUTES).contains(&minutes)
+						&& (0..=DAY_MINUTES).contains(&usual)
+						&& (0..=DAY_MINUTES).contains(&otherwise)
+						&& counts(seen, of_days)
+				}
+				Proposal::Remind { path, missed, of_runs } => is_word(&path) && counts(missed, of_runs),
+			};
+			proposal && safe(it.policy) && it.policy >= 1 && safe(it.recorded_at) && safe(it.seq)
 		}
 	};
 	if ok {
