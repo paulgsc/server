@@ -26,8 +26,17 @@
 //! when a record changes, and once after a restart.
 //!
 //! **Bounded per pass:** one read of the newest [`NEWEST_WEEKS`] weeks off the
-//! key's range, one of the subject's drafts, and per closed week its send; a
-//! write only for a week with a draft past its deadline, once a week.
+//! key's range, one of the subject's drafts, per closed week its send, and
+//! per open draft of a step its session, by name ([`finalize_steps`]); a
+//! write only for a week or a step with a draft past its deadline, once.
+//!
+//! **A real job step's session** (paulgsc/some-ui#3844) is made final here
+//! too, and lets go of its middle takes, with no read of it, as a week is:
+//! each open draft of a step ([`finalize_steps`], one read by name per open
+//! step draft) is made final once its due has passed. It is never listed: the
+//! mailbox holds the index's `weeks` to ISO weeks' ids, and no essay is
+//! written for a step, nor kept by home (`rust_round_repo::essay` reads only
+//! a week's).
 //!
 //! **What it carries:** the subject's own weeks, and nothing beyond them: a
 //! take is named by its voice note's id, never audio (docs/identity.md
@@ -124,6 +133,11 @@ pub(in crate::mailbox) async fn put_interview_index<T: MailboxTransport>(
 		return Ok(());
 	};
 	let mut conn = db.acquire().await.map_err(Failure::Storage)?;
+	let drafted: HashSet<String> = draft::drafted_weeks(&mut conn, Kind::Interview, subject)
+		.await
+		.map_err(Failure::Storage)?
+		.into_iter()
+		.collect();
 	let held = mailbox_repo::interview_weeks(&mut conn, subject, NEWEST_WEEKS).await.map_err(storage)?;
 	let closed: Vec<_> = held
 		.iter()
@@ -132,14 +146,10 @@ pub(in crate::mailbox) async fn put_interview_index<T: MailboxTransport>(
 		.collect();
 	// No week is past its deadline yet: no index, and the routine writes none.
 	if closed.is_empty() {
+		finalize_steps(&mut conn, subject, deletion, &drafted, &at).await?;
 		last.nothing_to_count();
 		return Ok(());
 	}
-	let drafted: HashSet<String> = draft::drafted_weeks(&mut conn, Kind::Interview, subject)
-		.await
-		.map_err(Failure::Storage)?
-		.into_iter()
-		.collect();
 	let mut weeks = Vec::with_capacity(closed.len());
 	for week in closed {
 		if drafted.contains(&week.id) && week.window.is_some() {
@@ -160,6 +170,9 @@ pub(in crate::mailbox) async fn put_interview_index<T: MailboxTransport>(
 		}
 		weeks.push(record);
 	}
+	// After the weeks, so a step that fails to finalize never holds back a
+	// week's final (the index is still not put while it fails).
+	finalize_steps(&mut conn, subject, deletion, &drafted, &at).await?;
 	drop(conn);
 	let body = fitted(weeks);
 	let marker = hex::encode(Sha256::digest(&body));
@@ -172,6 +185,38 @@ pub(in crate::mailbox) async fn put_interview_index<T: MailboxTransport>(
 		valid: None,
 	};
 	put_index(mailbox, &index_name(INTERVIEW, &stamp), body, (last, computed), outcome).await
+}
+
+/// Makes final each real job step's session (paulgsc/some-ui#3844) of
+/// `subject`'s `drafted` whose due has passed, and so lets go of its middle
+/// takes, with no read of it: a step's draft found by its id, its session read
+/// by its name. Bounded by the subject's open step drafts, which a final
+/// drops. A draft that cannot be made final (its session missing, misnamed or
+/// without a window, one sent after its due, or a draft that no longer reads
+/// as a send) stays, and is
+/// read again each pass, as a week's is while among the newest.
+///
+/// A step is never listed in the index: the mailbox holds each of the index's
+/// `weeks` to an ISO week's id (paulgsc/some-ui `apps/mailbox`,
+/// `index-shapes.ts`), and the essay routine, the index's only reader, writes
+/// no essay for a step.
+async fn finalize_steps(conn: &mut sqlx::SqliteConnection, subject: &str, deletion: &DeletionLock, drafted: &HashSet<String>, at: &str) -> Result<(), Failure> {
+	for id in drafted.iter().filter(|id| rust_round_repo::interview::is_step_id(id)) {
+		let Some(file) = mailbox_repo::rust_week(&mut *conn, subject, &rust_round_repo::interview::mailbox_name(id))
+			.await
+			.map_err(storage)?
+		else {
+			continue;
+		};
+		let Some(step) = reads_as_named(id, &file.body).filter(|step| is_closed(step, at)) else {
+			continue;
+		};
+		let _hold = deletion.hold().await;
+		let mut tx = conn.begin_with("BEGIN IMMEDIATE").await.map_err(Failure::Storage)?;
+		finalize(&mut tx, subject, &step, at).await.map_err(Failure::Storage)?;
+		tx.commit().await.map_err(Failure::Storage)?;
+	}
+	Ok(())
 }
 
 #[cfg(test)]

@@ -1168,6 +1168,59 @@ pub async fn interview_weeks(conn: &mut SqliteConnection, subject: &str, limit: 
 	weeks_named(conn, subject, WeekKind::Interview, limit).await
 }
 
+/// What a real job step's mock interview session's name starts with
+/// (paulgsc/some-ui#3844): `interview-week-step-<…>.json`, a week of mock
+/// interview's prefix and the session id's `step-`
+/// (`rust_round_repo::interview::is_step_id`).
+const STEP_PREFIX: &str = "interview-week-step-";
+
+/// The first name past every [`STEP_PREFIX`] name: `.` is the character
+/// after `-`.
+const STEP_PAST: &str = "interview-week-step.";
+
+/// The newest `limit` real job steps' mock interview sessions `subject` holds.
+///
+/// Each a file under `interview-week-step-<…>.json` (paulgsc/some-ui#3844),
+/// in the order the mailbox received them, newest first; every one for a
+/// negative `limit`.
+///
+/// A step's id (`step-mail-18c2f`) says nothing of when it is, so unlike a
+/// week's name it does not sort by time, and the mailbox's `seq` orders them.
+/// **Bound: O(step files held).** The read is the range of step names
+/// (`interview-week-step-` up to `interview-week-step.`, the character after
+/// `-`), sorted by `seq` in memory with each body, so it visits every step
+/// file the subject holds rather than only the newest `limit`. One file is
+/// written per real, scheduled job step and kept, so this grows with a job
+/// search: tens, not thousands. Only the phone's list reads it, never a
+/// pass (the interview index finalizes a step from its open draft,
+/// `file_host`'s `mailbox::index::interview`). Past that, it would need the
+/// `(subject, folder, seq)` index read filtered by name instead.
+///
+/// The id is the name less `interview-week-` and `.json` (it starts at the
+/// `step-` four characters before `STEP_PREFIX`'s end, so the SQL's `- 4`
+/// holds while that prefix ends in `step-`); whether the body
+/// says the same is the reader's to check.
+///
+/// # Errors
+/// Any `sqlx` failure.
+pub async fn interview_steps(conn: &mut SqliteConnection, subject: &str, limit: i64) -> Result<Vec<HeldWeek>, MailboxError> {
+	let steps = sqlx::query_as!(
+		HeldWeek,
+		r#"SELECT substr(name, length(?2) - 4, length(name) - length(?2)) AS "id!: String", sha256 AS "sha256!: String", pulled_at AS "pulled_at!: String", body AS "body!: Vec<u8>"
+		   FROM mailbox_item
+		   WHERE subject_id = ?1 AND folder = 'brief' AND name > ?2 AND name < ?3 AND name GLOB ?2 || '?*.json'
+		   ORDER BY seq DESC
+		   LIMIT ?4"#,
+		subject,
+		STEP_PREFIX,
+		STEP_PAST,
+		limit
+	)
+	.fetch_all(&mut *conn)
+	.await?;
+	Ok(steps)
+}
+
 /// An outcome the Jobs routine read in mail, held in `outcome` and not yet
 /// in the Jobs record (paulgsc/some-ui#3789).
 #[derive(Debug, Clone, PartialEq, Eq)]

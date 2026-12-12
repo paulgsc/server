@@ -224,7 +224,7 @@ above the button that deletes (invariant 22):
 | Voice notes, game bites included | `voice_note`, `voice_note_audio`, `voice_transcript`, `voice_transcript_word`, `voice_transcript_verdict`, `voice_note_attention`, `voice_note_hear_again_supersedes`, `voice_note_meaning`, `game_bite`, `bite_match`, `bite_mapping`, `studio_take_on_drive`, `voice_note_set_aside`, `studio_take_move`, `voice_note_deletion`, `stage_want`, `voice_note_fast_track` |
 | What the phone noted beside a soundbite or a LeetType spoken answer | `study_note` |
 | Rust Rounds' rounds, weeks sent, card-era log and work spans | `rust_round`, `rust_week_sent`, `rust_week_draft`, `rust_week_final`, `rust_week_paste`, `rust_round_log`, `rust_work_span_event` |
-| The interview week: what the owner sent of each week, a draft until its deadline and final at it | `interview_week_draft`, `interview_week_final` |
+| The interview week: what the owner sent of each week (or of a real job step's mock session, paulgsc/some-ui#3844), a draft until its deadline and final at it | `interview_week_draft`, `interview_week_final` |
 | Rust Rounds' essay videos: their links and what was let go (their files on the drive go too: invariant 23) | `rust_essay_video_link`, `rust_essay_video_deletion` |
 | A week of mock interview's essay videos: the same, for its essay (IW6; invariant 23) | `interview_essay_video_link`, `interview_essay_video_deletion` |
 | Cards essays withdrawn because a take their spoken cards played was deleted: which, and that take's id (the essay and its link are no one's and stay; invariant 23) | `cards_essay_video_deletion` |
@@ -1533,7 +1533,11 @@ nowhere is marked as such and belongs to review.
     for `interview`, its `ref` the week's question it answers,
     `<week>:<question>` such as `2026-w47:about-you`, or the week's
     teleprompter card it reads, `<week>:read:<card>`
-    (`voice_repo::is_interview_ref`; any other `ref` is a `422`). It carries
+    (`voice_repo::is_interview_ref`; any other `ref` is a `422`). The week
+    may be a real, scheduled job step's mock session instead
+    (paulgsc/some-ui#3844), `step-mail-18c2f:pay`: an opaque id the
+    routine derives from the step's Jobs outcome, held and deleted exactly
+    as a week's, and never logged. It carries
     nothing beside it (`20261113002100_add_interview_to_voice_note`), is
     heard by the transcriber like every note, has its transcript filed for
     the mailbox like a Rust Rounds note's (invariant 19), and its audio is
