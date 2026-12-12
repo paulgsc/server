@@ -258,6 +258,17 @@ mod tests {
 		let (status, _) = call(&state, Method::PUT, &put_path("m2"), Some(&phone), Some(backwards.to_string())).await;
 		assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
 
+		// A step of a routine run (paulgsc/some-ui#3845): kept like any
+		// record; a mark other than done or skipped is a `422`.
+		let step = json!({ "id": "r1", "kind": "step", "day": 9, "recordedAt": "2026-12-07T09:00:00.000Z", "body": { "mark": "skipped", "path": "home/sleep/prepare/bathe", "recordedAt": 14_280, "routine": 14_280, "seq": 1, "why": "tired" } });
+		let (status, answer) = call(&state, Method::PUT, &put_path("r1"), Some(&phone), Some(step.to_string())).await;
+		assert_eq!((status, answer), (StatusCode::OK, json!({ "record": step, "change": "added" })));
+		let mut unmarked = step.clone();
+		unmarked["id"] = json!("r2");
+		unmarked["body"]["mark"] = json!("half");
+		let (status, _) = call(&state, Method::PUT, &put_path("r2"), Some(&phone), Some(unmarked.to_string())).await;
+		assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+
 		let (status, answer) = call(&state, Method::GET, "/clock/records?from=3&until=5", Some(&phone), None).await;
 		assert_eq!(status, StatusCode::OK);
 		assert_eq!(answer, json!({ "records": [sent, spaced] }));
