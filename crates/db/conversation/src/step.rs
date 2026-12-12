@@ -17,7 +17,7 @@
 //!   (`answer-kinds`, `answer-twice`, `unanswered`), a flag once, on the
 //!   version the owner heard (`flag-version`) and on a turn or speaker it
 //!   has, a withdrawal of an open flag only, the measure and the green light
-//!   of the newest version only, under [`MOST_MS`], notes only once
+//!   of the newest version only, at most [`MOST_MS`], notes only once
 //!   green-lit, on a turn of the newest version whose words the record holds,
 //!   each word once and inside the turn, following at least one rule and
 //!   only rules a standing approval set, each offer made once (`offer-again`)
@@ -53,11 +53,12 @@ use serde_json::{Map, Value};
 pub const SCHEMA: &str = "some-ui.conversation/2";
 
 /// `CONVERSATION_POLICY.pointsMost`: the most points one conversation has.
-pub const POINTS_MOST: usize = 40;
+pub const POINTS_MOST: usize = 80;
 
 /// `CONVERSATION_POLICY.mostMs`: the longest podcast a version may be
-/// green-lit at, as home measured it.
-pub const MOST_MS: u64 = 20 * 60_000;
+/// green-lit at, as home measured it: thirty minutes, the owner's bound
+/// (paulgsc/some-ui C2200).
+pub const MOST_MS: u64 = 30 * 60_000;
 
 /// The bounds of an offer (`PreviewOfferSchema`, C1582): its heading, a
 /// variant's title, how many callouts and each one's length.
