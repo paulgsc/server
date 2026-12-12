@@ -6,6 +6,8 @@ static MIGRATOR: sqlx::migrate::Migrator = sqlx::migrate!("../../../migrations")
 const PREVIOUS_MIGRATION: i64 = 20_261_207_000_100;
 /// The migration before `20261207000800_add_tune_to_clock_record`.
 const BEFORE_TUNE: i64 = 20_261_207_000_700;
+/// The migration before `20261211000100_add_mode_to_clock_record`.
+const BEFORE_MODE: i64 = 20_261_209_000_300;
 const NOW: &str = "2026-12-07T09:00:01.000Z";
 const AT: &str = "2026-12-07T09:00:00.000Z";
 const A: &str = "subject-a";
@@ -474,13 +476,13 @@ async fn the_rebuild_keeps_every_row_and_both_triggers() {
 	let widen = |objects: &[(String, String)]| -> Vec<(String, String)> {
 		objects
 			.iter()
-			.map(|(name, sql)| (name.clone(), sql.replace("'dropped', 'plan')", "'dropped', 'plan', 'tune')")))
+			.map(|(name, sql)| (name.clone(), sql.replace("'dropped', 'plan')", "'dropped', 'plan', 'tune', 'mode')")))
 			.collect()
 	};
 	assert_eq!(
 		widened,
 		widen(&original),
-		"up recreates the original's table, body-size CHECK, index and both triggers, with only tune added"
+		"up recreates the original's table, body-size CHECK, index and both triggers, with only tune and mode added"
 	);
 
 	let err = sqlx::query("UPDATE clock_record SET body = '{}'").execute(&pool).await.unwrap_err();
@@ -496,7 +498,10 @@ async fn the_rebuild_keeps_every_row_and_both_triggers() {
 		refused.to_string().contains("CHECK constraint failed: n = 0"),
 		"down refuses while a tune is held: {refused}"
 	);
-	assert_eq!(schema(&pool).await, widened, "and leaves the table as it was");
+	// Each down is its own transaction: the mode rebuild's, with no mode
+	// held, went through; the tune's refused and left the table as it was.
+	let tuned: Vec<(String, String)> = widened.iter().map(|(name, sql)| (name.clone(), sql.replace("'tune', 'mode')", "'tune')"))).collect();
+	assert_eq!(schema(&pool).await, tuned, "and leaves the table as the tune rebuild made it");
 }
 
 /// Down, with no tune held, narrows the table again and keeps every row.
@@ -515,6 +520,152 @@ async fn down_without_a_tune_keeps_every_row() {
 		.await
 		.unwrap_err();
 	assert!(refused.to_string().contains("CHECK constraint failed: kind IN"), "a tune is refused once undone: {refused}");
+	MIGRATOR.run(&pool).await.unwrap();
+	assert_eq!(rows(&pool).await, kept);
+	assert_eq!(schema(&pool).await, widened);
+}
+
+/// The dial set to TOPIK study at 19:00, as the phone sends a mode: open,
+/// with no `until` yet.
+fn mode(id: &str) -> Value {
+	record(
+		id,
+		"mode",
+		0,
+		json!({ "path": "home/studying/topik", "from": at(0, 19, 0), "via": "dial", "recordedAt": at(0, 19, 0), "seq": 0 }),
+	)
+}
+
+#[test]
+fn a_mode_is_taken_and_kept_as_sent() {
+	let open = mode("m1");
+	let parsed = parse("m1", open.to_string().as_bytes()).unwrap();
+	assert_eq!(parsed.canonical(), open.to_string());
+	assert_eq!(parsed.kind().as_str(), "mode");
+	let mut closed = mode("m1");
+	closed["body"]["until"] = json!(at(0, 20, 0));
+	assert_eq!(parse("m1", closed.to_string().as_bytes()).unwrap().canonical(), closed.to_string(), "a closed mode");
+	let mut extra = mode("m1");
+	extra["body"]["seen"] = json!([1]);
+	assert!(parse("m1", extra.to_string().as_bytes()).is_ok(), "a field the phone does not check is kept");
+	for path in ["x".to_owned(), "p".repeat(64), "é".repeat(64)] {
+		let mut edge = mode("m1");
+		edge["body"]["path"] = json!(path);
+		assert!(parse("m1", edge.to_string().as_bytes()).is_ok(), "a path of 1 to 64 characters, not bytes");
+	}
+}
+
+#[test]
+fn a_mode_the_phone_would_refuse_is_refused() {
+	for (key, value) in [
+		("until", json!(at(0, 19, 0))),
+		("until", json!(at(0, 18, 0))),
+		("until", json!(null)),
+		("until", json!(9_007_199_254_740_992_i64)),
+		("path", json!("")),
+		("path", json!("p".repeat(65))),
+		("path", json!(7)),
+		("path", json!(null)),
+		("from", json!(9_007_199_254_740_992_i64)),
+		("from", json!(1.5)),
+		("via", json!("v".repeat(65))),
+		("via", json!(null)),
+		("recordedAt", json!(9_007_199_254_740_992_i64)),
+		("seq", json!(-9_007_199_254_740_992_i64)),
+		("seq", json!(0.5)),
+	] {
+		let mut body = mode("m1");
+		body["body"][key] = value;
+		assert_eq!(fields(&body), ["body"], "{key}: {}", body["body"][key]);
+	}
+	for key in ["path", "from", "via", "recordedAt", "seq"] {
+		let mut body = mode("m1");
+		body["body"].as_object_mut().unwrap().remove(key);
+		assert_eq!(fields(&body), ["body"], "a mode has its {key}");
+	}
+}
+
+#[tokio::test]
+async fn a_mode_is_stored_once_and_read_back_by_day() {
+	let pool = pool().await;
+	let mut closed = mode("m2");
+	closed["body"]["until"] = json!(at(0, 20, 0));
+	assert_eq!(put(&pool, A, &mode("m1")).await.unwrap(), Change::Added);
+	assert_eq!(put(&pool, A, &closed).await.unwrap(), Change::Added);
+	assert_eq!(put(&pool, A, &mode("m1")).await.unwrap(), Change::Unchanged);
+	let mut moved = mode("m1");
+	moved["body"]["path"] = json!("home/resting");
+	assert!(matches!(put(&pool, A, &moved).await, Err(ClockError::Rewritten)), "a different mode under a held id");
+	let mut other = mode("m3");
+	other["body"]["path"] = json!("work");
+	assert_eq!(put(&pool, B, &other).await.unwrap(), Change::Added);
+	let mut conn = pool.acquire().await.unwrap();
+	assert_eq!(records(&mut conn, A, 0, 1).await.unwrap(), [mode("m1"), closed], "only A's own");
+	assert_eq!(records(&mut conn, B, 0, 1).await.unwrap(), [other], "only B's own");
+}
+
+/// The mode rebuild keeps every row as it was, the index and both triggers,
+/// with only `mode` added to what the tune rebuild left; down refuses while
+/// a mode is held and otherwise narrows the table back, rows kept.
+#[tokio::test]
+async fn the_mode_rebuild_keeps_every_row_and_both_triggers() {
+	let pool = pool().await;
+	let widened = schema(&pool).await;
+	MIGRATOR.undo(&pool, BEFORE_MODE).await.unwrap();
+	let before = schema(&pool).await;
+	let narrow =
+		|objects: &[(String, String)]| -> Vec<(String, String)> { objects.iter().map(|(name, sql)| (name.clone(), sql.replace("'tune', 'mode')", "'tune')"))).collect() };
+	assert_eq!(before, narrow(&widened), "down restores what the tune rebuild left");
+	assert_ne!(before, widened, "and up widened it");
+	for subject in [A, B] {
+		sqlx::query("INSERT INTO account (subject_id, user_handle) VALUES (?1, ?2)")
+			.bind(subject)
+			.bind(subject.as_bytes())
+			.execute(&pool)
+			.await
+			.unwrap();
+		for value in one_of_each().into_iter().chain([tune("t1", "accepted")]) {
+			put(&pool, subject, &value).await.unwrap();
+		}
+	}
+	let kept = rows(&pool).await;
+	assert_eq!(kept.len(), 16);
+	MIGRATOR.run(&pool).await.unwrap();
+	assert_eq!(rows(&pool).await, kept, "every row survives, as it was");
+	assert_eq!(schema(&pool).await, widened, "the same objects as a fresh schema");
+
+	let err = sqlx::query("UPDATE clock_record SET body = '{}'").execute(&pool).await.unwrap_err();
+	assert!(err.to_string().contains("append-only"), "the update trigger still fires: {err}");
+	put(&pool, A, &mode("m1")).await.unwrap();
+	sqlx::query("DELETE FROM account WHERE subject_id = ?1").bind(A).execute(&pool).await.unwrap();
+	let left: Vec<String> = sqlx::query_scalar("SELECT DISTINCT subject_id FROM clock_record").fetch_all(&pool).await.unwrap();
+	assert_eq!(left, [B], "the account trigger still fires, the mode with the rest");
+
+	put(&pool, B, &mode("m1")).await.unwrap();
+	let refused = MIGRATOR.undo(&pool, BEFORE_MODE).await.unwrap_err();
+	assert!(
+		refused.to_string().contains("CHECK constraint failed: n = 0"),
+		"down refuses while a mode is held: {refused}"
+	);
+	assert_eq!(schema(&pool).await, widened, "and leaves the table as it was");
+}
+
+/// Down, with no mode held, narrows the table again and keeps every row.
+#[tokio::test]
+async fn down_without_a_mode_keeps_every_row() {
+	let pool = pool().await;
+	for value in one_of_each().into_iter().chain([tune("t1", "declined")]) {
+		put(&pool, A, &value).await.unwrap();
+	}
+	let kept = rows(&pool).await;
+	let widened = schema(&pool).await;
+	MIGRATOR.undo(&pool, BEFORE_MODE).await.unwrap();
+	assert_eq!(rows(&pool).await, kept);
+	let refused = sqlx::query("INSERT INTO clock_record (subject_id, record_id, kind, day, recorded_at, body, written_at) VALUES ('s', 'n', 'mode', 0, '', '{}', '')")
+		.execute(&pool)
+		.await
+		.unwrap_err();
+	assert!(refused.to_string().contains("CHECK constraint failed: kind IN"), "a mode is refused once undone: {refused}");
 	MIGRATOR.run(&pool).await.unwrap();
 	assert_eq!(rows(&pool).await, kept);
 	assert_eq!(schema(&pool).await, widened);
