@@ -53,11 +53,12 @@ use serde_json::{Map, Value};
 pub const SCHEMA: &str = "some-ui.conversation/2";
 
 /// `CONVERSATION_POLICY.pointsMost`: the most points one conversation has.
-pub const POINTS_MOST: usize = 40;
+pub const POINTS_MOST: usize = 80;
 
 /// `CONVERSATION_POLICY.mostMs`: the longest podcast a version may be
-/// green-lit at, as home measured it.
-pub const MOST_MS: u64 = 20 * 60_000;
+/// green-lit at, as home measured it: thirty minutes, the owner's bound
+/// (paulgsc/some-ui C2200).
+pub const MOST_MS: u64 = 30 * 60_000;
 
 /// The bounds of an offer (`PreviewOfferSchema`, C1582): its heading, a
 /// variant's title, how many callouts and each one's length.

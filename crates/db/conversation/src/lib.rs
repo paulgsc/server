@@ -30,8 +30,15 @@ use serde_json::Value;
 use sqlx::SqliteConnection;
 use step::{Event, Refusal, State};
 
-/// The largest event a write takes: a version of forty turns, each with its
-/// evidence and a note of 4,000 characters, is well under it.
+/// The largest event a write takes.
+///
+/// A version is written for at most thirty minutes (`step::MOST_MS`), some
+/// 5,000 spoken words or 30 KB, so its eighty turns, with their evidence and
+/// the owner's reads and transcripts, come to a few hundred KB, and a note of
+/// 4,000 characters to 16 KB at most: both well under it. It is not the
+/// schema's extreme: eighty turns of 4,000 characters, each read and
+/// transcribed, in a script of 3 bytes a character could pass it
+/// (paulgsc/server#1470).
 pub const BODY_CEILING: usize = 1024 * 1024;
 
 /// What an append did.

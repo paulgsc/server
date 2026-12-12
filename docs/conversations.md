@@ -95,10 +95,10 @@ record, from 1, with no gap.
 4. **Home holds the log's structural rules exactly, and only those** (to C1581). Home holds
    `basis` (`stale`), each kind's author (`EVENT_AUTHORS`: the owner's topic, points, flags,
    withdrawals, green light and approvals, the agent's versions, notes and offers, home's measure),
-   which events each phase takes, and points once and at most forty. It holds each version
+   which events each phase takes, and points once and at most eighty. It holds each version
    numbered next and answering every kind of every open flag once, and each flag once, on the
    version the owner heard and on a turn or speaker it has. It holds a withdrawal of an open
-   flag only, the measure and green light of the newest version, under twenty minutes, notes
+   flag only, the measure and green light of the newest version, under thirty minutes, notes
    only once green-lit, on the newest version's turns whose words the record holds, within
    them and following at least one approved rule, each offer made once and only once green-lit, and
    each pick naming an offer made and one of its variants, changing a standing pick only by
@@ -121,7 +121,7 @@ record, from 1, with no gap.
    writers for may be taken. Home keeps a copy (`crates/db/conversation/testdata/`), and
    `scripts/check_client_fixtures.py` (routes.yml) fails a copy that is not some-ui's dump,
    so a rule changed on either side fails here. *Not enforced:* a rule the corpus's alphabet
-   never reaches (forty points, a flag on a speaker no version has), which only this repo's
+   never reaches (eighty points, a flag on a speaker no version has), which only this repo's
    own tests hold.
 5. **An offer names clips home holds.** Beyond the step, home answers `409`
    `offer-unrendered` (`{ offer, variant }`) for an offer whose variant's clip is not under the
