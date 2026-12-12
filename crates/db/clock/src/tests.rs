@@ -8,6 +8,12 @@ const PREVIOUS_MIGRATION: i64 = 20_261_207_000_100;
 const BEFORE_TUNE: i64 = 20_261_207_000_700;
 /// The migration before `20261211000100_add_mode_to_clock_record`.
 const BEFORE_MODE: i64 = 20_261_209_000_300;
+/// The migration before `20261212000100_hold_clock_record_kinds_in_the_type`.
+const BEFORE_HOLD: i64 = 20_261_211_000_100;
+/// The kinds the tune rebuild's CHECK named.
+const TUNED: &str = "'check-in', 'skip', 'shift', 'event', 'dropped', 'plan', 'tune'";
+/// The kinds the mode rebuild's CHECK named, the last a CHECK named.
+const MODED: &str = "'check-in', 'skip', 'shift', 'event', 'dropped', 'plan', 'tune', 'mode'";
 const NOW: &str = "2026-12-07T09:00:01.000Z";
 const AT: &str = "2026-12-07T09:00:00.000Z";
 const A: &str = "subject-a";
@@ -386,14 +392,27 @@ async fn a_tune_is_stored_once_and_never_replaced() {
 	);
 	let mut conn = pool.acquire().await.unwrap();
 	assert_eq!(records(&mut conn, A, 0, 1).await.unwrap(), [tune("t1", "accepted")]);
-	let refused = sqlx::query("INSERT INTO clock_record (subject_id, record_id, kind, day, recorded_at, body, written_at) VALUES ('s', 'n', 'nap', 0, '', '{}', '')")
-		.execute(&mut *conn)
-		.await
-		.unwrap_err();
+}
+
+/// The kinds are held by the type, not the table (S14, #512; #1451): a
+/// record of a kind [`super::Kind`] does not name is refused when it is
+/// read, before any SQL, and nothing is stored. The table itself would take
+/// it, which is what makes the type the one guard.
+#[tokio::test]
+async fn an_unknown_kind_is_refused_by_the_type_before_any_sql() {
+	let pool = pool().await;
+	let nap = record("n1", "nap", 0, json!({ "hour": at(0, 13, 0) }));
+	assert_eq!(fields(&nap), ["record"], "the type refuses the kind");
 	assert!(
-		refused.to_string().contains("CHECK constraint failed: kind IN"),
-		"the table refuses an unknown kind: {refused}"
+		matches!(put(&pool, A, &nap).await, Err(ClockError::Invalid(problems)) if problems.iter().any(|(field, _)| *field == "record")),
+		"so a write never reaches the table"
 	);
+	assert!(rows(&pool).await.is_empty(), "and nothing is stored");
+	sqlx::query("INSERT INTO clock_record (subject_id, record_id, kind, day, recorded_at, body, written_at) VALUES ('s', 'n', 'nap', 0, '', '{}', '')")
+		.execute(&pool)
+		.await
+		.unwrap();
+	assert_eq!(rows(&pool).await.len(), 1, "the table names no kinds: a new one needs no migration");
 }
 
 type Row = (String, String, String, i64, String, String, String);
@@ -436,6 +455,15 @@ async fn original() -> Vec<(String, String)> {
 	schema(&pool).await
 }
 
+/// `objects` ([`original`]'s) with `kind`'s CHECK naming `kinds`, or with no
+/// `kind` CHECK at all for `None`, as each rebuild since wrote it.
+fn checked(objects: &[(String, String)], kinds: Option<&str>) -> Vec<(String, String)> {
+	const CREATED: &str = " CHECK (kind IN ('check-in', 'skip', 'shift', 'event', 'dropped', 'plan'))";
+	assert!(objects.iter().any(|(_, sql)| sql.contains(CREATED)), "the original names its kinds: {objects:#?}");
+	let to = kinds.map_or_else(String::new, |kinds| format!(" CHECK (kind IN ({kinds}))"));
+	objects.iter().map(|(name, sql)| (name.clone(), sql.replace(CREATED, &to))).collect()
+}
+
 /// The rebuild keeps every row as it was, the index and both triggers; down
 /// refuses while a tune is held and otherwise rebuilds it back, rows kept.
 #[tokio::test]
@@ -473,16 +501,10 @@ async fn the_rebuild_keeps_every_row_and_both_triggers() {
 	);
 	let original = original().await;
 	assert_eq!(before, original, "down restores what the original migration created");
-	let widen = |objects: &[(String, String)]| -> Vec<(String, String)> {
-		objects
-			.iter()
-			.map(|(name, sql)| (name.clone(), sql.replace("'dropped', 'plan')", "'dropped', 'plan', 'tune', 'mode')")))
-			.collect()
-	};
 	assert_eq!(
 		widened,
-		widen(&original),
-		"up recreates the original's table, body-size CHECK, index and both triggers, with only tune and mode added"
+		checked(&original, None),
+		"up recreates the original's table, body-size CHECK, index and both triggers, with only the kind CHECK gone"
 	);
 
 	let err = sqlx::query("UPDATE clock_record SET body = '{}'").execute(&pool).await.unwrap_err();
@@ -498,10 +520,10 @@ async fn the_rebuild_keeps_every_row_and_both_triggers() {
 		refused.to_string().contains("CHECK constraint failed: n = 0"),
 		"down refuses while a tune is held: {refused}"
 	);
-	// Each down is its own transaction: the mode rebuild's, with no mode
-	// held, went through; the tune's refused and left the table as it was.
-	let tuned: Vec<(String, String)> = widened.iter().map(|(name, sql)| (name.clone(), sql.replace("'tune', 'mode')", "'tune')"))).collect();
-	assert_eq!(schema(&pool).await, tuned, "and leaves the table as the tune rebuild made it");
+	// Each down is its own transaction: the last rebuild's, with no unknown
+	// kind held, and the mode rebuild's, with no mode held, went through; the
+	// tune's refused and left the table as it was.
+	assert_eq!(schema(&pool).await, checked(&original, Some(TUNED)), "and leaves the table as the tune rebuild made it");
 }
 
 /// Down, with no tune held, narrows the table again and keeps every row.
@@ -604,18 +626,17 @@ async fn a_mode_is_stored_once_and_read_back_by_day() {
 	assert_eq!(records(&mut conn, B, 0, 1).await.unwrap(), [other], "only B's own");
 }
 
-/// The mode rebuild keeps every row as it was, the index and both triggers,
-/// with only `mode` added to what the tune rebuild left; down refuses while
-/// a mode is held and otherwise narrows the table back, rows kept.
+/// The mode rebuild keeps every row as it was, the index and both triggers;
+/// down refuses while a mode is held and otherwise narrows the table back,
+/// rows kept.
 #[tokio::test]
 async fn the_mode_rebuild_keeps_every_row_and_both_triggers() {
 	let pool = pool().await;
+	let original = original().await;
 	let widened = schema(&pool).await;
 	MIGRATOR.undo(&pool, BEFORE_MODE).await.unwrap();
 	let before = schema(&pool).await;
-	let narrow =
-		|objects: &[(String, String)]| -> Vec<(String, String)> { objects.iter().map(|(name, sql)| (name.clone(), sql.replace("'tune', 'mode')", "'tune')"))).collect() };
-	assert_eq!(before, narrow(&widened), "down restores what the tune rebuild left");
+	assert_eq!(before, checked(&original, Some(TUNED)), "down restores what the tune rebuild left");
 	assert_ne!(before, widened, "and up widened it");
 	for subject in [A, B] {
 		sqlx::query("INSERT INTO account (subject_id, user_handle) VALUES (?1, ?2)")
@@ -647,7 +668,9 @@ async fn the_mode_rebuild_keeps_every_row_and_both_triggers() {
 		refused.to_string().contains("CHECK constraint failed: n = 0"),
 		"down refuses while a mode is held: {refused}"
 	);
-	assert_eq!(schema(&pool).await, widened, "and leaves the table as it was");
+	// The last rebuild's down, with no unknown kind held, went through in
+	// its own transaction; the mode's refused and left the table as it was.
+	assert_eq!(schema(&pool).await, checked(&original, Some(MODED)), "and leaves the table as the mode rebuild made it");
 }
 
 /// Down, with no mode held, narrows the table again and keeps every row.
@@ -669,4 +692,71 @@ async fn down_without_a_mode_keeps_every_row() {
 	MIGRATOR.run(&pool).await.unwrap();
 	assert_eq!(rows(&pool).await, kept);
 	assert_eq!(schema(&pool).await, widened);
+}
+
+/// The last kind rebuild (#1451, S14) keeps every row as it was, the index
+/// and both triggers, and drops only the kind CHECK; down puts back the CHECK
+/// the mode rebuild left.
+#[tokio::test]
+async fn the_last_rebuild_keeps_every_row_and_both_triggers() {
+	let pool = pool().await;
+	let original = original().await;
+	let fresh = schema(&pool).await;
+	assert_eq!(fresh, checked(&original, None), "a fresh schema names no kinds");
+	MIGRATOR.undo(&pool, BEFORE_HOLD).await.unwrap();
+	assert_eq!(schema(&pool).await, checked(&original, Some(MODED)), "down restores what the mode rebuild left");
+	for subject in [A, B] {
+		sqlx::query("INSERT INTO account (subject_id, user_handle) VALUES (?1, ?2)")
+			.bind(subject)
+			.bind(subject.as_bytes())
+			.execute(&pool)
+			.await
+			.unwrap();
+		for value in one_of_each().into_iter().chain([tune("t1", "accepted"), mode("m1")]) {
+			put(&pool, subject, &value).await.unwrap();
+		}
+	}
+	let kept = rows(&pool).await;
+	assert_eq!(kept.len(), 18);
+	MIGRATOR.run(&pool).await.unwrap();
+	assert_eq!(rows(&pool).await, kept, "every row survives, as it was");
+	assert_eq!(schema(&pool).await, fresh, "the same objects as a fresh schema");
+
+	let err = sqlx::query("UPDATE clock_record SET body = '{}'").execute(&pool).await.unwrap_err();
+	assert!(err.to_string().contains("append-only"), "the update trigger still fires: {err}");
+	sqlx::query("DELETE FROM account WHERE subject_id = ?1").bind(A).execute(&pool).await.unwrap();
+	let left: Vec<String> = sqlx::query_scalar("SELECT DISTINCT subject_id FROM clock_record").fetch_all(&pool).await.unwrap();
+	assert_eq!(left, [B], "the account trigger still fires");
+}
+
+/// Down refuses rather than discards a record of a kind the mode rebuild's
+/// CHECK does not name (one a later `Kind` holds), and otherwise narrows the
+/// table back, every row kept.
+#[tokio::test]
+async fn down_of_the_last_rebuild_refuses_a_kind_its_check_does_not_name() {
+	let pool = pool().await;
+	for value in one_of_each().into_iter().chain([tune("t1", "declined"), mode("m1")]) {
+		put(&pool, A, &value).await.unwrap();
+	}
+	let kept = rows(&pool).await;
+	let fresh = schema(&pool).await;
+	MIGRATOR.undo(&pool, BEFORE_HOLD).await.unwrap();
+	assert_eq!(rows(&pool).await, kept, "with no other kind held, every row is kept");
+	MIGRATOR.run(&pool).await.unwrap();
+	assert_eq!(rows(&pool).await, kept);
+	assert_eq!(schema(&pool).await, fresh);
+
+	sqlx::query("INSERT INTO clock_record (subject_id, record_id, kind, day, recorded_at, body, written_at) VALUES (?1, 'n', 'nap', 0, '', '{}', '')")
+		.bind(A)
+		.execute(&pool)
+		.await
+		.unwrap();
+	let held = rows(&pool).await;
+	let refused = MIGRATOR.undo(&pool, BEFORE_HOLD).await.unwrap_err();
+	assert!(
+		refused.to_string().contains("CHECK constraint failed: kind IN"),
+		"down refuses while a kind it does not name is held: {refused}"
+	);
+	assert_eq!(rows(&pool).await, held, "and discards nothing");
+	assert_eq!(schema(&pool).await, fresh, "and leaves the table as it was");
 }
