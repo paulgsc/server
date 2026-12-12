@@ -460,7 +460,7 @@ async fn original() -> Vec<(String, String)> {
 fn checked(objects: &[(String, String)], kinds: Option<&str>) -> Vec<(String, String)> {
 	const CREATED: &str = " CHECK (kind IN ('check-in', 'skip', 'shift', 'event', 'dropped', 'plan'))";
 	assert!(objects.iter().any(|(_, sql)| sql.contains(CREATED)), "the original names its kinds: {objects:#?}");
-	let to = kinds.map_or_else(String::new, |kinds| format!(" CHECK (kind IN ({kinds}))"));
+	let to = kinds.map_or_else(String::new, |kinds| String::from(" CHECK (kind IN (") + kinds + "))");
 	objects.iter().map(|(name, sql)| (name.clone(), sql.replace(CREATED, &to))).collect()
 }
 
