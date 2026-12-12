@@ -1,4 +1,5 @@
 use super::{parse, replay, Choice, Kind, Phase, Refusal, State, MOST_MS, POINTS_MOST};
+use chrono::{Duration, SecondsFormat, TimeZone, Utc};
 use serde_json::{json, Value};
 
 fn event(value: Value) -> super::Event {
@@ -89,8 +90,8 @@ fn in_order(values: &[Value]) -> Vec<super::Event> {
 		.enumerate()
 		.map(|(minute, value)| {
 			let mut value = value.clone();
-			let pad = if minute < 10 { "0" } else { "" };
-			value["at"] = json!(String::from("2026-11-26T10:") + pad + &minute.to_string() + ":00.000Z");
+			let at = Utc.with_ymd_and_hms(2026, 11, 26, 10, 0, 0).unwrap() + Duration::minutes(i64::try_from(minute).unwrap());
+			value["at"] = json!(at.to_rfc3339_opts(SecondsFormat::Millis, true));
 			event(value)
 		})
 		.collect()
@@ -289,7 +290,7 @@ fn an_event_written_against_an_older_log_is_stale() {
 }
 
 #[test]
-fn points_are_each_once_and_at_most_forty() {
+fn points_are_each_once_and_at_most_eighty() {
 	assert_eq!(refused(&[topic(), point("take-1")], point("take-1")), Refusal::PointAgain { take: "take-1".to_owned() });
 	let mut values = vec![topic()];
 	values.extend((0..POINTS_MOST).map(|n| point(&(String::from("take-") + &n.to_string()))));
@@ -719,7 +720,7 @@ fn home_answers_the_records_step_as_it_does_wherever_home_holds_the_rule() {
 		&problems[..problems.len().min(10)]
 	);
 	let unreached: Vec<&str> = HELD.iter().copied().filter(|why| !held_seen.iter().any(|seen| seen == why)).collect();
-	// Forty points, and a flag on a speaker no version has, are beyond the walk.
+	// Eighty points, and a flag on a speaker no version has, are beyond the walk.
 	assert_eq!(unreached, ["too-many-points", "flag-speaker-unknown"], "the corpus reaches every other rule home holds");
 }
 
