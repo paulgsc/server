@@ -3250,6 +3250,7 @@ the way `CLAUDE.md`'s "Drift is loud" asks.
     `down_of_the_last_rebuild_refuses_a_held_step`,
     `an_answer_is_taken_and_kept_as_sent`,
     `an_answer_the_phone_would_refuse_is_refused`,
+    `a_split_or_reminder_the_phone_would_refuse_is_refused`,
     `an_answer_is_stored_once_and_read_back_by_day` and
     `down_of_the_last_rebuild_refuses_a_held_answer`;
     `file_host`'s `clock_record_has_one_production_writer_which_holds_its_kinds`

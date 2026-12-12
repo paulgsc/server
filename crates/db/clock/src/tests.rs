@@ -953,6 +953,7 @@ fn an_answer_is_taken_and_kept_as_sent() {
 	}
 }
 
+/// An answer's common fields, wrong, on a split and on a reminder.
 #[test]
 fn an_answer_the_phone_would_refuse_is_refused() {
 	let common = [
@@ -982,6 +983,12 @@ fn an_answer_the_phone_would_refuse_is_refused() {
 			assert_eq!(fields(&body), ["body"], "{key}: {}", body["body"][key]);
 		}
 	}
+}
+
+/// A split's or a reminder's fields: wrong, out of their bounds, missing, or
+/// crossed with the other's.
+#[test]
+fn a_split_or_reminder_the_phone_would_refuse_is_refused() {
 	for (key, value) in [
 		("context", json!("")),
 		("context", json!("c".repeat(65))),
@@ -1010,6 +1017,34 @@ fn an_answer_the_phone_would_refuse_is_refused() {
 			body["body"].as_object_mut().unwrap().remove("ofDays");
 		}
 		assert_eq!(fields(&body), ["body"], "split {key}: {}", body["body"][key]);
+	}
+	for (key, value) in [
+		("usual", json!(null)),
+		("usual", json!(30.5)),
+		("otherwise", json!(null)),
+		("otherwise", json!(25.5)),
+		("seen", json!(null)),
+		("seen", json!(9.5)),
+		("usual", json!("30")),
+		("otherwise", json!("25")),
+		("seen", json!("9")),
+		("recordedAt", json!(1260.5)),
+	] {
+		let mut body = split("a1");
+		body["body"][key] = value;
+		assert_eq!(fields(&body), ["body"], "split {key}: {}", body["body"][key]);
+	}
+	for (key, value) in [
+		("missed", json!(null)),
+		("missed", json!(4.5)),
+		("missed", json!("4")),
+		("ofRuns", json!(null)),
+		("ofRuns", json!(6.5)),
+		("ofRuns", json!("6")),
+	] {
+		let mut body = remind("a1");
+		body["body"][key] = value;
+		assert_eq!(fields(&body), ["body"], "remind {key}: {}", body["body"][key]);
 	}
 	for (missed, of_runs) in [(0, 6), (7, 6), (1, 521), (521, 521), (-1, 6)] {
 		let mut body = remind("a1");

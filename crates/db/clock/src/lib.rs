@@ -416,8 +416,9 @@ struct Step {
 	seq: i64,
 }
 
-/// The most days a split's `ofDays` or runs a nudge's `ofRuns` may name:
-/// ten years of days, as [`TUNE_WEEKS`] bounds weeks.
+/// What a split's `seen` of `ofDays` days and a nudge's `missed` of `ofRuns`
+/// runs may be: at least one, and at most 520, the bound [`TUNE_WEEKS`] puts
+/// on weeks, so no count the phone sends is unbounded.
 const ANSWER_COUNTS: std::ops::RangeInclusive<i64> = 1..=520;
 
 /// The minutes of one day: what a split's minutes may be at most.
@@ -483,6 +484,7 @@ enum Proposal {
 }
 
 /// Whether `text` is a non-empty word: 1 to [`MAX_WORD_UNITS`] UTF-16 units.
+/// A [`Word`] may be empty; an answer's `path` and `context` may not.
 fn is_word(text: &str) -> bool {
 	!text.is_empty() && text.encode_utf16().count() <= MAX_WORD_UNITS
 }
@@ -569,6 +571,35 @@ const fn span(from: i64, until: i64) -> bool {
 	safe(from) && safe(until) && until > from
 }
 
+/// An answer's body, checked by the phone's rule for it: its common fields,
+/// then the proposal its `of` names.
+fn answer_is(value: Value) -> Result<bool, Problem> {
+	const NOT: &str = "is not what a record of its kind carries";
+	let it: Answer = serde_json::from_value(value.clone()).map_err(|err| ("body", shape(&err, NOT)))?;
+	let of: Proposal = serde_json::from_value(value).map_err(|err| ("body", shape(&err, NOT)))?;
+	let proposal = match of {
+		Proposal::Split {
+			path,
+			context,
+			minutes,
+			usual,
+			otherwise,
+			seen,
+			of_days,
+			..
+		} => {
+			is_word(&path)
+				&& is_word(&context)
+				&& (1..=DAY_MINUTES).contains(&minutes)
+				&& (0..=DAY_MINUTES).contains(&usual)
+				&& (0..=DAY_MINUTES).contains(&otherwise)
+				&& counts(seen, of_days)
+		}
+		Proposal::Remind { path, missed, of_runs } => is_word(&path) && counts(missed, of_runs),
+	};
+	Ok(proposal && safe(it.policy) && it.policy >= 1 && safe(it.recorded_at) && safe(it.seq))
+}
+
 /// The body of a record of `kind`, checked by the phone's rule for it.
 fn body_is(kind: Kind, body: &Map<String, Value>) -> Result<(), Problem> {
 	const NOT: &str = "is not what a record of its kind carries";
@@ -647,31 +678,7 @@ fn body_is(kind: Kind, body: &Map<String, Value>) -> Result<(), Problem> {
 			let it: Step = serde_json::from_value(value).map_err(|err| ("body", shape(&err, NOT)))?;
 			absent_or_set(body, &["why"]) && !it.path.is_empty() && it.path.encode_utf16().count() <= MAX_WORD_UNITS && safe(it.routine) && safe(it.recorded_at) && safe(it.seq)
 		}
-		Kind::Answer => {
-			let it: Answer = serde_json::from_value(value.clone()).map_err(|err| ("body", shape(&err, NOT)))?;
-			let of: Proposal = serde_json::from_value(value).map_err(|err| ("body", shape(&err, NOT)))?;
-			let proposal = match of {
-				Proposal::Split {
-					path,
-					context,
-					minutes,
-					usual,
-					otherwise,
-					seen,
-					of_days,
-					..
-				} => {
-					is_word(&path)
-						&& is_word(&context)
-						&& (1..=DAY_MINUTES).contains(&minutes)
-						&& (0..=DAY_MINUTES).contains(&usual)
-						&& (0..=DAY_MINUTES).contains(&otherwise)
-						&& counts(seen, of_days)
-				}
-				Proposal::Remind { path, missed, of_runs } => is_word(&path) && counts(missed, of_runs),
-			};
-			proposal && safe(it.policy) && it.policy >= 1 && safe(it.recorded_at) && safe(it.seq)
-		}
+		Kind::Answer => answer_is(value)?,
 	};
 	if ok {
 		Ok(())
