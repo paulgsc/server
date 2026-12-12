@@ -17,7 +17,7 @@
 //!   (`answer-kinds`, `answer-twice`, `unanswered`), a flag once, on the
 //!   version the owner heard (`flag-version`) and on a turn or speaker it
 //!   has, a withdrawal of an open flag only, the measure and the green light
-//!   of the newest version only, under [`MOST_MS`], notes only once
+//!   of the newest version only, at most [`MOST_MS`], notes only once
 //!   green-lit, on a turn of the newest version whose words the record holds,
 //!   each word once and inside the turn, following at least one rule and
 //!   only rules a standing approval set, each offer made once (`offer-again`)

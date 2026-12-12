@@ -98,7 +98,7 @@ record, from 1, with no gap.
    which events each phase takes, and points once and at most eighty. It holds each version
    numbered next and answering every kind of every open flag once, and each flag once, on the
    version the owner heard and on a turn or speaker it has. It holds a withdrawal of an open
-   flag only, the measure and green light of the newest version, under thirty minutes, notes
+   flag only, the measure and green light of the newest version, at most thirty minutes, notes
    only once green-lit, on the newest version's turns whose words the record holds, within
    them and following at least one approved rule, each offer made once and only once green-lit, and
    each pick naming an offer made and one of its variants, changing a standing pick only by

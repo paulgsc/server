@@ -35,9 +35,10 @@ use step::{Event, Refusal, State};
 /// A version is written for at most thirty minutes (`step::MOST_MS`), some
 /// 5,000 spoken words or 30 KB, so its eighty turns, with their evidence and
 /// the owner's reads and transcripts, come to a few hundred KB, and a note of
-/// 4,000 characters to 16 KB at most: both well under it. It is not the
-/// schema's extreme: eighty turns of 4,000 characters, each read and
-/// transcribed, in a script of 3 bytes a character could pass it
+/// 4,000 UTF-16 units to some 12 KB: both well under it. It is not the
+/// schema's extreme, which has no bound: eighty turns of 4,000 characters,
+/// each read and transcribed, or two hundred `unused` reasons, in a script of
+/// 3 bytes a character, each pass it, and `answers` has no most at all
 /// (paulgsc/server#1470).
 pub const BODY_CEILING: usize = 1024 * 1024;
 
