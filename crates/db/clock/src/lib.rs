@@ -13,8 +13,8 @@
 //!   checked as the phone's `isClockRecord` (paulgsc/some-ui
 //!   `apps/www/src/lib/clock/record.ts`) checks it: field types, safe-integer
 //!   minutes, spans that end after they start, a plan's runs making one day,
-//!   a tune moving its parameter (`to` is not `from`), a mode's path a
-//!   non-empty word.
+//!   a tune moving its parameter (`to` is not `from`), a mode's or a step's
+//!   path a non-empty word, a step's mark done or skipped.
 //!   The vocabularies inside (what the owner was doing, a practice, a
 //!   predictor) stay the phone's, which grow with its registry: home checks
 //!   each is a word ([`Word`]), not which one (C1753). A body may carry
@@ -150,6 +150,10 @@ pub enum Kind {
 	/// ended, until when (paulgsc/some-ui#3845): the phone keeps the dial and
 	/// its words; home only keeps what was set.
 	Mode,
+	/// One step of a routine run, marked done with no time of its own or
+	/// skipped (paulgsc/some-ui#3845): the run it belongs to is the minute
+	/// the routine started. A step done at a known time is a [`Kind::Mode`].
+	Step,
 }
 
 impl Kind {
@@ -165,6 +169,7 @@ impl Kind {
 			Self::Plan => "plan",
 			Self::Tune => "tune",
 			Self::Mode => "mode",
+			Self::Step => "step",
 		}
 	}
 }
@@ -173,10 +178,20 @@ impl TryFrom<String> for Kind {
 	type Error = &'static str;
 
 	fn try_from(name: String) -> Result<Self, Self::Error> {
-		[Self::CheckIn, Self::Skip, Self::Shift, Self::Event, Self::Dropped, Self::Plan, Self::Tune, Self::Mode]
-			.into_iter()
-			.find(|kind| kind.as_str() == name)
-			.ok_or("not a kind of Clock record")
+		[
+			Self::CheckIn,
+			Self::Skip,
+			Self::Shift,
+			Self::Event,
+			Self::Dropped,
+			Self::Plan,
+			Self::Tune,
+			Self::Mode,
+			Self::Step,
+		]
+		.into_iter()
+		.find(|kind| kind.as_str() == name)
+		.ok_or("not a kind of Clock record")
 	}
 }
 
@@ -354,6 +369,45 @@ struct Mode {
 	seq: i64,
 }
 
+/// How a routine's step was marked: `"done"` or `"skipped"`, read from a
+/// string only, as [`Kind`] is.
+#[derive(Deserialize)]
+#[serde(try_from = "String")]
+enum Mark {
+	Done,
+	Skipped,
+}
+
+impl TryFrom<String> for Mark {
+	type Error = &'static str;
+
+	fn try_from(word: String) -> Result<Self, Self::Error> {
+		match word.as_str() {
+			"done" => Ok(Self::Done),
+			"skipped" => Ok(Self::Skipped),
+			_ => Err("a mark is done or skipped"),
+		}
+	}
+}
+
+/// A step's body: the step's mode `path` (a word, as a mode's is), the
+/// `routine` run it belongs to (the minute that run started; the mark has no
+/// time of its own), its `mark`, and, absent or a word, `why`; then the
+/// phone's own `recordedAt` and `seq`, as a mode carries them. `why` may be
+/// absent, never `null` ([`absent_or_set`]). No free text.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Step {
+	path: String,
+	routine: i64,
+	#[serde(rename = "mark")]
+	_mark: Mark,
+	#[serde(rename = "why")]
+	_why: Option<Word>,
+	recorded_at: i64,
+	seq: i64,
+}
+
 /// The record's own fields, as the phone sends them: exactly these.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
@@ -503,6 +557,10 @@ fn body_is(kind: Kind, body: &Map<String, Value>) -> Result<(), Problem> {
 				&& it.until.is_none_or(|until| span(it.from, until))
 				&& safe(it.recorded_at)
 				&& safe(it.seq)
+		}
+		Kind::Step => {
+			let it: Step = serde_json::from_value(value).map_err(|err| ("body", shape(&err, NOT)))?;
+			absent_or_set(body, &["why"]) && !it.path.is_empty() && it.path.encode_utf16().count() <= MAX_WORD_UNITS && safe(it.routine) && safe(it.recorded_at) && safe(it.seq)
 		}
 	};
 	if ok {

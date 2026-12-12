@@ -626,6 +626,100 @@ async fn a_mode_is_stored_once_and_read_back_by_day() {
 	assert_eq!(records(&mut conn, B, 0, 1).await.unwrap(), [other], "only B's own");
 }
 
+/// Teeth brushed in the bedtime routine that started at 22:00, as the phone
+/// sends a step done with no time of its own.
+fn step(id: &str) -> Value {
+	record(
+		id,
+		"step",
+		0,
+		json!({ "path": "home/sleep/prepare/teeth", "routine": at(0, 22, 0), "mark": "done", "recordedAt": at(0, 22, 40), "seq": 0 }),
+	)
+}
+
+#[test]
+fn a_step_is_taken_and_kept_as_sent() {
+	let done = step("r1");
+	let parsed = parse("r1", done.to_string().as_bytes()).unwrap();
+	assert_eq!(parsed.canonical(), done.to_string());
+	assert_eq!(parsed.kind().as_str(), "step");
+	let mut skipped = step("r1");
+	skipped["body"]["mark"] = json!("skipped");
+	skipped["body"]["why"] = json!("tired");
+	assert_eq!(
+		parse("r1", skipped.to_string().as_bytes()).unwrap().canonical(),
+		skipped.to_string(),
+		"a skipped step, with why"
+	);
+	let mut extra = step("r1");
+	extra["body"]["seen"] = json!([1]);
+	assert!(parse("r1", extra.to_string().as_bytes()).is_ok(), "a field the phone does not check is kept");
+	for path in ["x".to_owned(), "p".repeat(64), "é".repeat(64)] {
+		let mut edge = step("r1");
+		edge["body"]["path"] = json!(path);
+		assert!(parse("r1", edge.to_string().as_bytes()).is_ok(), "a path of 1 to 64 characters, not bytes");
+	}
+	let mut edge = step("r1");
+	edge["body"]["why"] = json!("é".repeat(64));
+	assert!(parse("r1", edge.to_string().as_bytes()).is_ok(), "a why of 64 characters, not bytes");
+}
+
+#[test]
+fn a_step_the_phone_would_refuse_is_refused() {
+	for (key, value) in [
+		("path", json!("")),
+		("path", json!("p".repeat(65))),
+		("path", json!(7)),
+		("path", json!(null)),
+		("routine", json!(9_007_199_254_740_992_i64)),
+		("routine", json!(1.5)),
+		("routine", json!("1320")),
+		("routine", json!(null)),
+		("mark", json!("Done")),
+		("mark", json!("partly")),
+		("mark", json!(true)),
+		("mark", json!(null)),
+		("why", json!(null)),
+		("why", json!("w".repeat(65))),
+		("why", json!(3)),
+		("recordedAt", json!(9_007_199_254_740_992_i64)),
+		("seq", json!(-9_007_199_254_740_992_i64)),
+		("seq", json!(0.5)),
+	] {
+		let mut body = step("r1");
+		body["body"][key] = value;
+		assert_eq!(fields(&body), ["body"], "{key}: {}", body["body"][key]);
+	}
+	for key in ["path", "routine", "mark", "recordedAt", "seq"] {
+		let mut body = step("r1");
+		body["body"].as_object_mut().unwrap().remove(key);
+		assert_eq!(fields(&body), ["body"], "a step has its {key}");
+	}
+}
+
+#[tokio::test]
+async fn a_step_is_stored_once_and_read_back_by_day() {
+	let pool = pool().await;
+	let mut skipped = step("r2");
+	skipped["body"]["path"] = json!("home/sleep/prepare/bathe");
+	skipped["body"]["mark"] = json!("skipped");
+	assert_eq!(put(&pool, A, &step("r1")).await.unwrap(), Change::Added);
+	assert_eq!(put(&pool, A, &skipped).await.unwrap(), Change::Added);
+	assert_eq!(put(&pool, A, &step("r1")).await.unwrap(), Change::Unchanged);
+	let mut remarked = step("r1");
+	remarked["body"]["mark"] = json!("skipped");
+	assert!(matches!(put(&pool, A, &remarked).await, Err(ClockError::Rewritten)), "a different mark under a held id");
+	let mut other = step("r3");
+	other["body"]["path"] = json!("home/sleep/prepare/clothes");
+	assert_eq!(put(&pool, B, &other).await.unwrap(), Change::Added);
+	let mut conn = pool.acquire().await.unwrap();
+	assert_eq!(records(&mut conn, A, 0, 1).await.unwrap(), [step("r1"), skipped], "only A's own");
+	assert_eq!(records(&mut conn, B, 0, 1).await.unwrap(), [other], "only B's own");
+	drop(conn);
+	let err = sqlx::query("UPDATE clock_record SET body = '{}' WHERE record_id = 'r1'").execute(&pool).await.unwrap_err();
+	assert!(err.to_string().contains("append-only"), "a step is never updated: {err}");
+}
+
 /// The mode rebuild keeps every row as it was, the index and both triggers;
 /// down refuses while a mode is held and otherwise narrows the table back,
 /// rows kept.
@@ -756,6 +850,24 @@ async fn down_of_the_last_rebuild_refuses_a_kind_its_check_does_not_name() {
 	assert!(
 		refused.to_string().contains("CHECK constraint failed: kind IN"),
 		"down refuses while a kind it does not name is held: {refused}"
+	);
+	assert_eq!(rows(&pool).await, held, "and discards nothing");
+	assert_eq!(schema(&pool).await, fresh, "and leaves the table as it was");
+}
+
+/// A step is the first kind no CHECK ever named (#1451): down of the last
+/// rebuild refuses while one is held, and discards nothing.
+#[tokio::test]
+async fn down_of_the_last_rebuild_refuses_a_held_step() {
+	let pool = pool().await;
+	put(&pool, A, &mode("m1")).await.unwrap();
+	put(&pool, A, &step("r1")).await.unwrap();
+	let held = rows(&pool).await;
+	let fresh = schema(&pool).await;
+	let refused = MIGRATOR.undo(&pool, BEFORE_HOLD).await.unwrap_err();
+	assert!(
+		refused.to_string().contains("CHECK constraint failed: kind IN"),
+		"down refuses while a step is held: {refused}"
 	);
 	assert_eq!(rows(&pool).await, held, "and discards nothing");
 	assert_eq!(schema(&pool).await, fresh, "and leaves the table as it was");
