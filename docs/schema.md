@@ -62,7 +62,12 @@ link and a let-go receipt are still written for an episode rendered before (`fee
    `voice_repo::put_note`: `file_host`'s `voice_note_has_one_production_writer_which_holds_its_kinds`
    fails on any other production `INSERT` or `REPLACE` literal into the table (it does not see SQL
    built at run time, as invariant 3's scan does not). A new kind is a code change with no
-   migration. #512 stays open for every other table's lists. This invariant holds either way. *It does
+   migration. `clock_record` follows the same ruling (the owner, 2026-12-12, #1451: "clock_record
+   should follow voice notes"): `20261212000100_hold_clock_record_kinds_in_the_type`, its last kind
+   rebuild, dropped its `kind` CHECK, and the kinds are held by `clock_repo::Kind` (read through
+   its `TryFrom<String>` in `parse`, before any SQL) and its one writer, `clock_repo::put_record`,
+   which `file_host`'s `clock_record_has_one_production_writer_which_holds_its_kinds` holds the
+   same way. #512 stays open for every other table's lists. This invariant holds either way. *It does
    not cover* what deletes a trigger allows: most append-only tables let their rows go with the
    account, by design.
 3. **No production SQL rewrites an append-only table, except at a listed discard site.**

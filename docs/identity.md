@@ -3206,7 +3206,11 @@ the way `CLAUDE.md`'s "Drift is loud" asks.
     trigger (invariant 12), and rolling back the migration that creates it
     fails once it holds a row, as rolling back the one that adds `tune`
     fails once it holds a tune and the one that adds `mode` once it holds a
-    mode. It is written only by `PUT
+    mode, and the one that drops the `kind` CHECK
+    (`20261212000100_hold_clock_record_kinds_in_the_type`, #1451) once it
+    holds a kind that CHECK does not name. Since then the kinds are held by
+    the type, `clock_repo::Kind`, which `parse` reads before any SQL, and no
+    CHECK lists them (docs/schema.md, invariant 2). It is written only by `PUT
     /clock/records/:id` and read only by `GET /clock/records`, each for the
     subject's own records, and only from a paired phone (Clock is the APK's;
     a browser's session is `403`); it is filed for no mailbox, and nothing
@@ -3228,12 +3232,19 @@ the way `CLAUDE.md`'s "Drift is loud" asks.
     `down_without_a_tune_keeps_every_row`, `a_mode_is_taken_and_kept_as_sent`,
     `a_mode_the_phone_would_refuse_is_refused`,
     `a_mode_is_stored_once_and_read_back_by_day`,
-    `the_mode_rebuild_keeps_every_row_and_both_triggers` and
-    `down_without_a_mode_keeps_every_row`; and `handlers::clock`'s
+    `the_mode_rebuild_keeps_every_row_and_both_triggers`,
+    `down_without_a_mode_keeps_every_row`,
+    `an_unknown_kind_is_refused_by_the_type_before_any_sql`,
+    `the_last_rebuild_keeps_every_row_and_both_triggers` and
+    `down_of_the_last_rebuild_refuses_a_kind_its_check_does_not_name`;
+    `file_host`'s `clock_record_has_one_production_writer_which_holds_its_kinds`
+    (no production `INSERT` or `REPLACE` literal into the table but
+    `put_record`'s); and `handlers::clock`'s
     `a_record_is_kept_once_echoed_as_sent_and_read_back_by_day` and
     `each_subject_reads_and_writes_only_its_own`.
-    *Not enforced:* that nothing else writes or reads the table, which
-    `git grep -n clock_record -- '*.rs'` shows today.
+    *Not enforced:* that nothing else reads the table, or writes it through
+    SQL built at run time, which `git grep -n clock_record -- '*.rs'` shows
+    today.
 
 ## What is still exposed
 
