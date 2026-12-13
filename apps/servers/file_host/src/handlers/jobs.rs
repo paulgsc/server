@@ -1053,18 +1053,21 @@ mod tests {
 		);
 	}
 
-	/// A phone asks for each kind on its own: `reply` beside `run`, each
-	/// stopped alone, and a `DELETE` naming no kind stops both.
+	/// A phone asks for each kind on its own: `reply` beside `run` (a `PUT`
+	/// naming none), each stopped alone, and a `DELETE` naming no kind stops
+	/// both.
 	#[tokio::test]
 	async fn a_phone_asks_for_replies_beside_runs_and_stops_each_alone() {
 		let state = state().await;
 		let a = session(&state, A, Carrier::Bearer).await;
 		let app = app(state);
 		let token = "dK3x:APA91bH-phone_token.1";
-		let run = json!({ "token": token });
+		let run = json!({ "token": token, "kind": "run" });
 		let reply = json!({ "token": token, "kind": "reply" });
+		let phone = json!({ "token": token });
 		for (method, body, change) in [
-			(Method::PUT, &run, "added"),
+			(Method::PUT, &phone, "added"),
+			(Method::PUT, &run, "unchanged"),
 			(Method::PUT, &reply, "added"),
 			(Method::PUT, &reply, "unchanged"),
 			(Method::DELETE, &reply, "removed"),
@@ -1072,6 +1075,10 @@ mod tests {
 			(Method::PUT, &reply, "added"),
 			(Method::DELETE, &run, "removed"),
 			(Method::DELETE, &run, "unchanged"),
+			// Runs stopped, replies still asked for: the phone stays.
+			(Method::PUT, &reply, "unchanged"),
+			(Method::DELETE, &phone, "removed"),
+			(Method::DELETE, &reply, "unchanged"),
 		] {
 			assert_eq!(
 				call(&app, method.clone(), "/jobs/notice", Some(&a), body).await,

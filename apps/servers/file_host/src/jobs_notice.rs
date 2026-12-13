@@ -24,10 +24,15 @@
 //! before home took it in, so turning it on sends no backlog: one taken in
 //! before any phone asked is closed `skipped`. One a phone was owed and none
 //! took before its window closed is `expired`, counted once as lost, as a
-//! run record is. Bound: a reply whose mail was sent more than
-//! [`REPLIES_READ_DAYS`] before home took it in is never read, so never told.
-//! All the replies a pass finds share one notice ([`REPLY`]), which says no
-//! company, role or count.
+//! run record is. A phone set aside is sent to in the window like any other
+//! (its daily probe), and whether it was owed is judged when the window
+//! closes, as for a run record. All the replies a pass finds share one notice
+//! ([`REPLY`]), which says no company, role or count, and it goes to every
+//! phone that asks for replies, as a run record's does. Bounds: a reply whose
+//! mail was sent more than [`REPLIES_READ_DAYS`] before home took it in is
+//! never read, so never told; and one waiting when its last reply phone
+//! withdraws, or is forgotten, is not read again, so neither told nor counted
+//! lost.
 //!
 //! **When.** After each mailbox pass ([`crate::mailbox`]), [`run_once`]
 //! looks at the jobs routine's run records home holds
@@ -424,7 +429,9 @@ async fn replies<T: FcmTransport>(
 	stamp: &str,
 ) -> Result<Replied, sqlx::Error> {
 	let mut replied = Replied::default();
-	let from = (now - Duration::days(REPLIES_READ_DAYS)).to_rfc3339_opts(SecondsFormat::Millis, true);
+	// A week, and a window more, so a reply read on its first pass is read
+	// again until its window closes.
+	let from = (now - Duration::days(REPLIES_READ_DAYS) - Duration::hours(WINDOW_HOURS)).to_rfc3339_opts(SecondsFormat::Millis, true);
 	let mut conn = db.acquire().await?;
 	let taken = jobs_repo::since(&mut conn, subject, &from).await.map_err(|err| match err {
 		jobs_repo::JobsError::Storage(err) => err,
@@ -449,10 +456,15 @@ async fn replies<T: FcmTransport>(
 		// Home stamps `written_at` itself, so it reads; one that did not
 		// would be told, now: missing a reply is the side not to err on.
 		let at = DateTime::parse_from_rfc3339(&taken.written_at).map_or(now, |at| at.with_timezone(&Utc));
-		if !devices.iter().any(|phone| owed(phone, Kind::Reply, at)) {
-			// Taken in before any phone asked for replies: no backlog.
+		// Taken in before any phone asked for replies: no backlog. Whether a
+		// phone set aside was owed it is judged only once its window closes,
+		// as a run record's is, so in the window it goes to every phone, and
+		// a set-aside one gets its probe.
+		let asked = devices.iter().any(|phone| asked_for_reply(phone, at));
+		let closed_window = now - at >= Duration::hours(WINDOW_HOURS);
+		if !asked || (closed_window && !devices.iter().any(|phone| owed(phone, Kind::Reply, at))) {
 			record(db, deletion, subject, Kind::Reply, &taken.id, Said::Skipped, 0, stamp).await?;
-		} else if now - at >= Duration::hours(WINDOW_HOURS) {
+		} else if closed_window {
 			if record(db, deletion, subject, Kind::Reply, &taken.id, Said::Expired, 0, stamp).await? == notice_repo::Change::Added {
 				Failure::alone(Step::JobsNoticeUntold, &"no phone took a Jobs reply notice before its window closed");
 				replied.expired += 1;
@@ -677,10 +689,19 @@ fn owed(phone: &notice_repo::Phone, kind: Kind, started: DateTime<Utc>) -> bool 
 			.runs_since
 			.as_deref()
 			.is_some_and(|since| at(since).map_or(true, |asked| asked < started + Duration::hours(WINDOW_HOURS))),
-		Kind::Reply => phone.replies_since.as_deref().is_some_and(|since| at(since).map_or(true, |asked| asked <= started)),
+		Kind::Reply => asked_for_reply(phone, started),
 	};
 	let aside_before = phone.set_aside_at.as_deref().is_some_and(|aside| at(aside).is_ok_and(|aside| aside <= started));
 	asked_in_time && !aside_before
+}
+
+/// Whether `phone` asks for replies, and had asked by `taken`, when home took
+/// a reply in: no backlog. A time that does not read has asked.
+fn asked_for_reply(phone: &notice_repo::Phone, taken: DateTime<Utc>) -> bool {
+	phone
+		.replies_since
+		.as_deref()
+		.is_some_and(|since| DateTime::parse_from_rfc3339(since).map_or(true, |asked| asked.with_timezone(&Utc) <= taken))
 }
 
 /// One write, under the deletion hold, as `mailbox::pass`'s.
@@ -1510,5 +1531,43 @@ mod tests {
 		let (reply, _) = words(REPLY);
 		let took: Vec<(String, String)> = fake.took().into_iter().map(|(token, title, _)| (token, title)).collect();
 		assert_eq!(took, [(String::from("runs-only"), picks), (String::from("replies-only"), reply)]);
+	}
+
+	/// Review on #1480: a reply-only phone set aside for its own failures is
+	/// still sent a reply in its window, as its daily probe, and taking it
+	/// brings the phone back; the reply is not closed `skipped`.
+	#[tokio::test]
+	async fn a_set_aside_reply_phone_is_probed_with_a_reply_and_comes_back() {
+		let pool = pool().await;
+		let fake = Fake::default();
+		replies_phone(&pool, "phone-1", "2026-10-25T06:00:00.000Z").await;
+		sqlx::query("UPDATE jobs_notice_device SET strikes = 3, set_aside_at = '2026-10-25T07:00:00.000Z', last_probe_at = '2026-10-25T07:00:00.000Z'")
+			.execute(&pool)
+			.await
+			.unwrap();
+		outcome(&pool, "mail-1", "interview", TAKEN).await;
+		assert_eq!(pass(&pool, &sender(&fake), now()).await, Outcome { noticed: 1, ..Outcome::default() });
+		assert_eq!(fake.took().len(), 1, "the probe took it");
+		assert_eq!(replies_sent(&pool).await, [(String::from("mail-1"), String::from("reply"), 1)]);
+		assert!(aside(&pool).await.iter().all(|(_, set_aside, _)| !set_aside), "back");
+	}
+
+	/// The strikes are the phone's across both kinds: a phone that refuses a
+	/// run and a reply in one pass takes one strike.
+	#[tokio::test]
+	async fn a_phone_takes_one_strike_a_pass_across_both_kinds() {
+		let pool = pool().await;
+		let fake = Fake::default();
+		let sender = sender(&fake);
+		phone(&pool, "mismatch-1").await;
+		replies_phone(&pool, "mismatch-1", "2026-10-25T06:00:00.000Z").await;
+		fake.answer("mismatch-1", Ok(403));
+		run(&pool, 1, "2026-10-26T14:52:07Z", "done", true).await;
+		outcome(&pool, "mail-1", "reply", TAKEN).await;
+		pass(&pool, &sender, now()).await;
+		pass(&pool, &sender, now() + Duration::minutes(15)).await;
+		assert_eq!(aside(&pool).await, [(String::from("mismatch-1"), false, false)], "two passes, two strikes");
+		pass(&pool, &sender, now() + Duration::minutes(30)).await;
+		assert_eq!(aside(&pool).await, [(String::from("mismatch-1"), true, false)], "the third pass sets it aside");
 	}
 }
