@@ -549,8 +549,9 @@ pub struct Config {
 	//
 	// See `jobs_notice`. With the mailbox on, home tells each phone that asked
 	// (`PUT /jobs/notice`), through Firebase Cloud Messaging, when a morning
-	// run's record arrives. Off unless this is set; set, the server refuses to
-	// start unless the file is a service account's key.
+	// run's record arrives, or a reply waits on the owner. Off unless this is
+	// set; set, the server refuses to start unless the file is a service
+	// account's key.
 	/// A Google service account's JSON key, allowed to send through FCM for
 	/// the app's Firebase project, as the container sees it: the repo's
 	/// `config/` is mounted at `/app/config`, and a name with `secret` in it

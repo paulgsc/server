@@ -74,7 +74,8 @@
 //!
 //! **The arrival notice** (`jobs_notice`). With `FCM_SERVICE_ACCOUNT_FILE`,
 //! each pass is followed by one of [`crate::jobs_notice::run_once`], which
-//! tells the phones that asked when a morning run's record has arrived.
+//! tells the phones that asked when a morning run's record has arrived, and
+//! when the pass took in a reply that waits on the owner.
 
 pub mod bell;
 pub mod index;

@@ -1,8 +1,33 @@
-//! The Jobs arrival notice (paulgsc/server#470, RUN4).
+//! The Jobs notice (paulgsc/server#470, RUN4): one family, two triggers
+//! ([`Trigger`]).
 //!
 //! Home tells each phone that asked, through Firebase Cloud Messaging, when a
 //! morning run's record arrives, so the owner learns the run is in without
-//! opening Jobs.
+//! opening Jobs; and, to each phone that asked for it, when the mail pass
+//! took in a reply that waits on the owner, so a reply in the Indeed app or
+//! anywhere is not missed (the owner, 2026-12-12: "My job APK is not letting
+//! me know about this. That's a gap."). Each kind is a phone's own ask
+//! (`notice_repo::Kind`); the strikes and setting aside below are the
+//! phone's, across both.
+//!
+//! **A reply that waits.** After the run records, [`run_once`] reads a week
+//! of the Jobs record ([`REPLIES_READ_DAYS`], one range read of
+//! `jobs_event_order` by `at`), and takes each event the mail pass wrote that
+//! waits on the owner ([`waits_on_owner`]: an `outcome` of `reply`,
+//! `screen`, `interview` or `offer`, or a `mail-waiting`), that no
+//! `answered` or `outcome-withdrawn` names, and that `jobs_notice_sent` does
+//! not name yet as a `reply`. Each is keyed by its event id, so it is told
+//! once and never again. A `rejected`, `viewed` or `no-reply-30d` outcome is
+//! never told. The window is [`WINDOW_HOURS`] from when home took the event
+//! in (`written_at`), not from the mail's own time: the routine reads mail
+//! once a morning. A phone is owed a reply only if it asked for replies
+//! before home took it in, so turning it on sends no backlog: one taken in
+//! before any phone asked is closed `skipped`. One a phone was owed and none
+//! took before its window closed is `expired`, counted once as lost, as a
+//! run record is. Bound: a reply whose mail was sent more than
+//! [`REPLIES_READ_DAYS`] before home took it in is never read, so never told.
+//! All the replies a pass finds share one notice ([`REPLY`]), which says no
+//! company, role or count.
 //!
 //! **When.** After each mailbox pass ([`crate::mailbox`]), [`run_once`]
 //! looks at the jobs routine's run records home holds
@@ -28,7 +53,8 @@
 //! on the phone's card.
 //!
 //! **What it says is fixed text** ([`words`]): whether the picks are at home
-//! or the run couldn't finish, never counts, titles or reasons, since FCM
+//! or the run couldn't finish, or that a reply waits, never counts, titles,
+//! companies or reasons, since FCM
 //! carries the text through Google (docs/identity.md, "What is still
 //! exposed"). The phone reads the detail from home.
 //!
@@ -53,12 +79,15 @@ use crate::failure::{Failure, Step};
 use crate::strikes::Turn;
 use chrono::{DateTime, Duration, SecondsFormat, Utc};
 use fcm_kit::{DeviceToken, FcmTransport, Notice, SendOutcome, Sender, ServiceAccount};
-use notice_repo::Said;
+use jobs_repo::{Event, Waiting};
+use notice_repo::{Kind, Said};
 use serde::{de::IgnoredAny, Deserialize};
 use sqlx::SqlitePool;
+use std::collections::HashSet;
 use std::path::Path;
 
-/// How long after a run starts home will still tell a phone of it.
+/// How long after a run starts, or after home took in a reply, home will
+/// still tell a phone of it.
 ///
 /// A record home first reads later than this (home was off all day) tells no
 /// one: by then the owner has opened Jobs, or it is tomorrow's news. A record
@@ -70,8 +99,17 @@ pub const WINDOW_HOURS: i64 = 12;
 /// The run records one pass looks at: `GET /jobs/runs`' week.
 pub const RUNS_READ: i64 = crate::handlers::jobs::RUNS_PER_ANSWER;
 
+/// How far back, by the mail's own time, a pass reads the Jobs record for
+/// replies that wait on the owner, and the answers to them: a week, as
+/// [`RUNS_READ`] is.
+pub const REPLIES_READ_DAYS: i64 = 7;
+
 /// Replaces an earlier notice on the phone, so a morning shows one.
 pub const TAG: &str = "jobs-run";
+
+/// Replaces an earlier reply notice on the phone, so it shows one however
+/// many replies wait.
+pub const REPLY_TAG: &str = "jobs-reply";
 
 /// What the app opens from the notice.
 const DATA: &[(&str, &str)] = &[("open", "/jobs")];
@@ -100,6 +138,15 @@ pub const STOPPED: Notice<'static> = Notice {
 	data: DATA,
 };
 
+/// The notice for replies that wait on the owner, however many: Google
+/// carries no more than that one waits.
+pub const REPLY: Notice<'static> = Notice {
+	title: "A reply waits on you",
+	body: "Open Jobs on the home Wi‑Fi to answer it.",
+	tag: REPLY_TAG,
+	data: DATA,
+};
+
 /// What a run record tells: when it started, how it ended, whether it added
 /// the picks. The rest of `JobsRunSchema` (paulgsc/some-ui
 /// `packages/job-desk/src/run.ts`) is the phone's to read.
@@ -114,16 +161,17 @@ struct Run {
 /// What a pass did, as counts.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Outcome {
-	/// Records told to at least one phone, or whose every phone FCM no
-	/// longer knows.
+	/// Records and replies told to at least one phone, or whose every phone
+	/// FCM no longer knows.
 	pub noticed: usize,
 	/// Re-runs recorded and told to nobody.
 	pub skipped: usize,
 	/// Phones FCM no longer knows, forgotten.
 	pub forgotten: usize,
-	/// Records no phone took, left for the next pass.
+	/// Records and replies no phone took, left for the next pass.
 	pub unsent: usize,
-	/// Records that left the window before any phone took them, stored as
+	/// Records and replies that left the window before any phone took them,
+	/// stored as
 	/// `expired` and counted once (`jobs-notice`/`untold`, #1176).
 	pub expired: usize,
 }
@@ -146,9 +194,28 @@ pub fn load(path: &Path) -> anyhow::Result<ServiceAccount> {
 	ServiceAccount::from_json(&text).map_err(|why| anyhow::anyhow!("FCM_SERVICE_ACCOUNT_FILE: {why}"))
 }
 
-/// What home says of `run`, given the records before it in the window: what
-/// it records, and the notice it sends (none for a re-run).
-fn words(run: &Run, started: DateTime<Utc>, earlier: &[(DateTime<Utc>, bool)]) -> (Said, Option<Notice<'static>>) {
+/// What home tells of. Closed: a new kind of notice is a new arm here, not a
+/// second module.
+enum Trigger<'a> {
+	/// A morning run's record, when it started, and every record read (in or
+	/// past the window) that started before it, with whether it added picks.
+	RunRecord {
+		run: &'a Run,
+		started: DateTime<Utc>,
+		earlier: &'a [(DateTime<Utc>, bool)],
+	},
+	/// Replies the mail pass took in that wait on the owner: one notice for
+	/// all a pass finds.
+	OwedReply,
+}
+
+/// What home says of `trigger`: what it records, and the notice it sends
+/// (none for a re-run).
+fn words(trigger: &Trigger<'_>) -> (Said, Option<Notice<'static>>) {
+	let Trigger::RunRecord { run, started, earlier } = trigger else {
+		return (Said::Reply, Some(REPLY));
+	};
+	let started = *started;
 	if !run.added.is_empty() {
 		return if run.outcome == "done" {
 			(Said::Picks, Some(PICKS))
@@ -171,7 +238,8 @@ pub fn nothing_open() {
 	crate::failure::open(Step::JobsNoticeUnanswered, 0);
 }
 
-/// One pass: tell each phone of each run record not yet noticed.
+/// One pass: tell each phone of each run record not yet noticed, then of the
+/// replies that wait on the owner.
 ///
 /// # Errors
 /// A storage failure, which ends the pass; what it recorded stays.
@@ -184,10 +252,16 @@ pub async fn run_once<T: FcmTransport>(db: &SqlitePool, deletion: &DeletionLock,
 		nothing_open();
 		return Ok(outcome);
 	}
-	let held = mailbox_repo::jobs_runs(&mut conn, subject, RUNS_READ).await.map_err(|err| match err {
-		mailbox_repo::MailboxError::Storage(err) => err,
-		mailbox_repo::MailboxError::Rewritten => sqlx::Error::Protocol(String::from("a read cannot rewrite")),
-	})?;
+	// With no phone asking for runs, their records are not read: none is
+	// owed, as with no phone at all.
+	let held = if devices.iter().any(|phone| phone.runs_since.is_some()) {
+		mailbox_repo::jobs_runs(&mut conn, subject, RUNS_READ).await.map_err(|err| match err {
+			mailbox_repo::MailboxError::Storage(err) => err,
+			mailbox_repo::MailboxError::Rewritten => sqlx::Error::Protocol(String::from("a read cannot rewrite")),
+		})?
+	} else {
+		Vec::new()
+	};
 	drop(conn);
 
 	// A record that does not read as one is not this pass's to judge: the
@@ -213,9 +287,10 @@ pub async fn run_once<T: FcmTransport>(db: &SqlitePool, deletion: &DeletionLock,
 	let (mut refused_open, mut unanswered_open) = (0, 0);
 	// Each phone's turn for the whole pass (#1180): a set-aside phone is
 	// probed at most once, and a phone takes at most one strike, however many
-	// records wait.
+	// records and replies wait.
 	let mut phones: Vec<Here> = devices
-		.into_iter()
+		.iter()
+		.cloned()
 		.map(|phone| Here {
 			turn: crate::strikes::turn(phone.set_aside_at.as_deref(), phone.last_probe_at.as_deref(), now),
 			phone,
@@ -226,17 +301,21 @@ pub async fn run_once<T: FcmTransport>(db: &SqlitePool, deletion: &DeletionLock,
 			continue;
 		}
 		let mut conn = db.acquire().await?;
-		if notice_repo::was_noticed(&mut conn, subject, name).await? {
+		if notice_repo::was_noticed(&mut conn, subject, Kind::Run, name).await? {
 			continue;
 		}
 		drop(conn);
-		let (said, notice) = words(run, *started, &added[..index]);
+		let (said, notice) = words(&Trigger::RunRecord {
+			run,
+			started: *started,
+			earlier: &added[..index],
+		});
 		let Some(notice) = notice else {
-			record(db, deletion, subject, name, said, 0, &stamp).await?;
+			record(db, deletion, subject, Kind::Run, name, said, 0, &stamp).await?;
 			outcome.skipped += 1;
 			continue;
 		};
-		let told = tell(db, deletion, subject, sender, &mut phones, &notice, unix, &stamp).await?;
+		let told = tell(db, deletion, subject, sender, &mut phones, Kind::Run, &notice, unix, &stamp).await?;
 		outcome.forgotten += told.forgotten;
 		if told.sent_to == 0 {
 			// Every phone is set aside and was probed within the day: nobody
@@ -256,11 +335,22 @@ pub async fn run_once<T: FcmTransport>(db: &SqlitePool, deletion: &DeletionLock,
 			}
 			continue;
 		}
-		record(db, deletion, subject, name, said, took, &stamp).await?;
+		record(db, deletion, subject, Kind::Run, name, said, took, &stamp).await?;
 		outcome.noticed += 1;
 		if phones.is_empty() {
 			break;
 		}
+	}
+	// Then the replies, with the same phones' turns: a phone is probed at
+	// most once, and struck at most once, in the whole pass.
+	if !phones.is_empty() && devices.iter().any(|phone| phone.replies_since.is_some()) {
+		let replied = replies(db, deletion, subject, sender, &mut phones, &devices, now, unix, &stamp).await?;
+		outcome.noticed += replied.noticed;
+		outcome.forgotten += replied.forgotten;
+		outcome.unsent += replied.unsent;
+		outcome.expired += replied.expired;
+		refused_open += replied.refused_open;
+		unanswered_open += replied.unanswered_open;
 	}
 	// Records waiting on a phone, as this pass found them (invariant 9: a
 	// level, never a recount). A pass that ended early (every phone gone)
@@ -276,6 +366,131 @@ struct Here {
 	turn: Turn,
 }
 
+impl Here {
+	/// Whether the phone asked to be told of `kind`.
+	const fn wants(&self, kind: Kind) -> bool {
+		match kind {
+			Kind::Run => self.phone.runs_since.is_some(),
+			Kind::Reply => self.phone.replies_since.is_some(),
+		}
+	}
+}
+
+/// What the replies of one pass came to, as counts ([`Outcome`]'s), and how
+/// many wait on a phone.
+#[derive(Default)]
+struct Replied {
+	noticed: usize,
+	forgotten: usize,
+	unsent: usize,
+	expired: usize,
+	refused_open: usize,
+	unanswered_open: usize,
+}
+
+/// Whether `event` is one the mail pass took in that waits on the owner: an
+/// outcome from mail asking something of them, or a reply that matches no
+/// application. A rejection, a view or thirty days of silence asks nothing.
+const fn waits_on_owner(event: &Event) -> bool {
+	matches!(
+		event,
+		Event::Outcome {
+			event: jobs_repo::Outcome::Reply | jobs_repo::Outcome::Screen | jobs_repo::Outcome::Interview | jobs_repo::Outcome::Offer,
+			source: Some(jobs_repo::Source::Mail),
+			..
+		} | Event::MailWaiting {
+			event: Waiting::Reply | Waiting::Screen | Waiting::Interview | Waiting::Offer,
+			..
+		}
+	)
+}
+
+/// The replies of one pass ([`run_once`]): each event that waits on the
+/// owner, read from a week of the record, that no answer or withdrawal
+/// names and that is not noticed yet, is closed `skipped` when no phone was
+/// owed it, `expired` (counted once) when its window closed untold, and
+/// otherwise told, all in one notice. Each is recorded `reply` once a phone
+/// took that notice, or every phone FCM still knows is gone.
+#[allow(clippy::too_many_arguments)] // the pass's state, handed down as `tell`'s is
+async fn replies<T: FcmTransport>(
+	db: &SqlitePool,
+	deletion: &DeletionLock,
+	subject: &str,
+	sender: &Sender<T>,
+	phones: &mut Vec<Here>,
+	devices: &[notice_repo::Phone],
+	now: DateTime<Utc>,
+	unix: u64,
+	stamp: &str,
+) -> Result<Replied, sqlx::Error> {
+	let mut replied = Replied::default();
+	let from = (now - Duration::days(REPLIES_READ_DAYS)).to_rfc3339_opts(SecondsFormat::Millis, true);
+	let mut conn = db.acquire().await?;
+	let taken = jobs_repo::since(&mut conn, subject, &from).await.map_err(|err| match err {
+		jobs_repo::JobsError::Storage(err) => err,
+		other => sqlx::Error::Protocol(other.to_string()),
+	})?;
+	drop(conn);
+	// What the owner already answered, or took back, waits on them no more.
+	let closed: HashSet<&str> = taken
+		.iter()
+		.filter_map(|taken| match &taken.event {
+			Event::Answered { outcome_id, .. } | Event::OutcomeWithdrawn { outcome_id, .. } => Some(outcome_id.as_str()),
+			_ => None,
+		})
+		.collect();
+	let mut pending = Vec::new();
+	for taken in taken.iter().filter(|taken| waits_on_owner(&taken.event) && !closed.contains(taken.id.as_str())) {
+		let mut conn = db.acquire().await?;
+		if notice_repo::was_noticed(&mut conn, subject, Kind::Reply, &taken.id).await? {
+			continue;
+		}
+		drop(conn);
+		// Home stamps `written_at` itself, so it reads; one that did not
+		// would be told, now: missing a reply is the side not to err on.
+		let at = DateTime::parse_from_rfc3339(&taken.written_at).map_or(now, |at| at.with_timezone(&Utc));
+		if !devices.iter().any(|phone| owed(phone, Kind::Reply, at)) {
+			// Taken in before any phone asked for replies: no backlog.
+			record(db, deletion, subject, Kind::Reply, &taken.id, Said::Skipped, 0, stamp).await?;
+		} else if now - at >= Duration::hours(WINDOW_HOURS) {
+			if record(db, deletion, subject, Kind::Reply, &taken.id, Said::Expired, 0, stamp).await? == notice_repo::Change::Added {
+				Failure::alone(Step::JobsNoticeUntold, &"no phone took a Jobs reply notice before its window closed");
+				replied.expired += 1;
+			}
+		} else {
+			pending.push(taken.id.as_str());
+		}
+	}
+	if pending.is_empty() {
+		return Ok(replied);
+	}
+	let (said, notice) = words(&Trigger::OwedReply);
+	let Some(notice) = notice else {
+		return Ok(replied);
+	};
+	let told = tell(db, deletion, subject, sender, phones, Kind::Reply, &notice, unix, stamp).await?;
+	replied.forgotten += told.forgotten;
+	if told.sent_to == 0 {
+		// Every phone that wants replies is set aside and was probed within
+		// the day: they wait, and are no loss yet.
+		return Ok(replied);
+	}
+	if told.took == 0 && (told.unanswered || told.refused) {
+		replied.unsent += pending.len();
+		if told.refused {
+			replied.refused_open += pending.len();
+		} else {
+			replied.unanswered_open += pending.len();
+		}
+		return Ok(replied);
+	}
+	for id in pending {
+		record(db, deletion, subject, Kind::Reply, id, said, told.took, stamp).await?;
+		replied.noticed += 1;
+	}
+	Ok(replied)
+}
+
 /// What came of telling one record to the phones.
 struct Told {
 	took: i64,
@@ -286,7 +501,8 @@ struct Told {
 	forgotten: usize,
 }
 
-/// Tells `notice` to each phone whose turn it is, and keeps what came of it:
+/// Tells `notice` to each phone that wants `kind` and whose turn it is, and
+/// keeps what came of it:
 /// a phone that took it is back to no strikes; a refusal that was the
 /// phone's own (`strikes::fcm`, needing every phone's answer) strikes it,
 /// once a pass; a phone FCM no longer knows is forgotten. A probe is spent
@@ -298,6 +514,7 @@ async fn tell<T: FcmTransport>(
 	subject: &str,
 	sender: &Sender<T>,
 	phones: &mut Vec<Here>,
+	kind: Kind,
 	notice: &Notice<'_>,
 	unix: u64,
 	stamp: &str,
@@ -311,7 +528,7 @@ async fn tell<T: FcmTransport>(
 	};
 	let (mut taking, mut striking, mut gone) = (Vec::new(), Vec::new(), Vec::new());
 	for here in phones.iter_mut() {
-		if here.turn == Turn::Skip {
+		if here.turn == Turn::Skip || !here.wants(kind) {
 			continue;
 		}
 		let token = here.phone.token.clone();
@@ -411,7 +628,7 @@ async fn expire(
 			continue;
 		}
 		let mut conn = db.acquire().await?;
-		if notice_repo::was_noticed(&mut conn, subject, name).await? {
+		if notice_repo::was_noticed(&mut conn, subject, Kind::Run, name).await? {
 			continue;
 		}
 		drop(conn);
@@ -423,11 +640,16 @@ async fn expire(
 		// - a re-run that added nothing, on a morning another record's picks
 		//   spoke for, silent by design (Codex on #1230), as it would have
 		//   been recorded in time.
-		if !phones.iter().any(|phone| owed(phone, *started)) || words(run, *started, &added[..index]).0 == Said::Skipped {
-			record(db, deletion, subject, name, Said::Skipped, 0, now).await?;
+		let rerun = Trigger::RunRecord {
+			run,
+			started: *started,
+			earlier: &added[..index],
+		};
+		if !phones.iter().any(|phone| owed(phone, Kind::Run, *started)) || words(&rerun).0 == Said::Skipped {
+			record(db, deletion, subject, Kind::Run, name, Said::Skipped, 0, now).await?;
 			continue;
 		}
-		if record(db, deletion, subject, name, Said::Expired, 0, now).await? == notice_repo::Change::Added {
+		if record(db, deletion, subject, Kind::Run, name, Said::Expired, 0, now).await? == notice_repo::Change::Added {
 			Failure::alone(Step::JobsNoticeUntold, &"no phone took a Jobs arrival notice before its window closed");
 			expired += 1;
 		}
@@ -435,11 +657,12 @@ async fn expire(
 	Ok(expired)
 }
 
-/// Whether `phone` was owed the notice of a record that started at
-/// `started`: it had asked before the record's window closed, and was not
-/// already set aside when the record started (#1222). A phone set aside
-/// before it is not sent to, so its setting aside was the count; one set
-/// aside later was owed the record, whatever it is now. `registered_at` is
+/// Whether `phone` was owed the notice of `kind` of a run record that
+/// started, or a reply home took in, at `started`: it asks for that kind,
+/// had asked before a record's window closed, or before home took a reply
+/// in (no backlog), and was not already set aside then (#1222). A phone set
+/// aside before it is not sent to, so its setting aside was the count; one set
+/// aside later was owed it, whatever it is now. When it asked for a kind is
 /// kept when a phone asks again, so asking again changes nothing owed by it;
 /// `set_aside_at` is read as it is now, so the pass that closes a record the
 /// phone was not owed has to run while the phone is still aside. Bound: a
@@ -447,18 +670,34 @@ async fn expire(
 /// between a record's window closing and the next pass makes that record
 /// owed, and lost. A time that does not read is owed: counting a loss that
 /// wasn't is the side to err on.
-fn owed(phone: &notice_repo::Phone, started: DateTime<Utc>) -> bool {
+fn owed(phone: &notice_repo::Phone, kind: Kind, started: DateTime<Utc>) -> bool {
 	let at = |text: &str| DateTime::parse_from_rfc3339(text).map(|at| at.with_timezone(&Utc));
-	let asked_in_time = at(&phone.registered_at).map_or(true, |asked| asked < started + Duration::hours(WINDOW_HOURS));
+	let asked_in_time = match kind {
+		Kind::Run => phone
+			.runs_since
+			.as_deref()
+			.is_some_and(|since| at(since).map_or(true, |asked| asked < started + Duration::hours(WINDOW_HOURS))),
+		Kind::Reply => phone.replies_since.as_deref().is_some_and(|since| at(since).map_or(true, |asked| asked <= started)),
+	};
 	let aside_before = phone.set_aside_at.as_deref().is_some_and(|aside| at(aside).is_ok_and(|aside| aside <= started));
 	asked_in_time && !aside_before
 }
 
 /// One write, under the deletion hold, as `mailbox::pass`'s.
-async fn record(db: &SqlitePool, deletion: &DeletionLock, subject: &str, name: &str, said: Said, devices: i64, now: &str) -> Result<notice_repo::Change, sqlx::Error> {
+#[allow(clippy::too_many_arguments)] // one row's columns, and where it goes
+async fn record(
+	db: &SqlitePool,
+	deletion: &DeletionLock,
+	subject: &str,
+	kind: Kind,
+	name: &str,
+	said: Said,
+	devices: i64,
+	now: &str,
+) -> Result<notice_repo::Change, sqlx::Error> {
 	let _hold = deletion.hold().await;
 	let mut tx = db.begin_with("BEGIN IMMEDIATE").await?;
-	let change = notice_repo::record_sent(&mut tx, subject, name, said, devices, now).await?;
+	let change = notice_repo::record_sent(&mut tx, subject, kind, name, said, devices, now).await?;
 	tx.commit().await?;
 	Ok(change)
 }
@@ -506,7 +745,7 @@ async fn forget(db: &SqlitePool, deletion: &DeletionLock, subject: &str, token: 
 
 #[cfg(test)]
 mod tests {
-	use super::{run_once, Outcome, PARTLY, PICKS, STOPPED};
+	use super::{run_once, Outcome, PARTLY, PICKS, REPLY, STOPPED};
 	use crate::auth::DeletionLock;
 	use crate::failure::{counted::failures, held, Step};
 	use chrono::{DateTime, Duration, Utc};
@@ -605,7 +844,9 @@ mod tests {
 
 	async fn phone(pool: &SqlitePool, token: &str) {
 		let mut conn = pool.acquire().await.unwrap();
-		notice_repo::register(&mut conn, A, token, "2026-10-26T06:00:00.000Z").await.unwrap();
+		notice_repo::register(&mut conn, A, token, notice_repo::Kind::Run, "2026-10-26T06:00:00.000Z")
+			.await
+			.unwrap();
 	}
 
 	/// A run record the poller kept, under the name its start gives it.
@@ -632,7 +873,7 @@ mod tests {
 	}
 
 	async fn sent(pool: &SqlitePool) -> Vec<(String, String, i64)> {
-		sqlx::query_as("SELECT run_name, said, devices FROM jobs_notice_sent WHERE subject_id = ?1 ORDER BY run_name")
+		sqlx::query_as("SELECT name, said, devices FROM jobs_notice_sent WHERE subject_id = ?1 AND kind = 'run' ORDER BY name")
 			.bind(A)
 			.fetch_all(pool)
 			.await
@@ -1120,5 +1361,154 @@ mod tests {
 		assert_eq!(pass(&pool, &sender(&fake), now()).await, Outcome { unsent: 1, ..Outcome::default() });
 		let seen = held::seen(&snapshotter);
 		assert_eq!((seen.open(Step::JobsNoticeRefused), seen.open(Step::JobsNoticeUnanswered)), (Some(0.0), Some(1.0)));
+	}
+
+	/// A phone that asks for replies, as of `since`.
+	async fn replies_phone(pool: &SqlitePool, token: &str, since: &str) {
+		let mut conn = pool.acquire().await.unwrap();
+		notice_repo::register(&mut conn, A, token, notice_repo::Kind::Reply, since).await.unwrap();
+	}
+
+	/// An event the mail pass, or the phone, wrote, as home took it in at
+	/// `written`.
+	async fn event(pool: &SqlitePool, id: &str, body: &serde_json::Value, written: &str) {
+		let mut conn = pool.acquire().await.unwrap();
+		let writer = if body.get("source").is_some() {
+			jobs_repo::Writer::Mail
+		} else {
+			jobs_repo::Writer::Phone
+		};
+		jobs_repo::put_event(&mut conn, writer, A, id, body.to_string().as_bytes(), written).await.unwrap();
+	}
+
+	/// An outcome from mail, of `what`, sent a little before the morning.
+	async fn outcome(pool: &SqlitePool, id: &str, what: &str, written: &str) {
+		let body = serde_json::json!({
+			"id": id, "at": "2026-10-26T13:00:00.000Z", "type": "outcome", "fingerprint": "acme|analyst|remote",
+			"event": what, "on": "2026-10-26", "note": "", "source": "mail",
+		});
+		event(pool, id, &body, written).await;
+	}
+
+	async fn replies_sent(pool: &SqlitePool) -> Vec<(String, String, i64)> {
+		sqlx::query_as("SELECT name, said, devices FROM jobs_notice_sent WHERE subject_id = ?1 AND kind = 'reply' ORDER BY name")
+			.bind(A)
+			.fetch_all(pool)
+			.await
+			.unwrap()
+	}
+
+	/// Home took the replies in at 15:00, ten minutes before [`now`].
+	const TAKEN: &str = "2026-10-26T15:00:00.000Z";
+
+	/// The owner's gap (2026-12-12): a reply that waits on them is told once,
+	/// in one notice however many wait, and never again in a later pass.
+	#[tokio::test]
+	async fn a_reply_that_waits_is_told_once_whatever_the_number() {
+		let pool = pool().await;
+		let fake = Fake::default();
+		let sender = sender(&fake);
+		replies_phone(&pool, "phone-1", "2026-10-25T06:00:00.000Z").await;
+		outcome(&pool, "mail-1", "screen", TAKEN).await;
+		let waiting = serde_json::json!({
+			"id": "mail-2", "at": "2026-10-26T13:30:00.000Z", "type": "mail-waiting", "company": "Acme",
+			"event": "reply", "on": "2026-10-26", "note": "", "source": "mail",
+		});
+		event(&pool, "mail-2", &waiting, TAKEN).await;
+		assert_eq!(pass(&pool, &sender, now()).await, Outcome { noticed: 2, ..Outcome::default() });
+		let (title, body) = words(REPLY);
+		assert_eq!(fake.took(), [(String::from("phone-1"), title, body)], "one notice for both");
+		assert_eq!(
+			replies_sent(&pool).await,
+			[(String::from("mail-1"), String::from("reply"), 1), (String::from("mail-2"), String::from("reply"), 1)]
+		);
+		assert_eq!(pass(&pool, &sender, now() + Duration::minutes(15)).await, Outcome::default(), "never again");
+		assert!(fake.took().is_empty());
+	}
+
+	/// A rejection, a view, or thirty days of silence asks nothing of the
+	/// owner: never told, and not recorded.
+	#[tokio::test]
+	async fn a_rejected_or_viewed_outcome_is_never_told() {
+		let pool = pool().await;
+		let fake = Fake::default();
+		replies_phone(&pool, "phone-1", "2026-10-25T06:00:00.000Z").await;
+		outcome(&pool, "mail-1", "rejected", TAKEN).await;
+		outcome(&pool, "mail-2", "viewed", TAKEN).await;
+		outcome(&pool, "mail-3", "no-reply-30d", TAKEN).await;
+		assert_eq!(pass(&pool, &sender(&fake), now()).await, Outcome::default());
+		assert!(fake.took().is_empty());
+		assert!(replies_sent(&pool).await.is_empty());
+	}
+
+	/// An outcome the owner took back, or already answered, waits on them no
+	/// more, so it is not told.
+	#[tokio::test]
+	async fn a_withdrawn_or_answered_reply_is_not_told() {
+		let pool = pool().await;
+		let fake = Fake::default();
+		replies_phone(&pool, "phone-1", "2026-10-25T06:00:00.000Z").await;
+		outcome(&pool, "mail-1", "interview", TAKEN).await;
+		outcome(&pool, "mail-2", "offer", TAKEN).await;
+		let withdrawn = serde_json::json!({ "id": "e1", "at": "2026-10-26T15:01:00.000Z", "type": "outcome-withdrawn", "outcomeId": "mail-1" });
+		event(&pool, "e1", &withdrawn, TAKEN).await;
+		let answered = serde_json::json!({ "id": "e2", "at": "2026-10-26T15:02:00.000Z", "type": "answered", "outcomeId": "mail-2", "answer": "done" });
+		event(&pool, "e2", &answered, TAKEN).await;
+		assert_eq!(pass(&pool, &sender(&fake), now()).await, Outcome::default());
+		assert!(fake.took().is_empty());
+	}
+
+	/// No backlog: a reply home took in before the phone asked for replies is
+	/// closed `skipped`, sent to no one, and stays closed; one taken in after
+	/// is told.
+	#[tokio::test]
+	async fn turning_replies_on_sends_no_backlog() {
+		let pool = pool().await;
+		let fake = Fake::default();
+		let sender = sender(&fake);
+		outcome(&pool, "mail-1", "reply", "2026-10-26T14:00:00.000Z").await;
+		replies_phone(&pool, "phone-1", "2026-10-26T14:30:00.000Z").await;
+		assert_eq!(pass(&pool, &sender, now()).await, Outcome::default());
+		assert!(fake.took().is_empty(), "the old one is not sent");
+		assert_eq!(replies_sent(&pool).await, [(String::from("mail-1"), String::from("skipped"), 0)]);
+		outcome(&pool, "mail-2", "reply", TAKEN).await;
+		assert_eq!(pass(&pool, &sender, now()).await, Outcome { noticed: 1, ..Outcome::default() });
+		assert_eq!(fake.took().len(), 1);
+	}
+
+	/// A reply a phone was owed that no phone took before its window closed
+	/// is a loss, counted once, as a run record is.
+	#[tokio::test]
+	async fn a_reply_untold_past_its_window_is_counted_once_as_lost() {
+		let recorder = DebuggingRecorder::new();
+		let snapshotter = recorder.snapshotter();
+		let _recording = metrics::set_default_local_recorder(&recorder);
+		let pool = pool().await;
+		let fake = Fake::default();
+		replies_phone(&pool, "phone-1", "2026-10-25T06:00:00.000Z").await;
+		fake.answer("phone-1", Ok(503));
+		outcome(&pool, "mail-1", "reply", TAKEN).await;
+		assert_eq!(pass(&pool, &sender(&fake), now()).await, Outcome { unsent: 1, ..Outcome::default() });
+		assert_eq!(pass(&pool, &sender(&fake), now() + Duration::hours(12)).await, Outcome { expired: 1, ..Outcome::default() });
+		assert_eq!(replies_sent(&pool).await, [(String::from("mail-1"), String::from("expired"), 0)]);
+		assert_eq!(failures(&snapshotter, Step::JobsNoticeUntold), Some(1));
+		assert_eq!(pass(&pool, &sender(&fake), now() + Duration::hours(13)).await, Outcome::default());
+	}
+
+	/// Each kind is the phone's own ask: a phone that asked only for runs
+	/// hears no reply, and one that asked only for replies hears no run.
+	#[tokio::test]
+	async fn each_phone_hears_only_the_kinds_it_asked_for() {
+		let pool = pool().await;
+		let fake = Fake::default();
+		phone(&pool, "runs-only").await;
+		replies_phone(&pool, "replies-only", "2026-10-25T06:00:00.000Z").await;
+		run(&pool, 1, "2026-10-26T14:52:07Z", "done", true).await;
+		outcome(&pool, "mail-1", "reply", TAKEN).await;
+		assert_eq!(pass(&pool, &sender(&fake), now()).await, Outcome { noticed: 2, ..Outcome::default() });
+		let (picks, _) = words(PICKS);
+		let (reply, _) = words(REPLY);
+		let took: Vec<(String, String)> = fake.took().into_iter().map(|(token, title, _)| (token, title)).collect();
+		assert_eq!(took, [(String::from("runs-only"), picks), (String::from("replies-only"), reply)]);
 	}
 }

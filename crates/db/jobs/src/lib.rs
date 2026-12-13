@@ -238,6 +238,46 @@ pub async fn from_mail(conn: &mut SqliteConnection, subject: &str) -> Result<Rec
 	Ok(Record { events })
 }
 
+/// An event as home took it in: its id, when home wrote it, and the event.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Taken {
+	pub id: String,
+	/// ISO-8601 UTC, when home stored it (`jobs_event.written_at`).
+	pub written_at: String,
+	pub event: Event,
+}
+
+/// `subject`'s events whose `at` is `from` or later, as `at` is stored
+/// ([`instant`]), in the order [`record`] serves them, each with when home
+/// took it in.
+///
+/// One range read of `jobs_event_order`, bounded by `from`: `file_host`'s
+/// Jobs notice reads a week of it each pass to find the replies that wait on
+/// the owner and the answers to them.
+///
+/// # Errors
+/// [`JobsError::Unreadable`] for a stored body that does not read back, and
+/// [`JobsError::Storage`] for any `sqlx` failure.
+pub async fn since(conn: &mut SqliteConnection, subject: &str, from: &str) -> Result<Vec<Taken>, JobsError> {
+	let rows = sqlx::query!(
+		"SELECT event_id, written_at, body FROM jobs_event WHERE subject_id = ?1 AND at >= ?2 ORDER BY at, rowid",
+		subject,
+		from
+	)
+	.fetch_all(&mut *conn)
+	.await?;
+	rows
+		.into_iter()
+		.map(|row| {
+			Ok(Taken {
+				id: row.event_id,
+				written_at: row.written_at,
+				event: read_body(&row.body)?,
+			})
+		})
+		.collect()
+}
+
 /// The friction (1 to 5) of every `debrief` `subject` said between `from`
 /// (included) and `to` (excluded), as `at` is stored, lowest first; a
 /// debrief whose friction went unsaid is not one.
