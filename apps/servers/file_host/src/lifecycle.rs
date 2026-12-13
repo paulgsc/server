@@ -152,9 +152,9 @@ const TABLE_LIFECYCLE: &[(&str, Lifecycle, &str)] = &[
 	(
 		"jobs_notice_device",
 		State,
-		"a phone's standing request to be told, not a record (migration 20261025000400); deleted when it withdraws or FCM says the token is gone",
+		"a phone's standing request to be told of runs, replies or both, not a record (migrations 20261025000400, 20261213000100); deleted when it withdraws every kind or FCM says the token is gone",
 	),
-	("jobs_notice_sent", AppendOnly, "which morning runs home told the phones of"),
+	("jobs_notice_sent", AppendOnly, "which morning runs and mail replies home told the phones of"),
 	("korean_entry", AppendOnly, "every revision of every Korean entry"),
 	(
 		"learner_shelf",

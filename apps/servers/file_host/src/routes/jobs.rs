@@ -17,8 +17,10 @@
 //! GET /jobs/runs         → { runs }: the jobs routine's run records home
 //!                          holds, newest first, at most 7
 //! PUT /jobs/notice       → { change }: tell this phone, through FCM, when a
-//!                          morning run's record arrives; `{ token }`
-//! DELETE /jobs/notice    → { change }: stop telling it; `{ token }`
+//!                          morning run's record arrives, or with `kind:
+//!                          "reply"` when a reply waits; `{ token, kind? }`
+//! DELETE /jobs/notice    → { change }: stop telling it of `kind`, or of
+//!                          anything with none; `{ token, kind? }`
 //! PUT /jobs/files/:name  → { change }: a decisions or scouts file, for the
 //!                          mailbox poller to hand on
 //! ```

@@ -1,6 +1,6 @@
 [package]
 name = "notice_repo"
-description = "The phones that asked to hear of the morning run, and what home told them — storage layer"
+description = "The phones that asked to hear of the morning run or a reply that waits, and what home told them — storage layer"
 readme.workspace = true
 categories = ["database"]
 keywords = ["jobs", "notice", "fcm", "sqlite", "repository"]

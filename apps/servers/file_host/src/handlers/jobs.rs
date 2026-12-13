@@ -313,11 +313,16 @@ pub(crate) async fn get_runs(subject: SubjectId, State(db): State<SqlitePool>) -
 /// ceiling. Tokens are about 160 characters today.
 pub(crate) const NOTICE_TOKEN_CEILING: usize = 4096;
 
-/// `PUT` and `DELETE /jobs/notice`: one phone's FCM registration token.
+/// `PUT` and `DELETE /jobs/notice`: one phone's FCM registration token, and
+/// which notice: `run` (the morning run's record) or `reply` (a reply that
+/// waits on the owner). A `PUT` without one asks for `run`; a `DELETE`
+/// without one stops every kind for the phone.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct NoticeDevice {
 	pub token: String,
+	#[serde(default)]
+	pub kind: Option<String>,
 }
 
 /// `PUT` and `DELETE /jobs/notice`
@@ -329,21 +334,29 @@ pub(crate) struct NoticeChanged {
 }
 
 /// The token in `body`, if it reads as one: `{ "token": … }`, printable
-/// ASCII, no spaces, at most [`NOTICE_TOKEN_CEILING`]. Read from the bytes,
-/// as the other Jobs writes are, so a phone's request needs no content type.
-/// What it says is never logged (docs/identity.md invariant 24).
-fn notice_token(body: &[u8]) -> Result<String, FileHostError> {
+/// ASCII, no spaces, at most [`NOTICE_TOKEN_CEILING`], and the kind it
+/// names, if any. Read from the bytes, as the other Jobs writes are, so a
+/// phone's request needs no content type. What it says is never logged
+/// (docs/identity.md invariant 24).
+fn notice_token(body: &[u8]) -> Result<(String, Option<notice_repo::Kind>), FileHostError> {
 	let refused = || FileHostError::unprocessable_entity([("token", "not an FCM registration token")]);
 	let device: NoticeDevice = serde_json::from_slice(body).map_err(|_| refused())?;
 	let token = device.token;
 	if token.is_empty() || token.len() > NOTICE_TOKEN_CEILING || !token.bytes().all(|byte| byte.is_ascii_graphic()) {
 		return Err(refused());
 	}
-	Ok(token)
+	let kind = match device.kind.as_deref() {
+		None => None,
+		Some("run") => Some(notice_repo::Kind::Run),
+		Some("reply") => Some(notice_repo::Kind::Reply),
+		Some(_) => return Err(FileHostError::unprocessable_entity([("kind", "must be run or reply")])),
+	};
+	Ok((token, kind))
 }
 
-/// `PUT /jobs/notice`: tell this phone when a morning run's record arrives
-/// (`jobs_notice`). Asking again changes nothing.
+/// `PUT /jobs/notice`: tell this phone when a morning run's record arrives,
+/// or, with `kind: "reply"`, when the mail pass takes in a reply that waits
+/// on the owner (`jobs_notice`). Asking again changes nothing.
 ///
 /// # Errors
 /// 401 without a session, 403 from an untrusted origin, 422 for a token that
@@ -351,9 +364,10 @@ fn notice_token(body: &[u8]) -> Result<String, FileHostError> {
 #[axum::debug_handler(state = crate::AppState)]
 #[instrument(name = "jobs_notice_put", skip_all, fields(otel.kind = "server"))]
 pub(crate) async fn put_notice(subject: SubjectId, State(db): State<SqlitePool>, body: Bytes) -> Result<Json<NoticeChanged>, FileHostError> {
-	let token = notice_token(&body)?;
+	let (token, kind) = notice_token(&body)?;
+	let kind = kind.unwrap_or(notice_repo::Kind::Run);
 	let mut tx = db.begin_with("BEGIN IMMEDIATE").await?;
-	let change = match notice_repo::register(&mut tx, subject.as_str(), &token, &now()).await? {
+	let change = match notice_repo::register(&mut tx, subject.as_str(), &token, kind, &now()).await? {
 		notice_repo::Change::Added => "added",
 		notice_repo::Change::Unchanged => "unchanged",
 		// `SubjectId` found the account, so this is not reachable; if it
@@ -364,7 +378,8 @@ pub(crate) async fn put_notice(subject: SubjectId, State(db): State<SqlitePool>,
 	Ok(Json(NoticeChanged { change }))
 }
 
-/// `DELETE /jobs/notice`: stop telling this phone.
+/// `DELETE /jobs/notice`: stop telling this phone of the kind it names, or,
+/// naming none, of anything.
 ///
 /// # Errors
 /// 401 without a session, 403 from an untrusted origin, 422 for a token that
@@ -372,9 +387,12 @@ pub(crate) async fn put_notice(subject: SubjectId, State(db): State<SqlitePool>,
 #[axum::debug_handler(state = crate::AppState)]
 #[instrument(name = "jobs_notice_delete", skip_all, fields(otel.kind = "server"))]
 pub(crate) async fn delete_notice(subject: SubjectId, State(db): State<SqlitePool>, body: Bytes) -> Result<Json<NoticeChanged>, FileHostError> {
-	let token = notice_token(&body)?;
+	let (token, kind) = notice_token(&body)?;
 	let mut tx = db.begin_with("BEGIN IMMEDIATE").await?;
-	let removed = notice_repo::forget(&mut tx, subject.as_str(), &token).await?;
+	let removed = match kind {
+		Some(kind) => notice_repo::stop(&mut tx, subject.as_str(), &token, kind).await?,
+		None => notice_repo::forget(&mut tx, subject.as_str(), &token).await?,
+	};
 	tx.commit().await?;
 	Ok(Json(NoticeChanged {
 		change: if removed { "removed" } else { "unchanged" },
@@ -1033,6 +1051,44 @@ mod tests {
 			call(&app, Method::DELETE, "/jobs/notice", Some(&a), &token).await,
 			(StatusCode::OK, json!({ "change": "unchanged" }))
 		);
+	}
+
+	/// A phone asks for each kind on its own: `reply` beside `run` (a `PUT`
+	/// naming none), each stopped alone, and a `DELETE` naming no kind stops
+	/// both.
+	#[tokio::test]
+	async fn a_phone_asks_for_replies_beside_runs_and_stops_each_alone() {
+		let state = state().await;
+		let a = session(&state, A, Carrier::Bearer).await;
+		let app = app(state);
+		let token = "dK3x:APA91bH-phone_token.1";
+		let run = json!({ "token": token, "kind": "run" });
+		let reply = json!({ "token": token, "kind": "reply" });
+		let phone = json!({ "token": token });
+		for (method, body, change) in [
+			(Method::PUT, &phone, "added"),
+			(Method::PUT, &run, "unchanged"),
+			(Method::PUT, &reply, "added"),
+			(Method::PUT, &reply, "unchanged"),
+			(Method::DELETE, &reply, "removed"),
+			(Method::DELETE, &reply, "unchanged"),
+			(Method::PUT, &reply, "added"),
+			(Method::DELETE, &run, "removed"),
+			(Method::DELETE, &run, "unchanged"),
+			// Runs stopped, replies still asked for: the phone stays.
+			(Method::PUT, &reply, "unchanged"),
+			(Method::DELETE, &phone, "removed"),
+			(Method::DELETE, &reply, "unchanged"),
+		] {
+			assert_eq!(
+				call(&app, method.clone(), "/jobs/notice", Some(&a), body).await,
+				(StatusCode::OK, json!({ "change": change })),
+				"{method} {body}"
+			);
+		}
+		let (status, answer) = call(&app, Method::PUT, "/jobs/notice", Some(&a), &json!({ "token": token, "kind": "digest" })).await;
+		assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+		assert!(answer["error"]["details"]["kind"].is_array(), "{answer}");
 	}
 
 	#[tokio::test]

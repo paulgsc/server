@@ -203,7 +203,7 @@ above the button that deletes (invariant 22):
 | Reminders and progress | `activity_outcome`, `engagement_charge`, `engagement_gate`, `intervention_log`, `presence_leases`, `push_subscriptions` |
 | aph | `aph_entry`, `aph_settings` |
 | The Jobs record | `jobs_event` |
-| Telling the phone a morning run is in | `jobs_notice_device`, `jobs_notice_sent` |
+| Telling the phone a morning run is in, or a reply waits | `jobs_notice_device`, `jobs_notice_sent` |
 | Mailbox files home holds | `mailbox_item`, `mailbox_archive`, `mailbox_archive_answer` |
 | Filed with home for the mailbox | `mailbox_outgoing`, `mailbox_handed`, `mailbox_transcript`, `mailbox_leetype_log` |
 | LeetType sessions | `leetype_session_event` |
@@ -2245,7 +2245,9 @@ nowhere is marked as such and belongs to review.
 24. **A phone's FCM token is never logged and never an identity, and what
     home tells it is fixed text.** `jobs_notice_device` holds the FCM
     registration token of each phone that asked (`PUT /jobs/notice`) to be
-    told when a morning run's record arrives (paulgsc/server#470). The token
+    told when a morning run's record arrives (paulgsc/server#470), or when
+    the mail pass takes in a reply that waits on the owner (`kind: "reply"`,
+    the owner, 2026-12-12), once per phone whatever it asked for. The token
     names that install of the app to Google, as a push endpoint names a
     browser (invariant 14). It is filed under the caller's `SubjectId` and
     found only by it; nothing reads one as who is calling (invariant 4).
@@ -2253,27 +2255,29 @@ nowhere is marked as such and belongs to review.
     token travels only in a message's body (never a URL), and `jobs_notice`
     logs counts, statuses and the transport's words (`ReqwestTransport`
     strips URLs, as `push_kit`'s does), never a token or FCM's own words.
-    What it sends is one of three fixed notices (`jobs_notice::PICKS`,
-    `PARTLY`, `STOPPED`): whether the picks are at home or the run couldn't
-    finish, and nothing of the picks, counts or reasons, since FCM carries
-    the text through Google. `jobs_notice_sent` is append-only (a trigger
-    aborts an `UPDATE`), one row per run record noticed, closed (`skipped`:
-    a silent re-run, or a record no phone was owed, #1222) or lost
+    What it sends is one of four fixed notices (`jobs_notice::PICKS`,
+    `PARTLY`, `STOPPED`, `REPLY`): whether the picks are at home, the run
+    couldn't finish, or a reply waits, and nothing of the picks, counts,
+    companies, roles or reasons, since FCM carries the text through Google.
+    `jobs_notice_sent` is append-only (a trigger aborts an `UPDATE`), one row
+    per run record or mail reply noticed, by `kind`, closed (`skipped`: a
+    silent re-run, or one no phone was owed, #1222, or a reply taken in before
+    any phone asked for replies) or lost
     (`expired`: its window closed with no phone told, #1176), and records
     what was said and to how many phones, never which. A phone that keeps
     failing on its own is set aside (`strikes`, `set_aside_at`,
     `set_aside_why`, `last_probe_at` on `jobs_notice_device` and
     `push_subscriptions`, #1180): the reason is a fixed label, never the
     service's words. A token FCM calls
-    `UNREGISTERED`, or one the phone withdraws (`DELETE /jobs/notice`), is
-    deleted. Both tables leave with the account (invariant 12).
+    `UNREGISTERED`, or one the phone withdraws from every kind
+    (`DELETE /jobs/notice`), is deleted. Both tables leave with the account (invariant 12).
     *Enforced by* `jobs_notice`'s
     `no_device_token_reaches_a_log_line_whatever_fcm_answers` (a refusal that
     quotes the token, no answer, a gone phone and a delivery, under the
     production filter); `fcm_kit`'s `nothing_secret_prints`; and
     `notice_repo`'s `a_run_is_noticed_once_and_never_rewritten` and
     `both_leave_with_the_account`.
-    *Not enforced:* that the three notices stay free of anything personal,
+    *Not enforced:* that the four notices stay free of anything personal,
     which review keeps; and that nothing else writes these tables, which
     `git grep -n 'jobs_notice_' -- '*.rs'` shows today.
 
@@ -3271,9 +3275,11 @@ the way `CLAUDE.md`'s "Drift is loud" asks.
 - **FCM tokens and the arrival notice.** A `jobs_notice_device.token` names
   one install of the app to Google, which issued it. Unlike a web push, an FCM
   notice is not end-to-end encrypted: Google sees its fixed text ("This
-  morning's picks are at home", "This morning's run couldn't finish"), the
-  Firebase project and service account it came from, and when, so it learns
-  when the owner's morning run finished, day by day (invariant 24).
+  morning's picks are at home", "This morning's run couldn't finish", "A
+  reply waits on you"), the Firebase project and service account it came
+  from, and when, so it learns when the owner's morning run finished, day by
+  day, and, for a phone that asked for replies, about when a reply that waits
+  on the owner reached home: not from whom, nor how many (invariant 24).
 - **`tabs`.** Browser-extension page captures: URL, title and extracted content,
   keyed by URL hash with no subject column. The content itself can identify
   whoever captured it. It is classified as not subject-scoped, which is accurate,
