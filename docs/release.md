@@ -213,11 +213,13 @@ and render could not start, so the release rolled back.
 `call-weeks`, `preview-requests`, `rust-essays` (`playoff-delta-episodes`
 left it without a raise when the owner retired Playoff Delta's legacy show,
 2026-12-05, paulgsc/some-ui#3598: nothing writes it and `render-calls.sh`
-no longer reads it) and `cards-essays` (#854, added at epoch 1: a new folder changes no layout
-an older render reads, and server's `render-calls.sh` names each file), and
-`interview-essays` (#899, likewise without a raise), and `report-weeks`
-(#821, likewise: a week's engagement counts, read by the image's
-`record:report`). Its job records with
+no longer reads it) and `cards-essays` (#854), and `interview-essays`
+(#899), and `report-weeks` (#821: a week's engagement counts, read by the
+image's `record:report`), and `conversation-renders` (#1344, the raise to 5,
+#1433). The first three came without a raise, on the reasoning that a new
+folder changes no layout an older render reads. That held for render, but not
+for the tree that binds each folder, which is why a bound folder is now a
+raise (above). Its job records with
 the image's `record:essay`, which tells the kinds apart by the essay's
 schema, so, as the call's series is, it is no edge yet: until home's release
 pins a render image whose `record:essay` reads `some-ui.interview-essay/1`,

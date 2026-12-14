@@ -44,9 +44,9 @@ pub const OLDEST_SUPPORTED: u32 = 1;
 /// (2026-12-05, paulgsc/some-ui#3598): nothing writes it, and server's own
 /// `render-calls.sh` no longer reads it, so no layout a render reads changed.
 /// `cards-essays` (#854), `interview-essays` (#899) and `report-weeks`
-/// (#821) came without a raise: each is a new
-/// folder, so no layout an older render reads changed, and server's own
-/// `render-calls.sh` names each file to its recorder. A
+/// (#821) came without a raise: each is a new folder, so no layout an older
+/// render reads changed. That no longer suffices: a folder the tree binds is
+/// a raise (5, below; [`BOUND_FOLDERS`]). A
 /// call's part let go (`<key>.let-go`, paulgsc/some-ui#2918) came without
 /// one too: only `render-calls.sh` reads it, never the image.
 /// `file_host`'s image provides `render-folders=<this>` and render's requires the layout it reads, so a
@@ -191,14 +191,24 @@ mod tests {
 	/// make what it binds (#1433; docs/release.md, "Constraints").
 	#[test]
 	fn the_tree_requires_every_folder_it_binds() {
-		let compose = concat!(env!("CARGO_MANIFEST_DIR"), "/../../../infra/compose");
-		let mut bound = Vec::new();
+		let root = concat!(env!("CARGO_MANIFEST_DIR"), "/../../..");
+		let compose = [root, "/infra/compose"].concat();
+		let mut files = vec![std::path::PathBuf::from([root, "/docker-compose.yml"].concat())];
 		for entry in std::fs::read_dir(compose).unwrap() {
 			let path = entry.unwrap().path();
-			if path.extension().is_some_and(|extension| extension == "yml") {
-				let text = std::fs::read_to_string(&path).unwrap();
-				for line in text.lines().map(str::trim).filter(|line| line.starts_with("device: ${STORAGE")) {
-					bound.push(line.rsplit('/').next().unwrap().to_owned());
+			if path.extension().is_some_and(|extension| extension == "yml" || extension == "yaml") {
+				files.push(path);
+			}
+		}
+		let mut bound = Vec::new();
+		for path in files {
+			let text = std::fs::read_to_string(&path).unwrap();
+			// A local volume's `device:` under STORAGE, quoted or not. (A
+			// long-syntax bind's `source:` is made by Docker, so it is not one.)
+			for line in text.lines().map(str::trim).filter(|line| !line.starts_with('#') && line.contains("STORAGE")) {
+				let value = line.split_once(':').map_or("", |(_, value)| value).trim().trim_matches(|c| c == '"' || c == '\'');
+				if line.starts_with("device:") && value.starts_with('$') {
+					bound.push(value.rsplit('/').next().unwrap().to_owned());
 				}
 			}
 		}
@@ -212,7 +222,11 @@ mod tests {
 		}
 		assert!(BOUND_FOLDERS.iter().all(|(_, epoch)| *epoch <= RENDER_FOLDERS_EPOCH));
 		let tree = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../../../infra/compose/requires.txt")).unwrap();
-		let stated: Vec<&str> = tree.lines().map(str::trim).filter(|line| line.starts_with("render-folders=")).collect();
+		let stated: Vec<&str> = tree
+			.lines()
+			.map(|line| line.split_once('#').map_or(line, |(before, _)| before).trim())
+			.filter(|line| line.starts_with("render-folders="))
+			.collect();
 		let expected = ["render-folders=", &highest.to_string()].concat();
 		assert_eq!(
 			stated,

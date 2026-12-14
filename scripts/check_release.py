@@ -124,7 +124,8 @@ def constraints(labels: dict[str, str] | None) -> Constraints:
 def tree_requires(text: str) -> Constraints:
     """What the tree requires, from `TREE`'s text: one pair a line, `#`
     comments. As envctl's `constraints::tree_requires` reads it."""
-    lines = [line.partition("#")[0].strip() for line in text.splitlines()]
+    # Split as Rust's `str::lines` does (`\n`, `\r\n`), not `splitlines`.
+    lines = [line.removesuffix("\r").partition("#")[0].strip() for line in text.split("\n")]
     lines = [line for line in lines if line]
     for line in lines:
         if "," in line:
