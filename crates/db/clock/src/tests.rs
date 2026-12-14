@@ -1120,3 +1120,145 @@ async fn down_of_the_last_rebuild_refuses_a_held_answer() {
 	assert_eq!(rows(&pool).await, held, "and discards nothing");
 	assert_eq!(schema(&pool).await, fresh, "and leaves the table as it was");
 }
+
+/// The phone's clock set to ring at 06:00 on Clock day 1078, read at 03:10
+/// that day, as a phone sends an alarm: its day is the day it was read.
+fn alarm(id: &str) -> Value {
+	record(id, "alarm", 1078, json!({ "next": 1_552_680, "phone": "5f0c9a2e", "recordedAt": 1_552_510, "seq": 3 }))
+}
+
+/// No alarm set, read at 18:00 that day.
+fn no_alarm(id: &str) -> Value {
+	record(id, "alarm", 1078, json!({ "phone": "5f0c9a2e", "recordedAt": 1_553_400, "seq": 4 }))
+}
+
+/// The owner turned the reading off at 03:20 that day: no `next`.
+fn alarm_off(id: &str) -> Value {
+	record(id, "alarm", 1078, json!({ "off": true, "phone": "5f0c9a2e", "recordedAt": 1_552_520, "seq": 5 }))
+}
+
+#[test]
+fn an_alarm_is_taken_and_kept_as_sent() {
+	for value in [alarm("a1"), no_alarm("a2"), alarm_off("a3")] {
+		let id = value["id"].as_str().unwrap();
+		let parsed = parse(id, value.to_string().as_bytes()).unwrap();
+		assert_eq!(parsed.canonical(), value.to_string(), "kept as sent: {value}");
+		assert_eq!(parsed.kind().as_str(), "alarm");
+	}
+	let mut now = alarm("a1");
+	now["body"]["next"] = json!(1_552_510);
+	assert!(parse("a1", now.to_string().as_bytes()).is_ok(), "an alarm ringing the minute it was read");
+	for wire in [
+		&br#"{"body":{"next":1552680,"phone":"5f0c9a2e","recordedAt":1552510,"seq":3},"day":1078,"id":"k1","kind":"alarm","recordedAt":"2026-12-14T03:10:00.000Z"}"#[..],
+		&br#"{"body":{"off":true,"phone":"5f0c9a2e","recordedAt":1552700,"seq":4},"day":1078,"id":"k2","kind":"alarm","recordedAt":"2026-12-14T06:20:00.000Z"}"#[..],
+	] {
+		let id = serde_json::from_slice::<Value>(wire).unwrap()["id"].as_str().unwrap().to_owned();
+		assert_eq!(parse(&id, wire).unwrap().canonical().as_bytes(), wire, "the phone's own example");
+	}
+	for key in ["next", "recordedAt", "seq"] {
+		let mut edge = alarm("a1");
+		edge["body"][key] = json!(9_007_199_254_740_991_i64);
+		if key == "recordedAt" {
+			edge["body"]["next"] = json!(9_007_199_254_740_991_i64);
+		}
+		assert!(parse("a1", edge.to_string().as_bytes()).is_ok(), "{key} at the largest safe integer");
+	}
+	for phone in ["x".to_owned(), "é".repeat(64), "😀".repeat(32)] {
+		let mut edge = alarm("a1");
+		edge["body"]["phone"] = json!(phone);
+		assert!(parse("a1", edge.to_string().as_bytes()).is_ok(), "a phone of 1 to 64 UTF-16 units, not bytes");
+	}
+}
+
+#[test]
+fn an_alarm_the_phone_would_refuse_is_refused() {
+	for (key, value) in [
+		("next", json!(null)),
+		("next", json!(9_007_199_254_740_992_i64)),
+		("next", json!(-9_007_199_254_740_992_i64)),
+		("next", json!(18_446_744_073_709_551_615_u64)),
+		("next", json!(1e20)),
+		("next", json!(1.5)),
+		("next", json!("360")),
+		("next", json!(true)),
+		("off", json!(null)),
+		("off", json!("true")),
+		("off", json!(1)),
+		("phone", json!("")),
+		("phone", json!("p".repeat(65))),
+		("phone", json!("😀".repeat(33))),
+		("phone", json!(7)),
+		("phone", json!(null)),
+		("recordedAt", json!(9_007_199_254_740_992_i64)),
+		("recordedAt", json!(0.5)),
+		("recordedAt", json!(null)),
+		("seq", json!(-9_007_199_254_740_992_i64)),
+		("seq", json!(0.5)),
+		("seq", json!(null)),
+	] {
+		let mut body = alarm("a1");
+		body["body"][key] = value;
+		assert_eq!(fields(&body), ["body"], "{key}: {}", body["body"][key]);
+	}
+	for key in ["phone", "recordedAt", "seq"] {
+		let mut body = alarm("a1");
+		body["body"].as_object_mut().unwrap().remove(key);
+		assert_eq!(fields(&body), ["body"], "an alarm has its {key}");
+	}
+	for extra in ["label", "device", "package"] {
+		let mut body = alarm("a1");
+		body["body"][extra] = json!("Pixel 9");
+		assert_eq!(fields(&body), ["body"], "an alarm body holds only its own fields, not {extra}");
+	}
+	let mut not_off = no_alarm("a1");
+	not_off["body"]["off"] = json!(false);
+	assert_eq!(fields(&not_off), ["body.off"], "off is true or absent");
+	let mut both = alarm("a1");
+	both["body"]["off"] = json!(true);
+	assert_eq!(fields(&both), ["body.off"], "a reading turned off reads no alarm");
+	let mut past = alarm("a1");
+	past["body"]["next"] = json!(1_552_509);
+	assert_eq!(fields(&past), ["body.next"], "an alarm before its reading is no alarm still to ring");
+}
+
+#[tokio::test]
+async fn an_alarm_is_stored_once_and_read_back_by_day() {
+	let pool = pool().await;
+	assert_eq!(put(&pool, A, &alarm("a1")).await.unwrap(), Change::Added);
+	assert_eq!(put(&pool, A, &alarm_off("a2")).await.unwrap(), Change::Added);
+	assert_eq!(put(&pool, A, &no_alarm("a3")).await.unwrap(), Change::Added);
+	assert_eq!(put(&pool, A, &alarm("a1")).await.unwrap(), Change::Unchanged);
+	let mut moved = alarm("a1");
+	moved["body"]["next"] = json!(1_552_710);
+	assert!(matches!(put(&pool, A, &moved).await, Err(ClockError::Rewritten)), "a different reading under a held id");
+	let mut other = alarm("a4");
+	other["body"]["phone"] = json!("b71d");
+	assert_eq!(put(&pool, B, &other).await.unwrap(), Change::Added);
+	let mut conn = pool.acquire().await.unwrap();
+	assert_eq!(
+		records(&mut conn, A, 1078, 1079).await.unwrap(),
+		[alarm("a1"), alarm_off("a2"), no_alarm("a3")],
+		"each reading on the day it was read, only A's own"
+	);
+	assert_eq!(records(&mut conn, B, 1078, 1079).await.unwrap(), [other], "only B's own");
+	drop(conn);
+	let err = sqlx::query("UPDATE clock_record SET body = '{}' WHERE record_id = 'a1'").execute(&pool).await.unwrap_err();
+	assert!(err.to_string().contains("append-only"), "an alarm is never updated: {err}");
+}
+
+/// An alarm is a kind no CHECK ever named: down of the last rebuild refuses
+/// while one is held, and discards nothing.
+#[tokio::test]
+async fn down_of_the_last_rebuild_refuses_a_held_alarm() {
+	let pool = pool().await;
+	put(&pool, A, &alarm("a1")).await.unwrap();
+	let held = rows(&pool).await;
+	let fresh = schema(&pool).await;
+	let refused = MIGRATOR.undo(&pool, BEFORE_HOLD).await.unwrap_err();
+	assert!(
+		refused.to_string().contains("CHECK constraint failed: kind IN"),
+		"down refuses while an alarm is held: {refused}"
+	);
+	assert_eq!(rows(&pool).await, held, "and discards nothing");
+	assert_eq!(schema(&pool).await, fresh, "and leaves the table as it was");
+}

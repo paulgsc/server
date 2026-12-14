@@ -212,7 +212,7 @@ above the button that deletes (invariant 22):
 | Studio's finished videos, queued to be made | `studio_video_queued` |
 | Korean's word sets and reading records | `korean_entry` |
 | Written reflections | `written_reflection` |
-| Clock's records: what the owner told Clock, the shifts, events and notes they gave it, the plans it made, the tunes the owner decided, the modes they set, the routine steps they marked done or skipped, and their answers to the changes Clock proposed | `clock_record` |
+| Clock's records: what the owner told Clock, the shifts, events and notes they gave it, the plans it made, the tunes the owner decided, the modes they set, the routine steps they marked done or skipped, their answers to the changes Clock proposed, and the next alarm their phone's clock will ring | `clock_record` |
 | Drama prompts | `drama_prompt` |
 | Notes on the feeds' episodes | `episode_note` |
 | Conversation essays' records: topics, points, podcast versions, flags, the green light, emotion notes and preview approvals | `conversation_event` |
@@ -3208,7 +3208,14 @@ the way `CLAUDE.md`'s "Drift is loud" asks.
     learned and proposed (paulgsc/some-ui#3845: whether it was a context
     made its own case or a standing nudge on the dial, the mode's path and
     the context as words, the minutes and counts that made the case, the
-    decision and the policy version; no free text). Each is the whole record as canonical JSON, exactly as sent, with the day
+    decision and the policy version; no free text), and each reading of the
+    next alarm the phone's clock will ring, that none is set, or that the
+    owner turned the reading off (paulgsc/some-ui#3703: when the owner plans
+    to wake, as the minute it rings, with when and by which phone it was
+    read: a random id the phone's install made, never the device's name, and
+    never an identity, since home does not read it to decide who is calling
+    (invariant 4); no free text, and a body holding any other field is
+    refused, not kept). Each is the whole record as canonical JSON, exactly as sent, with the day
     it is about and when it reached home. Home is the owner's own store
     (paulgsc/some-ui#2174, decision D1), so it is the record. A record is
     never updated (a trigger aborts an `UPDATE`) or replaced (a different
@@ -3226,8 +3233,9 @@ the way `CLAUDE.md`'s "Drift is loud" asks.
     subject's own records, and only from a paired phone (Clock is the APK's;
     a browser's session is `403`); it is filed for no mailbox, and nothing
     else reads it. Home holds each record to the shape the phone's own rule
-    (`isClockRecord`) gives its kind; the vocabularies inside stay the
-    phone's (C1753). The notes and labels are the owner's own words, so
+    (`isClockRecord`) gives its kind, and an alarm's body to exactly its own
+    fields, as the phone's alarm rule holds it (paulgsc/some-ui#3923); the
+    vocabularies inside stay the phone's (C1753). The notes and labels are the owner's own words, so
     none reaches a log line: the handlers record only `otel.kind`
     (invariant 6).
     *Enforced by* `clock_repo`'s `a_record_is_stored_once_and_never_replaced`
@@ -3255,16 +3263,24 @@ the way `CLAUDE.md`'s "Drift is loud" asks.
     `an_answer_is_taken_and_kept_as_sent`,
     `an_answer_the_phone_would_refuse_is_refused`,
     `a_split_or_reminder_the_phone_would_refuse_is_refused`,
-    `an_answer_is_stored_once_and_read_back_by_day` and
-    `down_of_the_last_rebuild_refuses_a_held_answer`;
+    `an_answer_is_stored_once_and_read_back_by_day`,
+    `down_of_the_last_rebuild_refuses_a_held_answer`,
+    `an_alarm_is_taken_and_kept_as_sent`,
+    `an_alarm_the_phone_would_refuse_is_refused`,
+    `an_alarm_is_stored_once_and_read_back_by_day` and
+    `down_of_the_last_rebuild_refuses_a_held_alarm`;
     `file_host`'s `clock_record_has_one_production_writer_which_holds_its_kinds`
     (no production `INSERT` or `REPLACE` literal into the table but
     `put_record`'s); and `handlers::clock`'s
-    `a_record_is_kept_once_echoed_as_sent_and_read_back_by_day` and
+    `a_record_is_kept_once_echoed_as_sent_and_read_back_by_day`,
+    `an_alarm_is_kept_with_or_without_next_and_read_back_by_day` and
     `each_subject_reads_and_writes_only_its_own`.
     *Not enforced:* that nothing else reads the table, or writes it through
     SQL built at run time, which `git grep -n clock_record -- '*.rs'` shows
-    today.
+    today; that an alarm's `phone` is a random id and never the device's
+    name, which only the phone keeps (home checks it is a word, not what it
+    says); and that nothing at home keys on `phone`, which no test or script
+    checks and `git grep -n '"phone"' -- '*.rs'` shows today.
 
 ## What is still exposed
 
@@ -3314,6 +3330,10 @@ the way `CLAUDE.md`'s "Drift is loud" asks.
   when it reached home. Companies and job titles are in it, by design. Voice
   notes are not: an event names them by id, and their audio is the next
   item's. Deleting the account removes it; nothing else does.
+- **Clock's phone ids.** Each alarm reading names the phone that read it by
+  a random id its install made, so the readings of one install are linked,
+  for as long as it stays installed. The id names no device and opens
+  nothing; deleting the account removes it with the record.
 - **Voice notes.** The audio of each note the phone sends home, kept for
   good, with what it was said for (a study session's reflection, a Jobs pick
   or scout, a drama's next scene, a game being watched, a Studio take of a
