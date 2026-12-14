@@ -212,7 +212,7 @@ above the button that deletes (invariant 22):
 | Studio's finished videos, queued to be made | `studio_video_queued` |
 | Korean's word sets and reading records | `korean_entry` |
 | Written reflections | `written_reflection` |
-| Clock's records: what the owner told Clock, the shifts, events and notes they gave it, the plans it made, the tunes the owner decided, the modes they set, the routine steps they marked done or skipped, and their answers to the changes Clock proposed | `clock_record` |
+| Clock's records: what the owner told Clock, the shifts, events and notes they gave it, the plans it made, the tunes the owner decided, the modes they set, the routine steps they marked done or skipped, their answers to the changes Clock proposed, and the next alarm their phone's clock will ring | `clock_record` |
 | Drama prompts | `drama_prompt` |
 | Notes on the feeds' episodes | `episode_note` |
 | Conversation essays' records: topics, points, podcast versions, flags, the green light, emotion notes and preview approvals | `conversation_event` |
@@ -3208,7 +3208,10 @@ the way `CLAUDE.md`'s "Drift is loud" asks.
     learned and proposed (paulgsc/some-ui#3845: whether it was a context
     made its own case or a standing nudge on the dial, the mode's path and
     the context as words, the minutes and counts that made the case, the
-    decision and the policy version; no free text). Each is the whole record as canonical JSON, exactly as sent, with the day
+    decision and the policy version; no free text), and each reading of the
+    next alarm the phone's clock will ring, or that none is set
+    (paulgsc/some-ui#3703: when the owner plans to wake, as the minute it
+    rings, with when it was read; no free text). Each is the whole record as canonical JSON, exactly as sent, with the day
     it is about and when it reached home. Home is the owner's own store
     (paulgsc/some-ui#2174, decision D1), so it is the record. A record is
     never updated (a trigger aborts an `UPDATE`) or replaced (a different
@@ -3255,12 +3258,17 @@ the way `CLAUDE.md`'s "Drift is loud" asks.
     `an_answer_is_taken_and_kept_as_sent`,
     `an_answer_the_phone_would_refuse_is_refused`,
     `a_split_or_reminder_the_phone_would_refuse_is_refused`,
-    `an_answer_is_stored_once_and_read_back_by_day` and
-    `down_of_the_last_rebuild_refuses_a_held_answer`;
+    `an_answer_is_stored_once_and_read_back_by_day`,
+    `down_of_the_last_rebuild_refuses_a_held_answer`,
+    `an_alarm_is_taken_and_kept_as_sent`,
+    `an_alarm_the_phone_would_refuse_is_refused`,
+    `an_alarm_is_stored_once_and_read_back_by_day` and
+    `down_of_the_last_rebuild_refuses_a_held_alarm`;
     `file_host`'s `clock_record_has_one_production_writer_which_holds_its_kinds`
     (no production `INSERT` or `REPLACE` literal into the table but
     `put_record`'s); and `handlers::clock`'s
-    `a_record_is_kept_once_echoed_as_sent_and_read_back_by_day` and
+    `a_record_is_kept_once_echoed_as_sent_and_read_back_by_day`,
+    `an_alarm_is_kept_with_or_without_next_and_read_back_by_day` and
     `each_subject_reads_and_writes_only_its_own`.
     *Not enforced:* that nothing else reads the table, or writes it through
     SQL built at run time, which `git grep -n clock_record -- '*.rs'` shows

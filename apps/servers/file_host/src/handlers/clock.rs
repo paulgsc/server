@@ -305,27 +305,28 @@ mod tests {
 		let state = state().await;
 		let phone = session(&state, A).await;
 		let alarm =
-			json!({ "id": "k1", "kind": "alarm", "day": 20_764, "recordedAt": "2026-12-14T03:10:00.000Z", "body": { "next": 29_900_520, "recordedAt": 29_899_800, "seq": 412 } });
+			json!({ "id": "k1", "kind": "alarm", "day": 20_801, "recordedAt": "2026-12-14T03:10:00.000Z", "body": { "next": 29_953_800, "recordedAt": 29_953_630, "seq": 412 } });
 		for change in ["added", "unchanged"] {
 			let (status, answer) = call(&state, Method::PUT, &put_path("k1"), Some(&phone), Some(alarm.to_string())).await;
 			assert_eq!((status, answer), (StatusCode::OK, json!({ "record": alarm, "change": change })));
 		}
-		let unset = json!({ "id": "k2", "kind": "alarm", "day": 20_763, "recordedAt": "2026-12-14T03:10:00.000Z", "body": { "recordedAt": 29_899_800, "seq": 413 } });
+		let unset = json!({ "id": "k2", "kind": "alarm", "day": 20_801, "recordedAt": "2026-12-14T03:10:00.000Z", "body": { "recordedAt": 29_953_630, "seq": 413 } });
 		let (status, answer) = call(&state, Method::PUT, &put_path("k2"), Some(&phone), Some(unset.to_string())).await;
 		assert_eq!((status, answer), (StatusCode::OK, json!({ "record": unset, "change": "added" })));
 		let mut null = unset.clone();
 		null["id"] = json!("k3");
 		null["body"]["next"] = Value::Null;
-		let (status, _) = call(&state, Method::PUT, &put_path("k3"), Some(&phone), Some(null.to_string())).await;
+		let (status, answer) = call(&state, Method::PUT, &put_path("k3"), Some(&phone), Some(null.to_string())).await;
 		assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "no alarm is no next, never null");
+		assert!(!answer.to_string().contains("body.next"), "a null next is a body the phone would refuse: {answer}");
 		let mut past = alarm.clone();
 		past["id"] = json!("k4");
-		past["body"]["next"] = json!(29_899_799);
+		past["body"]["next"] = json!(29_953_629);
 		let (status, answer) = call(&state, Method::PUT, &put_path("k4"), Some(&phone), Some(past.to_string())).await;
 		assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
 		assert!(answer.to_string().contains("\"body.next\""), "the refusal names next: {answer}");
-		let (status, answer) = call(&state, Method::GET, "/clock/records?from=20763&until=20765", Some(&phone), None).await;
-		assert_eq!((status, answer), (StatusCode::OK, json!({ "records": [unset, alarm] })));
+		let (status, answer) = call(&state, Method::GET, "/clock/records?from=20801&until=20802", Some(&phone), None).await;
+		assert_eq!((status, answer), (StatusCode::OK, json!({ "records": [alarm, unset] })));
 	}
 
 	/// No session is `401`, a browser's `403` (Clock is the APK's); each

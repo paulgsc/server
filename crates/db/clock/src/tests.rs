@@ -1147,8 +1147,16 @@ fn an_alarm_is_taken_and_kept_as_sent() {
 	let mut extra = alarm("a1");
 	extra["body"]["label"] = json!([1]);
 	assert!(parse("a1", extra.to_string().as_bytes()).is_ok(), "a field the phone does not check is kept");
-	let wire = br#"{"body":{"next":29900520,"recordedAt":29899800,"seq":412},"day":20764,"id":"k1","kind":"alarm","recordedAt":"2026-12-14T03:10:00.000Z"}"#;
+	let wire = br#"{"body":{"next":29953800,"recordedAt":29953630,"seq":412},"day":20801,"id":"k1","kind":"alarm","recordedAt":"2026-12-14T03:10:00.000Z"}"#;
 	assert_eq!(parse("k1", wire).unwrap().canonical().as_bytes(), wire, "the phone's own example");
+	for key in ["next", "recordedAt", "seq"] {
+		let mut edge = alarm("a1");
+		edge["body"][key] = json!(9_007_199_254_740_991_i64);
+		if key == "recordedAt" {
+			edge["body"]["next"] = json!(9_007_199_254_740_991_i64);
+		}
+		assert!(parse("a1", edge.to_string().as_bytes()).is_ok(), "{key} at the largest safe integer");
+	}
 }
 
 #[test]
@@ -1160,6 +1168,8 @@ fn an_alarm_the_phone_would_refuse_is_refused() {
 		("next", json!(1.5)),
 		("next", json!("360")),
 		("next", json!(true)),
+		("next", json!(18_446_744_073_709_551_615_u64)),
+		("next", json!(1e20)),
 		("recordedAt", json!(9_007_199_254_740_992_i64)),
 		("recordedAt", json!(0.5)),
 		("recordedAt", json!(null)),
@@ -1198,4 +1208,21 @@ async fn an_alarm_is_stored_once_and_read_back_by_day() {
 	drop(conn);
 	let err = sqlx::query("UPDATE clock_record SET body = '{}' WHERE record_id = 'a1'").execute(&pool).await.unwrap_err();
 	assert!(err.to_string().contains("append-only"), "an alarm is never updated: {err}");
+}
+
+/// An alarm is a kind no CHECK ever named: down of the last rebuild refuses
+/// while one is held, and discards nothing.
+#[tokio::test]
+async fn down_of_the_last_rebuild_refuses_a_held_alarm() {
+	let pool = pool().await;
+	put(&pool, A, &alarm("a1")).await.unwrap();
+	let held = rows(&pool).await;
+	let fresh = schema(&pool).await;
+	let refused = MIGRATOR.undo(&pool, BEFORE_HOLD).await.unwrap_err();
+	assert!(
+		refused.to_string().contains("CHECK constraint failed: kind IN"),
+		"down refuses while an alarm is held: {refused}"
+	);
+	assert_eq!(rows(&pool).await, held, "and discards nothing");
+	assert_eq!(schema(&pool).await, fresh, "and leaves the table as it was");
 }
