@@ -3239,11 +3239,11 @@ the way `CLAUDE.md`'s "Drift is loud" asks.
     subject's own records, and only from a paired phone (Clock is the APK's;
     a browser's session is `403`); it is filed for no mailbox, and nothing
     else reads it. Home holds each record to the shape the phone's own rule
-    (`isClockRecord`) gives its kind, and an alarm's body to exactly its own
-    fields, as the phone's alarm rule holds it (paulgsc/some-ui#3923); the
-    vocabularies inside stay the phone's (C1753). The notes and labels are the owner's own words, so
-    none reaches a log line: the handlers record only `otel.kind`
-    (invariant 6).
+    (`isClockRecord`) gives its kind, and an alarm's or a usage stretch's
+    body to exactly its own fields, as the phone's rules for them hold it
+    (paulgsc/some-ui#3923); the vocabularies inside stay the phone's (C1753).
+    The notes and labels are the owner's own words, so none reaches a log
+    line: the handlers record only `otel.kind` (invariant 6).
     *Enforced by* `clock_repo`'s `a_record_is_stored_once_and_never_replaced`
     (an `UPDATE` is refused),
     `every_kind_the_phone_keeps_is_taken_and_kept_as_sent`,
@@ -3288,10 +3288,12 @@ the way `CLAUDE.md`'s "Drift is loud" asks.
     `each_subject_reads_and_writes_only_its_own`.
     *Not enforced:* that nothing else reads the table, or writes it through
     SQL built at run time, which `git grep -n clock_record -- '*.rs'` shows
-    today; that an alarm's `phone` is a random id and never the device's
-    name, which only the phone keeps (home checks it is a word, not what it
-    says); and that nothing at home keys on `phone`, which no test or script
-    checks and `git grep -n '"phone"' -- '*.rs'` shows today.
+    today; that an alarm's or a usage stretch's `phone` is a random id and
+    never the device's name, which only the phone keeps (home checks it is a
+    word, not what it says); and that nothing at home keys on `phone`, which
+    no test or script checks: `git grep -nE '\.phone\b|\$\.phone' --
+    crates/db/clock apps/servers/file_host/src/handlers/clock.rs` shows
+    today only `body_is` checking that each is a word.
 
 ## What is still exposed
 

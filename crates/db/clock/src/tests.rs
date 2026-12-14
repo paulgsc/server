@@ -1270,7 +1270,7 @@ fn usage(id: &str) -> Value {
 		id,
 		"usage",
 		1078,
-		json!({ "from": 1_552_620, "until": 1_552_665, "apps": [["YouTube", 32], ["X", 8]], "recordedAt": 1_552_700, "seq": 7 }),
+		json!({ "from": 1_552_620, "until": 1_552_665, "apps": [["YouTube", 32], ["X", 8]], "phone": "5f0c9a2e", "recordedAt": 1_552_700, "seq": 7 }),
 	)
 }
 
@@ -1280,7 +1280,7 @@ fn a_usage_stretch_is_taken_and_kept_as_sent() {
 	let parsed = parse("u1", stretch.to_string().as_bytes()).unwrap();
 	assert_eq!(parsed.canonical(), stretch.to_string());
 	assert_eq!(parsed.kind().as_str(), "usage");
-	let wire = br#"{"body":{"apps":[["YouTube",32],["X",8]],"from":1552620,"recordedAt":1552700,"seq":7,"until":1552665},"day":1078,"id":"u9","kind":"usage","recordedAt":"2026-12-14T18:45:00.000Z"}"#;
+	let wire = br#"{"body":{"apps":[["YouTube",32],["X",8]],"from":1552620,"phone":"5f0c9a2e","recordedAt":1552700,"seq":7,"until":1552665},"day":1078,"id":"u9","kind":"usage","recordedAt":"2026-12-14T18:45:00.000Z"}"#;
 	assert_eq!(parse("u9", wire).unwrap().canonical().as_bytes(), wire, "the phone's own example");
 	let mut day = usage("u1");
 	day["body"]["until"] = json!(1_552_620 + 1440);
@@ -1329,6 +1329,11 @@ fn a_usage_stretch_the_phone_would_refuse_is_refused() {
 		("apps", json!([[7, 32]])),
 		("apps", json!([["YouTube", 1.5]])),
 		("apps", json!([["YouTube", "32"]])),
+		("phone", json!("")),
+		("phone", json!("p".repeat(65))),
+		("phone", json!("😀".repeat(33))),
+		("phone", json!(7)),
+		("phone", json!(null)),
 		("recordedAt", json!(9_007_199_254_740_992_i64)),
 		("recordedAt", json!(0.5)),
 		("seq", json!(-9_007_199_254_740_992_i64)),
@@ -1338,7 +1343,7 @@ fn a_usage_stretch_the_phone_would_refuse_is_refused() {
 		body["body"][key] = value;
 		assert_eq!(fields(&body), ["body"], "{key}: {}", body["body"][key]);
 	}
-	for key in ["from", "until", "apps", "recordedAt", "seq"] {
+	for key in ["from", "until", "apps", "phone", "recordedAt", "seq"] {
 		let mut body = usage("u1");
 		body["body"].as_object_mut().unwrap().remove(key);
 		assert_eq!(fields(&body), ["body"], "a usage stretch has its {key}");

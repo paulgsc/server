@@ -171,8 +171,7 @@ pub enum Kind {
 	/// install made, only when it changes; home only keeps what was read. Its
 	/// day is the day it was read, not the day the alarm rings: a reading
 	/// taken at 23:00 for 06:00 the next day is filed the day before, so a
-	/// reader of a day reads a range of days around it to see a cancel or a
-	/// move. The phone owns that rule and home does not check it.
+	/// reader of a day reads the days before it to see a cancel or a move. The phone owns that rule and home does not check it.
 	Alarm,
 	/// A stretch of phone use, by the minutes each app was in front, as the
 	/// phone read it (`UsageStatsManager`; paulgsc/some-ui#3703): evidence of
@@ -463,8 +462,9 @@ const USAGE_APPS: usize = 24;
 
 /// A usage stretch's body: `from` and `until` a minute, a day at most (the
 /// phone splits a stretch at local midnight), each app in front by name with
-/// its whole minutes (`[name, minutes]`), and the phone's own `recordedAt`
-/// and `seq`. Unlike the older kinds, a field the phone does not send is
+/// its whole minutes (`[name, minutes]`), the `phone` that read it (a
+/// random id its install made, as an alarm names it), and the phone's own
+/// `recordedAt` and `seq`. Unlike the older kinds, a field the phone does not send is
 /// refused, not kept: the body holds app names and nothing else of what was
 /// on the phone.
 #[derive(Deserialize)]
@@ -473,6 +473,7 @@ struct Usage {
 	from: i64,
 	until: i64,
 	apps: Vec<(String, i64)>,
+	phone: String,
 	recorded_at: i64,
 	seq: i64,
 }
@@ -753,7 +754,7 @@ fn body_is(kind: Kind, body: &Map<String, Value>) -> Result<(), Problem> {
 		Kind::Answer => answer_is(value)?,
 		Kind::Usage => {
 			let it: Usage = serde_json::from_value(value).map_err(|err| ("body", shape(&err, NOT)))?;
-			if !(span(it.from, it.until) && it.until - it.from <= DAY_MINUTES && safe(it.recorded_at) && safe(it.seq)) {
+			if !(span(it.from, it.until) && it.until - it.from <= DAY_MINUTES && is_word(&it.phone) && safe(it.recorded_at) && safe(it.seq)) {
 				false
 			} else if !apps_fit(&it.apps, it.until - it.from) {
 				return Err((

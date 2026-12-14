@@ -348,7 +348,7 @@ mod tests {
 	async fn a_usage_stretch_is_kept_once_and_read_back_by_day() {
 		let state = state().await;
 		let phone = session(&state, A).await;
-		let used = json!({ "id": "u1", "kind": "usage", "day": 1078, "recordedAt": "2026-12-14T18:45:00.000Z", "body": { "apps": [["YouTube", 32], ["X", 8]], "from": 1_552_620, "recordedAt": 1_552_700, "seq": 7, "until": 1_552_665 } });
+		let used = json!({ "id": "u1", "kind": "usage", "day": 1078, "recordedAt": "2026-12-14T18:45:00.000Z", "body": { "apps": [["YouTube", 32], ["X", 8]], "from": 1_552_620, "phone": "5f0c9a2e", "recordedAt": 1_552_700, "seq": 7, "until": 1_552_665 } });
 		for change in ["added", "unchanged"] {
 			let (status, answer) = call(&state, Method::PUT, &put_path("u1"), Some(&phone), Some(used.to_string())).await;
 			assert_eq!((status, answer), (StatusCode::OK, json!({ "record": used, "change": change })));
