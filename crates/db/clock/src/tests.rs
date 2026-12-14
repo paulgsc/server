@@ -1120,3 +1120,82 @@ async fn down_of_the_last_rebuild_refuses_a_held_answer() {
 	assert_eq!(rows(&pool).await, held, "and discards nothing");
 	assert_eq!(schema(&pool).await, fresh, "and leaves the table as it was");
 }
+
+/// The phone's clock set to ring at 06:00 on day 1, read at 18:00 on day 0,
+/// as the phone sends an alarm: its day is the day of `next`.
+fn alarm(id: &str) -> Value {
+	record(id, "alarm", 1, json!({ "next": at(1, 6, 0), "recordedAt": at(0, 18, 0), "seq": 412 }))
+}
+
+/// No alarm set, read at 18:00 on day 0: no `next`, and its day is the day
+/// of the reading.
+fn no_alarm(id: &str) -> Value {
+	record(id, "alarm", 0, json!({ "recordedAt": at(0, 18, 0), "seq": 413 }))
+}
+
+#[test]
+fn an_alarm_is_taken_and_kept_as_sent() {
+	for value in [alarm("a1"), no_alarm("a2")] {
+		let id = value["id"].as_str().unwrap();
+		let parsed = parse(id, value.to_string().as_bytes()).unwrap();
+		assert_eq!(parsed.canonical(), value.to_string(), "kept as sent: {value}");
+		assert_eq!(parsed.kind().as_str(), "alarm");
+	}
+	let mut now = alarm("a1");
+	now["body"]["next"] = json!(at(0, 18, 0));
+	assert!(parse("a1", now.to_string().as_bytes()).is_ok(), "an alarm ringing the minute it was read");
+	let mut extra = alarm("a1");
+	extra["body"]["label"] = json!([1]);
+	assert!(parse("a1", extra.to_string().as_bytes()).is_ok(), "a field the phone does not check is kept");
+	let wire = br#"{"body":{"next":29900520,"recordedAt":29899800,"seq":412},"day":20764,"id":"k1","kind":"alarm","recordedAt":"2026-12-14T03:10:00.000Z"}"#;
+	assert_eq!(parse("k1", wire).unwrap().canonical().as_bytes(), wire, "the phone's own example");
+}
+
+#[test]
+fn an_alarm_the_phone_would_refuse_is_refused() {
+	for (key, value) in [
+		("next", json!(null)),
+		("next", json!(9_007_199_254_740_992_i64)),
+		("next", json!(-9_007_199_254_740_992_i64)),
+		("next", json!(1.5)),
+		("next", json!("360")),
+		("next", json!(true)),
+		("recordedAt", json!(9_007_199_254_740_992_i64)),
+		("recordedAt", json!(0.5)),
+		("recordedAt", json!(null)),
+		("seq", json!(-9_007_199_254_740_992_i64)),
+		("seq", json!(0.5)),
+		("seq", json!(null)),
+	] {
+		let mut body = alarm("a1");
+		body["body"][key] = value;
+		assert_eq!(fields(&body), ["body"], "{key}: {}", body["body"][key]);
+	}
+	for key in ["recordedAt", "seq"] {
+		let mut body = alarm("a1");
+		body["body"].as_object_mut().unwrap().remove(key);
+		assert_eq!(fields(&body), ["body"], "an alarm has its {key}");
+	}
+	let mut past = alarm("a1");
+	past["body"]["next"] = json!(at(0, 17, 59));
+	assert_eq!(fields(&past), ["body.next"], "an alarm before its reading is no alarm still to ring");
+}
+
+#[tokio::test]
+async fn an_alarm_is_stored_once_and_read_back_by_day() {
+	let pool = pool().await;
+	assert_eq!(put(&pool, A, &alarm("a1")).await.unwrap(), Change::Added);
+	assert_eq!(put(&pool, A, &no_alarm("a2")).await.unwrap(), Change::Added);
+	assert_eq!(put(&pool, A, &alarm("a1")).await.unwrap(), Change::Unchanged);
+	let mut moved = alarm("a1");
+	moved["body"]["next"] = json!(at(1, 6, 30));
+	assert!(matches!(put(&pool, A, &moved).await, Err(ClockError::Rewritten)), "a different reading under a held id");
+	assert_eq!(put(&pool, B, &alarm("a3")).await.unwrap(), Change::Added);
+	let mut conn = pool.acquire().await.unwrap();
+	assert_eq!(records(&mut conn, A, 0, 1).await.unwrap(), [no_alarm("a2")], "day 0: no alarm, by its reading");
+	assert_eq!(records(&mut conn, A, 1, 2).await.unwrap(), [alarm("a1")], "day 1: the alarm, by when it rings");
+	assert_eq!(records(&mut conn, B, 0, 2).await.unwrap(), [alarm("a3")], "only B's own");
+	drop(conn);
+	let err = sqlx::query("UPDATE clock_record SET body = '{}' WHERE record_id = 'a1'").execute(&pool).await.unwrap_err();
+	assert!(err.to_string().contains("append-only"), "an alarm is never updated: {err}");
+}

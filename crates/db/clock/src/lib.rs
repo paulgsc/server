@@ -15,7 +15,7 @@
 //!   minutes, spans that end after they start, a plan's runs making one day,
 //!   a tune moving its parameter (`to` is not `from`), a mode's or a step's
 //!   path a non-empty word, a step's mark done or skipped, an answer's
-//!   counts within their bounds.
+//!   counts within their bounds, an alarm's `next` not before its reading.
 //!   The vocabularies inside (what the owner was doing, a practice, a
 //!   predictor) stay the phone's, which grow with its registry: home checks
 //!   each is a word ([`Word`]), not which one (C1753). A body may carry
@@ -160,6 +160,14 @@ pub enum Kind {
 	/// standing nudge on the dial (`remind`). The phone learns and proposes;
 	/// home only keeps the decision.
 	Answer,
+	/// The next alarm a phone's clock will ring, as the phone read it
+	/// (`AlarmManager.getNextAlarmClock`), or that none is set
+	/// (paulgsc/some-ui#3703): when the owner plans to wake. The phone reads
+	/// and keeps a reading only when it changes; home only keeps what was
+	/// read. Its day is the day of `next` when one is set, else the day of
+	/// its `recordedAt`: the phone owns that rule and home does not check it,
+	/// as with an event's or a mode's day.
+	Alarm,
 }
 
 impl Kind {
@@ -177,6 +185,7 @@ impl Kind {
 			Self::Mode => "mode",
 			Self::Step => "step",
 			Self::Answer => "answer",
+			Self::Alarm => "alarm",
 		}
 	}
 }
@@ -196,6 +205,7 @@ impl TryFrom<String> for Kind {
 			Self::Mode,
 			Self::Step,
 			Self::Answer,
+			Self::Alarm,
 		]
 		.into_iter()
 		.find(|kind| kind.as_str() == name)
@@ -412,6 +422,18 @@ struct Step {
 	_mark: Mark,
 	#[serde(rename = "why")]
 	_why: Option<Word>,
+	recorded_at: i64,
+	seq: i64,
+}
+
+/// An alarm's body: the minute the `next` alarm will ring, absent (never
+/// `null`, [`absent_or_set`]) when none is set, and the phone's own
+/// `recordedAt` and `seq`, as a mode carries them. An alarm still to ring is
+/// not before the reading: `next` is not before `recordedAt`. No free text.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Alarm {
+	next: Option<i64>,
 	recorded_at: i64,
 	seq: i64,
 }
@@ -679,6 +701,16 @@ fn body_is(kind: Kind, body: &Map<String, Value>) -> Result<(), Problem> {
 			absent_or_set(body, &["why"]) && !it.path.is_empty() && it.path.encode_utf16().count() <= MAX_WORD_UNITS && safe(it.routine) && safe(it.recorded_at) && safe(it.seq)
 		}
 		Kind::Answer => answer_is(value)?,
+		Kind::Alarm => {
+			let it: Alarm = serde_json::from_value(value).map_err(|err| ("body", shape(&err, NOT)))?;
+			if !(absent_or_set(body, &["next"]) && it.next.is_none_or(safe) && safe(it.recorded_at) && safe(it.seq)) {
+				false
+			} else if it.next.is_some_and(|next| next < it.recorded_at) {
+				return Err(("body.next", "must not be before recordedAt: an alarm still to ring"));
+			} else {
+				true
+			}
+		}
 	};
 	if ok {
 		Ok(())

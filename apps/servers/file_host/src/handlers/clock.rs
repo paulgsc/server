@@ -2,7 +2,8 @@
 //! CLK2), kept by `clock_repo`.
 //!
 //! **What it holds of the person:** what the owner told Clock and the plans
-//! it made, the notes in the owner's own words. None of it reaches a log
+//! it made, the notes in the owner's own words, and when the owner plans to
+//! wake. None of it reaches a log
 //! line: each handler records only `otel.kind` (docs/identity.md invariant
 //! 42).
 
@@ -279,6 +280,33 @@ mod tests {
 		unknown["body"]["of"] = json!("anchor");
 		let (status, _) = call(&state, Method::PUT, &put_path("a2"), Some(&phone), Some(unknown.to_string())).await;
 		assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+
+		// The next alarm the phone's clock will ring (paulgsc/some-ui#3703):
+		// kept like any record, again `unchanged`, read back by its day; with
+		// no `next` it is kept, `next: null` or one before the reading is a
+		// `422`, the latter naming `next`.
+		let alarm =
+			json!({ "id": "k1", "kind": "alarm", "day": 20_764, "recordedAt": "2026-12-14T03:10:00.000Z", "body": { "next": 29_900_520, "recordedAt": 29_899_800, "seq": 412 } });
+		for change in ["added", "unchanged"] {
+			let (status, answer) = call(&state, Method::PUT, &put_path("k1"), Some(&phone), Some(alarm.to_string())).await;
+			assert_eq!((status, answer), (StatusCode::OK, json!({ "record": alarm, "change": change })));
+		}
+		let unset = json!({ "id": "k2", "kind": "alarm", "day": 20_763, "recordedAt": "2026-12-14T03:10:00.000Z", "body": { "recordedAt": 29_899_800, "seq": 413 } });
+		let (status, answer) = call(&state, Method::PUT, &put_path("k2"), Some(&phone), Some(unset.to_string())).await;
+		assert_eq!((status, answer), (StatusCode::OK, json!({ "record": unset, "change": "added" })));
+		let mut null = unset.clone();
+		null["id"] = json!("k3");
+		null["body"]["next"] = Value::Null;
+		let (status, _) = call(&state, Method::PUT, &put_path("k3"), Some(&phone), Some(null.to_string())).await;
+		assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "no alarm is no next, never null");
+		let mut past = alarm.clone();
+		past["id"] = json!("k4");
+		past["body"]["next"] = json!(29_899_799);
+		let (status, answer) = call(&state, Method::PUT, &put_path("k4"), Some(&phone), Some(past.to_string())).await;
+		assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+		assert!(answer.to_string().contains("\"body.next\""), "the refusal names next: {answer}");
+		let (status, answer) = call(&state, Method::GET, "/clock/records?from=20763&until=20765", Some(&phone), None).await;
+		assert_eq!((status, answer), (StatusCode::OK, json!({ "records": [unset, alarm] })));
 
 		let (status, answer) = call(&state, Method::GET, "/clock/records?from=3&until=5", Some(&phone), None).await;
 		assert_eq!(status, StatusCode::OK);
