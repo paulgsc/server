@@ -2,7 +2,8 @@
 //! CLK2), kept by `clock_repo`.
 //!
 //! **What it holds of the person:** what the owner told Clock and the plans
-//! it made, the notes in the owner's own words. None of it reaches a log
+//! it made, the notes in the owner's own words, and when the owner plans to
+//! wake. None of it reaches a log
 //! line: each handler records only `otel.kind` (docs/identity.md invariant
 //! 42).
 
@@ -293,6 +294,50 @@ mod tests {
 			call(&state, Method::GET, "/clock/records?from=0&until=63", Some(&phone), None).await.0,
 			StatusCode::UNPROCESSABLE_ENTITY
 		);
+	}
+
+	/// The next alarm a phone's clock will ring (paulgsc/some-ui#3703): kept
+	/// like any record, again `unchanged`, read back on the day it was read;
+	/// with no `next`, or turned `off`, it is kept; `next: null`, `off: false`
+	/// and one before the reading are a `422`, the last two naming their
+	/// field.
+	#[tokio::test]
+	async fn an_alarm_is_kept_with_or_without_next_and_read_back_by_day() {
+		let state = state().await;
+		let phone = session(&state, A).await;
+		let alarm = json!({ "id": "k1", "kind": "alarm", "day": 1078, "recordedAt": "2026-12-14T03:10:00.000Z", "body": { "next": 1_552_680, "phone": "5f0c9a2e", "recordedAt": 1_552_510, "seq": 3 } });
+		for change in ["added", "unchanged"] {
+			let (status, answer) = call(&state, Method::PUT, &put_path("k1"), Some(&phone), Some(alarm.to_string())).await;
+			assert_eq!((status, answer), (StatusCode::OK, json!({ "record": alarm, "change": change })));
+		}
+		let off = json!({ "id": "k2", "kind": "alarm", "day": 1078, "recordedAt": "2026-12-14T06:20:00.000Z", "body": { "off": true, "phone": "5f0c9a2e", "recordedAt": 1_552_700, "seq": 4 } });
+		let (status, answer) = call(&state, Method::PUT, &put_path("k2"), Some(&phone), Some(off.to_string())).await;
+		assert_eq!((status, answer), (StatusCode::OK, json!({ "record": off, "change": "added" })));
+		let unset =
+			json!({ "id": "k6", "kind": "alarm", "day": 1078, "recordedAt": "2026-12-14T06:30:00.000Z", "body": { "phone": "5f0c9a2e", "recordedAt": 1_552_710, "seq": 5 } });
+		let (status, answer) = call(&state, Method::PUT, &put_path("k6"), Some(&phone), Some(unset.to_string())).await;
+		assert_eq!((status, answer), (StatusCode::OK, json!({ "record": unset, "change": "added" })));
+		let mut null = off.clone();
+		null["id"] = json!("k3");
+		null["body"].as_object_mut().unwrap().remove("off");
+		null["body"]["next"] = Value::Null;
+		let (status, answer) = call(&state, Method::PUT, &put_path("k3"), Some(&phone), Some(null.to_string())).await;
+		assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "no alarm is no next, never null");
+		assert!(!answer.to_string().contains("body.next"), "a null next is a body the phone would refuse: {answer}");
+		let mut not_off = off.clone();
+		not_off["id"] = json!("k4");
+		not_off["body"]["off"] = json!(false);
+		let (status, answer) = call(&state, Method::PUT, &put_path("k4"), Some(&phone), Some(not_off.to_string())).await;
+		assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+		assert!(answer.to_string().contains("\"body.off\""), "the refusal names off: {answer}");
+		let mut past = alarm.clone();
+		past["id"] = json!("k5");
+		past["body"]["next"] = json!(1_552_509);
+		let (status, answer) = call(&state, Method::PUT, &put_path("k5"), Some(&phone), Some(past.to_string())).await;
+		assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+		assert!(answer.to_string().contains("\"body.next\""), "the refusal names next: {answer}");
+		let (status, answer) = call(&state, Method::GET, "/clock/records?from=1078&until=1079", Some(&phone), None).await;
+		assert_eq!((status, answer), (StatusCode::OK, json!({ "records": [alarm, off, unset] })));
 	}
 
 	/// No session is `401`, a browser's `403` (Clock is the APK's); each
