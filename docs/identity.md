@@ -3233,8 +3233,9 @@ the way `CLAUDE.md`'s "Drift is loud" asks.
     subject's own records, and only from a paired phone (Clock is the APK's;
     a browser's session is `403`); it is filed for no mailbox, and nothing
     else reads it. Home holds each record to the shape the phone's own rule
-    (`isClockRecord`) gives its kind; the vocabularies inside stay the
-    phone's (C1753). The notes and labels are the owner's own words, so
+    (`isClockRecord`) gives its kind, and an alarm's body to exactly its own
+    fields, as the phone's alarm rule holds it (paulgsc/some-ui#3923); the
+    vocabularies inside stay the phone's (C1753). The notes and labels are the owner's own words, so
     none reaches a log line: the handlers record only `otel.kind`
     (invariant 6).
     *Enforced by* `clock_repo`'s `a_record_is_stored_once_and_never_replaced`
@@ -3276,7 +3277,10 @@ the way `CLAUDE.md`'s "Drift is loud" asks.
     `each_subject_reads_and_writes_only_its_own`.
     *Not enforced:* that nothing else reads the table, or writes it through
     SQL built at run time, which `git grep -n clock_record -- '*.rs'` shows
-    today.
+    today; that an alarm's `phone` is a random id and never the device's
+    name, which only the phone keeps (home checks it is a word, not what it
+    says); and that nothing at home keys on `phone`, which no test or script
+    checks and `git grep -n '"phone"' -- '*.rs'` shows today.
 
 ## What is still exposed
 
@@ -3326,6 +3330,10 @@ the way `CLAUDE.md`'s "Drift is loud" asks.
   when it reached home. Companies and job titles are in it, by design. Voice
   notes are not: an event names them by id, and their audio is the next
   item's. Deleting the account removes it; nothing else does.
+- **Clock's phone ids.** Each alarm reading names the phone that read it by
+  a random id its install made, so the readings of one install are linked,
+  for as long as it stays installed. The id names no device and opens
+  nothing; deleting the account removes it with the record.
 - **Voice notes.** The audio of each note the phone sends home, kept for
   good, with what it was said for (a study session's reflection, a Jobs pick
   or scout, a drama's next scene, a game being watched, a Studio take of a

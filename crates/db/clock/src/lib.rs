@@ -15,8 +15,9 @@
 //!   minutes, spans that end after they start, a plan's runs making one day,
 //!   a tune moving its parameter (`to` is not `from`), a mode's or a step's
 //!   path a non-empty word, a step's mark done or skipped, an answer's
-//!   counts within their bounds, an alarm's `next` not before its reading
-//!   and never with `off`.
+//!   counts within their bounds, an alarm's `phone` a non-empty word, its
+//!   `next` not before its reading, its `off` exactly `true` and never with
+//!   `next`.
 //!   The vocabularies inside (what the owner was doing, a practice, a
 //!   predictor) stay the phone's, which grow with its registry: home checks
 //!   each is a word ([`Word`]), not which one (C1753). A body may carry
@@ -166,8 +167,10 @@ pub enum Kind {
 	/// owner turned the reading off (paulgsc/some-ui#3703): when the owner
 	/// plans to wake. Each phone keeps a reading, under the random id its
 	/// install made, only when it changes; home only keeps what was read. Its
-	/// day is the day it was read, so a cancel is read with the days around
-	/// it: the phone owns that rule and home does not check it.
+	/// day is the day it was read, not the day the alarm rings: a reading
+	/// taken at 23:00 for 06:00 the next day is filed the day before, so a
+	/// reader of a day reads a range of days around it to see a cancel or a
+	/// move. The phone owns that rule and home does not check it.
 	Alarm,
 }
 

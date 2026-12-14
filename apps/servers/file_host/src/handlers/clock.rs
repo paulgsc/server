@@ -313,6 +313,10 @@ mod tests {
 		let off = json!({ "id": "k2", "kind": "alarm", "day": 1078, "recordedAt": "2026-12-14T06:20:00.000Z", "body": { "off": true, "phone": "5f0c9a2e", "recordedAt": 1_552_700, "seq": 4 } });
 		let (status, answer) = call(&state, Method::PUT, &put_path("k2"), Some(&phone), Some(off.to_string())).await;
 		assert_eq!((status, answer), (StatusCode::OK, json!({ "record": off, "change": "added" })));
+		let unset =
+			json!({ "id": "k6", "kind": "alarm", "day": 1078, "recordedAt": "2026-12-14T06:30:00.000Z", "body": { "phone": "5f0c9a2e", "recordedAt": 1_552_710, "seq": 5 } });
+		let (status, answer) = call(&state, Method::PUT, &put_path("k6"), Some(&phone), Some(unset.to_string())).await;
+		assert_eq!((status, answer), (StatusCode::OK, json!({ "record": unset, "change": "added" })));
 		let mut null = off.clone();
 		null["id"] = json!("k3");
 		null["body"].as_object_mut().unwrap().remove("off");
@@ -333,7 +337,7 @@ mod tests {
 		assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
 		assert!(answer.to_string().contains("\"body.next\""), "the refusal names next: {answer}");
 		let (status, answer) = call(&state, Method::GET, "/clock/records?from=1078&until=1079", Some(&phone), None).await;
-		assert_eq!((status, answer), (StatusCode::OK, json!({ "records": [alarm, off] })));
+		assert_eq!((status, answer), (StatusCode::OK, json!({ "records": [alarm, off, unset] })));
 	}
 
 	/// No session is `401`, a browser's `403` (Clock is the APK's); each
