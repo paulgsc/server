@@ -676,7 +676,7 @@ fn run_deploy(repo: PathBuf, shell: &IndexMap<String, String>, command: Command)
 			Some(demand) => relay::count_in(demand, what),
 			None => println!("deploy: one {what}, not counted: this pass has no deploy record"),
 		};
-		relay::record(&host, applied.code, applied.skipped, pass.tried.clone(), deploy::whole(deploy::wall_now()), &mut count);
+		relay::record(&host, applied, pass.tried.clone(), deploy::whole(deploy::wall_now()), &mut count);
 	}
 	Ok(ExitCode::from(pass.code))
 }

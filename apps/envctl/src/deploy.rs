@@ -18,7 +18,9 @@
 //!    pulled images (`release/constraints.rs`, the rule CI ran from the
 //!    registry). It reads them after the pull, since home has no registry
 //!    client: nothing has been replaced yet, so an unmet one stops the pass
-//!    with exit 1.
+//!    with exit 1. The release's tree is held to what it states it requires
+//!    of the images (`constraints::TREE`, #1433), the same way: release 250
+//!    bound a folder its `file_host` image did not make, and rolled back.
 //! 4. **Stops here when nothing differs**: every service runs the image the
 //!    release names and is ready, and the release's key (its serial and the
 //!    git trees compose reads) is the one applied.
@@ -269,6 +271,10 @@ pub(crate) struct Target {
 	/// merge) is the release already applied; one that changes either is
 	/// another release, applied, judged and remembered on its own.
 	pub(crate) key: String,
+	/// What the commit's tree requires of the release's images
+	/// (`constraints::TREE`; #1433): the set check holds the images to it
+	/// as it holds them to each other.
+	pub(crate) requires: constraints::Constraints,
 }
 
 impl Target {
@@ -348,6 +354,10 @@ pub(crate) struct Outcome {
 	pub(crate) previous: Option<u64>,
 	/// Main's release failed here before, so the previous one was kept.
 	pub(crate) skipped: bool,
+	/// What went wrong with the release tried, in the deploy's own words
+	/// (a service's name, an unmet requirement), never a container's log:
+	/// the relay's report says it (#1433).
+	pub(crate) why: Option<String>,
 }
 
 /// Pulls every image the release names by digest (or, without `pull`,
@@ -373,9 +383,10 @@ fn fetch(host: &mut dyn Host, target: &Target, pull: bool, say: &mut dyn FnMut(&
 }
 
 /// Every requirement the release's images state is met inside it
-/// (docs/release.md, RL9), read from the images here, by their labels.
-fn unmet_here(host: &mut dyn Host, ids: &BTreeMap<String, String>) -> Vec<String> {
-	let mut images = BTreeMap::new();
+/// (docs/release.md, RL9), read from the images here, by their labels, and
+/// so is every requirement its tree states (`constraints::TREE`, #1433).
+fn unmet_here(host: &mut dyn Host, target: &Target, ids: &BTreeMap<String, String>) -> Vec<String> {
+	let mut images = BTreeMap::from([(constraints::TREE.to_owned(), target.requires.clone())]);
 	let mut problems = Vec::new();
 	for (service, id) in ids {
 		match host.labels(id).map(|labels| constraints::Constraints::from_labels(&labels)) {
@@ -484,13 +495,16 @@ pub(crate) fn apply(host: &mut dyn Host, target: &Target, options: &Options, clo
 	let Some(ids) = fetch(host, &target, options.pull, say) else {
 		return not_deployed(&previous);
 	};
-	let problems = unmet_here(host, &ids);
+	let problems = unmet_here(host, &target, &ids);
 	if !problems.is_empty() {
 		say(&format!("deploy: release {} does not fit together; nothing was replaced:", target.name()));
 		for problem in &problems {
 			say(&format!("deploy:   {problem}"));
 		}
-		return not_deployed(&previous);
+		return Outcome {
+			why: Some(format!("it does not fit together: {}", problems.join("; "))),
+			..not_deployed(&previous)
+		};
 	}
 
 	// Nothing to deploy only when every service runs its image and is ready.
@@ -641,7 +655,10 @@ pub(crate) fn apply(host: &mut dyn Host, target: &Target, options: &Options, clo
 				say(DATABASE_NOTE);
 				say(&stuck_note(backup.as_deref()));
 			}
-			return not_deployed(&previous);
+			return Outcome {
+				why: Some(format!("{MIGRATE} did not complete")),
+				..not_deployed(&previous)
+			};
 		}
 		if let Some(backup) = &backup {
 			say(&format!("deploy: the migrate step backed the database up to {backup}"));
@@ -678,6 +695,7 @@ pub(crate) fn apply(host: &mut dyn Host, target: &Target, options: &Options, clo
 			serving: Some(target.release.serial),
 			previous: previous.filter(|previous| previous.key != target.key).map(|previous| previous.release.serial),
 			skipped,
+			why: None,
 		};
 	};
 	let unreadable_record = recorded.is_some() && previous.is_none();
@@ -700,6 +718,7 @@ pub(crate) fn apply(host: &mut dyn Host, target: &Target, options: &Options, clo
 		say(&stuck_note(backup.as_deref()));
 		return Outcome {
 			code: EXIT_NOTHING_READY,
+			why: Some(did_not_come_up(&service)),
 			..Outcome::default()
 		};
 	};
@@ -716,12 +735,13 @@ pub(crate) fn apply(host: &mut dyn Host, target: &Target, options: &Options, clo
 			wait_all(&judged, &mut |service| host.reading(service), clock, options.ready_timeout, options.poll)
 		},
 	);
-	if let Some((service, reason)) = failure {
-		say(&format!("deploy: the previous release did not come up either: {service}: {reason}"));
+	if let Some((back_service, reason)) = failure {
+		say(&format!("deploy: the previous release did not come up either: {back_service}: {reason}"));
 		say(DATABASE_NOTE);
 		say(&stuck_note(backup.as_deref()));
 		return Outcome {
 			code: EXIT_NOTHING_READY,
+			why: Some(format!("{}, and the previous release did not come up either", did_not_come_up(&service))),
 			..Outcome::default()
 		};
 	}
@@ -735,7 +755,19 @@ pub(crate) fn apply(host: &mut dyn Host, target: &Target, options: &Options, clo
 	Outcome {
 		code: EXIT_ROLLED_BACK,
 		serving: Some(previous.release.serial),
+		why: Some(did_not_come_up(&service)),
 		..Outcome::default()
+	}
+}
+
+/// Which part of a release did not come up, as the report says it: a
+/// service by its compose name, or compose's own `up` (`"up"`, a failure
+/// no one service is named for).
+fn did_not_come_up(service: &str) -> String {
+	if service == "up" {
+		"compose's up failed".to_owned()
+	} else {
+		format!("{service} did not come up")
 	}
 }
 
@@ -1682,10 +1714,19 @@ impl Host for RealHost {
 		let [infra, compose_file] = crate::mounts::KEYED;
 		let trees = self.git(&["rev-parse", &format!("{commit}:{infra}"), &role_dir, &format!("{commit}:{compose_file}")])?;
 		let key = format!("{}:{}", release.serial, trees.split_whitespace().collect::<Vec<_>>().join(":"));
+		// A commit from before the tree stated anything requires nothing.
+		let stated = !self.git(&["ls-tree", "--name-only", commit, "--", constraints::TREE])?.trim().is_empty();
+		let text = if stated {
+			self.git(&["show", &format!("{commit}:{}", constraints::TREE)])?
+		} else {
+			String::new()
+		};
+		let requires = constraints::tree_requires(&text)?;
 		Ok(Target {
 			commit: commit.to_owned(),
 			release,
 			key,
+			requires,
 		})
 	}
 
@@ -2066,6 +2107,8 @@ mod tests {
 		releases: HashMap<String, Release>,
 		/// commit → the trees compose reads, when not the serial's own.
 		trees: HashMap<String, String>,
+		/// commit → what its tree requires (`constraints::TREE`'s text).
+		tree_requires: HashMap<String, String>,
 		main: String,
 		/// What a pull fetches: reference → image.
 		registry: HashMap<String, Image>,
@@ -2120,10 +2163,12 @@ mod tests {
 		fn at(&mut self, commit: &str) -> Result<Target, String> {
 			let release = self.releases.get(commit).cloned().ok_or_else(|| format!("no commit {commit}"))?;
 			let tree = self.trees.get(commit).cloned().unwrap_or_else(|| ["tree", &release.serial.to_string()].concat());
+			let requires = constraints::tree_requires(self.tree_requires.get(commit).map_or("", String::as_str))?;
 			Ok(Target {
 				commit: commit.to_owned(),
 				key: [release.serial.to_string(), tree].join(":"),
 				release,
+				requires,
 			})
 		}
 
@@ -2579,6 +2624,7 @@ mod tests {
 				serving: Some(2),
 				previous: Some(1),
 				skipped: false,
+				why: None,
 			}
 		);
 		assert_eq!(host.applied.as_deref(), Some("c2"));
@@ -2878,6 +2924,7 @@ mod tests {
 		}
 		assert_eq!(host.applied.as_deref(), Some("c1"));
 		assert_eq!(host.failed, ["2:tree2"]);
+		assert_eq!(outcome.why.as_deref(), Some("render did not come up"), "the report names it (#1433)");
 		assert!(said_any(&said, "render did not come up"));
 		assert!(said_any(&said, "ROLLED BACK"));
 		assert!(said_any(&said, "Nothing was restored or deleted"));
@@ -2897,6 +2944,35 @@ mod tests {
 		assert!(host.failed.is_empty(), "nothing ran, so nothing failed here");
 		assert!(said_any(&said, "does not fit together"));
 		assert!(said_any(&said, "render requires render-folders=2, but file-host provides render-folders=1"));
+	}
+
+	/// Release 250 (#1433): main's tree binds a folder only a newer
+	/// `file_host` makes, and the release pins an older one. The tree's
+	/// requirement refuses it before anything is replaced, naming the edge,
+	/// where it used to be brought up, fail, and roll back without a reason.
+	#[test]
+	fn a_tree_needing_more_than_the_release_s_images_provide_replaces_nothing() {
+		let mut host = serving(&three(ready_after(0.0), ready_after(0.0)));
+		publish(&mut host, "c2", 2, &three(ready_after(0.0), ready_after(0.0)));
+		host.tree_requires.insert("c2".to_owned(), "render-folders=2\n".to_owned());
+		let (outcome, said) = run_deploy_with(&mut host, &Options::default());
+		assert_eq!(outcome.code, EXIT_NOT_DEPLOYED);
+		assert!(ups(&host).is_empty(), "nothing is brought up");
+		assert_eq!(host.running["render"].0, "sha256:render-1");
+		assert_eq!(host.applied.as_deref(), Some("c1"));
+		assert!(host.failed.is_empty(), "nothing ran, so it is tried again once a release meets its tree");
+		let unmet = format!("{} requires render-folders=2, but file-host provides render-folders=1", constraints::TREE);
+		assert!(said_any(&said, &unmet), "{said:?}");
+		assert_eq!(outcome.why, Some(format!("it does not fit together: {unmet}")));
+
+		// The next serial carries a file_host that provides it: applied.
+		let mut spec = three(ready_after(0.0), ready_after(0.0));
+		spec[0].2 = "contract=6,render-folders=2";
+		publish(&mut host, "c3", 3, &spec);
+		host.tree_requires.insert("c3".to_owned(), "render-folders=2\n".to_owned());
+		let (outcome, _) = run_deploy_with(&mut host, &Options::default());
+		assert_eq!(outcome.code, EXIT_DEPLOYED);
+		assert_eq!(host.applied.as_deref(), Some("c3"));
 	}
 
 	#[test]
