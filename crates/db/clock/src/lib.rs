@@ -673,6 +673,23 @@ fn answer_is(value: Value) -> Result<bool, Problem> {
 	Ok(proposal && safe(it.policy) && it.policy >= 1 && safe(it.recorded_at) && safe(it.seq))
 }
 
+/// A usage stretch's body, checked by the phone's rule for it: its span,
+/// its phone and its counts, then its apps fitting in it.
+fn usage_is(value: Value) -> Result<bool, Problem> {
+	const NOT: &str = "is not what a record of its kind carries";
+	let it: Usage = serde_json::from_value(value).map_err(|err| ("body", shape(&err, NOT)))?;
+	if !(span(it.from, it.until) && it.until - it.from <= DAY_MINUTES && is_word(&it.phone) && safe(it.recorded_at) && safe(it.seq)) {
+		Ok(false)
+	} else if apps_fit(&it.apps, it.until - it.from) {
+		Ok(true)
+	} else {
+		Err((
+			"body.apps",
+			"1 to 24 [name, minutes], names distinct, each 1 to the stretch's minutes, together no more than it",
+		))
+	}
+}
+
 /// The body of a record of `kind`, checked by the phone's rule for it.
 fn body_is(kind: Kind, body: &Map<String, Value>) -> Result<(), Problem> {
 	const NOT: &str = "is not what a record of its kind carries";
@@ -752,19 +769,7 @@ fn body_is(kind: Kind, body: &Map<String, Value>) -> Result<(), Problem> {
 			absent_or_set(body, &["why"]) && !it.path.is_empty() && it.path.encode_utf16().count() <= MAX_WORD_UNITS && safe(it.routine) && safe(it.recorded_at) && safe(it.seq)
 		}
 		Kind::Answer => answer_is(value)?,
-		Kind::Usage => {
-			let it: Usage = serde_json::from_value(value).map_err(|err| ("body", shape(&err, NOT)))?;
-			if !(span(it.from, it.until) && it.until - it.from <= DAY_MINUTES && is_word(&it.phone) && safe(it.recorded_at) && safe(it.seq)) {
-				false
-			} else if !apps_fit(&it.apps, it.until - it.from) {
-				return Err((
-					"body.apps",
-					"1 to 24 [name, minutes], names distinct, each 1 to the stretch's minutes, together no more than it",
-				));
-			} else {
-				true
-			}
-		}
+		Kind::Usage => usage_is(value)?,
 		Kind::Alarm => {
 			let it: Alarm = serde_json::from_value(value).map_err(|err| ("body", shape(&err, NOT)))?;
 			if !(absent_or_set(body, &["next", "off"]) && is_word(&it.phone) && it.next.is_none_or(safe) && safe(it.recorded_at) && safe(it.seq)) {

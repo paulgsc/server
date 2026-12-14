@@ -1264,7 +1264,7 @@ async fn down_of_the_last_rebuild_refuses_a_held_alarm() {
 }
 
 /// 45 minutes of use from 18:00 on Clock day 1078, as the phone sends it:
-/// YouTube in front for 32 of them, X for 8.
+/// `YouTube` in front for 32 of them, `X` for 8.
 fn usage(id: &str) -> Value {
 	record(
 		id,
@@ -1287,7 +1287,7 @@ fn a_usage_stretch_is_taken_and_kept_as_sent() {
 	day["body"]["apps"] = json!([["YouTube", 1440]]);
 	assert!(parse("u1", day.to_string().as_bytes()).is_ok(), "a whole day, one app in front throughout");
 	let mut many = usage("u1");
-	many["body"]["apps"] = json!((0..24).map(|n| json!([format!("app{n}"), 1])).collect::<Vec<_>>());
+	many["body"]["apps"] = json!((0..24).map(|n| json!([String::from("app") + &n.to_string(), 1])).collect::<Vec<_>>());
 	assert!(parse("u1", many.to_string().as_bytes()).is_ok(), "24 apps");
 	for name in ["é".repeat(64), "😀".repeat(32)] {
 		let mut edge = usage("u1");
@@ -1298,7 +1298,7 @@ fn a_usage_stretch_is_taken_and_kept_as_sent() {
 
 #[test]
 fn a_usage_stretch_the_phone_would_refuse_is_refused() {
-	let twenty_five: Vec<Value> = (0..25).map(|n| json!([format!("app{n}"), 1])).collect();
+	let twenty_five: Vec<Value> = (0..25).map(|n| json!([String::from("app") + &n.to_string(), 1])).collect();
 	for (apps, why) in [
 		(json!([]), "no app"),
 		(json!(twenty_five), "25 apps"),
