@@ -281,10 +281,29 @@ mod tests {
 		let (status, _) = call(&state, Method::PUT, &put_path("a2"), Some(&phone), Some(unknown.to_string())).await;
 		assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
 
-		// The next alarm the phone's clock will ring (paulgsc/some-ui#3703):
-		// kept like any record, again `unchanged`, read back by its day; with
-		// no `next` it is kept, `next: null` or one before the reading is a
-		// `422`, the latter naming `next`.
+		let (status, answer) = call(&state, Method::GET, "/clock/records?from=3&until=5", Some(&phone), None).await;
+		assert_eq!(status, StatusCode::OK);
+		assert_eq!(answer, json!({ "records": [sent, spaced] }));
+		let (status, answer) = call(&state, Method::GET, "/clock/records?from=4&until=4", Some(&phone), None).await;
+		assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{answer}");
+		let (status, answer) = call(&state, Method::GET, "/clock/records?from=x", Some(&phone), None).await;
+		assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+		let named = answer.to_string();
+		assert!(named.contains("from") && named.contains("until"), "both bounds are named: {answer}");
+		assert_eq!(
+			call(&state, Method::GET, "/clock/records?from=0&until=63", Some(&phone), None).await.0,
+			StatusCode::UNPROCESSABLE_ENTITY
+		);
+	}
+
+	/// The next alarm the phone's clock will ring (paulgsc/some-ui#3703): kept
+	/// like any record, again `unchanged`, read back by its day; with no
+	/// `next` it is kept, `next: null` or one before the reading is a `422`,
+	/// the latter naming `next`.
+	#[tokio::test]
+	async fn an_alarm_is_kept_with_or_without_next_and_read_back_by_day() {
+		let state = state().await;
+		let phone = session(&state, A).await;
 		let alarm =
 			json!({ "id": "k1", "kind": "alarm", "day": 20_764, "recordedAt": "2026-12-14T03:10:00.000Z", "body": { "next": 29_900_520, "recordedAt": 29_899_800, "seq": 412 } });
 		for change in ["added", "unchanged"] {
@@ -307,20 +326,6 @@ mod tests {
 		assert!(answer.to_string().contains("\"body.next\""), "the refusal names next: {answer}");
 		let (status, answer) = call(&state, Method::GET, "/clock/records?from=20763&until=20765", Some(&phone), None).await;
 		assert_eq!((status, answer), (StatusCode::OK, json!({ "records": [unset, alarm] })));
-
-		let (status, answer) = call(&state, Method::GET, "/clock/records?from=3&until=5", Some(&phone), None).await;
-		assert_eq!(status, StatusCode::OK);
-		assert_eq!(answer, json!({ "records": [sent, spaced] }));
-		let (status, answer) = call(&state, Method::GET, "/clock/records?from=4&until=4", Some(&phone), None).await;
-		assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{answer}");
-		let (status, answer) = call(&state, Method::GET, "/clock/records?from=x", Some(&phone), None).await;
-		assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
-		let named = answer.to_string();
-		assert!(named.contains("from") && named.contains("until"), "both bounds are named: {answer}");
-		assert_eq!(
-			call(&state, Method::GET, "/clock/records?from=0&until=63", Some(&phone), None).await.0,
-			StatusCode::UNPROCESSABLE_ENTITY
-		);
 	}
 
 	/// No session is `401`, a browser's `403` (Clock is the APK's); each
