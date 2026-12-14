@@ -1,0 +1,21 @@
+# What this tree's compose files require of the release's images
+# (docs/release.md, "Constraints": the tree is a requirer, #1433).
+#
+# Home applies a release's images on main's tree at deploy time (RL11), so the
+# tree can need more of an image than the release it is paired with provides.
+# Release 250 did: its tree bound ${STORAGE}/conversation-renders into render
+# (call-render.yml), a folder only a newer file_host image makes, and its
+# file_host image was older, so render could not start and the release rolled
+# back. `envctl deploy` reads this file at main's commit and refuses, before
+# `up`, a release whose images do not meet it (`release/constraints.rs`).
+#
+# One `name=value` pair per line, as an `io.paulgsc.requires` label writes
+# them; `#` starts a comment.
+#
+# render-folders: every folder a compose file binds from ${STORAGE} as a local
+# volume (`device: ${STORAGE…}/<folder>`) must exist before compose creates the
+# container, and file_host's image makes each one. So the tree requires the
+# epoch since which file_host makes every folder it binds:
+# `contract::BOUND_FOLDERS` in apps/servers/file_host/src/contract.rs, whose
+# test holds this line to them.
+render-folders=5
