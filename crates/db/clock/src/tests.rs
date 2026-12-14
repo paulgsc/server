@@ -1263,7 +1263,8 @@ async fn down_of_the_last_rebuild_refuses_a_held_alarm() {
 	assert_eq!(schema(&pool).await, fresh, "and leaves the table as it was");
 }
 
-/// 45 minutes of use from 18:00 on Clock day 1078, as the phone sends it:
+/// 45 minutes of use from 05:00 on Clock day 1078, read at 06:20, as the
+/// phone sends it:
 /// `YouTube` in front for 32 of them, `X` for 8.
 fn usage(id: &str) -> Value {
 	record(
@@ -1280,7 +1281,7 @@ fn a_usage_stretch_is_taken_and_kept_as_sent() {
 	let parsed = parse("u1", stretch.to_string().as_bytes()).unwrap();
 	assert_eq!(parsed.canonical(), stretch.to_string());
 	assert_eq!(parsed.kind().as_str(), "usage");
-	let wire = br#"{"body":{"apps":[["YouTube",32],["X",8]],"from":1552620,"phone":"5f0c9a2e","recordedAt":1552700,"seq":7,"until":1552665},"day":1078,"id":"u9","kind":"usage","recordedAt":"2026-12-14T18:45:00.000Z"}"#;
+	let wire = br#"{"body":{"apps":[["YouTube",32],["X",8]],"from":1552620,"phone":"5f0c9a2e","recordedAt":1552700,"seq":7,"until":1552665},"day":1078,"id":"u9","kind":"usage","recordedAt":"2026-12-14T06:20:00.000Z"}"#;
 	assert_eq!(parse("u9", wire).unwrap().canonical().as_bytes(), wire, "the phone's own example");
 	let mut day = usage("u1");
 	day["body"]["until"] = json!(1_552_620 + 1440);
@@ -1321,7 +1322,6 @@ fn a_usage_stretch_the_phone_would_refuse_is_refused() {
 		("until", json!(1_552_620 + 1441)),
 		("until", json!(null)),
 		("from", json!(1.5)),
-		("from", json!(9_007_199_254_740_992_i64)),
 		("apps", json!(null)),
 		("apps", json!({ "YouTube": 32 })),
 		("apps", json!([["YouTube", 32, "extra"]])),
@@ -1342,6 +1342,12 @@ fn a_usage_stretch_the_phone_would_refuse_is_refused() {
 		let mut body = usage("u1");
 		body["body"][key] = value;
 		assert_eq!(fields(&body), ["body"], "{key}: {}", body["body"][key]);
+	}
+	for (from, why) in [(-9_007_199_254_740_992_i64, "from below the safe range"), (9_007_199_254_740_991 - 44, "until above it")] {
+		let mut body = usage("u1");
+		body["body"]["from"] = json!(from);
+		body["body"]["until"] = json!(from + 45);
+		assert_eq!(fields(&body), ["body"], "{why}, the span otherwise fine");
 	}
 	for key in ["from", "until", "apps", "phone", "recordedAt", "seq"] {
 		let mut body = usage("u1");

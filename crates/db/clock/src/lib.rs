@@ -171,7 +171,8 @@ pub enum Kind {
 	/// install made, only when it changes; home only keeps what was read. Its
 	/// day is the day it was read, not the day the alarm rings: a reading
 	/// taken at 23:00 for 06:00 the next day is filed the day before, so a
-	/// reader of a day reads the days before it to see a cancel or a move. The phone owns that rule and home does not check it.
+	/// reader of a day reads the days before it to see a cancel or a move.
+	/// The phone owns that rule and home does not check it.
 	Alarm,
 	/// A stretch of phone use, by the minutes each app was in front, as the
 	/// phone read it (`UsageStatsManager`; paulgsc/some-ui#3703): evidence of
@@ -464,9 +465,11 @@ const USAGE_APPS: usize = 24;
 /// phone splits a stretch at local midnight), each app in front by name with
 /// its whole minutes (`[name, minutes]`), the `phone` that read it (a
 /// random id its install made, as an alarm names it), and the phone's own
-/// `recordedAt` and `seq`. Unlike the older kinds, a field the phone does not send is
-/// refused, not kept: the body holds app names and nothing else of what was
-/// on the phone.
+/// `recordedAt` and `seq`. As in an alarm, a field the phone does not send
+/// is refused, not kept: the body holds app names and nothing else of what
+/// was on the phone. A body out of this shape (an entry not exactly a string
+/// and an integer, say) is refused as `body`; one in it whose apps do not
+/// fit the stretch, as `body.apps`.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 struct Usage {
@@ -683,6 +686,7 @@ fn usage_is(value: Value) -> Result<bool, Problem> {
 	} else if apps_fit(&it.apps, it.until - it.from) {
 		Ok(true)
 	} else {
+		// "1 to 24" is `USAGE_APPS`: change both together.
 		Err((
 			"body.apps",
 			"1 to 24 [name, minutes], names distinct, each 1 to the stretch's minutes, together no more than it",

@@ -3273,11 +3273,11 @@ the way `CLAUDE.md`'s "Drift is loud" asks.
     `down_of_the_last_rebuild_refuses_a_held_answer`,
     `an_alarm_is_taken_and_kept_as_sent`,
     `an_alarm_the_phone_would_refuse_is_refused`,
-    `an_alarm_is_stored_once_and_read_back_by_day` and
+    `an_alarm_is_stored_once_and_read_back_by_day`,
     `down_of_the_last_rebuild_refuses_a_held_alarm`,
     `a_usage_stretch_is_taken_and_kept_as_sent`,
     `a_usage_stretch_the_phone_would_refuse_is_refused`,
-    `a_usage_stretch_is_stored_once_and_read_back_by_day`,
+    `a_usage_stretch_is_stored_once_and_read_back_by_day` and
     `down_of_the_last_rebuild_refuses_a_held_usage_stretch`;
     `file_host`'s `clock_record_has_one_production_writer_which_holds_its_kinds`
     (no production `INSERT` or `REPLACE` literal into the table but
@@ -3290,10 +3290,12 @@ the way `CLAUDE.md`'s "Drift is loud" asks.
     SQL built at run time, which `git grep -n clock_record -- '*.rs'` shows
     today; that an alarm's or a usage stretch's `phone` is a random id and
     never the device's name, which only the phone keeps (home checks it is a
-    word, not what it says); and that nothing at home keys on `phone`, which
-    no test or script checks: `git grep -nE '\.phone\b|\$\.phone' --
-    crates/db/clock apps/servers/file_host/src/handlers/clock.rs` shows
-    today only `body_is` checking that each is a word.
+    word, not what it says); that a usage stretch's app names are the names
+    the phone shows, never a package id, which only the phone keeps (home
+    checks each is a word); and that nothing at home keys on `phone`, which
+    no test or script checks: `git grep -nE '\$\.phone|it\.phone' --
+    '*.rs' '*.sql'` shows today only `usage_is` and `body_is` checking that
+    each is a word.
 
 ## What is still exposed
 
