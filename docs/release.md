@@ -82,6 +82,14 @@ per CLAUDE.md, "Drift is loud, not silent".
   again from the pulled images before `up`, where every image is read
   (`apps/envctl/src/release/constraints.rs`, called by `deploy.rs`): an
   unmet requirement replaces nothing. The two sides run on the same cases.
+  The release's tree is a requirer too (#1433): `infra/compose/requires.txt`,
+  read at the commit the deploy applies (RL11), states what its compose files
+  need of the images, and the deploy holds the images to it as it holds them
+  to each other. CI holds only the server's images as built to it
+  (`check_release.py --self-test`), not the release's pinned ones: a tree
+  change lands before the image that meets it is published, so until the next
+  serial carries that image, the deploy refuses main's tree and home stays on
+  the release it runs.
 - **RL10. A release's tree holds only what git holds** (C344). The deploy runs
   compose on a worktree of the checkout at the release's commit, where
   `REPO_ROOT` is that worktree. So every `${REPO_ROOT}/…` bind mount is a
@@ -187,10 +195,19 @@ it, which a test holds equal to the Dockerfile's label:
 | Edge | Provided by | Required by | Constant |
 |---|---|---|---|
 | `contract` | file_host | (clients, through `/compat`) | `CONTRACT_EPOCH`, `apps/servers/file_host/src/contract.rs` |
-| `render-folders` | file_host | render (some-ui, U2 #792) | `RENDER_FOLDERS_EPOCH`, same file |
+| `render-folders` | file_host | render (some-ui, U2 #792); the tree, for every folder its compose files bind from `${STORAGE}` (#1433) | `RENDER_FOLDERS_EPOCH` and `BOUND_FOLDERS`, same file; the tree's `infra/compose/requires.txt` |
 | `rust-runner-protocol` | rust-runner | file_host | `protocol::EPOCH`, `crates/rust_rounds_wire/src/protocol.rs` |
 | `nats-subjects` (subjects and payloads; only subjects are pinned by a test) | orchestrator | file_host | `NATS_SUBJECTS_EPOCH`, `crates/ws-events/src/events/common/event_type.rs` |
 | `resume-api` (since 2026-11-20, some-ui#3275) | resume-render | www (its `/api/resume/` proxy) | some-ui's, beside `packages/ui/resume/scripts/serve.mjs` |
+
+A folder a compose file binds from `${STORAGE}` as a local volume must exist
+before compose creates the container that mounts it, and Docker never makes
+one: file_host's image does, at start. So a new bound folder is a raise of
+`render-folders`, even when no older render reads it, and the tree's
+`infra/compose/requires.txt` rises with it (`contract::BOUND_FOLDERS`, whose
+test holds the two together). Release 250 (#1433) is why: its tree bound
+`conversation-renders`, its file_host image was one that did not make it,
+and render could not start, so the release rolled back.
 
 `render-folders` covers the folders render reads and file_host writes:
 `call-weeks`, `preview-requests`, `rust-essays` (`playoff-delta-episodes`
@@ -286,7 +303,9 @@ choice of a deploy only the owner starts.
   (home runs it), `rolled-back` (the previous release was put back),
   `refused` (nothing was replaced, or it failed here before) or `stuck`
   (nothing ready: the owner has to look); `reason`, for all but `ready`, is
-  fixed words, never a log line. A pass that could not read main tried no
+  the deploy's own words, never a log line, and names what failed where the
+  deploy knows it: the service that did not come up, or each requirement the
+  set or its tree left unmet (#1433), cut to the mailbox's 500 characters. A pass that could not read main tried no
   release and reports nothing. A report the mailbox will never take (too
   big, or the release has used its 99 names) is dropped and counted;
   one it cannot take yet stays, in order. A deploy never waits on the

@@ -72,7 +72,39 @@ pub const OLDEST_SUPPORTED: u32 = 1;
 /// worker's `asset` job; and a status folder may hold `<key>.again.log`, a
 /// failed log the owner's Run again moved aside, which is no failure. A
 /// render that requires 3 still runs against this.
-pub const RENDER_FOLDERS_EPOCH: u32 = 4;
+///
+/// 5 (#1433): `conversation-renders` (`conversation_renders::start`), which
+/// the tree binds into render (`infra/compose/call-render.yml`). A new
+/// folder changes no layout an older render reads, but a folder the tree
+/// binds must exist before compose creates the container, and only an image
+/// that makes it can: release 250 paired a tree that bound it with an image
+/// that did not make it, and rolled back. Each folder the tree binds is in
+/// [`BOUND_FOLDERS`], and the tree requires the highest epoch there
+/// (`infra/compose/requires.txt`). A render that requires 4 still runs
+/// against this.
+pub const RENDER_FOLDERS_EPOCH: u32 = 5;
+
+/// Each folder a compose file binds from `${STORAGE}`, and the epoch since
+/// which `file_host`'s image makes it.
+///
+/// Every `file_host` image that provides that [`RENDER_FOLDERS_EPOCH`] makes
+/// the folder before it answers its health check (`file-host`, or the
+/// renders intake for `call-weeks` and `clip-walks`; both run this image).
+///
+/// Docker never makes a bind volume's folder, so a release whose image does
+/// not make one cannot start what mounts it (#1433). A new bound folder joins
+/// here at a raised epoch, and `infra/compose/requires.txt` rises to it;
+/// `the_tree_requires_every_folder_it_binds` fails until both have.
+pub const BOUND_FOLDERS: [(&str, u32); 8] = [
+	("call-weeks", 4),
+	("cards-essays", 4),
+	("clip-walks", 4),
+	("conversation-renders", 5),
+	("interview-essays", 4),
+	("preview-requests", 4),
+	("report-weeks", 4),
+	("rust-essays", 4),
+];
 
 /// The route surface [`CONTRACT_EPOCH`] was last set for.
 ///
@@ -151,6 +183,42 @@ mod tests {
 		.concat();
 		assert_eq!(label("provides"), provides);
 		assert_eq!(label("requires"), requires);
+	}
+
+	/// Every folder a compose file binds from `${STORAGE}` is one this image
+	/// makes, at an epoch it provides, and the tree requires the highest
+	/// such epoch, so no release pairs a tree with an image that does not
+	/// make what it binds (#1433; docs/release.md, "Constraints").
+	#[test]
+	fn the_tree_requires_every_folder_it_binds() {
+		let compose = concat!(env!("CARGO_MANIFEST_DIR"), "/../../../infra/compose");
+		let mut bound = Vec::new();
+		for entry in std::fs::read_dir(compose).unwrap() {
+			let path = entry.unwrap().path();
+			if path.extension().is_some_and(|extension| extension == "yml") {
+				let text = std::fs::read_to_string(&path).unwrap();
+				for line in text.lines().map(str::trim).filter(|line| line.starts_with("device: ${STORAGE")) {
+					bound.push(line.rsplit('/').next().unwrap().to_owned());
+				}
+			}
+		}
+		assert!(bound.len() >= BOUND_FOLDERS.len(), "{bound:?}");
+		let mut highest = 0;
+		for folder in &bound {
+			let Some((_, epoch)) = BOUND_FOLDERS.iter().find(|(name, _)| name == folder) else {
+				panic!("infra/compose binds ${{STORAGE}}/{folder}, which contract::BOUND_FOLDERS does not name: add it at a raised RENDER_FOLDERS_EPOCH");
+			};
+			highest = highest.max(*epoch);
+		}
+		assert!(BOUND_FOLDERS.iter().all(|(_, epoch)| *epoch <= RENDER_FOLDERS_EPOCH));
+		let tree = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../../../infra/compose/requires.txt")).unwrap();
+		let stated: Vec<&str> = tree.lines().map(str::trim).filter(|line| line.starts_with("render-folders=")).collect();
+		let expected = ["render-folders=", &highest.to_string()].concat();
+		assert_eq!(
+			stated,
+			[expected.as_str()],
+			"infra/compose/requires.txt must require render-folders={highest}, the epoch since which file_host makes every folder the tree binds"
+		);
 	}
 
 	/// A route change is a contract change: this fails, naming the new

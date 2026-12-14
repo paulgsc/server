@@ -54,6 +54,13 @@ from pathlib import Path
 REPO_ROOT = Path(__file__).resolve().parent.parent
 RELEASE = REPO_ROOT / "deploy" / "home" / "release.json"
 DETECT = REPO_ROOT / ".github" / "scripts" / "detect" / "src" / "main.rs"
+# What the release's tree requires of its images (#1433). envctl's deploy
+# holds the release to it at main's commit (`constraints::TREE`); here the
+# self-test holds the server images as built to it. Not the release's pinned
+# images: a tree change lands before the image that meets it is published,
+# so that pairing is the deploy's to refuse (docs/release.md, RL9).
+TREE = REPO_ROOT / "infra" / "compose" / "requires.txt"
+TREE_NAME = "infra/compose/requires.txt"
 
 PROVIDES = "io.paulgsc.provides"
 REQUIRES = "io.paulgsc.requires"
@@ -112,6 +119,20 @@ class Constraints:
 def constraints(labels: dict[str, str] | None) -> Constraints:
     labels = labels or {}
     return Constraints(pairs(labels.get(PROVIDES, "")), pairs(labels.get(REQUIRES, "")))
+
+
+def tree_requires(text: str) -> Constraints:
+    """What the tree requires, from `TREE`'s text: one pair a line, `#`
+    comments. As envctl's `constraints::tree_requires` reads it."""
+    lines = [line.partition("#")[0].strip() for line in text.splitlines()]
+    lines = [line for line in lines if line]
+    for line in lines:
+        if "," in line:
+            raise Malformed(f"{TREE_NAME}: `{line}` holds more than one pair; write one a line")
+    try:
+        return Constraints({}, pairs(",".join(lines)))
+    except Malformed as err:
+        raise Malformed(f"{TREE_NAME}: {err}") from err
 
 
 def meets(provided: str, required: str) -> bool:
@@ -445,6 +466,23 @@ class Tests(unittest.TestCase):
             constraints(found)
             checked += 1
         self.assertGreaterEqual(checked, 3)
+
+    def test_a_tree_needing_a_newer_file_host_than_the_release_s_is_named(self) -> None:
+        """Release 250's shape (#1433): the tree binds a folder only a newer file_host makes."""
+        images = {"file-host": constraints(label("contract=36,render-folders=4")), TREE_NAME: tree_requires("render-folders=5  # conversation-renders\n")}
+        self.assertEqual(unmet(images), [f"{TREE_NAME} requires render-folders=5, but file-host provides render-folders=4"])
+        images["file-host"] = constraints(label("contract=37,render-folders=5"))
+        self.assertEqual(unmet(images), [])
+        for bad in ("render-folders", "a=1\na=2", "a=1,b=2"):
+            with self.assertRaises(Malformed):
+                tree_requires(bad)
+
+    def test_the_server_images_as_built_meet_the_tree(self) -> None:
+        """What the tree requires, the server's Dockerfiles as they stand provide."""
+        images = {name: constraints(dockerfile_labels(REPO_ROOT / "infra" / "docker" / f"Dockerfile.{name}")) for name in ("server", "orchestrator", "rust-runner")}
+        tree = tree_requires(TREE.read_text())
+        self.assertTrue(tree.requires)
+        self.assertEqual(unmet({**images, TREE_NAME: tree}), [])
 
     def test_the_server_images_as_built_fit_together(self) -> None:
         """file_host, orchestrator and rust-runner, as their Dockerfiles stand, meet each other."""

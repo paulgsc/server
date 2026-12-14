@@ -456,20 +456,26 @@ pub(crate) struct Report {
 }
 
 /// A pass's report, from its exit status, whether it stayed on the previous
-/// release because main's failed here before, and the release it tried.
-/// Fixed words only: never a log line, which could carry anything a
-/// container printed. None when the pass tried nothing (main could not be
-/// read): there is no release to say anything of.
-pub(crate) fn report_of(code: u8, skipped: bool, tried: Option<(u64, String)>, at: i64) -> Option<Report> {
+/// release because main's failed here before, what the deploy said went
+/// wrong (`deploy::Outcome::why`), and the release it tried. The deploy's
+/// own words only: never a log line, which could carry anything a container
+/// printed. `why` names the part that failed (a service, an unmet
+/// requirement), so a rollback says which without home's journal (#1433).
+/// None when the pass tried nothing (main could not be read): there is no
+/// release to say anything of.
+pub(crate) fn report_of(code: u8, skipped: bool, why: Option<&str>, tried: Option<(u64, String)>, at: i64) -> Option<Report> {
 	let (serial, commit) = tried?;
-	let (outcome, reason) = match code {
-		deploy::EXIT_DEPLOYED if skipped => ("refused", Some("it failed on home before, and is skipped until a newer release forms")),
-		deploy::EXIT_DEPLOYED => ("ready", None),
-		deploy::EXIT_ROLLED_BACK => ("rolled-back", Some("it did not come up; the previous release was put back")),
-		deploy::EXIT_NOTHING_READY => ("stuck", Some("it did not come up, and nothing could be put back: home needs the owner")),
-		_ => (
+	let (outcome, reason) = match (code, why) {
+		(deploy::EXIT_DEPLOYED, _) if skipped => ("refused", Some("it failed on home before, and is skipped until a newer release forms".to_owned())),
+		(deploy::EXIT_DEPLOYED, _) => ("ready", None),
+		(deploy::EXIT_ROLLED_BACK, Some(why)) => ("rolled-back", Some(format!("{why}; the previous release was put back"))),
+		(deploy::EXIT_ROLLED_BACK, None) => ("rolled-back", Some("it did not come up; the previous release was put back".to_owned())),
+		(deploy::EXIT_NOTHING_READY, Some(why)) => ("stuck", Some(format!("{why}; nothing could be put back: home needs the owner"))),
+		(deploy::EXIT_NOTHING_READY, None) => ("stuck", Some("it did not come up, and nothing could be put back: home needs the owner".to_owned())),
+		(_, Some(why)) => ("refused", Some(format!("it was not applied, and nothing was replaced: {why}"))),
+		(_, None) => (
 			"refused",
-			Some("it was not applied, and nothing was replaced: `journalctl -u home-deploy` on home says why"),
+			Some("it was not applied, and nothing was replaced: `journalctl -u home-deploy` on home says why".to_owned()),
 		),
 	};
 	Some(Report {
@@ -477,8 +483,25 @@ pub(crate) fn report_of(code: u8, skipped: bool, tried: Option<(u64, String)>, a
 		commit,
 		at,
 		outcome,
-		reason: reason.map(str::to_owned),
+		reason: reason.map(|reason| within(&reason, REASON_CHARS)),
 	})
+}
+
+/// The most characters a report's reason may hold (the mailbox's rule,
+/// some-ui `apps/mailbox/src/deploy-shapes.ts`).
+const REASON_CHARS: usize = 500;
+
+/// `text` as the mailbox takes a reason: one line, at most
+/// [`REASON_CHARS`], cut with an ellipsis when longer.
+fn within(text: &str, most: usize) -> String {
+	let line: String = text.chars().map(|c| if c.is_control() || c == '\u{2028}' || c == '\u{2029}' { ' ' } else { c }).collect();
+	let line = line.trim();
+	if line.chars().count() <= most {
+		return line.to_owned();
+	}
+	let mut cut: String = line.chars().take(most - 1).collect::<String>().trim_end().to_owned();
+	cut.push('…');
+	cut
 }
 
 impl Report {
@@ -823,8 +846,8 @@ pub(crate) fn repeats(last: Option<&(u64, String)>, report: &Report) -> bool {
 /// last one. Never fails the pass; what it cannot do it says, and each
 /// report lost (not queued, or the oldest dropped past [`OUTBOX_KEPT`]) is
 /// handed to `count` as `report_failed` (#1326).
-pub(crate) fn record(host: &RealHost, code: u8, skipped: bool, tried: Option<(u64, String)>, at: i64, count: &mut dyn FnMut(&str)) {
-	let Some(report) = report_of(code, skipped, tried, at) else {
+pub(crate) fn record(host: &RealHost, outcome: &deploy::Outcome, tried: Option<(u64, String)>, at: i64, count: &mut dyn FnMut(&str)) {
+	let Some(report) = report_of(outcome.code, outcome.skipped, outcome.why.as_deref(), tried, at) else {
 		println!("deploy: main's release could not be read, so there is no release to report to the mailbox");
 		return;
 	};
@@ -1163,7 +1186,7 @@ mod tests {
 	/// only said.
 	#[test]
 	fn an_outbox_or_cursor_that_cannot_be_written_is_counted() {
-		let report = report_of(deploy::EXIT_DEPLOYED, false, Some(tried(205)), 1_796_464_800).unwrap();
+		let report = report_of(deploy::EXIT_DEPLOYED, false, None, Some(tried(205)), 1_796_464_800).unwrap();
 		let mut side = FakeSide {
 			outbox: queue(Vec::new(), &report),
 			down: Some(Down::Write),
@@ -1198,7 +1221,7 @@ mod tests {
 		let blocker = state.join(".reports.json.tmp");
 		std::fs::create_dir_all(blocker.join("held")).unwrap();
 		let mut counted = Vec::new();
-		record(&host, deploy::EXIT_DEPLOYED, false, Some(tried(205)), 1_796_464_800, &mut |what| {
+		record(&host, &deploy::Outcome::default(), Some(tried(205)), 1_796_464_800, &mut |what| {
 			counted.push(what.to_owned());
 		});
 		assert_eq!(counted, ["report_failed"]);
@@ -1206,7 +1229,7 @@ mod tests {
 		assert_eq!(host.last_reported().unwrap(), None, "never the last reported");
 
 		std::fs::remove_dir_all(&blocker).unwrap();
-		record(&host, deploy::EXIT_DEPLOYED, false, Some(tried(205)), 1_796_464_900, &mut |what| {
+		record(&host, &deploy::Outcome::default(), Some(tried(205)), 1_796_464_900, &mut |what| {
 			counted.push(what.to_owned());
 		});
 		assert_eq!(counted, ["report_failed"], "nothing more");
@@ -1224,7 +1247,7 @@ mod tests {
 		let host = RealHost::new(dir.clone(), &state, "home", None, Vec::new()).unwrap();
 		let mut counted = Vec::new();
 		for serial in 1..=u64::try_from(OUTBOX_KEPT).unwrap() + 2 {
-			record(&host, deploy::EXIT_DEPLOYED, false, Some(tried(serial)), 0, &mut |what| {
+			record(&host, &deploy::Outcome::default(), Some(tried(serial)), 0, &mut |what| {
 				counted.push(what.to_owned());
 			});
 		}
@@ -1242,7 +1265,7 @@ mod tests {
 		std::fs::create_dir_all(&state).unwrap();
 		std::fs::write(state.join("relay.json"), "not json").unwrap();
 		let host = RealHost::new(dir.clone(), &state, "home", None, Vec::new()).unwrap();
-		record(&host, deploy::EXIT_DEPLOYED, false, Some(tried(205)), 0, &mut |what| panic!("{what}"));
+		record(&host, &deploy::Outcome::default(), Some(tried(205)), 0, &mut |what| panic!("{what}"));
 		assert_eq!(host.last_reported().unwrap(), Some((205, "ready".to_owned())));
 		std::fs::remove_dir_all(&dir).unwrap();
 	}
@@ -1255,7 +1278,7 @@ mod tests {
 		std::fs::create_dir_all(&state).unwrap();
 		let host = RealHost::new(dir.clone(), &state, "home", None, Vec::new()).unwrap();
 		host.set_relay_cursor(9).unwrap();
-		record(&host, deploy::EXIT_DEPLOYED, false, Some(tried(205)), 0, &mut |what| panic!("{what}"));
+		record(&host, &deploy::Outcome::default(), Some(tried(205)), 0, &mut |what| panic!("{what}"));
 		assert_eq!(host.relay_cursor().unwrap(), 9);
 		assert_eq!(host.last_reported().unwrap(), Some((205, "ready".to_owned())));
 		std::fs::remove_dir_all(&dir).unwrap();
@@ -1293,8 +1316,8 @@ mod tests {
 
 	#[test]
 	fn reports_are_posted_in_order_and_a_failure_keeps_them_and_is_counted() {
-		let first = report_of(deploy::EXIT_DEPLOYED, false, Some(tried(205)), 1_796_464_800).unwrap();
-		let second = report_of(deploy::EXIT_ROLLED_BACK, false, Some(tried(206)), 1_796_470_000).unwrap();
+		let first = report_of(deploy::EXIT_DEPLOYED, false, None, Some(tried(205)), 1_796_464_800).unwrap();
+		let second = report_of(deploy::EXIT_ROLLED_BACK, false, None, Some(tried(206)), 1_796_470_000).unwrap();
 		let outbox = queue(queue(Vec::new(), &first), &second);
 		let mut side = FakeSide {
 			outbox: outbox.clone(),
@@ -1311,11 +1334,11 @@ mod tests {
 	}
 
 	/// The body some-ui#3677's mailbox takes: `{schema, serial, commit, at,
-	/// outcome, reason?}`, the reason for anything but `ready`, in fixed words.
+	/// outcome, reason?}`, the reason for anything but `ready`, in the deploy's own words.
 	#[test]
 	fn a_report_says_what_became_of_the_release_tried_in_fixed_words() {
 		let commit = "c".repeat(40);
-		let ready = report_of(deploy::EXIT_DEPLOYED, false, Some(tried(205)), 1_796_464_800).unwrap();
+		let ready = report_of(deploy::EXIT_DEPLOYED, false, None, Some(tried(205)), 1_796_464_800).unwrap();
 		assert_eq!(
 			ready.body(),
 			json!({"schema": "some-ui.deploy-applied/1", "serial": 205, "commit": commit, "at": "2026-12-05T10:00:00Z", "outcome": "ready"})
@@ -1326,7 +1349,7 @@ mod tests {
 			(deploy::EXIT_NOT_DEPLOYED, false, "refused"),
 			(deploy::EXIT_NOTHING_READY, false, "stuck"),
 		] {
-			let report = report_of(code, skipped, Some(tried(206)), 0).unwrap();
+			let report = report_of(code, skipped, None, Some(tried(206)), 0).unwrap();
 			assert_eq!((report.outcome, report.serial), (outcome, 206));
 			let reason = report.reason.unwrap();
 			// The mailbox's rule: 1-500 chars, no control character, no U+2028
@@ -1335,7 +1358,35 @@ mod tests {
 			assert!(!reason.chars().any(|c| c.is_control() || c == '\u{2028}' || c == '\u{2029}'), "{reason}");
 			assert_eq!(reason.trim(), reason);
 		}
-		assert_eq!(report_of(deploy::EXIT_NOT_DEPLOYED, false, None, 0), None, "nothing tried, nothing to report");
+		assert_eq!(report_of(deploy::EXIT_NOT_DEPLOYED, false, None, None, 0), None, "nothing tried, nothing to report");
+	}
+
+	/// What the deploy says went wrong is the reason's subject, so a
+	/// rollback names its service and a refusal its unmet requirement
+	/// (#1433), within the mailbox's rule however long it runs.
+	#[test]
+	fn a_report_names_what_failed_when_the_deploy_knows() {
+		let reason = |code, why: &str| report_of(code, false, Some(why), Some(tried(250)), 0).unwrap().reason.unwrap();
+		assert_eq!(
+			reason(deploy::EXIT_ROLLED_BACK, "render did not come up"),
+			"render did not come up; the previous release was put back"
+		);
+		assert_eq!(
+			reason(deploy::EXIT_NOTHING_READY, "render did not come up"),
+			"render did not come up; nothing could be put back: home needs the owner"
+		);
+		assert_eq!(
+			reason(
+				deploy::EXIT_NOT_DEPLOYED,
+				"it does not fit together: infra/compose/requires.txt requires render-folders=5, but file-host provides render-folders=4"
+			),
+			"it was not applied, and nothing was replaced: it does not fit together: \
+			 infra/compose/requires.txt requires render-folders=5, but file-host provides render-folders=4"
+		);
+		let long = reason(deploy::EXIT_NOT_DEPLOYED, &"x requires y=1; ".repeat(60));
+		assert_eq!(long.chars().count(), 500, "{long}");
+		assert!(long.ends_with('…') && long.trim() == long, "{long}");
+		assert!(!reason(deploy::EXIT_ROLLED_BACK, "a\nb").chars().any(char::is_control));
 	}
 
 	#[test]
@@ -1349,7 +1400,7 @@ mod tests {
 	fn the_outbox_keeps_the_newest() {
 		let mut outbox = Vec::new();
 		for serial in 0..30 {
-			outbox = queue(outbox, &report_of(0, false, Some(tried(serial)), 0).unwrap());
+			outbox = queue(outbox, &report_of(0, false, None, Some(tried(serial)), 0).unwrap());
 		}
 		assert_eq!(outbox.len(), OUTBOX_KEPT);
 		assert_eq!(outbox[0]["serial"], json!(10));
@@ -1359,7 +1410,7 @@ mod tests {
 	/// ones after it go out.
 	#[test]
 	fn a_report_the_mailbox_refuses_never_blocks_the_rest() {
-		let outbox = queue(Vec::new(), &report_of(0, false, Some(tried(205)), 0).unwrap());
+		let outbox = queue(Vec::new(), &report_of(0, false, None, Some(tried(205)), 0).unwrap());
 		let mut side = FakeSide {
 			outbox,
 			down: Some(Down::Refused),
@@ -1544,7 +1595,7 @@ mod tests {
 
 	#[test]
 	fn a_report_that_says_nothing_new_is_not_queued() {
-		let ready = report_of(0, false, Some(tried(205)), 0).unwrap();
+		let ready = report_of(0, false, None, Some(tried(205)), 0).unwrap();
 		assert!(repeats(Some(&(205, "ready".to_owned())), &ready));
 		assert!(!repeats(Some(&(205, "refused".to_owned())), &ready));
 		assert!(!repeats(Some(&(204, "ready".to_owned())), &ready));
