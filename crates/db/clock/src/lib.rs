@@ -15,12 +15,13 @@
 //!   minutes, spans that end after they start, a plan's runs making one day,
 //!   a tune moving its parameter (`to` is not `from`), a mode's or a step's
 //!   path a non-empty word, a step's mark done or skipped, an answer's
-//!   counts within their bounds, an alarm's `next` not before its reading.
+//!   counts within their bounds, an alarm's `next` not before its reading
+//!   and never with `off`.
 //!   The vocabularies inside (what the owner was doing, a practice, a
 //!   predictor) stay the phone's, which grow with its registry: home checks
 //!   each is a word ([`Word`]), not which one (C1753). A body may carry
 //!   fields the phone does not check, as the phone's rule allows; they are
-//!   kept.
+//!   kept, except in an alarm, whose body is exactly its fields.
 //! - **Kept as sent, in one spelling.** The record is stored as canonical
 //!   JSON (keys sorted, no space) and nothing in it is normalised: a read
 //!   answers the same record the phone sent, which it compares canonically,
@@ -161,12 +162,12 @@ pub enum Kind {
 	/// home only keeps the decision.
 	Answer,
 	/// The next alarm a phone's clock will ring, as the phone read it
-	/// (`AlarmManager.getNextAlarmClock`), or that none is set
-	/// (paulgsc/some-ui#3703): when the owner plans to wake. The phone reads
-	/// and keeps a reading only when it changes; home only keeps what was
-	/// read. Its day is the day of `next` when one is set, else the day of
-	/// its `recordedAt`: the phone owns that rule and home does not check it,
-	/// as with an event's or a mode's day.
+	/// (`AlarmManager.getNextAlarmClock`), that none is set, or that the
+	/// owner turned the reading off (paulgsc/some-ui#3703): when the owner
+	/// plans to wake. Each phone keeps a reading, under the random id its
+	/// install made, only when it changes; home only keeps what was read. Its
+	/// day is the day it was read, so a cancel is read with the days around
+	/// it: the phone owns that rule and home does not check it.
 	Alarm,
 }
 
@@ -426,14 +427,19 @@ struct Step {
 	seq: i64,
 }
 
-/// An alarm's body: the minute the `next` alarm will ring, absent (never
-/// `null`, [`absent_or_set`]) when none is set, and the phone's own
-/// `recordedAt` and `seq`, as a mode carries them. An alarm still to ring is
-/// not before the reading: `next` is not before `recordedAt`. No free text.
+/// An alarm's body: the minute the `next` alarm will ring, absent when none
+/// is set; `off`, exactly `true` when the owner turned the reading off, and
+/// then with no `next`; the `phone` that read it, a random id its install
+/// made (a word, never the device's name); and the phone's own `recordedAt`
+/// and `seq`. `next` and `off` are absent, never `null` ([`absent_or_set`]).
+/// An alarm still to ring is not before the reading: `next` is not before
+/// `recordedAt`. A field the phone does not send is refused, not kept.
 #[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
 struct Alarm {
 	next: Option<i64>,
+	off: Option<bool>,
+	phone: String,
 	recorded_at: i64,
 	seq: i64,
 }
@@ -703,8 +709,10 @@ fn body_is(kind: Kind, body: &Map<String, Value>) -> Result<(), Problem> {
 		Kind::Answer => answer_is(value)?,
 		Kind::Alarm => {
 			let it: Alarm = serde_json::from_value(value).map_err(|err| ("body", shape(&err, NOT)))?;
-			if !(absent_or_set(body, &["next"]) && it.next.is_none_or(safe) && safe(it.recorded_at) && safe(it.seq)) {
+			if !(absent_or_set(body, &["next", "off"]) && is_word(&it.phone) && it.next.is_none_or(safe) && safe(it.recorded_at) && safe(it.seq)) {
 				false
+			} else if it.off == Some(false) || (it.off.is_some() && it.next.is_some()) {
+				return Err(("body.off", "is true or absent, and never with next: a reading turned off reads no alarm"));
 			} else if it.next.is_some_and(|next| next < it.recorded_at) {
 				return Err(("body.next", "must not be before recordedAt: an alarm still to ring"));
 			} else {

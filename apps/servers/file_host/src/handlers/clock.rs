@@ -296,37 +296,44 @@ mod tests {
 		);
 	}
 
-	/// The next alarm the phone's clock will ring (paulgsc/some-ui#3703): kept
-	/// like any record, again `unchanged`, read back by its day; with no
-	/// `next` it is kept, `next: null` or one before the reading is a `422`,
-	/// the latter naming `next`.
+	/// The next alarm a phone's clock will ring (paulgsc/some-ui#3703): kept
+	/// like any record, again `unchanged`, read back on the day it was read;
+	/// with no `next`, or turned `off`, it is kept; `next: null`, `off: false`
+	/// and one before the reading are a `422`, the last two naming their
+	/// field.
 	#[tokio::test]
 	async fn an_alarm_is_kept_with_or_without_next_and_read_back_by_day() {
 		let state = state().await;
 		let phone = session(&state, A).await;
-		let alarm =
-			json!({ "id": "k1", "kind": "alarm", "day": 20_801, "recordedAt": "2026-12-14T03:10:00.000Z", "body": { "next": 29_953_800, "recordedAt": 29_953_630, "seq": 412 } });
+		let alarm = json!({ "id": "k1", "kind": "alarm", "day": 1078, "recordedAt": "2026-12-14T03:10:00.000Z", "body": { "next": 1_552_680, "phone": "5f0c9a2e", "recordedAt": 1_552_510, "seq": 3 } });
 		for change in ["added", "unchanged"] {
 			let (status, answer) = call(&state, Method::PUT, &put_path("k1"), Some(&phone), Some(alarm.to_string())).await;
 			assert_eq!((status, answer), (StatusCode::OK, json!({ "record": alarm, "change": change })));
 		}
-		let unset = json!({ "id": "k2", "kind": "alarm", "day": 20_801, "recordedAt": "2026-12-14T03:10:00.000Z", "body": { "recordedAt": 29_953_630, "seq": 413 } });
-		let (status, answer) = call(&state, Method::PUT, &put_path("k2"), Some(&phone), Some(unset.to_string())).await;
-		assert_eq!((status, answer), (StatusCode::OK, json!({ "record": unset, "change": "added" })));
-		let mut null = unset.clone();
+		let off = json!({ "id": "k2", "kind": "alarm", "day": 1078, "recordedAt": "2026-12-14T06:20:00.000Z", "body": { "off": true, "phone": "5f0c9a2e", "recordedAt": 1_552_700, "seq": 4 } });
+		let (status, answer) = call(&state, Method::PUT, &put_path("k2"), Some(&phone), Some(off.to_string())).await;
+		assert_eq!((status, answer), (StatusCode::OK, json!({ "record": off, "change": "added" })));
+		let mut null = off.clone();
 		null["id"] = json!("k3");
+		null["body"].as_object_mut().unwrap().remove("off");
 		null["body"]["next"] = Value::Null;
 		let (status, answer) = call(&state, Method::PUT, &put_path("k3"), Some(&phone), Some(null.to_string())).await;
 		assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "no alarm is no next, never null");
 		assert!(!answer.to_string().contains("body.next"), "a null next is a body the phone would refuse: {answer}");
+		let mut not_off = off.clone();
+		not_off["id"] = json!("k4");
+		not_off["body"]["off"] = json!(false);
+		let (status, answer) = call(&state, Method::PUT, &put_path("k4"), Some(&phone), Some(not_off.to_string())).await;
+		assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+		assert!(answer.to_string().contains("\"body.off\""), "the refusal names off: {answer}");
 		let mut past = alarm.clone();
-		past["id"] = json!("k4");
-		past["body"]["next"] = json!(29_953_629);
-		let (status, answer) = call(&state, Method::PUT, &put_path("k4"), Some(&phone), Some(past.to_string())).await;
+		past["id"] = json!("k5");
+		past["body"]["next"] = json!(1_552_509);
+		let (status, answer) = call(&state, Method::PUT, &put_path("k5"), Some(&phone), Some(past.to_string())).await;
 		assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
 		assert!(answer.to_string().contains("\"body.next\""), "the refusal names next: {answer}");
-		let (status, answer) = call(&state, Method::GET, "/clock/records?from=20801&until=20802", Some(&phone), None).await;
-		assert_eq!((status, answer), (StatusCode::OK, json!({ "records": [alarm, unset] })));
+		let (status, answer) = call(&state, Method::GET, "/clock/records?from=1078&until=1079", Some(&phone), None).await;
+		assert_eq!((status, answer), (StatusCode::OK, json!({ "records": [alarm, off] })));
 	}
 
 	/// No session is `401`, a browser's `403` (Clock is the APK's); each

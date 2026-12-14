@@ -3209,9 +3209,13 @@ the way `CLAUDE.md`'s "Drift is loud" asks.
     made its own case or a standing nudge on the dial, the mode's path and
     the context as words, the minutes and counts that made the case, the
     decision and the policy version; no free text), and each reading of the
-    next alarm the phone's clock will ring, or that none is set
-    (paulgsc/some-ui#3703: when the owner plans to wake, as the minute it
-    rings, with when it was read; no free text). Each is the whole record as canonical JSON, exactly as sent, with the day
+    next alarm the phone's clock will ring, that none is set, or that the
+    owner turned the reading off (paulgsc/some-ui#3703: when the owner plans
+    to wake, as the minute it rings, with when and by which phone it was
+    read: a random id the phone's install made, never the device's name, and
+    never an identity, since home does not read it to decide who is calling
+    (invariant 4); no free text, and a body holding any other field is
+    refused, not kept). Each is the whole record as canonical JSON, exactly as sent, with the day
     it is about and when it reached home. Home is the owner's own store
     (paulgsc/some-ui#2174, decision D1), so it is the record. A record is
     never updated (a trigger aborts an `UPDATE`) or replaced (a different
