@@ -2,10 +2,10 @@
 //! CLK2), kept by `clock_repo`.
 //!
 //! **What it holds of the person:** what the owner told Clock and the plans
-//! it made, the notes in the owner's own words, and when the owner plans to
-//! wake. None of it reaches a log
-//! line: each handler records only `otel.kind` (docs/identity.md invariant
-//! 42).
+//! it made, the notes in the owner's own words, when the owner plans to
+//! wake, and which apps the owner had open, and for how long. None of it
+//! reaches a log line: each handler records only `otel.kind`
+//! (docs/identity.md invariant 42).
 
 use crate::subject::Paired;
 use crate::FileHostError;
@@ -338,6 +338,34 @@ mod tests {
 		assert!(answer.to_string().contains("\"body.next\""), "the refusal names next: {answer}");
 		let (status, answer) = call(&state, Method::GET, "/clock/records?from=1078&until=1079", Some(&phone), None).await;
 		assert_eq!((status, answer), (StatusCode::OK, json!({ "records": [alarm, off, unset] })));
+	}
+
+	/// A stretch of phone use by app (paulgsc/some-ui#3703): kept like any
+	/// record, again `unchanged`, read back by its day; apps that do not fit
+	/// the stretch are a `422` naming `apps`, and a field the phone does not
+	/// send is a `422`.
+	#[tokio::test]
+	async fn a_usage_stretch_is_kept_once_and_read_back_by_day() {
+		let state = state().await;
+		let phone = session(&state, A).await;
+		let used = json!({ "id": "u1", "kind": "usage", "day": 1078, "recordedAt": "2026-12-14T18:45:00.000Z", "body": { "apps": [["YouTube", 32], ["X", 8]], "from": 1_552_620, "recordedAt": 1_552_700, "seq": 7, "until": 1_552_665 } });
+		for change in ["added", "unchanged"] {
+			let (status, answer) = call(&state, Method::PUT, &put_path("u1"), Some(&phone), Some(used.to_string())).await;
+			assert_eq!((status, answer), (StatusCode::OK, json!({ "record": used, "change": change })));
+		}
+		let mut over = used.clone();
+		over["id"] = json!("u2");
+		over["body"]["apps"] = json!([["YouTube", 40], ["X", 6]]);
+		let (status, answer) = call(&state, Method::PUT, &put_path("u2"), Some(&phone), Some(over.to_string())).await;
+		assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+		assert!(answer.to_string().contains("\"body.apps\""), "the refusal names apps: {answer}");
+		let mut packaged = used.clone();
+		packaged["id"] = json!("u3");
+		packaged["body"]["package"] = json!("com.google.android.youtube");
+		let (status, _) = call(&state, Method::PUT, &put_path("u3"), Some(&phone), Some(packaged.to_string())).await;
+		assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "a usage body holds only its own fields");
+		let (status, answer) = call(&state, Method::GET, "/clock/records?from=1078&until=1079", Some(&phone), None).await;
+		assert_eq!((status, answer), (StatusCode::OK, json!({ "records": [used] })));
 	}
 
 	/// No session is `401`, a browser's `403` (Clock is the APK's); each

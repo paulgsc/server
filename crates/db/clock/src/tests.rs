@@ -1262,3 +1262,128 @@ async fn down_of_the_last_rebuild_refuses_a_held_alarm() {
 	assert_eq!(rows(&pool).await, held, "and discards nothing");
 	assert_eq!(schema(&pool).await, fresh, "and leaves the table as it was");
 }
+
+/// 45 minutes of use from 18:00 on Clock day 1078, as the phone sends it:
+/// YouTube in front for 32 of them, X for 8.
+fn usage(id: &str) -> Value {
+	record(
+		id,
+		"usage",
+		1078,
+		json!({ "from": 1_552_620, "until": 1_552_665, "apps": [["YouTube", 32], ["X", 8]], "recordedAt": 1_552_700, "seq": 7 }),
+	)
+}
+
+#[test]
+fn a_usage_stretch_is_taken_and_kept_as_sent() {
+	let stretch = usage("u1");
+	let parsed = parse("u1", stretch.to_string().as_bytes()).unwrap();
+	assert_eq!(parsed.canonical(), stretch.to_string());
+	assert_eq!(parsed.kind().as_str(), "usage");
+	let wire = br#"{"body":{"apps":[["YouTube",32],["X",8]],"from":1552620,"recordedAt":1552700,"seq":7,"until":1552665},"day":1078,"id":"u9","kind":"usage","recordedAt":"2026-12-14T18:45:00.000Z"}"#;
+	assert_eq!(parse("u9", wire).unwrap().canonical().as_bytes(), wire, "the phone's own example");
+	let mut day = usage("u1");
+	day["body"]["until"] = json!(1_552_620 + 1440);
+	day["body"]["apps"] = json!([["YouTube", 1440]]);
+	assert!(parse("u1", day.to_string().as_bytes()).is_ok(), "a whole day, one app in front throughout");
+	let mut many = usage("u1");
+	many["body"]["apps"] = json!((0..24).map(|n| json!([format!("app{n}"), 1])).collect::<Vec<_>>());
+	assert!(parse("u1", many.to_string().as_bytes()).is_ok(), "24 apps");
+	for name in ["é".repeat(64), "😀".repeat(32)] {
+		let mut edge = usage("u1");
+		edge["body"]["apps"][0][0] = json!(name);
+		assert!(parse("u1", edge.to_string().as_bytes()).is_ok(), "a name of 64 UTF-16 units, not bytes");
+	}
+}
+
+#[test]
+fn a_usage_stretch_the_phone_would_refuse_is_refused() {
+	let twenty_five: Vec<Value> = (0..25).map(|n| json!([format!("app{n}"), 1])).collect();
+	for (apps, why) in [
+		(json!([]), "no app"),
+		(json!(twenty_five), "25 apps"),
+		(json!([["YouTube", 10], ["YouTube", 5]]), "a name twice"),
+		(json!([["YouTube", 0]]), "no minutes"),
+		(json!([["YouTube", -1]]), "negative minutes"),
+		(json!([["YouTube", 46]]), "more minutes than the stretch"),
+		(json!([["YouTube", 40], ["X", 6]]), "together more than the stretch"),
+		(json!([["", 5]]), "an empty name"),
+		(json!([["a".repeat(65), 5]]), "a name of 65 units"),
+		(json!([["😀".repeat(33), 5]]), "a name of 66 UTF-16 units"),
+	] {
+		let mut body = usage("u1");
+		body["body"]["apps"] = apps;
+		assert_eq!(fields(&body), ["body.apps"], "{why}");
+	}
+	for (key, value) in [
+		("until", json!(1_552_620)),
+		("until", json!(1_552_619)),
+		("until", json!(1_552_620 + 1441)),
+		("until", json!(null)),
+		("from", json!(1.5)),
+		("from", json!(9_007_199_254_740_992_i64)),
+		("apps", json!(null)),
+		("apps", json!({ "YouTube": 32 })),
+		("apps", json!([["YouTube", 32, "extra"]])),
+		("apps", json!([["YouTube"]])),
+		("apps", json!([[7, 32]])),
+		("apps", json!([["YouTube", 1.5]])),
+		("apps", json!([["YouTube", "32"]])),
+		("recordedAt", json!(9_007_199_254_740_992_i64)),
+		("recordedAt", json!(0.5)),
+		("seq", json!(-9_007_199_254_740_992_i64)),
+		("seq", json!(null)),
+	] {
+		let mut body = usage("u1");
+		body["body"][key] = value;
+		assert_eq!(fields(&body), ["body"], "{key}: {}", body["body"][key]);
+	}
+	for key in ["from", "until", "apps", "recordedAt", "seq"] {
+		let mut body = usage("u1");
+		body["body"].as_object_mut().unwrap().remove(key);
+		assert_eq!(fields(&body), ["body"], "a usage stretch has its {key}");
+	}
+	for extra in ["package", "note", "title"] {
+		let mut body = usage("u1");
+		body["body"][extra] = json!("com.google.android.youtube");
+		assert_eq!(fields(&body), ["body"], "a usage body holds only its own fields, not {extra}");
+	}
+}
+
+#[tokio::test]
+async fn a_usage_stretch_is_stored_once_and_read_back_by_day() {
+	let pool = pool().await;
+	let mut later = usage("u2");
+	later["body"]["from"] = json!(1_552_700);
+	later["body"]["until"] = json!(1_552_760);
+	assert_eq!(put(&pool, A, &usage("u1")).await.unwrap(), Change::Added);
+	assert_eq!(put(&pool, A, &later).await.unwrap(), Change::Added);
+	assert_eq!(put(&pool, A, &usage("u1")).await.unwrap(), Change::Unchanged);
+	let mut recounted = usage("u1");
+	recounted["body"]["apps"] = json!([["YouTube", 33], ["X", 8]]);
+	assert!(matches!(put(&pool, A, &recounted).await, Err(ClockError::Rewritten)), "a different count under a held id");
+	assert_eq!(put(&pool, B, &usage("u3")).await.unwrap(), Change::Added);
+	let mut conn = pool.acquire().await.unwrap();
+	assert_eq!(records(&mut conn, A, 1078, 1079).await.unwrap(), [usage("u1"), later], "only A's own");
+	assert_eq!(records(&mut conn, B, 1078, 1079).await.unwrap(), [usage("u3")], "only B's own");
+	drop(conn);
+	let err = sqlx::query("UPDATE clock_record SET body = '{}' WHERE record_id = 'u1'").execute(&pool).await.unwrap_err();
+	assert!(err.to_string().contains("append-only"), "a usage stretch is never updated: {err}");
+}
+
+/// A usage stretch is a kind no CHECK ever named: down of the last rebuild
+/// refuses while one is held, and discards nothing.
+#[tokio::test]
+async fn down_of_the_last_rebuild_refuses_a_held_usage_stretch() {
+	let pool = pool().await;
+	put(&pool, A, &usage("u1")).await.unwrap();
+	let held = rows(&pool).await;
+	let fresh = schema(&pool).await;
+	let refused = MIGRATOR.undo(&pool, BEFORE_HOLD).await.unwrap_err();
+	assert!(
+		refused.to_string().contains("CHECK constraint failed: kind IN"),
+		"down refuses while a usage stretch is held: {refused}"
+	);
+	assert_eq!(rows(&pool).await, held, "and discards nothing");
+	assert_eq!(schema(&pool).await, fresh, "and leaves the table as it was");
+}

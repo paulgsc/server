@@ -17,12 +17,14 @@
 //!   path a non-empty word, a step's mark done or skipped, an answer's
 //!   counts within their bounds, an alarm's `phone` a non-empty word, its
 //!   `next` not before its reading, its `off` exactly `true` and never with
-//!   `next`.
+//!   `next`, a usage stretch's `phone` a non-empty word and its apps fitting
+//!   in it.
 //!   The vocabularies inside (what the owner was doing, a practice, a
 //!   predictor) stay the phone's, which grow with its registry: home checks
 //!   each is a word ([`Word`]), not which one (C1753). A body may carry
 //!   fields the phone does not check, as the phone's rule allows; they are
-//!   kept, except in an alarm, whose body is exactly its fields.
+//!   kept, except in an alarm or a usage stretch, whose body is exactly its
+//!   fields.
 //! - **Kept as sent, in one spelling.** The record is stored as canonical
 //!   JSON (keys sorted, no space) and nothing in it is normalised: a read
 //!   answers the same record the phone sent, which it compares canonically,
@@ -172,6 +174,13 @@ pub enum Kind {
 	/// reader of a day reads a range of days around it to see a cancel or a
 	/// move. The phone owns that rule and home does not check it.
 	Alarm,
+	/// A stretch of phone use, by the minutes each app was in front, as the
+	/// phone read it (`UsageStatsManager`; paulgsc/some-ui#3703): evidence of
+	/// where the owner's time went. App names only, never package ids or
+	/// anything done in an app. The phone keeps each closed stretch once. Its
+	/// day is the Clock day of `from`: the phone owns that rule and home does
+	/// not check it.
+	Usage,
 }
 
 impl Kind {
@@ -190,6 +199,7 @@ impl Kind {
 			Self::Step => "step",
 			Self::Answer => "answer",
 			Self::Alarm => "alarm",
+			Self::Usage => "usage",
 		}
 	}
 }
@@ -210,6 +220,7 @@ impl TryFrom<String> for Kind {
 			Self::Step,
 			Self::Answer,
 			Self::Alarm,
+			Self::Usage,
 		]
 		.into_iter()
 		.find(|kind| kind.as_str() == name)
@@ -445,6 +456,36 @@ struct Alarm {
 	phone: String,
 	recorded_at: i64,
 	seq: i64,
+}
+
+/// The most apps one stretch of use names.
+const USAGE_APPS: usize = 24;
+
+/// A usage stretch's body: `from` and `until` a minute, a day at most (the
+/// phone splits a stretch at local midnight), each app in front by name with
+/// its whole minutes (`[name, minutes]`), and the phone's own `recordedAt`
+/// and `seq`. Unlike the older kinds, a field the phone does not send is
+/// refused, not kept: the body holds app names and nothing else of what was
+/// on the phone.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+struct Usage {
+	from: i64,
+	until: i64,
+	apps: Vec<(String, i64)>,
+	recorded_at: i64,
+	seq: i64,
+}
+
+/// Whether `apps` is what one stretch of `minutes` holds: 1 to
+/// [`USAGE_APPS`] entries, each a distinct non-empty word with 1 to
+/// `minutes` minutes, and together no more than `minutes`, since two apps are
+/// never in front at once and each count is floored.
+fn apps_fit(apps: &[(String, i64)], minutes: i64) -> bool {
+	let mut names = std::collections::BTreeSet::new();
+	(1..=USAGE_APPS).contains(&apps.len())
+		&& apps.iter().all(|(name, used)| is_word(name) && (1..=minutes).contains(used) && names.insert(name.as_str()))
+		&& apps.iter().map(|(_, used)| *used).sum::<i64>() <= minutes
 }
 
 /// What a split's `seen` of `ofDays` days and a nudge's `missed` of `ofRuns`
@@ -710,6 +751,19 @@ fn body_is(kind: Kind, body: &Map<String, Value>) -> Result<(), Problem> {
 			absent_or_set(body, &["why"]) && !it.path.is_empty() && it.path.encode_utf16().count() <= MAX_WORD_UNITS && safe(it.routine) && safe(it.recorded_at) && safe(it.seq)
 		}
 		Kind::Answer => answer_is(value)?,
+		Kind::Usage => {
+			let it: Usage = serde_json::from_value(value).map_err(|err| ("body", shape(&err, NOT)))?;
+			if !(span(it.from, it.until) && it.until - it.from <= DAY_MINUTES && safe(it.recorded_at) && safe(it.seq)) {
+				false
+			} else if !apps_fit(&it.apps, it.until - it.from) {
+				return Err((
+					"body.apps",
+					"1 to 24 [name, minutes], names distinct, each 1 to the stretch's minutes, together no more than it",
+				));
+			} else {
+				true
+			}
+		}
 		Kind::Alarm => {
 			let it: Alarm = serde_json::from_value(value).map_err(|err| ("body", shape(&err, NOT)))?;
 			if !(absent_or_set(body, &["next", "off"]) && is_word(&it.phone) && it.next.is_none_or(safe) && safe(it.recorded_at) && safe(it.seq)) {

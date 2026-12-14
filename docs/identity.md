@@ -212,7 +212,7 @@ above the button that deletes (invariant 22):
 | Studio's finished videos, queued to be made | `studio_video_queued` |
 | Korean's word sets and reading records | `korean_entry` |
 | Written reflections | `written_reflection` |
-| Clock's records: what the owner told Clock, the shifts, events and notes they gave it, the plans it made, the tunes the owner decided, the modes they set, the routine steps they marked done or skipped, their answers to the changes Clock proposed, and the next alarm their phone's clock will ring | `clock_record` |
+| Clock's records: what the owner told Clock, the shifts, events and notes they gave it, the plans it made, the tunes the owner decided, the modes they set, the routine steps they marked done or skipped, their answers to the changes Clock proposed, the next alarm their phone's clock will ring, and which apps they had in front and for how long | `clock_record` |
 | Drama prompts | `drama_prompt` |
 | Notes on the feeds' episodes | `episode_note` |
 | Conversation essays' records: topics, points, podcast versions, flags, the green light, emotion notes and preview approvals | `conversation_event` |
@@ -3215,7 +3215,13 @@ the way `CLAUDE.md`'s "Drift is loud" asks.
     read: a random id the phone's install made, never the device's name, and
     never an identity, since home does not read it to decide who is calling
     (invariant 4); no free text, and a body holding any other field is
-    refused, not kept). Each is the whole record as canonical JSON, exactly as sent, with the day
+    refused, not kept), and each stretch of phone use the phone read
+    (paulgsc/some-ui#3703: from and until which minute, a day at most, which
+    apps were in front, by the name the phone shows, for how many whole
+    minutes, and by which phone, as an alarm names it; never a package id or
+    anything done in an app, and a body holding any other field is refused,
+    not kept). Each is the whole record as canonical JSON, exactly as sent,
+    with the day
     it is about and when it reached home. Home is the owner's own store
     (paulgsc/some-ui#2174, decision D1), so it is the record. A record is
     never updated (a trigger aborts an `UPDATE`) or replaced (a different
@@ -3268,12 +3274,17 @@ the way `CLAUDE.md`'s "Drift is loud" asks.
     `an_alarm_is_taken_and_kept_as_sent`,
     `an_alarm_the_phone_would_refuse_is_refused`,
     `an_alarm_is_stored_once_and_read_back_by_day` and
-    `down_of_the_last_rebuild_refuses_a_held_alarm`;
+    `down_of_the_last_rebuild_refuses_a_held_alarm`,
+    `a_usage_stretch_is_taken_and_kept_as_sent`,
+    `a_usage_stretch_the_phone_would_refuse_is_refused`,
+    `a_usage_stretch_is_stored_once_and_read_back_by_day`,
+    `down_of_the_last_rebuild_refuses_a_held_usage_stretch`;
     `file_host`'s `clock_record_has_one_production_writer_which_holds_its_kinds`
     (no production `INSERT` or `REPLACE` literal into the table but
     `put_record`'s); and `handlers::clock`'s
     `a_record_is_kept_once_echoed_as_sent_and_read_back_by_day`,
-    `an_alarm_is_kept_with_or_without_next_and_read_back_by_day` and
+    `an_alarm_is_kept_with_or_without_next_and_read_back_by_day`,
+    `a_usage_stretch_is_kept_once_and_read_back_by_day` and
     `each_subject_reads_and_writes_only_its_own`.
     *Not enforced:* that nothing else reads the table, or writes it through
     SQL built at run time, which `git grep -n clock_record -- '*.rs'` shows
@@ -3330,10 +3341,18 @@ the way `CLAUDE.md`'s "Drift is loud" asks.
   when it reached home. Companies and job titles are in it, by design. Voice
   notes are not: an event names them by id, and their audio is the next
   item's. Deleting the account removes it; nothing else does.
-- **Clock's phone ids.** Each alarm reading names the phone that read it by
-  a random id its install made, so the readings of one install are linked,
-  for as long as it stays installed. The id names no device and opens
-  nothing; deleting the account removes it with the record.
+- **Clock's phone ids.** Each alarm reading and usage stretch names the
+  phone that read it by a random id its install made, so the records of one
+  install share it, and stay linked once kept; a reinstall makes a new id
+  for what it reads after. The phone makes the id to name no device and to
+  open nothing; home checks only that it is a word (invariant 42). Deleting
+  the account removes it with the records.
+- **Clock's app use.** A usage record names the apps the owner had in
+  front, as the phone shows them, with whole minutes and when: an app's name
+  alone can say something about a person (a dating, health or banking app),
+  and the stretches together are a timeline of phone use. That timeline is
+  what the record is for (paulgsc/some-ui#3703). Deleting the account removes
+  it; nothing else does.
 - **Voice notes.** The audio of each note the phone sends home, kept for
   good, with what it was said for (a study session's reflection, a Jobs pick
   or scout, a drama's next scene, a game being watched, a Studio take of a

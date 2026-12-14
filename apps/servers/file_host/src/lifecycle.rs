@@ -245,7 +245,7 @@ const TABLE_LIFECYCLE: &[(&str, Lifecycle, &str)] = &[
 	("voice_transcript_verdict", AppendOnly, "what home made of each transcript (HEARD1); a newer verdict is a new row"),
 	("voice_transcript_word", AppendOnly, "each word of a heard transcript"),
 	("written_reflection", AppendOnly, "each typed reflection on a study session (HF3)"),
-	("clock_record", AppendOnly, "each record the owner kept for Clock, and each plan it made or alarm a phone read (CLK2)"),
+	("clock_record", AppendOnly, "each record the owner kept for Clock, and each plan it made or alarm or app use a phone read (CLK2)"),
 ];
 
 /// Every `REFERENCES` the schema declares: (child, its columns joined by
