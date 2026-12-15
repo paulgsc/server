@@ -1423,7 +1423,7 @@ fn an_offer_is_taken_and_kept_as_sent() {
 	assert_eq!(
 		parse("0f8e2c1a-5b7d-4e3f-9a60-2d1c4b8e7f90", wire).unwrap().canonical().as_bytes(),
 		wire,
-		"an offer made at a reported stop, its id the offer's"
+		"an offer made at a reported stop, under its own UUID"
 	);
 	let mut brief = offer("f1");
 	brief["body"]["until"] = json!("2026-12-14T19:00:00.001Z");

@@ -185,8 +185,9 @@ pub enum Kind {
 	/// A practice Clock offered for a window, as Clock made the offer
 	/// (paulgsc/some-ui#3950, C2350): which practice, the window it fits, as
 	/// two instants, and why it was offered. Kept so it can be judged after
-	/// the window ends; the record's id is the offer's id, which an
-	/// `entered` engagement event names. Home only keeps what was made.
+	/// the window ends. The record takes its own id (the phone's
+	/// `crypto.randomUUID()`, C2394), and that id is what an `entered`
+	/// engagement event's `offer` names. Home only keeps what was made.
 	Offer,
 }
 
@@ -665,7 +666,7 @@ fn is_id(text: &str) -> bool {
 	!text.is_empty() && text.encode_utf16().count() <= MAX_ID_UNITS
 }
 
-/// An offer's id: what an `entered` app event's `offer` names, so held to
+/// An offer record's id: what an `entered` app event's `offer` names, so held to
 /// `app_event_repo`'s id rule (1 to 64 ASCII letters, digits, `-` or `_`)
 /// as well as [`is_id`]'s.
 fn is_offer_id(text: &str) -> bool {

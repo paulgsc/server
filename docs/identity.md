@@ -2799,7 +2799,8 @@ nowhere is marked as such and belongs to review.
     one's answer id; an entered one's id, the route that reached the
     practice (`clock-offer`, `reminder`, `direct`, `other` or `unknown`),
     whether the app was already open (`cold`, `warm` or `unknown`) and,
-    only for a `clock-offer` route, the id of Clock's offer; and, on a taken
+    only for a `clock-offer` route, the id of Clock's `offer` record
+    (invariant 42); and, on a taken
     or left one when the phone knows it, the id of the entry it began under,
     absent meaning unknown, never direct (paulgsc/some-ui#3950: ask #3951,
     the owner's answer, call C2390)).
@@ -3232,11 +3233,12 @@ the way `CLAUDE.md`'s "Drift is loud" asks.
     not kept), and each offer Clock made of a practice (paulgsc/some-ui#3950,
     C2350; ridden on the owner's answer to ask #3951, call C2390: which
     practice as a word, the window it fits as two instants, and why, one of
-    `planned-hour` or `reported-stop`; the record's id is the offer's, which
-    an `entered` engagement event names (invariant 34), so it is held to that
-    event's id rule too; no free text, and a
-    body holding any other field is refused, not kept). Each is the whole record as canonical JSON, exactly as sent,
-    with the day
+    `planned-hour` or `reported-stop`; the record takes its own id, the
+    phone's `crypto.randomUUID()` (paulgsc/some-ui#3957, C2394), and that id
+    is what an `entered` engagement event's `offer` names (invariant 34), so
+    it is held to that event's id rule too; no free text, and a body holding
+    any other field is refused, not kept). Each is the whole record as
+    canonical JSON, exactly as sent, with the day
     it is about and when it reached home. Home is the owner's own store
     (paulgsc/some-ui#2174, decision D1), so it is the record. A record is
     never updated (a trigger aborts an `UPDATE`) or replaced (a different
