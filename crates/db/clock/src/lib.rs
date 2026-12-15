@@ -18,13 +18,14 @@
 //!   counts within their bounds, an alarm's `phone` a non-empty word, its
 //!   `next` not before its reading, its `off` exactly `true` and never with
 //!   `next`, a usage stretch's `phone` a non-empty word and its apps fitting
-//!   in it.
+//!   in it, an offer's window two instants, the first before the second, and
+//!   its `because` one of two.
 //!   The vocabularies inside (what the owner was doing, a practice, a
 //!   predictor) stay the phone's, which grow with its registry: home checks
 //!   each is a word ([`Word`]), not which one (C1753). A body may carry
 //!   fields the phone does not check, as the phone's rule allows; they are
-//!   kept, except in an alarm or a usage stretch, whose body is exactly its
-//!   fields.
+//!   kept, except in an alarm, a usage stretch or an offer, whose body is
+//!   exactly its fields.
 //! - **Kept as sent, in one spelling.** The record is stored as canonical
 //!   JSON (keys sorted, no space) and nothing in it is normalised: a read
 //!   answers the same record the phone sent, which it compares canonically,
@@ -181,6 +182,12 @@ pub enum Kind {
 	/// day is the Clock day of `from`: the phone owns that rule and home does
 	/// not check it.
 	Usage,
+	/// A practice Clock offered for a window, as Clock made the offer
+	/// (paulgsc/some-ui#3950, C2350): which practice, the window it fits, as
+	/// two instants, and why it was offered. Kept so it can be judged after
+	/// the window ends; the record's id is the offer's id, which an
+	/// `entered` engagement event names. Home only keeps what was made.
+	Offer,
 }
 
 impl Kind {
@@ -200,6 +207,7 @@ impl Kind {
 			Self::Answer => "answer",
 			Self::Alarm => "alarm",
 			Self::Usage => "usage",
+			Self::Offer => "offer",
 		}
 	}
 }
@@ -221,6 +229,7 @@ impl TryFrom<String> for Kind {
 			Self::Answer,
 			Self::Alarm,
 			Self::Usage,
+			Self::Offer,
 		]
 		.into_iter()
 		.find(|kind| kind.as_str() == name)
@@ -492,6 +501,43 @@ fn apps_fit(apps: &[(String, i64)], minutes: i64) -> bool {
 		&& apps.iter().map(|(_, used)| *used).sum::<i64>() <= minutes
 }
 
+/// Why Clock made an offer: a practice hour in its plan (`planned-hour`), or
+/// a stop the owner reported whose expected end leaves room
+/// (`reported-stop`). Read from a string only, as [`Kind`] is.
+#[derive(Deserialize)]
+#[serde(try_from = "String")]
+enum Because {
+	PlannedHour,
+	ReportedStop,
+}
+
+impl TryFrom<String> for Because {
+	type Error = &'static str;
+
+	fn try_from(word: String) -> Result<Self, Self::Error> {
+		match word.as_str() {
+			"planned-hour" => Ok(Self::PlannedHour),
+			"reported-stop" => Ok(Self::ReportedStop),
+			_ => Err("an offer is because of a planned-hour or a reported-stop"),
+		}
+	}
+}
+
+/// An offer's body: the `practice` offered (a word, as a check-in's is), the
+/// window it fits `from` one instant `until` a later one, each as the
+/// phone's `toISOString()` writes it, and `because`. As in an alarm, a field
+/// the phone does not send is refused, not kept: no free text.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Offer {
+	#[serde(rename = "practice")]
+	_practice: Word,
+	from: String,
+	until: String,
+	#[serde(rename = "because")]
+	_because: Because,
+}
+
 /// What a split's `seen` of `ofDays` days and a nudge's `missed` of `ofRuns`
 /// runs may be: at least one, and at most 520, the bound [`TUNE_WEEKS`] puts
 /// on weeks, so no count the phone sends is unbounded.
@@ -619,6 +665,13 @@ fn is_id(text: &str) -> bool {
 	!text.is_empty() && text.encode_utf16().count() <= MAX_ID_UNITS
 }
 
+/// An offer's id: what an `entered` app event's `offer` names, so held to
+/// `app_event_repo`'s id rule (1 to 64 ASCII letters, digits, `-` or `_`)
+/// as well as [`is_id`]'s.
+fn is_offer_id(text: &str) -> bool {
+	!text.is_empty() && text.len() <= MAX_ID_UNITS && text.bytes().all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_'))
+}
+
 /// An instant exactly as the phone's `toISOString()` writes it:
 /// `YYYY-MM-DDTHH:MM:SS.sssZ`, which is also what makes text order time
 /// order.
@@ -691,6 +744,22 @@ fn usage_is(value: Value) -> Result<bool, Problem> {
 			"body.apps",
 			"1 to 24 [name, minutes], names distinct, each 1 to the stretch's minutes, together no more than it",
 		))
+	}
+}
+
+/// An offer's body, checked: its window two instants as `toISOString()`
+/// writes them, `until` after `from`.
+fn offer_is(value: Value) -> Result<bool, Problem> {
+	const NOT: &str = "is not what a record of its kind carries";
+	let it: Offer = serde_json::from_value(value).map_err(|err| ("body", shape(&err, NOT)))?;
+	if !(is_instant(&it.from) && is_instant(&it.until)) {
+		Ok(false)
+	} else if it.until <= it.from {
+		// Text order is time order: `is_instant` takes only the one spelling
+		// `toISOString()` writes, a four-digit year included.
+		Err(("body.until", "must be after from: an offer's window ends after it starts"))
+	} else {
+		Ok(true)
 	}
 }
 
@@ -774,6 +843,7 @@ fn body_is(kind: Kind, body: &Map<String, Value>) -> Result<(), Problem> {
 		}
 		Kind::Answer => answer_is(value)?,
 		Kind::Usage => usage_is(value)?,
+		Kind::Offer => offer_is(value)?,
 		Kind::Alarm => {
 			let it: Alarm = serde_json::from_value(value).map_err(|err| ("body", shape(&err, NOT)))?;
 			if !(absent_or_set(body, &["next", "off"]) && is_word(&it.phone) && it.next.is_none_or(safe) && safe(it.recorded_at) && safe(it.seq)) {
@@ -816,6 +886,9 @@ pub fn parse(id: &str, body: &[u8]) -> Result<Record, Vec<Problem>> {
 		problems.push(("id", "must be the phone's id: 1 to 64 characters"));
 	} else if wire.id != id {
 		problems.push(("id", "must be the id the path names"));
+	}
+	if matches!(wire.kind, Kind::Offer) && is_id(&wire.id) && !is_offer_id(&wire.id) {
+		problems.push(("id", "an offer's id must be 1 to 64 letters, digits, `-` or `_`: an entered app event names it"));
 	}
 	if !safe(wire.day) {
 		problems.push(("day", "must be a Clock day: a safe integer"));

@@ -80,8 +80,8 @@ pub struct Outcome {
 	pub peak: Option<f64>,
 }
 
-/// Which of the vocabulary's five events an engagement event is
-/// (paulgsc/some-ui `packages/engagement`, ENG1).
+/// Which of the vocabulary's six events an engagement event is
+/// (paulgsc/some-ui `packages/engagement`, ENG1; `entered`, #3950).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum Kind {
@@ -95,6 +95,33 @@ pub enum Kind {
 	Left,
 	/// A friction answer the owner gave (`answer`, one of the affordance's).
 	Said,
+	/// One way into a practice (paulgsc/some-ui#3950, the owner's answer on
+	/// #3951, C2390): its `entry` id, the `route` that led there, whether the
+	/// app was already open (`launch`), and the Clock `offer` it came from
+	/// when it did. The practice's own `taken` and `left` name the `entry`.
+	Entered,
+}
+
+/// The route an `entered` came by: Clock's suggestion, a reminder, straight
+/// to the practice, another way, or one the phone can't say.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Route {
+	ClockOffer,
+	Reminder,
+	Direct,
+	Other,
+	Unknown,
+}
+
+/// Whether the app started for an `entered` (`cold`), was already open
+/// (`warm`), or the phone can't say.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Launch {
+	Cold,
+	Warm,
+	Unknown,
 }
 
 /// How a visit ended for an offer it did not take: ENG1's closed list.
@@ -117,13 +144,15 @@ pub enum Surface {
 }
 
 /// Whether the owner used something the app offered (paulgsc/some-ui ENGAGE,
-/// ENG2 #2535): one of ENG1's five events, naming the pipeline and
-/// affordance by the registry's ids, the surface, and when.
+/// ENG2 #2535): one of ENG1's five events or an `entered`, naming the
+/// pipeline and affordance by the registry's ids, the surface, and when.
 ///
 /// Which optional fields an event carries is its kind's: `offeredAt` and
 /// `ending` for `passed-over`, `startedAt` and `place` for `left` (and
-/// `next` when the phone knows it), `answer` for `said`, none for `offered`
-/// and `taken`. They are left out of the body
+/// `next` when the phone knows it), `answer` for `said`, `entry`, `route`
+/// and `launch` for `entered` (and `offer` when its route is `clock-offer`),
+/// none for `offered`. A `taken` or `left` may name the `entry` it began
+/// under; absent, that is unknown, never direct. They are left out of the body
 /// when absent, so each kind is stored as exactly its own fields. Which ids
 /// the registry lists is the phone's to check (`checkEvent`); home holds
 /// that each is a name from the app's code.
@@ -164,6 +193,22 @@ pub struct Engagement {
 	/// out only when the app went to the back, or by a build before the field.
 	#[serde(default, skip_serializing_if = "Option::is_none")]
 	pub next: Option<String>,
+	/// The phone's id for one way into a practice: an `entered`'s own, or,
+	/// on a `taken` or `left`, the entry that sitting began under
+	/// (paulgsc/some-ui#3950). Left out of a `taken` or `left` when unknown.
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub entry: Option<String>,
+	/// How an `entered` came.
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub route: Option<Route>,
+	/// Whether the app was already open for an `entered`.
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub launch: Option<Launch>,
+	/// The id of the Clock offer (its `clock_record` id) an `entered` came
+	/// from: only with `route: clock-offer`, and left out when the phone
+	/// doesn't know it.
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub offer: Option<String>,
 }
 
 /// An app event: its family, and the shape that family has.
@@ -279,12 +324,17 @@ fn engagement_problems(event: &Engagement, problems: &mut Vec<Problem>) {
 		Kind::PassedOver => &["offeredAt", "ending"],
 		Kind::Left => &["startedAt", "place"],
 		Kind::Said => &["answer"],
+		Kind::Entered => &["entry", "route", "launch"],
 	};
 	// What a kind may carry besides its own: a `left`'s `next`, which a build
-	// before it, or a move it can't see the end of, leaves out.
+	// before it, or a move it can't see the end of, leaves out; the `entry` a
+	// `taken` or `left` began under, which a build before it, or a sitting
+	// whose way in the phone didn't see, leaves out; an `entered`'s `offer`.
 	let may: &[&str] = match event.kind {
-		Kind::Left => &["next"],
-		Kind::Offered | Kind::Taken | Kind::PassedOver | Kind::Said => &[],
+		Kind::Left => &["next", "entry"],
+		Kind::Taken => &["entry"],
+		Kind::Entered => &["offer"],
+		Kind::Offered | Kind::PassedOver | Kind::Said => &[],
 	};
 	for (field, present) in [
 		("offeredAt", event.offered_at.is_some()),
@@ -293,6 +343,10 @@ fn engagement_problems(event: &Engagement, problems: &mut Vec<Problem>) {
 		("place", event.place.is_some()),
 		("answer", event.answer.is_some()),
 		("next", event.next.is_some()),
+		("entry", event.entry.is_some()),
+		("route", event.route.is_some()),
+		("launch", event.launch.is_some()),
+		("offer", event.offer.is_some()),
 	] {
 		match (own.contains(&field), may.contains(&field), present) {
 			(true, _, false) => problems.push((field, "is what this kind of event carries")),
@@ -309,6 +363,14 @@ fn engagement_problems(event: &Engagement, problems: &mut Vec<Problem>) {
 		if name.as_deref().is_some_and(|name| !is_name(name)) {
 			problems.push((field, NAME));
 		}
+	}
+	for (field, id) in [("entry", &event.entry), ("offer", &event.offer)] {
+		if id.as_deref().is_some_and(|id| !is_id(id)) {
+			problems.push((field, "must be the phone's id: 1 to 64 letters, digits, `-` or `_`"));
+		}
+	}
+	if event.offer.is_some() && event.kind == Kind::Entered && event.route != Some(Route::ClockOffer) {
+		problems.push(("offer", "is only for an entry from a Clock offer: `route: clock-offer`"));
 	}
 }
 
@@ -441,6 +503,7 @@ mod tests {
 			"passed-over" => json!({ "offeredAt": "2026-11-03T09:10:00.000Z", "ending": "took-another" }),
 			"left" => json!({ "startedAt": "2026-11-03T09:00:00.000Z", "place": "quiz" }),
 			"said" => json!({ "answer": "too-many-repeats" }),
+			"entered" => json!({ "entry": "n1", "route": "direct", "launch": "warm" }),
 			_ => json!({}),
 		};
 		event.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
@@ -449,7 +512,7 @@ mod tests {
 
 	#[test]
 	fn each_engagement_kind_reads_and_writes_back_as_it_came() {
-		for kind in ["offered", "taken", "passed-over", "left", "said"] {
+		for kind in ["offered", "taken", "passed-over", "left", "said", "entered"] {
 			let sent = engagement(kind);
 			let parsed = parse_event("g1", sent.to_string().as_bytes()).unwrap_or_else(|problems| panic!("{sent}: {problems:?}"));
 			assert_eq!(serde_json::to_value(&parsed).unwrap(), sent, "{kind} is stored as exactly its own fields");
@@ -469,6 +532,78 @@ mod tests {
 		assert_eq!(fields("g1", &taken), ["next"]);
 		onward["next"] = json!("went back to Today");
 		assert_eq!(fields("g1", &onward), ["next"]);
+	}
+
+	/// paulgsc/some-ui#3950 (the owner's answer on #3951, C2390): an
+	/// `entered` says how a practice was reached by ids and closed names
+	/// only, and names the Clock offer only when it came from one.
+	#[test]
+	fn an_entry_carries_its_route_launch_and_offer_and_no_others() {
+		for route in ["clock-offer", "reminder", "direct", "other", "unknown"] {
+			for launch in ["cold", "warm", "unknown"] {
+				let mut sent = engagement("entered");
+				sent["route"] = json!(route);
+				sent["launch"] = json!(launch);
+				let parsed = parse_event("g1", sent.to_string().as_bytes()).unwrap();
+				assert_eq!(serde_json::to_value(&parsed).unwrap(), sent, "stored as sent");
+			}
+		}
+		let mut offered = engagement("entered");
+		offered["route"] = json!("clock-offer");
+		offered["offer"] = json!("0f8e2c1a-5b7d-4e3f-9a60-2d1c4b8e7f90");
+		let parsed = parse_event("g1", offered.to_string().as_bytes()).unwrap();
+		assert_eq!(serde_json::to_value(&parsed).unwrap(), offered, "an entry from an offer names it, stored as sent");
+		for route in ["reminder", "direct", "other", "unknown"] {
+			let mut stray = offered.clone();
+			stray["route"] = json!(route);
+			assert_eq!(fields("g1", &stray), ["offer"], "no offer on a {route} entry");
+		}
+		for key in ["entry", "route", "launch"] {
+			let mut missing = engagement("entered");
+			missing.as_object_mut().unwrap().remove(key);
+			assert_eq!(fields("g1", &missing), [key], "an entered carries its {key}");
+		}
+		let mut borrowed = engagement("entered");
+		borrowed["place"] = json!("quiz");
+		borrowed["next"] = json!("decide");
+		assert_eq!(fields("g1", &borrowed), ["next", "place"]);
+		let mut wrong = offered.clone();
+		wrong["entry"] = json!("an entry");
+		wrong["offer"] = json!("x".repeat(65));
+		assert_eq!(fields("g1", &wrong), ["entry", "offer"], "each is the phone's id");
+		let mut null = engagement("entered");
+		null["route"] = json!(null);
+		assert_eq!(fields("g1", &null), ["route"], "a null reads as left out");
+		for (key, value) in [("route", json!("notification")), ("launch", json!("hot")), ("launch", json!(7))] {
+			let mut off = engagement("entered");
+			off[key] = value;
+			assert_eq!(fields("g1", &off), ["body"], "{key} is one of its closed names");
+		}
+	}
+
+	/// paulgsc/some-ui#3950: a `taken` or `left` may name the entry the
+	/// sitting began under; no other kind carries one but an `entered`, and
+	/// none carries a route, a launch or an offer.
+	#[test]
+	fn a_taken_or_left_may_name_the_entry_it_began_under() {
+		for kind in ["taken", "left"] {
+			let mut sent = engagement(kind);
+			sent["entry"] = json!("n1");
+			let parsed = parse_event("g1", sent.to_string().as_bytes()).unwrap();
+			assert_eq!(serde_json::to_value(&parsed).unwrap(), sent, "{kind} stored as sent");
+			for (key, value) in [("route", json!("direct")), ("launch", json!("cold")), ("offer", json!("o1"))] {
+				let mut borrowed = engagement(kind);
+				borrowed[key] = value;
+				assert_eq!(fields("g1", &borrowed), [key], "{kind} carries no {key}");
+			}
+			sent["entry"] = json!("n 1");
+			assert_eq!(fields("g1", &sent), ["entry"]);
+		}
+		for kind in ["offered", "passed-over", "said"] {
+			let mut borrowed = engagement(kind);
+			borrowed["entry"] = json!("n1");
+			assert_eq!(fields("g1", &borrowed), ["entry"], "{kind} carries no entry");
+		}
 	}
 
 	#[test]
