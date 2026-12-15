@@ -3243,7 +3243,9 @@ the way `CLAUDE.md`'s "Drift is loud" asks.
     under those, each with an id, the name the owner gave it, a glyph and a
     hue as words, a task's kind and practice as words, whether it is a
     routine or hidden, and which old paths read as which task; the names
-    are the owner's own words, at most 64 UTF-16 units each, and a node holding
+    are the owner's own words, at most 64 UTF-16 units each, and so may be a
+    node's id, which the phone can make from the name the owner typed, and
+    so may the paths in `was`, which are made of ids; a node holding
     any other field is refused, not kept; home holds the tree's structure, no
     two paths the same and each path a word, and which glyphs, hues and
     kinds it may use stay the phone's). Each is the whole record as
@@ -3265,7 +3267,9 @@ the way `CLAUDE.md`'s "Drift is loud" asks.
     subject's own records, and only from a paired phone (Clock is the APK's;
     a browser's session is `403`); it is filed for no mailbox, and nothing
     else reads it. Home holds each record to the shape the phone's own rule
-    (`isClockRecord`) gives its kind, and an alarm's, a usage stretch's or an
+    (`isClockRecord`) gives its kind, and a tree of modes to the structure
+    C2398's schema gives it, which the phone's rule takes up with the kind
+    (paulgsc/some-ui#3965); an alarm's, a usage stretch's or an
     offer's body to exactly its own fields, and a tree of modes' body and
     nodes to exactly theirs, as the phone's rules for them hold it
     (paulgsc/some-ui#3923); the vocabularies inside stay the phone's (C1753).

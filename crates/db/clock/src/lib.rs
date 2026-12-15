@@ -798,8 +798,9 @@ fn ring_is(ring: &[Value], prefix: usize) -> bool {
 /// and `hue`, each a non-empty word; `routine` and `hidden` absent or `true`;
 /// and either a `kind` (a leaf, maybe with a `practice`) or a `cycle`, a ring
 /// under it (maybe a `routine`), never both. A path is at most
-/// [`MAX_WORD_UNITS`] units and each id one at least, so the tree is at most
-/// that deep, checked before each ring below is read.
+/// [`MAX_WORD_UNITS`] units, checked before each ring below is read, and each
+/// level adds an id of at least one unit and a `/`, so a tree is at most 32
+/// levels deep.
 fn node_is(node: &Value, prefix: usize) -> bool {
 	let Value::Object(fields) = node else {
 		return false;
@@ -812,8 +813,8 @@ fn node_is(node: &Value, prefix: usize) -> bool {
 	let maybe_word = |name: &str| fields.get(name).is_none_or(|it| it.as_str().is_some_and(is_word));
 	let maybe_true = |name: &str| fields.get(name).is_none_or(|it| *it == Value::Bool(true));
 	if !(fields.keys().all(|key| NODE_FIELDS.contains(&key.as_str()))
+		&& !id.is_empty()
 		&& !id.contains('/')
-		&& is_word(id)
 		&& path <= MAX_WORD_UNITS
 		&& word("name")
 		&& word("glyph")
@@ -843,7 +844,7 @@ fn modes_is(body: &Map<String, Value>) -> Result<bool, Problem> {
 	} else if !ring_is(places, 0) {
 		Err((
 			"body.places",
-			"is a ring of nodes, each with its own id, a name, a glyph and a hue, and either a kind or a ring under it",
+			"is a ring of nodes, each with its own id, a name, a glyph and a hue, and either a kind or a ring under it, every path at most 64 units",
 		))
 	} else if !was.iter().all(|(from, to)| is_word(from) && to.as_str().is_some_and(is_word)) {
 		Err(("body.was", "maps each old path to the path it reads as, each a word"))
