@@ -212,7 +212,9 @@ pub struct ProcessLast {
 /// One affordance on one surface over the window.
 ///
 /// How often each event was written, and when it was last taken over
-/// everything home holds (paulgsc/some-ui ENG11, #2544).
+/// everything home holds (paulgsc/some-ui ENG11, #2544). An `entered` is
+/// counted in none of these, and makes no row of its own: an affordance
+/// with only entries in the window would read as offered and never used.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AffordanceUse {
@@ -384,7 +386,7 @@ async fn engagement(conn: &mut SqliteConnection, subject: &str, since: &str) -> 
 				json_extract(body, '$.surface') AS surface, json_extract(body, '$.kind') AS kind
 			FROM app_event WHERE subject_id = ?1 AND family = 'engagement')
 		GROUP BY pipeline, affordance, surface
-		HAVING SUM(at >= ?2) > 0 OR MAX(CASE WHEN kind = 'taken' THEN at END) IS NOT NULL
+		HAVING SUM(at >= ?2 AND kind <> 'entered') > 0 OR MAX(CASE WHEN kind = 'taken' THEN at END) IS NOT NULL
 		ORDER BY pipeline, affordance, surface"#,
 			subject,
 			since
@@ -408,7 +410,8 @@ pub struct Asked {
 ///
 /// The affordance's ids, when it was taken and left (each ISO-8601 UTC to
 /// the millisecond, as `at` is stored), where it stopped, and, when the phone
-/// knew it, where it went next. Nothing else of the event.
+/// knew them, where it went next and the entry the sitting began under
+/// (paulgsc/some-ui#3950). Nothing else of the event.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Left {
@@ -421,6 +424,10 @@ pub struct Left {
 	pub place: String,
 	#[serde(skip_serializing_if = "Option::is_none")]
 	pub next: Option<String>,
+	/// The phone's id for the way into the practice this sitting began
+	/// under; left out when unknown, which is never "direct".
+	#[serde(skip_serializing_if = "Option::is_none")]
+	pub entry: Option<String>,
 }
 
 /// A read of `left` events: in `at` then id order, at most [`WINDOW_READ`],
@@ -473,10 +480,12 @@ async fn lefts_to(conn: &mut SqliteConnection, subject: &str, asked: &[Asked], f
 	let limit = cap.saturating_add(1);
 	let rows = sqlx::query!(
 		r#"SELECT pipeline AS "pipeline!: String", affordance AS "affordance!: String", surface AS "surface!: String",
-			at AS "at!: String", started_at AS "started_at: String", place AS "place: String", next AS "next: String"
+			at AS "at!: String", started_at AS "started_at: String", place AS "place: String", next AS "next: String",
+			entry AS "entry: String"
 		FROM (SELECT event_id, at, json_extract(body, '$.pipeline') AS pipeline, json_extract(body, '$.affordance') AS affordance,
 				json_extract(body, '$.surface') AS surface, json_extract(body, '$.startedAt') AS started_at,
-				json_extract(body, '$.place') AS place, json_extract(body, '$.next') AS next
+				json_extract(body, '$.place') AS place, json_extract(body, '$.next') AS next,
+				json_extract(body, '$.entry') AS entry
 			FROM app_event
 			WHERE subject_id = ?1 AND family = 'engagement' AND at >= ?2 AND at <= ?3
 			  AND json_extract(body, '$.kind') = 'left')
@@ -513,6 +522,7 @@ async fn lefts_to(conn: &mut SqliteConnection, subject: &str, asked: &[Asked], f
 			started_at,
 			place,
 			next: row.next,
+			entry: row.entry,
 		});
 	}
 	Ok(Lefts { lefts, partial })
@@ -669,9 +679,42 @@ mod tests {
 				event["place"] = json!("quiz");
 			}
 			"said" => event["answer"] = json!("too-easy"),
+			"entered" => {
+				event["entry"] = json!(id);
+				event["route"] = json!("direct");
+				event["launch"] = json!("cold");
+			}
 			_ => {}
 		}
 		event
+	}
+
+	/// paulgsc/some-ui#3950: an `entered` is counted in no column and makes
+	/// no row of its own, so an affordance only entered in the window is not
+	/// read as offered and never used; beside a take it changes nothing.
+	#[tokio::test]
+	async fn an_entry_alone_makes_no_summary_row() {
+		let pool = pool().await;
+		for event in [
+			engaged("n1", "2026-11-02T09:00:00.000Z", "routine-lens", "entered"),
+			engaged("n2", "2026-11-02T09:00:00.000Z", "routine-read-aloud", "entered"),
+			engaged("g1", "2026-11-02T09:00:01.000Z", "routine-read-aloud", "taken"),
+		] {
+			put(&pool, A, &event).await.unwrap();
+		}
+		let held = summary(&mut pool.acquire().await.unwrap(), A, "2026-11-01T00:00:00.000Z").await.unwrap();
+		assert_eq!(
+			serde_json::to_value(&held.families).unwrap(),
+			json!([{ "family": "engagement", "events": 3 }]),
+			"each is still an event"
+		);
+		assert_eq!(
+			serde_json::to_value(&held.engagement).unwrap(),
+			json!([
+				{ "pipeline": "topik", "affordance": "routine-read-aloud", "surface": "apk", "offered": 0, "taken": 1, "passedOver": 0, "left": 0, "said": 0, "lastTaken": "2026-11-02T09:00:01.000Z" }
+			]),
+			"the lens was only entered"
+		);
 	}
 
 	#[tokio::test]
@@ -714,7 +757,7 @@ mod tests {
 	}
 
 	/// `left` events of the affordances asked come back in the window, the
-	/// subject's own, oldest first then by id, each with only its own seven
+	/// subject's own, oldest first then by id, each with only its own eight
 	/// fields; an asked surface narrows, an absent one matches any.
 	#[tokio::test]
 	async fn the_lefts_asked_come_back_in_order_with_their_own_fields() {
@@ -728,6 +771,7 @@ mod tests {
 		};
 		let mut onward = left("o3", "2026-11-11T09:05:00.000Z", "week-ticket", "ticket-3");
 		onward["next"] = json!("ticket-1");
+		onward["entry"] = json!("n1");
 		let mut web = left("o8", "2026-11-12T09:00:00.000Z", "week-ticket", "ticket-1");
 		web["surface"] = json!("web");
 		for event in [
@@ -776,12 +820,17 @@ mod tests {
 				started_at: String::from("2026-11-11T09:05:00.000Z"),
 				place: String::from("ticket-3"),
 				next: Some(String::from("ticket-1")),
+				entry: Some(String::from("n1")),
 			}
 		);
 		let json = serde_json::to_value(&read.lefts[0]).unwrap();
 		let mut keys: Vec<&String> = json.as_object().unwrap().keys().collect();
 		keys.sort();
-		assert_eq!(keys, ["affordance", "at", "pipeline", "place", "startedAt", "surface"], "no next when the phone had none");
+		assert_eq!(
+			keys,
+			["affordance", "at", "pipeline", "place", "startedAt", "surface"],
+			"no next or entry when the phone had none"
+		);
 		let apk = lefts(&mut conn, A, &ask(Some("apk")), from, to).await.unwrap();
 		assert_eq!(apk.lefts.len(), 4, "the web one is left out when apk is asked");
 		let both = [

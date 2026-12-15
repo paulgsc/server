@@ -212,7 +212,7 @@ above the button that deletes (invariant 22):
 | Studio's finished videos, queued to be made | `studio_video_queued` |
 | Korean's word sets and reading records | `korean_entry` |
 | Written reflections | `written_reflection` |
-| Clock's records: what the owner told Clock, the shifts, events and notes they gave it, the plans it made, the tunes the owner decided, the modes they set, the routine steps they marked done or skipped, their answers to the changes Clock proposed, the next alarm their phone's clock will ring, and which apps they had in front and for how long | `clock_record` |
+| Clock's records: what the owner told Clock, the shifts, events and notes they gave it, the plans it made, the tunes the owner decided, the modes they set, the routine steps they marked done or skipped, their answers to the changes Clock proposed, the next alarm their phone's clock will ring, which apps they had in front and for how long, and the practices Clock offered them and when | `clock_record` |
 | Drama prompts | `drama_prompt` |
 | Notes on the feeds' episodes | `episode_note` |
 | Conversation essays' records: topics, points, podcast versions, flags, the green light, emotion notes and preview approvals | `conversation_event` |
@@ -2788,14 +2788,22 @@ nowhere is marked as such and belongs to review.
     stopped, how long it took to be ready and to run, a take's peak level
     (0 to 1), the build's commit, when it started and when it reached home.
     An event of the `engagement` family (paulgsc/some-ui ENG2, #2535) holds
-    whether the owner used something the app offered: which of five kinds
-    (`offered`, `taken`, `passed-over`, `left`, `said`), the pipeline and the
-    affordance by the registry's ids, the surface (`apk` or `web`), when, and
-    only its kind's own extras, each a name from the code or an earlier
-    instant (when a passed-over offer was made and how the visit ended, when
-    a left one was taken, where it stopped and, when the phone knows it, the
-    id of the screen it went to (paulgsc/some-ui#3367, the owner's answer),
-    a said one's answer id).
+    whether the owner used something the app offered: which of six kinds
+    (`offered`, `taken`, `passed-over`, `left`, `said`, `entered`), the
+    pipeline and the affordance by the registry's ids, the surface (`apk` or
+    `web`), when, and only its kind's own extras, each a name from the code,
+    the phone's id for something it made, or an earlier instant (when a
+    passed-over offer was made and how the visit ended, when a left one was
+    taken, where it stopped and, when the phone knows it, the id of the
+    screen it went to (paulgsc/some-ui#3367, the owner's answer), a said
+    one's answer id; an entered one's id, the route that reached the
+    practice (`clock-offer`, `reminder`, `direct`, `other` or `unknown`),
+    whether the app was already open (`cold`, `warm` or `unknown`) and,
+    only for a `clock-offer` route, the id of Clock's `offer` record
+    (invariant 42); and, on a taken
+    or left one when the phone knows it, the id of the entry it began under,
+    absent meaning unknown, never direct (paulgsc/some-ui#3950: ask #3951,
+    the owner's answer, call C2390)).
     Neither family holds audio, words or anything of what was recorded or read
     (the owner's C3, paulgsc/some-ui#2369), nor a field outside its family's
     own: an unknown field or family is refused whole. A further family is a
@@ -2805,8 +2813,8 @@ nowhere is marked as such and belongs to review.
     written only by `PUT /app-events/:id`, readable only by its own subject,
     as counts per family, process and screen, and per pipeline, affordance
     and surface (`GET /app-events/summary`), and, for the affordances asked,
-    as its own `left` events (their ids, surface, place, next and instants,
-    nothing else) over at most 35 days (`GET /app-events/lefts`, at most 16
+    as its own `left` events (their ids, surface, place, next, entry and
+    instants, nothing else) over at most 35 days (`GET /app-events/lefts`, at most 16
     affordances and `app_event_repo::WINDOW_READ` events a read), so the phone
     can find its sittings (paulgsc/some-ui#3761, CLK15; call C1854),
     and deleted with the account by both the sweep and the migration's
@@ -2817,6 +2825,8 @@ nowhere is marked as such and belongs to review.
     `an_unknown_field_or_family_is_off_shape`, `every_rule_names_its_field`,
     `an_engagement_carries_its_kinds_fields_and_no_others`,
     `a_left_may_name_the_screen_it_went_to`,
+    `an_entry_carries_its_route_launch_and_offer_and_no_others`,
+    `a_taken_or_left_may_name_the_entry_it_began_under`,
     `the_migration_round_trips_and_refuses_to_drop_a_record` and
     `the_record_leaves_with_the_account`, and `handlers::app_events`'s
     `a_paired_phone_sends_its_outcomes_and_the_summary_counts_them`,
@@ -3220,8 +3230,15 @@ the way `CLAUDE.md`'s "Drift is loud" asks.
     apps were in front, by the name the phone shows, for how many whole
     minutes, and by which phone, as an alarm names it; never a package id or
     anything done in an app, and a body holding any other field is refused,
-    not kept). Each is the whole record as canonical JSON, exactly as sent,
-    with the day
+    not kept), and each offer Clock made of a practice (paulgsc/some-ui#3950,
+    C2350; ridden on the owner's answer to ask #3951, call C2390: which
+    practice as a word, the window it fits as two instants, and why, one of
+    `planned-hour` or `reported-stop`; the record takes its own id, the
+    phone's `crypto.randomUUID()` (paulgsc/some-ui#3957, C2394), and that id
+    is what an `entered` engagement event's `offer` names (invariant 34), so
+    it is held to that event's id rule too; no free text, and a body holding
+    any other field is refused, not kept). Each is the whole record as
+    canonical JSON, exactly as sent, with the day
     it is about and when it reached home. Home is the owner's own store
     (paulgsc/some-ui#2174, decision D1), so it is the record. A record is
     never updated (a trigger aborts an `UPDATE`) or replaced (a different
@@ -3239,8 +3256,8 @@ the way `CLAUDE.md`'s "Drift is loud" asks.
     subject's own records, and only from a paired phone (Clock is the APK's;
     a browser's session is `403`); it is filed for no mailbox, and nothing
     else reads it. Home holds each record to the shape the phone's own rule
-    (`isClockRecord`) gives its kind, and an alarm's or a usage stretch's
-    body to exactly its own fields, as the phone's rules for them hold it
+    (`isClockRecord`) gives its kind, and an alarm's, a usage stretch's or an
+    offer's body to exactly its own fields, as the phone's rules for them hold it
     (paulgsc/some-ui#3923); the vocabularies inside stay the phone's (C1753).
     The notes and labels are the owner's own words, so none reaches a log
     line: the handlers record only `otel.kind` (invariant 6).
@@ -3277,14 +3294,19 @@ the way `CLAUDE.md`'s "Drift is loud" asks.
     `down_of_the_last_rebuild_refuses_a_held_alarm`,
     `a_usage_stretch_is_taken_and_kept_as_sent`,
     `a_usage_stretch_the_phone_would_refuse_is_refused`,
-    `a_usage_stretch_is_stored_once_and_read_back_by_day` and
-    `down_of_the_last_rebuild_refuses_a_held_usage_stretch`;
+    `a_usage_stretch_is_stored_once_and_read_back_by_day`,
+    `down_of_the_last_rebuild_refuses_a_held_usage_stretch`,
+    `an_offer_is_taken_and_kept_as_sent`,
+    `an_offer_the_phone_would_refuse_is_refused`,
+    `an_offer_is_stored_once_and_read_back_by_day` and
+    `down_of_the_last_rebuild_refuses_a_held_offer`;
     `file_host`'s `clock_record_has_one_production_writer_which_holds_its_kinds`
     (no production `INSERT` or `REPLACE` literal into the table but
     `put_record`'s); and `handlers::clock`'s
     `a_record_is_kept_once_echoed_as_sent_and_read_back_by_day`,
     `an_alarm_is_kept_with_or_without_next_and_read_back_by_day`,
-    `a_usage_stretch_is_kept_once_and_read_back_by_day` and
+    `a_usage_stretch_is_kept_once_and_read_back_by_day`,
+    `an_offer_is_kept_once_and_read_back_by_day` and
     `each_subject_reads_and_writes_only_its_own`.
     *Not enforced:* that nothing else reads the table, or writes it through
     SQL built at run time, which `git grep -n clock_record -- '*.rs'` shows

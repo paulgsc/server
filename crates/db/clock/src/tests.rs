@@ -1398,3 +1398,113 @@ async fn down_of_the_last_rebuild_refuses_a_held_usage_stretch() {
 	assert_eq!(rows(&pool).await, held, "and discards nothing");
 	assert_eq!(schema(&pool).await, fresh, "and leaves the table as it was");
 }
+
+/// TOPIK offered for the planned hour from 19:00 to 20:00 UTC on Clock day
+/// 1078, as Clock makes it (paulgsc/some-ui#3950).
+fn offer(id: &str) -> Value {
+	record(
+		id,
+		"offer",
+		1078,
+		json!({ "practice": "topik", "from": "2026-12-14T19:00:00.000Z", "until": "2026-12-14T20:00:00.000Z", "because": "planned-hour" }),
+	)
+}
+
+#[test]
+fn an_offer_is_taken_and_kept_as_sent() {
+	for because in ["planned-hour", "reported-stop"] {
+		let mut made = offer("f1");
+		made["body"]["because"] = json!(because);
+		let parsed = parse("f1", made.to_string().as_bytes()).unwrap();
+		assert_eq!(parsed.canonical(), made.to_string(), "{because}");
+		assert_eq!(parsed.kind().as_str(), "offer");
+	}
+	let wire = br#"{"body":{"because":"reported-stop","from":"2026-12-14T12:10:00.000Z","practice":"rust-rounds","until":"2026-12-14T12:25:00.000Z"},"day":1078,"id":"0f8e2c1a-5b7d-4e3f-9a60-2d1c4b8e7f90","kind":"offer","recordedAt":"2026-12-14T12:10:00.000Z"}"#;
+	assert_eq!(
+		parse("0f8e2c1a-5b7d-4e3f-9a60-2d1c4b8e7f90", wire).unwrap().canonical().as_bytes(),
+		wire,
+		"an offer made at a reported stop, under its own UUID"
+	);
+	let mut brief = offer("f1");
+	brief["body"]["until"] = json!("2026-12-14T19:00:00.001Z");
+	assert!(parse("f1", brief.to_string().as_bytes()).is_ok(), "a window a millisecond long");
+}
+
+#[test]
+fn an_offer_the_phone_would_refuse_is_refused() {
+	for (until, why) in [("2026-12-14T19:00:00.000Z", "as long as nothing"), ("2026-12-14T18:59:59.999Z", "ending before it starts")] {
+		let mut body = offer("f1");
+		body["body"]["until"] = json!(until);
+		assert_eq!(fields(&body), ["body.until"], "{why}");
+	}
+	for (key, value) in [
+		("from", json!("2026-12-14T19:00:00Z")),
+		("from", json!("2026-12-14T19:00:00.000+00:00")),
+		("from", json!("2026-12-14")),
+		("from", json!(1_552_620)),
+		("until", json!(null)),
+		("until", json!("2026-12-14T21:00:00.000+01:00")),
+		("practice", json!("p".repeat(65))),
+		("practice", json!(null)),
+		("practice", json!(7)),
+		("because", json!("free-hour")),
+		("because", json!("Planned-Hour")),
+		("because", json!(null)),
+	] {
+		let mut body = offer("f1");
+		body["body"][key] = value;
+		assert_eq!(fields(&body), ["body"], "{key}: {}", body["body"][key]);
+	}
+	for id in ["of.1", "of:1", "offer 1", "é1"] {
+		assert_eq!(fields(&offer(id)), ["id"], "an entered could not name offer {id}");
+	}
+	assert_eq!(fields(&offer(&"o".repeat(65))), ["id"], "named once, not twice");
+	for key in ["practice", "from", "until", "because"] {
+		let mut body = offer("f1");
+		body["body"].as_object_mut().unwrap().remove(key);
+		assert_eq!(fields(&body), ["body"], "an offer has its {key}");
+	}
+	for extra in ["note", "words", "entry"] {
+		let mut body = offer("f1");
+		body["body"][extra] = json!("a free hour before dinner");
+		assert_eq!(fields(&body), ["body"], "an offer's body holds only its own fields, not {extra}");
+	}
+}
+
+#[tokio::test]
+async fn an_offer_is_stored_once_and_read_back_by_day() {
+	let pool = pool().await;
+	let mut later = offer("f2");
+	later["body"]["from"] = json!("2026-12-14T21:00:00.000Z");
+	later["body"]["until"] = json!("2026-12-14T21:30:00.000Z");
+	assert_eq!(put(&pool, A, &offer("f1")).await.unwrap(), Change::Added);
+	assert_eq!(put(&pool, A, &later).await.unwrap(), Change::Added);
+	assert_eq!(put(&pool, A, &offer("f1")).await.unwrap(), Change::Unchanged);
+	let mut moved = offer("f1");
+	moved["body"]["until"] = json!("2026-12-14T20:30:00.000Z");
+	assert!(matches!(put(&pool, A, &moved).await, Err(ClockError::Rewritten)), "a different window under a held id");
+	assert_eq!(put(&pool, B, &offer("f3")).await.unwrap(), Change::Added);
+	let mut conn = pool.acquire().await.unwrap();
+	assert_eq!(records(&mut conn, A, 1078, 1079).await.unwrap(), [offer("f1"), later], "only A's own");
+	assert_eq!(records(&mut conn, B, 1078, 1079).await.unwrap(), [offer("f3")], "only B's own");
+	drop(conn);
+	let err = sqlx::query("UPDATE clock_record SET body = '{}' WHERE record_id = 'f1'").execute(&pool).await.unwrap_err();
+	assert!(err.to_string().contains("append-only"), "an offer is never updated: {err}");
+}
+
+/// An offer is a kind no CHECK ever named: down of the last rebuild refuses
+/// while one is held, and discards nothing.
+#[tokio::test]
+async fn down_of_the_last_rebuild_refuses_a_held_offer() {
+	let pool = pool().await;
+	put(&pool, A, &offer("f1")).await.unwrap();
+	let held = rows(&pool).await;
+	let fresh = schema(&pool).await;
+	let refused = MIGRATOR.undo(&pool, BEFORE_HOLD).await.unwrap_err();
+	assert!(
+		refused.to_string().contains("CHECK constraint failed: kind IN"),
+		"down refuses while an offer is held: {refused}"
+	);
+	assert_eq!(rows(&pool).await, held, "and discards nothing");
+	assert_eq!(schema(&pool).await, fresh, "and leaves the table as it was");
+}

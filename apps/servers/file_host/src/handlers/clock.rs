@@ -368,6 +368,35 @@ mod tests {
 		assert_eq!((status, answer), (StatusCode::OK, json!({ "records": [used] })));
 	}
 
+	/// An offer Clock made (paulgsc/some-ui#3950): kept like any record,
+	/// again `unchanged`, read back by its day; a window that ends before it
+	/// starts is a `422` naming `until`, and a field the phone does not send
+	/// is a `422`.
+	#[tokio::test]
+	async fn an_offer_is_kept_once_and_read_back_by_day() {
+		let state = state().await;
+		let phone = session(&state, A).await;
+		let offer = json!({ "id": "0f8e2c1a-5b7d-4e3f-9a60-2d1c4b8e7f90", "kind": "offer", "day": 1078, "recordedAt": "2026-12-14T19:02:00.000Z", "body": { "because": "planned-hour", "from": "2026-12-14T19:00:00.000Z", "practice": "topik", "until": "2026-12-14T20:00:00.000Z" } });
+		let path = put_path("0f8e2c1a-5b7d-4e3f-9a60-2d1c4b8e7f90");
+		for change in ["added", "unchanged"] {
+			let (status, answer) = call(&state, Method::PUT, &path, Some(&phone), Some(offer.to_string())).await;
+			assert_eq!((status, answer), (StatusCode::OK, json!({ "record": offer, "change": change })));
+		}
+		let mut backwards = offer.clone();
+		backwards["id"] = json!("o2");
+		backwards["body"]["until"] = json!("2026-12-14T18:00:00.000Z");
+		let (status, answer) = call(&state, Method::PUT, &put_path("o2"), Some(&phone), Some(backwards.to_string())).await;
+		assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+		assert!(answer.to_string().contains("\"body.until\""), "the refusal names until: {answer}");
+		let mut worded = offer.clone();
+		worded["id"] = json!("o3");
+		worded["body"]["note"] = json!("you have a free hour");
+		let (status, _) = call(&state, Method::PUT, &put_path("o3"), Some(&phone), Some(worded.to_string())).await;
+		assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "an offer's body holds only its own fields");
+		let (status, answer) = call(&state, Method::GET, "/clock/records?from=1078&until=1079", Some(&phone), None).await;
+		assert_eq!((status, answer), (StatusCode::OK, json!({ "records": [offer] })));
+	}
+
 	/// No session is `401`, a browser's `403` (Clock is the APK's); each
 	/// subject writes and reads only its own, the same id included.
 	#[tokio::test]

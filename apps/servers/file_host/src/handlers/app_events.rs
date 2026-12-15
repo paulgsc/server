@@ -343,6 +343,7 @@ mod tests {
 		let app = app(state);
 		let mut onward = left("l3", "2026-12-02T10:00:00.000Z", "topik", "routine-lens", "apk", "quiz");
 		onward["next"] = json!("routine-lens.read");
+		onward["entry"] = json!("n1");
 		for event in [
 			left("l2", "2026-12-01T10:00:00.000Z", "topik", "routine-lens", "apk", "read"),
 			left("l1", "2026-12-01T10:00:00.000Z", "rust-rounds", "week-ticket", "apk", "ticket-1"),
@@ -373,7 +374,7 @@ mod tests {
 				{ "pipeline": "topik", "affordance": "routine-lens", "surface": "apk", "at": "2026-12-01T10:00:00.000Z",
 					"startedAt": "2026-12-01T09:59:00.000Z", "place": "read" },
 				{ "pipeline": "topik", "affordance": "routine-lens", "surface": "apk", "at": "2026-12-02T10:00:00.000Z",
-					"startedAt": "2026-12-02T09:59:00.000Z", "place": "quiz", "next": "routine-lens.read" },
+					"startedAt": "2026-12-02T09:59:00.000Z", "place": "quiz", "next": "routine-lens.read", "entry": "n1" },
 				{ "pipeline": "topik", "affordance": "routine-lens", "surface": "apk", "at": "2026-12-03T00:00:00.000Z",
 					"startedAt": "2026-12-02T23:59:00.000Z", "place": "read" },
 			]}),
