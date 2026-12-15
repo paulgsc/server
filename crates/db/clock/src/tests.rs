@@ -1508,3 +1508,152 @@ async fn down_of_the_last_rebuild_refuses_a_held_offer() {
 	assert_eq!(rows(&pool).await, held, "and discards nothing");
 	assert_eq!(schema(&pool).await, fresh, "and leaves the table as it was");
 }
+
+/// A tree of modes as the phone saves it (paulgsc/some-ui#3965): home with a
+/// routine and a practice under it, the car a place that is itself a task,
+/// and one old path read as a task.
+fn modes(id: &str) -> Value {
+	record(
+		id,
+		"modes",
+		1079,
+		json!({
+			"v": 1,
+			"places": [
+				{
+					"id": "home",
+					"name": "Home",
+					"glyph": "house",
+					"hue": "orange",
+					"cycle": [
+						{
+							"id": "wake",
+							"name": "Wake",
+							"glyph": "sunrise",
+							"hue": "yellow",
+							"routine": true,
+							"cycle": [
+								{ "id": "in-bed", "name": "In bed", "glyph": "alarm", "hue": "violet", "kind": "other" },
+								{ "id": "wash", "name": "Wash", "glyph": "drops", "hue": "teal", "kind": "other" }
+							]
+						},
+						{
+							"id": "study",
+							"name": "Study",
+							"glyph": "book",
+							"hue": "blue",
+							"cycle": [{ "id": "topik", "name": "TOPIK", "glyph": "hangul", "hue": "red", "kind": "practice", "practice": "topik" }]
+						},
+						{ "id": "clean", "name": "Clean", "glyph": "broom", "hue": "teal", "kind": "other", "hidden": true }
+					]
+				},
+				{ "id": "car", "name": "Car", "glyph": "car", "hue": "red", "kind": "drive" }
+			],
+			"was": { "home/wake": "home/wake/in-bed" }
+		}),
+	)
+}
+
+#[test]
+fn a_tree_of_modes_is_taken_and_kept_as_sent() {
+	let saved = modes("t1");
+	let parsed = parse("t1", saved.to_string().as_bytes()).unwrap();
+	assert_eq!(parsed.canonical(), saved.to_string());
+	assert_eq!(parsed.kind().as_str(), "modes");
+	let mut none_was = modes("t1");
+	none_was["body"]["was"] = json!({});
+	assert!(parse("t1", none_was.to_string().as_bytes()).is_ok(), "no old paths yet");
+	let mut named = modes("t1");
+	named["body"]["places"][1]["name"] = json!("é".repeat(64));
+	assert!(parse("t1", named.to_string().as_bytes()).is_ok(), "a name of 64 characters, not bytes");
+	let mut deep = modes("t1");
+	deep["body"]["places"][1]["id"] = json!("c".repeat(64));
+	assert!(parse("t1", deep.to_string().as_bytes()).is_ok(), "a path of 64 characters");
+}
+
+#[test]
+fn a_tree_of_modes_the_phone_would_refuse_is_refused() {
+	let places = |edit: &dyn Fn(&mut Value)| {
+		let mut tree = modes("t1");
+		edit(&mut tree["body"]["places"]);
+		fields(&tree)
+	};
+	for (why, edit) in [
+		("no places", &(|p: &mut Value| *p = json!([])) as &dyn Fn(&mut Value)),
+		("two places of one id", &|p| p[1]["id"] = json!("home")),
+		("two tasks of one id", &|p| p[0]["cycle"][0]["cycle"][1]["id"] = json!("in-bed")),
+		("an id with a slash", &|p| p[1]["id"] = json!("car/park")),
+		("an empty id", &|p| p[1]["id"] = json!("")),
+		("an id of a number", &|p| p[1]["id"] = json!(7)),
+		("a path past 64", &|p| p[0]["cycle"][2]["id"] = json!("c".repeat(60))),
+		("no name", &|p| drop(p[1].as_object_mut().unwrap().remove("name"))),
+		("an empty name", &|p| p[1]["name"] = json!("")),
+		("a name past 64", &|p| p[1]["name"] = json!("n".repeat(65))),
+		("no glyph", &|p| drop(p[1].as_object_mut().unwrap().remove("glyph"))),
+		("a hue of null", &|p| p[1]["hue"] = json!(null)),
+		("a leaf with no kind", &|p| drop(p[1].as_object_mut().unwrap().remove("kind"))),
+		("a kind and a ring", &|p| p[0]["kind"] = json!("other")),
+		("a practice on a ring", &|p| p[0]["cycle"][1]["practice"] = json!("topik")),
+		("a routine leaf", &|p| p[1]["routine"] = json!(true)),
+		("an empty ring", &|p| p[0]["cycle"][1]["cycle"] = json!([])),
+		("a ring of an object", &|p| p[0]["cycle"] = json!({})),
+		("hidden false", &|p| p[1]["hidden"] = json!(false)),
+		("routine null", &|p| p[0]["cycle"][0]["routine"] = json!(null)),
+		("a node of a word", &|p| p[1] = json!("car")),
+		("a field the phone does not send", &|p| p[1]["note"] = json!("my car")),
+	] {
+		assert_eq!(places(edit), ["body.places"], "{why}");
+	}
+	for (key, value) in [("v", json!(2)), ("v", json!(null)), ("places", json!({})), ("was", json!([])), ("note", json!("x"))] {
+		let mut tree = modes("t1");
+		tree["body"][key] = value;
+		assert_eq!(fields(&tree), ["body"], "{key}: {}", tree["body"][key]);
+	}
+	for key in ["v", "places", "was"] {
+		let mut tree = modes("t1");
+		tree["body"].as_object_mut().unwrap().remove(key);
+		assert_eq!(fields(&tree), ["body"], "a tree has its {key}");
+	}
+	for was in [json!({ "home/wake": 7 }), json!({ "": "car" }), json!({ "home/wake": "" }), json!({ "a": "p".repeat(65) })] {
+		let mut tree = modes("t1");
+		tree["body"]["was"] = was.clone();
+		assert_eq!(fields(&tree), ["body.was"], "{was}");
+	}
+}
+
+#[tokio::test]
+async fn a_tree_of_modes_is_stored_once_and_read_back_by_day() {
+	let pool = pool().await;
+	let mut later = modes("t2");
+	later["body"]["places"][1]["name"] = json!("Driving");
+	assert_eq!(put(&pool, A, &modes("t1")).await.unwrap(), Change::Added);
+	assert_eq!(put(&pool, A, &later).await.unwrap(), Change::Added);
+	assert_eq!(put(&pool, A, &modes("t1")).await.unwrap(), Change::Unchanged);
+	let mut renamed = modes("t1");
+	renamed["body"]["places"][0]["name"] = json!("House");
+	assert!(matches!(put(&pool, A, &renamed).await, Err(ClockError::Rewritten)), "a version is never rewritten");
+	assert_eq!(put(&pool, B, &modes("t3")).await.unwrap(), Change::Added);
+	let mut conn = pool.acquire().await.unwrap();
+	assert_eq!(records(&mut conn, A, 1079, 1080).await.unwrap(), [modes("t1"), later], "only A's own");
+	assert_eq!(records(&mut conn, B, 1079, 1080).await.unwrap(), [modes("t3")], "only B's own");
+	drop(conn);
+	let err = sqlx::query("UPDATE clock_record SET body = '{}' WHERE record_id = 't1'").execute(&pool).await.unwrap_err();
+	assert!(err.to_string().contains("append-only"), "a tree of modes is never updated: {err}");
+}
+
+/// A tree of modes is a kind no CHECK ever named: down of the last rebuild
+/// refuses while one is held, and discards nothing.
+#[tokio::test]
+async fn down_of_the_last_rebuild_refuses_a_held_tree_of_modes() {
+	let pool = pool().await;
+	put(&pool, A, &modes("t1")).await.unwrap();
+	let held = rows(&pool).await;
+	let fresh = schema(&pool).await;
+	let refused = MIGRATOR.undo(&pool, BEFORE_HOLD).await.unwrap_err();
+	assert!(
+		refused.to_string().contains("CHECK constraint failed: kind IN"),
+		"down refuses while a tree of modes is held: {refused}"
+	);
+	assert_eq!(rows(&pool).await, held, "and discards nothing");
+	assert_eq!(schema(&pool).await, fresh, "and leaves the table as it was");
+}

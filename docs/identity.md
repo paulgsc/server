@@ -212,7 +212,7 @@ above the button that deletes (invariant 22):
 | Studio's finished videos, queued to be made | `studio_video_queued` |
 | Korean's word sets and reading records | `korean_entry` |
 | Written reflections | `written_reflection` |
-| Clock's records: what the owner told Clock, the shifts, events and notes they gave it, the plans it made, the tunes the owner decided, the modes they set, the routine steps they marked done or skipped, their answers to the changes Clock proposed, the next alarm their phone's clock will ring, which apps they had in front and for how long, and the practices Clock offered them and when | `clock_record` |
+| Clock's records: what the owner told Clock, the shifts, events and notes they gave it, the plans it made, the tunes the owner decided, the modes they set, the routine steps they marked done or skipped, their answers to the changes Clock proposed, the next alarm their phone's clock will ring, which apps they had in front and for how long, the practices Clock offered them and when, and each version of their tree of modes, with the names they gave each | `clock_record` |
 | Drama prompts | `drama_prompt` |
 | Notes on the feeds' episodes | `episode_note` |
 | Conversation essays' records: topics, points, podcast versions, flags, the green light, emotion notes and preview approvals | `conversation_event` |
@@ -3237,7 +3237,16 @@ the way `CLAUDE.md`'s "Drift is loud" asks.
     phone's `crypto.randomUUID()` (paulgsc/some-ui#3957, C2394), and that id
     is what an `entered` engagement event's `offer` names (invariant 34), so
     it is held to that event's id rule too; no free text, and a body holding
-    any other field is refused, not kept). Each is the whole record as
+    any other field is refused, not kept), and each version of the owner's
+    tree of modes, as they saved it in the phone's Settings
+    (paulgsc/some-ui#3965, C2398: places, the modes under them and the tasks
+    under those, each with an id, the name the owner gave it, a glyph and a
+    hue as words, a task's kind and practice as words, whether it is a
+    routine or hidden, and which old paths read as which task; the names
+    are the owner's own words, at most 64 characters each, and a node holding
+    any other field is refused, not kept; home holds the tree's structure, no
+    two paths the same and each path a word, and which glyphs, hues and
+    kinds it may use stay the phone's). Each is the whole record as
     canonical JSON, exactly as sent, with the day
     it is about and when it reached home. Home is the owner's own store
     (paulgsc/some-ui#2174, decision D1), so it is the record. A record is
@@ -3257,7 +3266,8 @@ the way `CLAUDE.md`'s "Drift is loud" asks.
     a browser's session is `403`); it is filed for no mailbox, and nothing
     else reads it. Home holds each record to the shape the phone's own rule
     (`isClockRecord`) gives its kind, and an alarm's, a usage stretch's or an
-    offer's body to exactly its own fields, as the phone's rules for them hold it
+    offer's body to exactly its own fields, and a tree of modes' body and
+    nodes to exactly theirs, as the phone's rules for them hold it
     (paulgsc/some-ui#3923); the vocabularies inside stay the phone's (C1753).
     The notes and labels are the owner's own words, so none reaches a log
     line: the handlers record only `otel.kind` (invariant 6).
@@ -3298,15 +3308,20 @@ the way `CLAUDE.md`'s "Drift is loud" asks.
     `down_of_the_last_rebuild_refuses_a_held_usage_stretch`,
     `an_offer_is_taken_and_kept_as_sent`,
     `an_offer_the_phone_would_refuse_is_refused`,
-    `an_offer_is_stored_once_and_read_back_by_day` and
-    `down_of_the_last_rebuild_refuses_a_held_offer`;
+    `an_offer_is_stored_once_and_read_back_by_day`,
+    `down_of_the_last_rebuild_refuses_a_held_offer`,
+    `a_tree_of_modes_is_taken_and_kept_as_sent`,
+    `a_tree_of_modes_the_phone_would_refuse_is_refused`,
+    `a_tree_of_modes_is_stored_once_and_read_back_by_day` and
+    `down_of_the_last_rebuild_refuses_a_held_tree_of_modes`;
     `file_host`'s `clock_record_has_one_production_writer_which_holds_its_kinds`
     (no production `INSERT` or `REPLACE` literal into the table but
     `put_record`'s); and `handlers::clock`'s
     `a_record_is_kept_once_echoed_as_sent_and_read_back_by_day`,
     `an_alarm_is_kept_with_or_without_next_and_read_back_by_day`,
     `a_usage_stretch_is_kept_once_and_read_back_by_day`,
-    `an_offer_is_kept_once_and_read_back_by_day` and
+    `an_offer_is_kept_once_and_read_back_by_day`,
+    `a_tree_of_modes_is_kept_once_and_read_back_by_day` and
     `each_subject_reads_and_writes_only_its_own`.
     *Not enforced:* that nothing else reads the table, or writes it through
     SQL built at run time, which `git grep -n clock_record -- '*.rs'` shows

@@ -397,6 +397,28 @@ mod tests {
 		assert_eq!((status, answer), (StatusCode::OK, json!({ "records": [offer] })));
 	}
 
+	/// A version of the owner's tree of modes (paulgsc/some-ui#3965): kept
+	/// like any record, again `unchanged`, read back by its day; two places of
+	/// one id are a `422` naming `places`.
+	#[tokio::test]
+	async fn a_tree_of_modes_is_kept_once_and_read_back_by_day() {
+		let state = state().await;
+		let phone = session(&state, A).await;
+		let tree = json!({ "id": "t1", "kind": "modes", "day": 1078, "recordedAt": "2026-12-14T19:02:00.000Z", "body": { "v": 1, "places": [{ "id": "car", "name": "Car", "glyph": "car", "hue": "red", "kind": "drive" }], "was": {} } });
+		for change in ["added", "unchanged"] {
+			let (status, answer) = call(&state, Method::PUT, &put_path("t1"), Some(&phone), Some(tree.to_string())).await;
+			assert_eq!((status, answer), (StatusCode::OK, json!({ "record": tree, "change": change })));
+		}
+		let mut twice = tree.clone();
+		twice["id"] = json!("t2");
+		twice["body"]["places"] = json!([tree["body"]["places"][0], tree["body"]["places"][0]]);
+		let (status, answer) = call(&state, Method::PUT, &put_path("t2"), Some(&phone), Some(twice.to_string())).await;
+		assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+		assert!(answer.to_string().contains("\"body.places\""), "the refusal names places: {answer}");
+		let (status, answer) = call(&state, Method::GET, "/clock/records?from=1078&until=1079", Some(&phone), None).await;
+		assert_eq!((status, answer), (StatusCode::OK, json!({ "records": [tree] })));
+	}
+
 	/// No session is `401`, a browser's `403` (Clock is the APK's); each
 	/// subject writes and reads only its own, the same id included.
 	#[tokio::test]
