@@ -3243,7 +3243,7 @@ the way `CLAUDE.md`'s "Drift is loud" asks.
     under those, each with an id, the name the owner gave it, a glyph and a
     hue as words, a task's kind and practice as words, whether it is a
     routine or hidden, and which old paths read as which task; the names
-    are the owner's own words, at most 64 characters each, and a node holding
+    are the owner's own words, at most 64 UTF-16 units each, and a node holding
     any other field is refused, not kept; home holds the tree's structure, no
     two paths the same and each path a word, and which glyphs, hues and
     kinds it may use stay the phone's). Each is the whole record as

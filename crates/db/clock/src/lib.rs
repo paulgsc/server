@@ -25,8 +25,8 @@
 //!   predictor) stay the phone's, which grow with its registry: home checks
 //!   each is a word ([`Word`]), not which one (C1753). A body may carry
 //!   fields the phone does not check, as the phone's rule allows; they are
-//!   kept, except in an alarm, a usage stretch or an offer, whose body is
-//!   exactly its fields.
+//!   kept, except in an alarm, a usage stretch, an offer or a tree of
+//!   modes, whose body (and each node of a tree) is exactly its fields.
 //! - **Kept as sent, in one spelling.** The record is stored as canonical
 //!   JSON (keys sorted, no space) and nothing in it is normalised: a read
 //!   answers the same record the phone sent, which it compares canonically,
