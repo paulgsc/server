@@ -19,13 +19,14 @@
 //!   `next` not before its reading, its `off` exactly `true` and never with
 //!   `next`, a usage stretch's `phone` a non-empty word and its apps fitting
 //!   in it, an offer's window two instants, the first before the second, and
-//!   its `because` one of two.
+//!   its `because` one of two, a tree of modes' nodes each a node with its
+//!   own id under its parent, every path a word.
 //!   The vocabularies inside (what the owner was doing, a practice, a
 //!   predictor) stay the phone's, which grow with its registry: home checks
 //!   each is a word ([`Word`]), not which one (C1753). A body may carry
 //!   fields the phone does not check, as the phone's rule allows; they are
-//!   kept, except in an alarm, a usage stretch or an offer, whose body is
-//!   exactly its fields.
+//!   kept, except in an alarm, a usage stretch, an offer or a tree of
+//!   modes, whose body (and each node of a tree) is exactly its fields.
 //! - **Kept as sent, in one spelling.** The record is stored as canonical
 //!   JSON (keys sorted, no space) and nothing in it is normalised: a read
 //!   answers the same record the phone sent, which it compares canonically,
@@ -189,6 +190,14 @@ pub enum Kind {
 	/// `crypto.randomUUID()`, C2394), and that id is what an `entered`
 	/// engagement event's `offer` names. Home only keeps what was made.
 	Offer,
+	/// One version of the owner's tree of modes, as saved in the phone's
+	/// Settings (paulgsc/some-ui#3965, C2398): places, the modes under them
+	/// and the tasks under those, each with its name, glyph and hue, plus
+	/// `was`, the old paths each read as a task. The newest version holds on
+	/// the phone, and no version is rewritten. Home holds its structure only
+	/// ([`modes_is`]): which glyphs, hues and kinds a tree may use, and its
+	/// rings' rules, are the phone's (C1753).
+	Modes,
 }
 
 impl Kind {
@@ -209,6 +218,7 @@ impl Kind {
 			Self::Alarm => "alarm",
 			Self::Usage => "usage",
 			Self::Offer => "offer",
+			Self::Modes => "modes",
 		}
 	}
 }
@@ -231,6 +241,7 @@ impl TryFrom<String> for Kind {
 			Self::Alarm,
 			Self::Usage,
 			Self::Offer,
+			Self::Modes,
 		]
 		.into_iter()
 		.find(|kind| kind.as_str() == name)
@@ -764,6 +775,84 @@ fn offer_is(value: Value) -> Result<bool, Problem> {
 	}
 }
 
+/// The version of a tree of modes a body holds: the phone's schema `v`.
+/// Another is a new shape, so home learns it first.
+const MODES_V: i64 = 1;
+
+/// The fields a node of a tree of modes may carry, and no other.
+const NODE_FIELDS: [&str; 9] = ["id", "name", "glyph", "hue", "kind", "practice", "routine", "hidden", "cycle"];
+
+/// Whether `ring` is a ring of a tree of modes under a path `prefix` UTF-16
+/// units long, its `/` included (0 for the places): at least one node, each
+/// a node ([`node_is`]), no two with one id, so no two paths are the same.
+fn ring_is(ring: &[Value], prefix: usize) -> bool {
+	let mut ids = std::collections::HashSet::new();
+	!ring.is_empty() && ring.iter().all(|node| node_is(node, prefix) && ids.insert(node.get("id").and_then(Value::as_str)))
+}
+
+/// Whether `node` is a node of a tree of modes under a path `prefix` units
+/// long ([`ring_is`]): only
+/// [`NODE_FIELDS`]; an `id`, a non-empty word with no `/`, whose path
+/// (the prefix and the id) is at most [`MAX_WORD_UNITS`] units, as a mode's
+/// path is; a `name`, `glyph`
+/// and `hue`, each a non-empty word; `routine` and `hidden` absent or `true`;
+/// and either a `kind` (a leaf, maybe with a `practice`) or a `cycle`, a ring
+/// under it (maybe a `routine`), never both. A path is at most
+/// [`MAX_WORD_UNITS`] units, checked before each ring below is read, and each
+/// level adds an id of at least one unit and a `/`, so a tree is at most 32
+/// levels deep.
+fn node_is(node: &Value, prefix: usize) -> bool {
+	let Value::Object(fields) = node else {
+		return false;
+	};
+	let Some(id) = fields.get("id").and_then(Value::as_str) else {
+		return false;
+	};
+	let path = prefix + id.encode_utf16().count();
+	let word = |name: &str| fields.get(name).and_then(Value::as_str).is_some_and(is_word);
+	let maybe_word = |name: &str| fields.get(name).is_none_or(|it| it.as_str().is_some_and(is_word));
+	let maybe_true = |name: &str| fields.get(name).is_none_or(|it| *it == Value::Bool(true));
+	if !(fields.keys().all(|key| NODE_FIELDS.contains(&key.as_str()))
+		&& !id.is_empty()
+		&& !id.contains('/')
+		&& path <= MAX_WORD_UNITS
+		&& word("name")
+		&& word("glyph")
+		&& word("hue")
+		&& maybe_word("kind")
+		&& maybe_word("practice")
+		&& maybe_true("routine")
+		&& maybe_true("hidden"))
+	{
+		return false;
+	}
+	match fields.get("cycle") {
+		None => fields.contains_key("kind") && !fields.contains_key("routine"),
+		Some(Value::Array(ring)) => !fields.contains_key("kind") && !fields.contains_key("practice") && ring_is(ring, path + 1),
+		Some(_) => false,
+	}
+}
+
+/// A tree of modes' body, checked: exactly `v` ([`MODES_V`]), `places` (a
+/// ring, [`ring_is`]) and `was` (each old path a word to a path, a word).
+fn modes_is(body: &Map<String, Value>) -> Result<bool, Problem> {
+	let (Some(Value::Array(places)), Some(Value::Object(was))) = (body.get("places"), body.get("was")) else {
+		return Ok(false);
+	};
+	if body.len() != 3 || body.get("v") != Some(&Value::from(MODES_V)) {
+		Ok(false)
+	} else if !ring_is(places, 0) {
+		Err((
+			"body.places",
+			"is a ring of nodes, each with its own id, a name, a glyph and a hue, and either a kind or a ring under it, every path at most 64 units",
+		))
+	} else if !was.iter().all(|(from, to)| is_word(from) && to.as_str().is_some_and(is_word)) {
+		Err(("body.was", "maps each old path to the path it reads as, each a word"))
+	} else {
+		Ok(true)
+	}
+}
+
 /// The body of a record of `kind`, checked by the phone's rule for it.
 fn body_is(kind: Kind, body: &Map<String, Value>) -> Result<(), Problem> {
 	const NOT: &str = "is not what a record of its kind carries";
@@ -845,6 +934,7 @@ fn body_is(kind: Kind, body: &Map<String, Value>) -> Result<(), Problem> {
 		Kind::Answer => answer_is(value)?,
 		Kind::Usage => usage_is(value)?,
 		Kind::Offer => offer_is(value)?,
+		Kind::Modes => modes_is(body)?,
 		Kind::Alarm => {
 			let it: Alarm = serde_json::from_value(value).map_err(|err| ("body", shape(&err, NOT)))?;
 			if !(absent_or_set(body, &["next", "off"]) && is_word(&it.phone) && it.next.is_none_or(safe) && safe(it.recorded_at) && safe(it.seq)) {

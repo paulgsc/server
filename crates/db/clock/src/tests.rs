@@ -1508,3 +1508,248 @@ async fn down_of_the_last_rebuild_refuses_a_held_offer() {
 	assert_eq!(rows(&pool).await, held, "and discards nothing");
 	assert_eq!(schema(&pool).await, fresh, "and leaves the table as it was");
 }
+
+/// One node of a tree of modes: a leaf with `kind`, else a ring of `cycle`.
+fn node(id: &str, name: &str, glyph: &str, hue: &str, kind: Option<&str>, cycle: Option<Vec<Value>>) -> Value {
+	let mut it = json!({ "id": id, "name": name, "glyph": glyph, "hue": hue });
+	if let Some(kind) = kind {
+		it["kind"] = json!(kind);
+	}
+	if let Some(cycle) = cycle {
+		it["cycle"] = Value::Array(cycle);
+	}
+	it
+}
+
+fn leaf(id: &str, name: &str, glyph: &str, hue: &str, kind: &str) -> Value {
+	node(id, name, glyph, hue, Some(kind), None)
+}
+
+fn ring(id: &str, name: &str, glyph: &str, hue: &str, cycle: Vec<Value>) -> Value {
+	node(id, name, glyph, hue, None, Some(cycle))
+}
+
+fn routine(id: &str, name: &str, glyph: &str, hue: &str, cycle: Vec<Value>) -> Value {
+	let mut it = ring(id, name, glyph, hue, cycle);
+	it["routine"] = json!(true);
+	it
+}
+
+/// The tree the phone seeds, as paulgsc/some-ui's `modes.ts` and its names
+/// hold it with My projects (paulgsc/some-ui#3963): four places, both
+/// routines, a path four deep (`home/sleep/prepare/teeth`), one id under two
+/// parents (`home/leisure`, `out/leisure`), and both old paths in `was`.
+fn seed_places() -> Value {
+	let mut topik = leaf("topik", "TOPIK", "hangul", "red", "practice");
+	topik["practice"] = json!("topik");
+	let mut rust = leaf("rust-rounds", "Rust Rounds", "code", "orange", "practice");
+	rust["practice"] = json!("rust-rounds");
+	let mut interview = leaf("interview", "Interview prep", "talk", "teal", "practice");
+	interview["practice"] = json!("interview");
+	json!([
+		ring(
+			"home",
+			"Home",
+			"house",
+			"orange",
+			vec![
+				routine(
+					"wake",
+					"Getting up",
+					"sunrise",
+					"yellow",
+					vec![
+						leaf("in-bed", "Awake in bed", "alarm", "violet", "other"),
+						leaf("wash", "Washing up", "drops", "teal", "other"),
+						leaf("dress", "Getting dressed", "shirt", "orange", "other"),
+					]
+				),
+				leaf("eat", "Eating", "meal", "orange", "other"),
+				ring("study", "Studying", "book", "blue", vec![topik, rust, interview]),
+				leaf("projects", "My projects", "repo", "yellow", "work"),
+				leaf("leisure", "Leisure", "screen", "violet", "leisure"),
+				leaf("clean", "Cleaning", "broom", "teal", "other"),
+				leaf("wind-down", "Winding down", "sunset", "green", "leisure"),
+				ring(
+					"sleep",
+					"Sleep",
+					"bed",
+					"red",
+					vec![
+						routine(
+							"prepare",
+							"Getting ready for bed",
+							"moon",
+							"blue",
+							vec![
+								leaf("teeth", "Brushing teeth", "smile", "teal", "other"),
+								leaf("bathe", "Bathing", "bath", "blue", "other"),
+								leaf("clothes", "Setting out clothes", "shirt", "orange", "other"),
+								leaf("bed", "Making the bed", "bed-made", "violet", "other"),
+							]
+						),
+						leaf("asleep", "Asleep", "bed", "red", "sleep"),
+					]
+				),
+			]
+		),
+		leaf("car", "Driving", "car", "red", "drive"),
+		ring(
+			"work",
+			"Work",
+			"briefcase",
+			"blue",
+			vec![leaf("working", "Working", "tools", "blue", "work"), leaf("break", "A break", "cup", "yellow", "rest"),]
+		),
+		ring(
+			"out",
+			"Out",
+			"pin",
+			"green",
+			vec![
+				leaf("appointment", "An appointment", "calendar", "teal", "appointment"),
+				leaf("errand", "An errand", "bag", "green", "other"),
+				leaf("leisure", "Out for fun", "ticket", "violet", "leisure"),
+			]
+		),
+	])
+}
+
+/// A version of the tree as the phone saves it (paulgsc/some-ui#3965): the
+/// seed, with `was` reading the two paths the tree has since turned into
+/// parents.
+fn modes(id: &str) -> Value {
+	record(
+		id,
+		"modes",
+		1079,
+		json!({ "v": 1, "places": seed_places(), "was": { "home/wake": "home/wake/in-bed", "home/sleep": "home/sleep/asleep" } }),
+	)
+}
+
+/// `levels` nodes, each the one child of the one before, every id `a`: a
+/// path of `levels` letters and `levels - 1` slashes.
+fn chain(levels: usize) -> Value {
+	let mut it = leaf("a", "A", "pin", "red", "other");
+	for _ in 1..levels {
+		it = ring("a", "A", "pin", "red", vec![it]);
+	}
+	it
+}
+
+#[test]
+fn a_tree_of_modes_is_taken_and_kept_as_sent() {
+	let saved = modes("t1");
+	let parsed = parse("t1", saved.to_string().as_bytes()).unwrap();
+	assert_eq!(parsed.canonical(), saved.to_string());
+	assert_eq!(parsed.kind().as_str(), "modes");
+	let mut none_was = modes("t1");
+	none_was["body"]["was"] = json!({});
+	assert!(parse("t1", none_was.to_string().as_bytes()).is_ok(), "no old paths yet");
+	let mut hidden = modes("t1");
+	hidden["body"]["places"][0]["cycle"][5]["hidden"] = json!(true);
+	assert!(parse("t1", hidden.to_string().as_bytes()).is_ok(), "a hidden task");
+	let mut named = modes("t1");
+	named["body"]["places"][1]["name"] = json!("é".repeat(64));
+	assert!(parse("t1", named.to_string().as_bytes()).is_ok(), "a name of 64 units");
+	let mut long_id = modes("t1");
+	long_id["body"]["places"][1]["id"] = json!("c".repeat(64));
+	assert!(parse("t1", long_id.to_string().as_bytes()).is_ok(), "a place's id, and so its path, of 64 units");
+	let mut deepest = modes("t1");
+	deepest["body"]["places"] = json!([chain(32)]);
+	assert!(parse("t1", deepest.to_string().as_bytes()).is_ok(), "32 levels: a path of 63 units");
+}
+
+#[test]
+fn a_tree_of_modes_the_phone_would_refuse_is_refused() {
+	let places = |edit: &dyn Fn(&mut Value)| {
+		let mut tree = modes("t1");
+		edit(&mut tree["body"]["places"]);
+		fields(&tree)
+	};
+	for (why, edit) in [
+		("no places", &(|p: &mut Value| *p = json!([])) as &dyn Fn(&mut Value)),
+		("two places of one id", &|p| p[1]["id"] = json!("home")),
+		("two tasks of one id", &|p| p[0]["cycle"][0]["cycle"][1]["id"] = json!("in-bed")),
+		("an id with a slash", &|p| p[1]["id"] = json!("car/park")),
+		("an empty id", &|p| p[1]["id"] = json!("")),
+		("an id of a number", &|p| p[1]["id"] = json!(7)),
+		("a path past 64", &|p| p[0]["cycle"][2]["id"] = json!("c".repeat(60))),
+		("33 levels", &|p| *p = json!([chain(33)])),
+		("no name", &|p| drop(p[1].as_object_mut().unwrap().remove("name"))),
+		("an empty name", &|p| p[1]["name"] = json!("")),
+		("a name past 64", &|p| p[1]["name"] = json!("n".repeat(65))),
+		("no glyph", &|p| drop(p[1].as_object_mut().unwrap().remove("glyph"))),
+		("a hue of null", &|p| p[1]["hue"] = json!(null)),
+		("a leaf with no kind", &|p| drop(p[1].as_object_mut().unwrap().remove("kind"))),
+		("a kind and a ring", &|p| p[0]["kind"] = json!("other")),
+		("a practice on a ring", &|p| p[0]["cycle"][2]["practice"] = json!("topik")),
+		("a routine leaf", &|p| p[1]["routine"] = json!(true)),
+		("an empty ring", &|p| p[0]["cycle"][2]["cycle"] = json!([])),
+		("a ring of an object", &|p| p[0]["cycle"] = json!({})),
+		("hidden false", &|p| p[1]["hidden"] = json!(false)),
+		("routine null", &|p| p[0]["cycle"][0]["routine"] = json!(null)),
+		("a node of a word", &|p| p[1] = json!("car")),
+		("a field the phone does not send", &|p| p[1]["note"] = json!("my car")),
+	] {
+		assert_eq!(places(edit), ["body.places"], "{why}");
+	}
+	for (key, value) in [("v", json!(2)), ("v", json!(null)), ("places", json!({})), ("was", json!([])), ("note", json!("x"))] {
+		let mut tree = modes("t1");
+		tree["body"][key] = value;
+		assert_eq!(fields(&tree), ["body"], "{key}: {}", tree["body"][key]);
+	}
+	for key in ["v", "places", "was"] {
+		let mut tree = modes("t1");
+		tree["body"].as_object_mut().unwrap().remove(key);
+		assert_eq!(fields(&tree), ["body"], "a tree has its {key}");
+	}
+	for was in [
+		json!({ "home/wake": 7 }),
+		json!({ "": "car" }),
+		json!({ "home/wake": "" }),
+		json!({ "a": "p".repeat(65) }),
+		json!({ "p".repeat(65): "car" }),
+	] {
+		let mut tree = modes("t1");
+		tree["body"]["was"] = was.clone();
+		assert_eq!(fields(&tree), ["body.was"], "{was}");
+	}
+}
+
+#[tokio::test]
+async fn a_tree_of_modes_is_stored_once_and_read_back_by_day() {
+	let pool = pool().await;
+	let mut later = modes("t2");
+	later["body"]["places"][1]["name"] = json!("In the car");
+	assert_eq!(put(&pool, A, &modes("t1")).await.unwrap(), Change::Added);
+	assert_eq!(put(&pool, A, &later).await.unwrap(), Change::Added);
+	assert_eq!(put(&pool, A, &modes("t1")).await.unwrap(), Change::Unchanged);
+	let mut renamed = modes("t1");
+	renamed["body"]["places"][0]["name"] = json!("House");
+	assert!(matches!(put(&pool, A, &renamed).await, Err(ClockError::Rewritten)), "a version is never rewritten");
+	assert_eq!(put(&pool, B, &modes("t3")).await.unwrap(), Change::Added);
+	let mut conn = pool.acquire().await.unwrap();
+	assert_eq!(records(&mut conn, A, 1079, 1080).await.unwrap(), [modes("t1"), later], "only A's own");
+	assert_eq!(records(&mut conn, B, 1079, 1080).await.unwrap(), [modes("t3")], "only B's own");
+	drop(conn);
+	let err = sqlx::query("UPDATE clock_record SET body = '{}' WHERE record_id = 't1'").execute(&pool).await.unwrap_err();
+	assert!(err.to_string().contains("append-only"), "a tree of modes is never updated: {err}");
+}
+
+/// A tree of modes is a kind no CHECK ever named: down of the last rebuild
+/// refuses while one is held, and discards nothing.
+#[tokio::test]
+async fn down_of_the_last_rebuild_refuses_a_held_tree_of_modes() {
+	let pool = pool().await;
+	put(&pool, A, &modes("t1")).await.unwrap();
+	let held = rows(&pool).await;
+	let fresh = schema(&pool).await;
+	let refused = MIGRATOR.undo(&pool, BEFORE_HOLD).await.unwrap_err();
+	assert!(
+		refused.to_string().contains("CHECK constraint failed: kind IN"),
+		"down refuses while a tree of modes is held: {refused}"
+	);
+	assert_eq!(rows(&pool).await, held, "and discards nothing");
+	assert_eq!(schema(&pool).await, fresh, "and leaves the table as it was");
+}
