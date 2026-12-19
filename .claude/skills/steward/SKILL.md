@@ -62,7 +62,7 @@ not anything this PR already fixes. For each one:
 - **Link it from where you found it** (the PR description, the review thread, or your
   standing-down comment), and list it in your final message to the user.
 - **Label it `priority: high`** when it meets the definition in `CLAUDE.md`'s first section,
-  so the start-of-session sweep finds it.
+  so the SessionStart hook's sweep finds it.
 
 This applies to an invariant break raised under `CLAUDE.md`'s "Drift is loud" as well: once
 the decision is to defer it, it gets an issue, not only the comment.
