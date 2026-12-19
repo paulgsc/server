@@ -8,11 +8,12 @@ set -uo pipefail
 repo=paulgsc/server
 query="repos/$repo/issues?labels=priority:%20high&state=open&per_page=100"
 
-# Only a fresh or resumed session; a clear or compact keeps what it was told.
+# A fresh, resumed or cleared session (`/clear` starts a new conversation); a compacted one is
+# mid-task and its summary carries what it was told.
 source=$(python3 -I -c 'import json,sys; print(json.load(sys.stdin).get("source",""))' 2>/dev/null || true)
-case "$source" in
-	clear | compact) exit 0 ;;
-esac
+if [ "$source" = compact ]; then
+	exit 0
+fi
 
 if ! command -v gh >/dev/null 2>&1; then
 	echo "priority: high sweep did not run: no gh here. List them with the GitHub MCP list_issues on $repo, labels [\"priority: high\"], state OPEN."
