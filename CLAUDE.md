@@ -1,22 +1,19 @@
 # CLAUDE.md
 
-## First, every session: sweep `priority: high`
+## Every session: `priority: high`
 
-Before starting on the task, list this repo's open issues labelled `priority: high` (GitHub MCP
-`list_issues` on `paulgsc/server` with `labels: ["priority: high"]` and `state: OPEN`). If any
-are open, name each one in a line (number, title, and why it's high) and ask the user one
-question: fix them first, fold the relevant ones into this task, or leave them. Don't start on
-them unasked, and don't let the sweep hold up the task the user brought. If none are open, say
-nothing.
+A SessionStart hook (`.claude/hooks/priority-high.sh`, registered in `.claude/settings.json`)
+lists this repo's open issues labelled `priority: high` into the session's context, with what to
+do about them: name each to the user and ask one question (fix them first, fold the relevant
+ones into this task, or leave them), never start on them unasked. None open, it says nothing.
+It reads GitHub with `gh api` (REST), which cloud sessions have; where it can't, it says so in
+one line and the session lists them itself.
 
 **What earns the label:** a finding that is cheap to fix but costs something silently each time
 it's left, such as a flaky check on `main` or a process gap that loses work between sessions.
 Not "important" in general: a large feature is not `priority: high` however much it matters.
 The label is `priority: high` rather than `P1` because issue titles here already use `P0.1`,
-`P4.2` and so on for delivery phases.
-
-This is an instruction, not a SessionStart hook, because cloud sessions reach GitHub only
-through the MCP tools, which a hook can't call. The sweep reads back what
+`P4.2` and so on for delivery phases. The hook reads back what
 `.claude/skills/steward/SKILL.md`'s "File an issue for every non-trivial finding" rule files.
 
 ## Pre-commit verification
