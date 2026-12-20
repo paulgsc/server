@@ -77,10 +77,11 @@
 //! [`NEWEST`] successful `Snips Capture` runs not listed yet ([`run_pass`]),
 //! downloaded and checked whole for its list alone, then dropped (no picture
 //! is kept for it), or read from the cache when an essay already fetched its
-//! commit. [`crate::mailbox`] puts each in the `snips` folder. Which runs
-//! were listed is kept in memory only, so a restart lists the newest again,
-//! at most one download a pass, and the mailbox answers a list it holds as
-//! unchanged. The one GitHub list call a pass adds is the whole idle cost.
+//! commit and its manifest names that run. [`crate::mailbox`] puts each in
+//! the `snips` folder, and holds a list it could not put to put again, never
+//! fetching its bundle again for it. Which runs were listed is kept in
+//! memory only, so a restart lists the newest again, at most one download a
+//! pass, and the mailbox answers a list it holds as unchanged. The one GitHub list call a pass adds is the whole idle cost.
 
 pub mod pages;
 pub mod walks;
@@ -1054,6 +1055,18 @@ async fn list_cached(folder: &Path, run: &Run, picked: &mut Picked) {
 	}
 }
 
+/// The run id a manifest's `run` names, the end of its URL, when it is one.
+fn run_of(manifest: &[u8]) -> Option<String> {
+	#[derive(Deserialize)]
+	struct Of {
+		run: String,
+	}
+	match serde_json::from_slice::<Of>(manifest) {
+		Ok(of) => of.run.rsplit('/').next().filter(|id| is_run(id)).map(str::to_owned),
+		Err(_) => None,
+	}
+}
+
 /// Removes `path`, a file or a folder this pass staged; one already gone is
 /// fine, and one that won't go is a failure (the next pass drops it).
 async fn clear(path: &Path, picked: &mut Picked) {
@@ -1088,9 +1101,13 @@ async fn list_newest<C: Capture>(capture: &C, folder: &Path, listed: &BTreeSet<S
 	let Some(run) = runs.into_iter().find(|run| !listed.contains(&run.mark())) else {
 		return;
 	};
-	if bundle_of(folder, &run.head_sha).is_dir() {
-		list_cached(folder, &run, picked).await;
-		return;
+	// The cache is by commit: it holds this run's list only when its
+	// manifest names this run (a commit captured twice is two runs).
+	if let Ok(manifest) = tokio::fs::read(bundle_of(folder, &run.head_sha).join("manifest.json")).await {
+		if run_of(&manifest).as_deref() == Some(run.id.to_string().as_str()) {
+			picked.lists.push(List::of(&run, Some(&manifest)));
+			return;
+		}
 	}
 	if tokio::fs::create_dir_all(folder).await.is_err() {
 		picked.failures.push("drive");

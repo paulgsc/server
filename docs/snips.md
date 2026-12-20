@@ -267,7 +267,9 @@ A list is put after the pickup's pass, inside its deadline, as part of
   The mailbox keeps the first, and so does home.
 - **`413` or the Worker's refusal** won't change however often it is asked.
   It is logged by kind and settled.
-- **Any other failure** is asked again while the run is among the newest.
+- **Any other failure** keeps the list in memory, to put again each pass
+  while the run is among the newest (at most five lists held). Its bundle is
+  never fetched again for it.
 
 A run whose bundle has expired, or was refused, has no list. It is settled
 without a request.
@@ -299,7 +301,8 @@ which other captures home should look at.
 **Cost.** One GitHub list call a pass, which is the whole idle cost. At
 most one download a pass of at most `MAX_BUNDLE`, shared with the essays'
 fetches, which go first. A run whose commit an essay already cached is
-listed from the cache, with no download. Memory of which runs are listed is
+listed from the cache, with no download, when the cached manifest names
+that run: a commit captured twice is two runs. Memory of which runs are listed is
 pruned to the newest five, so a restart lists them again. The bundles of
 the five newest runs that are still fresh are downloaded once more each, at
 one a pass.

@@ -123,7 +123,7 @@ fn bundle(commit: &str, pictures: &[(&[u8], &str)], edit: impl FnOnce(&mut BTree
 		records.push(record);
 	}
 	let manifest = serde_json::json!({
-		"schema": MANIFEST_SCHEMA, "appVersion": "1.2.3", "commit": commit, "run": "https://example.invalid/run",
+		"schema": MANIFEST_SCHEMA, "appVersion": "1.2.3", "commit": commit, "run": "https://github.com/paulgsc/some-ui/actions/runs/10",
 		"frozenAt": "2026-11-02T09:30:00.000Z", "data": "sample", "snips": records, "unreached": [],
 	});
 	files.insert(String::from("manifest.json"), serde_json::to_vec_pretty(&manifest).unwrap());
@@ -967,6 +967,15 @@ async fn a_snips_bundle_fetched_for_an_essay_gives_its_list() {
 	assert_eq!(picked.lists.iter().map(|list| list.name.as_str()).collect::<Vec<_>>(), [name.as_str()]);
 	assert!(!picked.downloaded);
 	assert_eq!(*fake.asked.lock().unwrap(), [10], "one download in all");
+
+	// A second capture of the commit is another run: the cache holds the
+	// first run's list, so the second's is fetched, never named from it.
+	fake.run(run(11, 0), Ok(Some(zip)));
+	*fake.newest.lock().unwrap() = Some(Ok(vec![run(10, 0), run(11, 0)]));
+	let picked = run_pass(&pool, &fake, &dirs.essays, &dirs.folders(), &listed).await.unwrap();
+	assert!(picked.downloaded);
+	assert_eq!(picked.lists.iter().map(|list| list.run.as_str()).collect::<Vec<_>>(), ["11.1"]);
+	assert_eq!(*fake.asked.lock().unwrap(), [10, 11]);
 }
 
 #[tokio::test]
