@@ -519,10 +519,11 @@ pub fn is_note_id(id: &str) -> bool {
 ///   (the form [`instant`] gives). `PASTE` is neither a slug nor a ticket's
 ///   key, so it reads as neither.
 ///
-/// - **Friction at a fork of a ticket** (RR33, paulgsc/some-ui#4055, C2551):
-///   `<week>:<ticket>:<n>:friction`, like `2026-w46:QM-311:2:friction`, what
-///   is in the way at the ticket's second fork, counted from 1 as a point is
-///   ([`is_point`]). It is never an answer: no answer's `ref` ends in
+/// - **Friction at a step of a ticket** (RR33, paulgsc/some-ui#4055, C2551):
+///   `<week>:<ticket>:<step>:friction`, like `2026-w46:QM-311:academy:friction`,
+///   what is in the way at that step of the ticket's flow, one of
+///   [`FRICTION_STEPS`]; a ticket has no whole-ticket or per-fork friction.
+///   Several takes may share one, each its own note. It is never an answer: no answer's `ref` ends in
 ///   [`FRICTION`], so a send naming one is refused
 ///   (`rust_round_repo::sent::take_refs`), and the week's record lists it on
 ///   its own ([`frictions`]).
@@ -542,7 +543,7 @@ pub fn is_rust_round_ref(of_ref: &str) -> bool {
 	let rest = parts.next();
 	let opening = is_week_id(first) && second == OPENING;
 	let card = !opening && is_slug(first) && is_slug(second) && rest.is_none_or(is_note_id);
-	let ticket = is_week_id(first) && is_ticket_key(second) && rest.is_none_or(|rest| is_point(rest) || is_friction(rest));
+	let ticket = is_week_id(first) && is_ticket_key(second) && rest.is_none_or(|rest| is_point(rest) || friction_step(rest).is_some());
 	let paste = is_week_id(first) && second == PASTE && rest.is_some_and(|at| instant(at).as_deref() == Some(at));
 	let answer = opening && rest.is_some_and(is_opening_question);
 	card || ticket || paste || answer
@@ -554,21 +555,29 @@ pub const OPENING: &str = "opening";
 /// The last part of a friction take's `ref` ([`is_rust_round_ref`], RR33).
 pub const FRICTION: &str = "friction";
 
-/// Whether `rest`, what follows a ticket in a `ref`, is `<n>:friction`.
-fn is_friction(rest: &str) -> bool {
-	rest.split_once(':').is_some_and(|(n, last)| is_point(n) && last == FRICTION)
+/// The steps of a ticket's flow friction may be said at (RR33): reading
+/// it, its academy, and speaking to it. The phone's routine reads `step` as
+/// this same closed set.
+pub const FRICTION_STEPS: [&str; 3] = ["read", "academy", "voice"];
+
+/// The step `rest`, what follows a ticket in a `ref`, names when it is
+/// `<step>:friction`, as one of [`FRICTION_STEPS`].
+fn friction_step(rest: &str) -> Option<&'static str> {
+	let (step, last) = rest.split_once(':')?;
+	if last != FRICTION {
+		return None;
+	}
+	FRICTION_STEPS.into_iter().find(|known| *known == step)
 }
 
-/// The ticket and fork a friction take's `ref` names in `week`
-/// (`<week>:<ticket>:<n>:friction`, RR33), or `None` for any other `ref`.
+/// The ticket and step a friction take's `ref` names in `week`
+/// (`<week>:<ticket>:<step>:friction`, RR33), or `None` for any other `ref`.
 #[must_use]
-pub fn friction_of(week: &str, of_ref: &str) -> Option<(String, u8)> {
+pub fn friction_of(week: &str, of_ref: &str) -> Option<(String, &'static str)> {
 	let rest = of_ref.strip_prefix(week)?.strip_prefix(':')?;
 	let (ticket, rest) = rest.split_once(':')?;
-	let (n, _) = rest.split_once(':')?;
-	let named = is_week_id(week) && is_ticket_key(ticket) && is_friction(rest);
-	// `is_friction` holds `n` to one or two digits, 1 to 99: no parse can fail.
-	named.then(|| (ticket.to_owned(), n.bytes().fold(0, |fork: u8, digit| fork * 10 + (digit - b'0'))))
+	let step = friction_step(rest)?;
+	(is_week_id(week) && is_ticket_key(ticket)).then(|| (ticket.to_owned(), step))
 }
 
 /// An opening question's number in an answer's `ref`: `1`, `2` or `3`.
@@ -855,7 +864,7 @@ pub fn describe(id: &str, said: Said<'_>, body: &[u8]) -> Result<Note, Vec<Probl
 		(Some(Of::RustRound), Some(of_ref)) if !is_rust_round_ref(of_ref) => {
 			problems.push((
 				"ref",
-				"not what a Rust Rounds note answers: <round>:<card>, <round>:<card>:<note> on a refine card, <week>:<ticket>, or <week>:PASTE:<at>",
+				"not what a Rust Rounds note answers: <round>:<card>, <round>:<card>:<note> on a refine card, <week>:<ticket>, <week>:<ticket>:<n>, <week>:<ticket>:<step>:friction, <week>:opening:<n>, or <week>:PASTE:<at>",
 			));
 			None
 		}
@@ -1043,8 +1052,8 @@ pub async fn ref_of(conn: &mut SqliteConnection, subject: &str, note_id: &str, o
 pub struct Friction {
 	/// The ticket its `ref` names.
 	pub ticket: String,
-	/// The fork its `ref` names, from 1.
-	pub fork: u8,
+	/// The step of the ticket's flow its `ref` names, one of [`FRICTION_STEPS`].
+	pub step: &'static str,
 	/// The take's voice-note id.
 	pub take: String,
 	/// When the phone recorded it.
@@ -1054,7 +1063,7 @@ pub struct Friction {
 /// Every friction take `subject` holds said in `week` (RR33).
 ///
 /// Each is an [`Of::RustRound`] note whose `ref` is
-/// `<week>:<ticket>:<n>:friction` ([`friction_of`]), in the order they were
+/// `<week>:<ticket>:<step>:friction` ([`friction_of`]), in the order they were
 /// recorded (as instants, then by id for a tie).
 ///
 /// A note deleted from My data is no longer held, so it is not listed. It
@@ -1083,10 +1092,10 @@ pub async fn frictions(conn: &mut SqliteConnection, subject: &str, week: &str) -
 	let mut frictions: Vec<Friction> = notes
 		.into_iter()
 		.filter_map(|note| {
-			let (ticket, fork) = friction_of(week, &note.of_ref)?;
+			let (ticket, step) = friction_of(week, &note.of_ref)?;
 			Some(Friction {
 				ticket,
-				fork,
+				step,
 				take: note.note_id,
 				recorded_at: note.recorded_at,
 			})
@@ -2537,8 +2546,9 @@ mod tests {
 			"2026-w46:QM-311:99",
 			"2026-w46:opening:1",
 			"2026-w46:opening:3",
-			"2026-w46:QM-311:1:friction",
-			"2026-w46:QM-311:99:friction",
+			"2026-w46:QM-311:read:friction",
+			"2026-w46:QM-311:academy:friction",
+			"2026-w46:QM-311:voice:friction",
 		] {
 			assert!(is_rust_round_ref(good), "{good}");
 			let note = describe("r1", said_take("rust-round", good), b"said").unwrap();
@@ -2575,14 +2585,16 @@ mod tests {
 			"2026-w46:opening:01",
 			"2026-w46:opening:note-1",
 			"2026-w46:QM-311:friction",
-			"2026-w46:QM-311:0:friction",
-			"2026-w46:QM-311:01:friction",
-			"2026-w46:QM-311:100:friction",
-			"2026-w46:QM-311:1:Friction",
-			"2026-w46:QM-311:1:friction:2",
+			"2026-w46:QM-311:1:friction",
+			"2026-w46:QM-311:fork:friction",
+			"2026-w46:QM-311:Academy:friction",
+			"2026-w46:QM-311:academy:Friction",
+			"2026-w46:QM-311:academy:friction:2",
+			"2026-w46:QM-311:academy:",
+			"2026-w46:QM-311:academy",
 			"2026-w46:QM-311:1:verdict",
-			"2026-w46:opening:1:friction",
-			"2026-w46:PASTE:1:friction",
+			"2026-w46:opening:read:friction",
+			"2026-w46:PASTE:read:friction",
 		] {
 			assert!(!is_rust_round_ref(bad), "{bad}");
 			let refused = describe("r1", said_take("rust-round", bad), b"said").unwrap_err();
@@ -2622,21 +2634,22 @@ mod tests {
 	}
 
 	/// RR33 (paulgsc/some-ui#4055): a week's friction takes are its subject's
-	/// Rust Rounds notes whose `ref` is `<week>:<ticket>:<n>:friction`, in
+	/// Rust Rounds notes whose `ref` is `<week>:<ticket>:<step>:friction`, in
 	/// the order they were recorded, as instants; no answer, no other week's,
 	/// no other subject's and no other kind's.
 	#[tokio::test]
 	async fn a_weeks_friction_is_its_friction_takes_in_recorded_order() {
 		let pool = pool().await;
 		for (subject, id, of, of_ref, at) in [
-			(A, "late", "rust-round", "2026-w46:QM-311:2:friction", "2026-11-10T09:00:00Z"),
-			(A, "early", "rust-round", "2026-w46:QM-312:1:friction", "2026-11-10T09:30:00+02:00"),
+			(A, "late", "rust-round", "2026-w46:QM-311:academy:friction", "2026-11-10T09:00:00Z"),
+			(A, "early", "rust-round", "2026-w46:QM-312:read:friction", "2026-11-10T09:30:00+02:00"),
+			(A, "again", "rust-round", "2026-w46:QM-311:academy:friction", "2026-11-10T09:00:00Z"),
 			(A, "answer", "rust-round", "2026-w46:QM-311:2", "2026-11-10T08:00:00Z"),
 			(A, "whole", "rust-round", "2026-w46:QM-311", "2026-11-10T08:00:00Z"),
-			(A, "next-week", "rust-round", "2026-w47:QM-311:1:friction", "2026-11-17T08:00:00Z"),
+			(A, "next-week", "rust-round", "2026-w47:QM-311:voice:friction", "2026-11-17T08:00:00Z"),
 			(A, "card", "rust-round", "indexing-01:a", "2026-11-10T08:00:00Z"),
 			(A, "interview", "interview", "2026-w46:about-you", "2026-11-10T08:00:00Z"),
-			(B, "theirs", "rust-round", "2026-w46:QM-311:1:friction", "2026-11-10T08:00:00Z"),
+			(B, "theirs", "rust-round", "2026-w46:QM-311:voice:friction", "2026-11-10T08:00:00Z"),
 		] {
 			let said = Said {
 				at: Some(at),
@@ -2647,15 +2660,19 @@ mod tests {
 		}
 		let mut conn = pool.acquire().await.unwrap();
 		let held = frictions(&mut conn, A, "2026-w46").await.unwrap();
-		let listed: Vec<(&str, u8, &str)> = held.iter().map(|each| (each.ticket.as_str(), each.fork, each.take.as_str())).collect();
-		assert_eq!(listed, [("QM-312", 1, "early"), ("QM-311", 2, "late")], "07:30Z is before 09:00Z");
+		let listed: Vec<(&str, &str, &str)> = held.iter().map(|each| (each.ticket.as_str(), each.step, each.take.as_str())).collect();
+		assert_eq!(
+			listed,
+			[("QM-312", "read", "early"), ("QM-311", "academy", "again"), ("QM-311", "academy", "late")],
+			"07:30Z is before 09:00Z; two takes of one ref, by id at a tie"
+		);
 		assert_eq!(held[0].recorded_at, "2026-11-10T07:30:00.000Z", "as home keeps it: UTC");
 		assert!(frictions(&mut conn, B, "2026-w47").await.unwrap().is_empty());
-		assert_eq!(friction_of("2026-w46", "2026-w46:QM-311:2:friction"), Some((String::from("QM-311"), 2)));
+		assert_eq!(friction_of("2026-w46", "2026-w46:QM-311:voice:friction"), Some((String::from("QM-311"), "voice")));
 		for other in [
 			"2026-w46:QM-311:2",
-			"2026-w47:QM-311:2:friction",
-			"2026-w46:QM-311:02:friction",
+			"2026-w47:QM-311:voice:friction",
+			"2026-w46:QM-311:2:friction",
 			"2026-w46:QM-311:2:verdict",
 		] {
 			assert_eq!(friction_of("2026-w46", other), None, "{other}");

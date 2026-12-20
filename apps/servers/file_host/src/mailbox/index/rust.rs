@@ -19,7 +19,9 @@
 //! holds, newest first, each exactly as `GET /rust-weeks/:id/record` answers
 //! it (`handlers::rust_week_record::WeekRecord`, the same struct); `asOf` is
 //! the latest of the listed weeks' deadlines and of when home took their
-//! finals and pastes, or `null` when none is listed.
+//! finals and pastes, or `null` when none is listed. A late open or friction
+//! take changes the bytes, not `asOf`: the routine reads the weeks, not
+//! `asOf`, to see what is new.
 //!
 //! **Final, never a draft.** A week is listed once home's clock is past its
 //! `due`. The pass makes its standing draft final first
@@ -34,7 +36,7 @@
 //! table keeps it, and what home remembers is a [`LastIndex`] in memory. The
 //! marker is the SHA-256 of the bytes: [`rust_index`] is a pure function of
 //! the records, so a pass puts only when they change (a week finalizes, a
-//! paste or an open of a closed week reaches home late, a week leaves the
+//! paste, an open or a friction take of a closed week reaches home late, a week leaves the
 //! newest [`NEWEST_WEEKS`]), and once after a restart. What a final says of
 //! each ticket, a take or a silence, never changes once it is final, so
 //! every index that lists a week agrees with `against` on it.
@@ -268,7 +270,7 @@ mod tests {
 				.collect(),
 			friction: vec![FrictionRecord {
 				ticket: String::from("QM-2"),
-				fork: 1,
+				step: "academy",
 				take: String::from("f1"),
 				recorded_at: String::from("2026-11-16T08:00:00.000Z"),
 			}],
@@ -301,7 +303,7 @@ mod tests {
 					"unanswered": ["QM-2"],
 					"pastes": [{ "at": "2026-11-13T09:00:00.000Z", "text": "error[E0502]: cannot borrow", "note": null, "receivedAt": "2026-11-17T09:00:00.000Z" }],
 					// RR33 (paulgsc/some-ui#4055): the friction said in the week, from the voice notes.
-					"friction": [{ "ticket": "QM-2", "fork": 1, "take": "f1", "recordedAt": "2026-11-16T08:00:00.000Z" }],
+					"friction": [{ "ticket": "QM-2", "step": "academy", "take": "f1", "recordedAt": "2026-11-16T08:00:00.000Z" }],
 				}],
 			})
 		);

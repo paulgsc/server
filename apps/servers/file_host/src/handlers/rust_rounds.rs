@@ -1369,7 +1369,7 @@ mod tests {
 		rust_round_repo::queue_week(&mut pool.acquire().await.unwrap(), &read, "2026-09-28T08:00:00.000Z")
 			.await
 			.unwrap();
-		hold_note_at(&pool, A, "stuck", "2026-w53:QM-1:1:friction", "2026-10-13T18:00:00.000Z").await;
+		hold_note_at(&pool, A, "stuck", "2026-w53:QM-1:voice:friction", "2026-10-13T18:00:00.000Z").await;
 		let send = json!({
 			"week": "2026-w53", "at": "2026-10-14T09:00:00.000Z",
 			"answers": [{ "ticket": "QM-1", "point": 1, "take": "stuck", "recordedAt": "2026-10-13T18:00:00.000Z" }],
@@ -1386,7 +1386,7 @@ mod tests {
 		assert_eq!(record["sent"], Value::Null);
 		assert_eq!(
 			record["friction"],
-			json!([{ "ticket": "QM-1", "fork": 1, "take": "stuck", "recordedAt": "2026-10-13T18:00:00.000Z" }])
+			json!([{ "ticket": "QM-1", "step": "voice", "take": "stuck", "recordedAt": "2026-10-13T18:00:00.000Z" }])
 		);
 	}
 
@@ -1402,21 +1402,21 @@ mod tests {
 		let phone = session(&state, A, Carrier::Bearer).await;
 		let app = module().into_table_router().with_state(state);
 		hold_dated_week(&pool, A, 1, "2026-w40", "2026-09-28T00:00:00-07:00", "2026-10-04T23:59:00-07:00").await;
-		hold_note_at(&pool, A, "after", "2026-w40:QM-3:2:friction", "2026-10-06T09:00:00.000Z").await;
-		hold_note_at(&pool, A, "before", "2026-w40:QM-1:1:friction", "2026-10-02T09:00:00.000Z").await;
-		hold_note_at(&pool, A, "gone", "2026-w40:QM-2:1:friction", "2026-10-03T09:00:00.000Z").await;
+		hold_note_at(&pool, A, "after", "2026-w40:QM-3:academy:friction", "2026-10-06T09:00:00.000Z").await;
+		hold_note_at(&pool, A, "before", "2026-w40:QM-1:read:friction", "2026-10-02T09:00:00.000Z").await;
+		hold_note_at(&pool, A, "gone", "2026-w40:QM-2:voice:friction", "2026-10-03T09:00:00.000Z").await;
 		delete_note(&pool, A, "gone").await;
-		hold_note_at(&pool, A, "next-week", "2026-w41:QM-1:1:friction", "2026-10-06T09:00:00.000Z").await;
+		hold_note_at(&pool, A, "next-week", "2026-w41:QM-1:read:friction", "2026-10-06T09:00:00.000Z").await;
 		hold_note_at(&pool, A, "answer", "2026-w40:QM-1:1", "2026-10-02T08:00:00.000Z").await;
-		hold_note_at(&pool, B, "theirs", "2026-w40:QM-1:1:friction", "2026-10-02T09:00:00.000Z").await;
+		hold_note_at(&pool, B, "theirs", "2026-w40:QM-1:read:friction", "2026-10-02T09:00:00.000Z").await;
 		let (status, _, record) = call(&app, Method::GET, RECORD, Some(&phone), None, b"").await;
 		assert_eq!(status, StatusCode::OK);
 		assert_eq!((&record["closed"], &record["sent"]), (&json!(true), &Value::Null));
 		assert_eq!(
 			record["friction"],
 			json!([
-				{ "ticket": "QM-1", "fork": 1, "take": "before", "recordedAt": "2026-10-02T09:00:00.000Z" },
-				{ "ticket": "QM-3", "fork": 2, "take": "after", "recordedAt": "2026-10-06T09:00:00.000Z" },
+				{ "ticket": "QM-1", "step": "read", "take": "before", "recordedAt": "2026-10-02T09:00:00.000Z" },
+				{ "ticket": "QM-3", "step": "academy", "take": "after", "recordedAt": "2026-10-06T09:00:00.000Z" },
 			])
 		);
 		assert_eq!(record["unanswered"], json!(["QM-1", "QM-2", "QM-3"]), "friction answers nothing");

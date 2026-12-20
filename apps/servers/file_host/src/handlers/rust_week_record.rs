@@ -104,9 +104,9 @@ pub struct WeekRecord {
 	pub unanswered: Vec<String>,
 	/// The errors pasted in the week, in the order they were made.
 	pub pastes: Vec<StoredPaste>,
-	/// What was in the way, said at a ticket's fork (RR33,
+	/// What was in the way, said at a step of a ticket's flow (RR33,
 	/// paulgsc/some-ui#4055; contract epoch 41): every friction take the
-	/// subject holds said in this week (`<week>:<ticket>:<n>:friction`), in
+	/// subject holds said in this week (`<week>:<ticket>:<step>:friction`), in
 	/// the order they were recorded. Read from the voice notes, never the
 	/// send, so friction said after the deadline is listed too and never
 	/// touches the draft; a take deleted from My data is not. Never scored:
@@ -119,8 +119,9 @@ pub struct WeekRecord {
 #[serde(rename_all = "camelCase")]
 pub struct FrictionRecord {
 	pub ticket: String,
-	/// The fork it was said at, counted from 1.
-	pub fork: u8,
+	/// The step of the ticket's flow it was said at: `read`, `academy` or
+	/// `voice` (`voice_repo::FRICTION_STEPS`).
+	pub step: &'static str,
 	/// The take's voice-note id.
 	pub take: String,
 	/// When it was recorded, as home keeps it.
@@ -498,7 +499,7 @@ pub(crate) async fn week_record(conn: &mut SqliteConnection, subject: &str, week
 		.into_iter()
 		.map(|each| FrictionRecord {
 			ticket: each.ticket,
-			fork: each.fork,
+			step: each.step,
 			take: each.take,
 			recorded_at: each.recorded_at,
 		})
