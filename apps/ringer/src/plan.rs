@@ -12,7 +12,12 @@
 //!   it: far under 30 fires an hour per routine and 100 per account.
 //! - **A fire that failed is tried again**, no sooner than its outcome's
 //!   wait ([`retry_after`]): a refused token or a rate limit waits longer
-//!   than an endpoint that did not answer.
+//!   than an endpoint that did not answer, and a `429` its `Retry-After`.
+//!   The routine's failure holds every ask, not only those it covered, and
+//!   never counts as one of an ask's refires.
+//! - **A fire that may have started a session counts as one**: a timeout, or
+//!   one kept before it was sent whose answer was never kept.
+//! - **No hour holds more than [`MOST_PER_HOUR`] fires**, whatever the asks.
 //! - **An ask fired the most times and still unanswered** [`REFIRE_AFTER`]
 //!   after the last is unheard: kept once, so the owner hears of it once.
 
@@ -26,14 +31,30 @@ pub const REFIRE_AFTER: Duration = Duration::minutes(30);
 /// How many times an ask is fired again after its first.
 pub const REFIRES: usize = 2;
 
-/// How long a failed fire's asks wait before the next try.
+/// The most fires in any hour, whatever their outcome: under the routine's
+/// 30 and the account's 100, whatever the asks.
+pub const MOST_PER_HOUR: usize = 12;
+
+/// The longest a `429`'s `Retry-After` holds an ask.
+pub const MOST_RETRY_AFTER: Duration = Duration::hours(1);
+
+/// How long a failed fire's asks wait before the next try: a `429` its
+/// `Retry-After` when that is longer, up to [`MOST_RETRY_AFTER`].
 #[must_use]
-pub const fn retry_after(outcome: Outcome) -> Duration {
-	match outcome {
+pub fn retry_after(fire: &Fire) -> Duration {
+	match fire.outcome {
 		Outcome::Unauthorized => Duration::minutes(30),
-		Outcome::RateLimited => Duration::minutes(15),
-		Outcome::Fired | Outcome::Failed | Outcome::Unheard => Duration::minutes(5),
+		Outcome::RateLimited => {
+			let said = fire.retry_after.map_or(Duration::zero(), |seconds| Duration::seconds(i64::from(seconds)));
+			said.clamp(Duration::minutes(15), MOST_RETRY_AFTER)
+		}
+		Outcome::Fired | Outcome::Unknown | Outcome::Failed | Outcome::Unheard => Duration::minutes(5),
 	}
+}
+
+/// Whether a fire of `outcome` started, or may have started, a session.
+const fn may_have_started(outcome: Outcome) -> bool {
+	matches!(outcome, Outcome::Fired | Outcome::Unknown)
 }
 
 /// What one tick does.
@@ -50,6 +71,14 @@ pub struct Plan {
 #[must_use]
 pub fn plan(asks: &[(String, DateTime<Utc>)], fires: &[Fire], now: DateTime<Utc>) -> Plan {
 	let mut plan = Plan::default();
+	// Every fire, of any ask, holds them all: the latest fire, when it
+	// failed, holds every ask for its wait (a refused token or a rate limit
+	// is the routine's, not one ask's), and no hour holds more than
+	// MOST_PER_HOUR fires.
+	let attempts: Vec<&Fire> = fires.iter().filter(|fire| fire.outcome != Outcome::Unheard).collect();
+	let latest = attempts.iter().max_by_key(|fire| fire.at);
+	let routine_held = latest.is_some_and(|fire| !may_have_started(fire.outcome) && now - fire.at < retry_after(fire))
+		|| attempts.iter().filter(|fire| now - fire.at < Duration::hours(1)).count() >= MOST_PER_HOUR;
 	for (stamp, due) in asks {
 		if *due > now {
 			continue;
@@ -58,7 +87,7 @@ pub fn plan(asks: &[(String, DateTime<Utc>)], fires: &[Fire], now: DateTime<Utc>
 		if of_ask.iter().any(|(fire, _)| fire.outcome == Outcome::Unheard) {
 			continue;
 		}
-		let started: Vec<DateTime<Utc>> = of_ask.iter().filter(|(fire, _)| fire.outcome == Outcome::Fired).map(|(_, at)| *at).collect();
+		let started: Vec<DateTime<Utc>> = of_ask.iter().filter(|(fire, _)| may_have_started(fire.outcome)).map(|(_, at)| *at).collect();
 		let last_started = started.iter().max();
 		let waited = last_started.is_none_or(|last| now - *last >= REFIRE_AFTER);
 		if !waited {
@@ -71,9 +100,9 @@ pub fn plan(asks: &[(String, DateTime<Utc>)], fires: &[Fire], now: DateTime<Utc>
 		// A failure since the last session started holds the ask for its wait.
 		let held = of_ask
 			.iter()
-			.filter(|(fire, at)| fire.outcome != Outcome::Fired && last_started.is_none_or(|last| at > last))
-			.any(|(fire, at)| now - *at < retry_after(fire.outcome));
-		if !held {
+			.filter(|(fire, at)| !may_have_started(fire.outcome) && last_started.is_none_or(|last| at > last))
+			.any(|(fire, at)| now - *at < retry_after(fire));
+		if !held && !routine_held {
 			plan.fire.push(stamp.clone());
 		}
 	}
@@ -103,6 +132,7 @@ mod tests {
 			outcome,
 			status: None,
 			session: None,
+			retry_after: None,
 		}
 	}
 
@@ -144,6 +174,14 @@ mod tests {
 		assert_eq!(fires_for(&[fire(&[STAMP], 5, Outcome::Failed)]).fire, [STAMP]);
 		assert_eq!(fires_for(&[fire(&[STAMP], 14, Outcome::RateLimited)]), Plan::default());
 		assert_eq!(fires_for(&[fire(&[STAMP], 15, Outcome::RateLimited)]).fire, [STAMP]);
+		// A 429's Retry-After holds it longer, never past an hour, and a
+		// rate-limited fire is never one of the ask's refires.
+		let mut limited = fire(&[STAMP], 40, Outcome::RateLimited);
+		limited.retry_after = Some(45 * 60);
+		assert_eq!(fires_for(&[limited.clone()]), Plan::default());
+		limited.retry_after = Some(24 * 60 * 60);
+		limited.at = now() - Duration::minutes(60);
+		assert_eq!(fires_for(&[limited]).fire, [STAMP]);
 		assert_eq!(fires_for(&[fire(&[STAMP], 29, Outcome::Unauthorized)]), Plan::default());
 		// A failure before the last session started holds nothing.
 		assert_eq!(fires_for(&[fire(&[STAMP], 40, Outcome::Unauthorized), fire(&[STAMP], 31, Outcome::Fired)]).fire, [STAMP]);
@@ -153,7 +191,31 @@ mod tests {
 	}
 
 	#[test]
-	fn a_fire_of_another_ask_holds_nothing() {
-		assert_eq!(fires_for(&[fire(&["rust-20261220T170000000Z"], 1, Outcome::Fired)]).fire, [STAMP]);
+	fn a_fire_of_another_ask_holds_nothing_unless_it_failed() {
+		const OTHER: &str = "rust-20261220T170000000Z";
+		assert_eq!(fires_for(&[fire(&[OTHER], 1, Outcome::Fired)]).fire, [STAMP]);
+		for (outcome, minutes) in [(Outcome::RateLimited, 14), (Outcome::Unauthorized, 29), (Outcome::Failed, 4)] {
+			assert_eq!(fires_for(&[fire(&[OTHER], minutes, outcome)]), Plan::default(), "{outcome:?} holds every ask");
+		}
+		// A later fire that started a session ends that hold.
+		assert_eq!(fires_for(&[fire(&[OTHER], 20, Outcome::Unauthorized), fire(&[OTHER], 10, Outcome::Fired)]).fire, [STAMP]);
+	}
+
+	#[test]
+	fn no_hour_holds_more_than_its_fires() {
+		let busy: Vec<Fire> = (0..12).map(|n| fire(&["rust-20261220T170000000Z"], 59 - n * 4, Outcome::Fired)).collect();
+		assert_eq!(fires_for(&busy), Plan::default());
+		assert_eq!(fires_for(&busy[1..]).fire, [STAMP]);
+	}
+
+	#[test]
+	fn a_fire_that_may_have_started_counts_as_started() {
+		let unknown = [
+			fire(&[STAMP], 90, Outcome::Unknown),
+			fire(&[STAMP], 60, Outcome::Unknown),
+			fire(&[STAMP], 30, Outcome::Unknown),
+		];
+		assert_eq!(fires_for(&unknown).unheard, [STAMP], "never past three");
+		assert_eq!(fires_for(&[fire(&[STAMP], 10, Outcome::Unknown)]), Plan::default(), "waits as a session would");
 	}
 }

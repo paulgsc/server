@@ -191,7 +191,7 @@ pub fn read_ringer(path: &std::path::Path) -> std::io::Result<RingCounts> {
 	}
 }
 
-/// Export the ringer's totals as `routine_ring_failures{step}`, gauges that
+/// Export the ringer's totals as `home_routine_ring_failures{step}`, gauges that
 /// only rise, for `RoutineRing*` (`infra/prometheus/rules/home.yml`).
 ///
 /// As [`record_state`]'s run totals: while the file can't be read they stay
@@ -212,7 +212,7 @@ pub fn record_ringer(last: &mut RingLast, read: &std::io::Result<RingCounts>) {
 			("rate_limited", counts.ring_rate_limited),
 			("unheard", counts.ring_unheard),
 		] {
-			metrics::gauge!("routine_ring_failures", "step" => step).set(as_f64(value));
+			metrics::gauge!("home_routine_ring_failures", "step" => step).set(as_f64(value));
 		}
 	}
 }

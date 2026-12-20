@@ -31,6 +31,8 @@ pub struct Fired {
 	pub status: Option<u16>,
 	/// The session it started, when it says.
 	pub session: Option<String>,
+	/// A `429`'s `Retry-After`, in seconds, when it gives one as a number.
+	pub retry_after: Option<u32>,
 }
 
 /// How a fire is sent: curl, or a stand-in in tests.
@@ -80,9 +82,10 @@ pub fn config_of(url: &str, token: &str) -> String {
 	.concat()
 }
 
-/// What an answer of `status` with `body` came to.
+/// What an answer of `status` with `body` and `retry_after` (the header's
+/// value, empty when absent) came to.
 #[must_use]
-pub fn answered(status: u16, body: &[u8]) -> Fired {
+pub fn answered(status: u16, body: &[u8], retry_after: &str) -> Fired {
 	let outcome = match status {
 		200..=299 => Outcome::Fired,
 		401 => Outcome::Unauthorized,
@@ -98,10 +101,18 @@ pub fn answered(status: u16, body: &[u8]) -> Fired {
 				None
 			}
 		});
+	let retry_after = (outcome == Outcome::RateLimited).then(|| retry_after.trim().parse::<u32>()).and_then(|read| match read {
+		Ok(seconds) => Some(seconds),
+		Err(err) => {
+			tracing::warn!(error = %err, "a 429 without Retry-After in seconds: the ringer's own wait holds");
+			None
+		}
+	});
 	Fired {
 		outcome,
 		status: Some(status),
 		session,
+		retry_after,
 	}
 }
 
@@ -111,14 +122,24 @@ fn unanswered(why: &str, cause: &dyn std::fmt::Display) -> Fired {
 		outcome: Outcome::Failed,
 		status: None,
 		session: None,
+		retry_after: None,
 	}
+}
+
+/// curl's output, `-w` writing a line with `Retry-After` and one with the
+/// status after the body: the body, the header's value and the status.
+fn split_output(stdout: &[u8]) -> Option<(&[u8], &[u8], &[u8])> {
+	let at = stdout.iter().rposition(|byte| *byte == b'\n')?;
+	let (rest, status) = (&stdout[..at], &stdout[at + 1..]);
+	let before = rest.iter().rposition(|byte| *byte == b'\n')?;
+	Some((&rest[..before], &rest[before + 1..], status))
 }
 
 impl Send for Curl {
 	fn fire(&mut self) -> Fired {
 		let config = config_of(&self.url, &self.token);
 		let child = Command::new("curl")
-			.args(["-sS", "--proto", self.proto, "--max-time", "30", "-K", "-", "-w", "\n%{http_code}"])
+			.args(["-sS", "--proto", self.proto, "--max-time", "30", "-K", "-", "-w", "\n%header{retry-after}\n%{http_code}"])
 			.stdin(Stdio::piped())
 			.stdout(Stdio::piped())
 			.stderr(Stdio::null())
@@ -137,14 +158,21 @@ impl Send for Curl {
 			Err(err) => return unanswered("curl did not finish", &err),
 		};
 		if !output.status.success() {
-			return unanswered("curl failed", &output.status);
+			// 28: curl's time ran out after the request may have reached the
+			// routine, so it may have started a session.
+			let mut failed = unanswered("curl failed", &output.status);
+			if output.status.code() == Some(28) {
+				failed.outcome = Outcome::Unknown;
+			}
+			return failed;
 		}
-		let Some(at) = output.stdout.iter().rposition(|byte| *byte == b'\n') else {
+		let Some((body, retry_after, status)) = split_output(&output.stdout) else {
 			return unanswered("curl wrote no status", &"no status line");
 		};
-		match std::str::from_utf8(&output.stdout[at + 1..]).map(|text| text.trim().parse::<u16>()) {
+		let retry_after = String::from_utf8_lossy(retry_after);
+		match std::str::from_utf8(status).map(|text| text.trim().parse::<u16>()) {
 			Ok(Ok(0)) => unanswered("no response", &"status 0"),
-			Ok(Ok(status)) => answered(status, &output.stdout[..at]),
+			Ok(Ok(status)) => answered(status, body, &retry_after),
 			Ok(Err(err)) => unanswered("curl's status is not a number", &err),
 			Err(err) => unanswered("curl's status is not text", &err),
 		}
@@ -163,19 +191,24 @@ mod tests {
 		let started = answered(
 			200,
 			br#"{"type":"routine_fire","claude_code_session_id":"session_01H","claude_code_session_url":"https://claude.ai/code/session_01H"}"#,
+			"",
 		);
 		assert_eq!((started.outcome, started.session.as_deref()), (Outcome::Fired, Some("session_01H")));
-		assert_eq!(answered(200, b"not json").session, None, "started, without saying which");
-		assert_eq!(answered(401, b"{}").outcome, Outcome::Unauthorized);
-		assert_eq!(answered(429, b"{}").outcome, Outcome::RateLimited);
+		assert_eq!(answered(200, b"not json", "").session, None, "started, without saying which");
+		assert_eq!(answered(401, b"{}", "").outcome, Outcome::Unauthorized);
+		assert_eq!(answered(429, b"{}", "").outcome, Outcome::RateLimited);
 		assert_eq!(
-			answered(500, br#"{"claude_code_session_id":"x"}"#),
+			answered(500, br#"{"claude_code_session_id":"x"}"#, ""),
 			super::Fired {
 				outcome: Outcome::Failed,
 				status: Some(500),
-				session: None
+				session: None,
+				retry_after: None
 			}
 		);
+		assert_eq!(answered(429, b"{}", "120").retry_after, Some(120), "a 429's wait, as it says");
+		assert_eq!(answered(429, b"{}", "Wed, 21 Oct 2026 07:28:00 GMT").retry_after, None, "a date: the ringer's own wait");
+		assert_eq!(answered(503, b"{}", "120").retry_after, None, "only a 429's");
 	}
 
 	#[test]
@@ -189,7 +222,7 @@ mod tests {
 
 	/// A stub of the routine's endpoint: answers one request with `status`
 	/// and `body`, and hands back what it was sent.
-	fn stub(status: u16, body: &'static str) -> (String, std::thread::JoinHandle<String>) {
+	fn stub(status: u16, headers: &'static str, body: &'static str) -> (String, std::thread::JoinHandle<String>) {
 		let listener = TcpListener::bind("127.0.0.1:0").unwrap();
 		let url = String::from("http://") + &listener.local_addr().unwrap().to_string() + "/v1/claude_code/routines/trig_1/fire";
 		let handle = std::thread::spawn(move || {
@@ -210,7 +243,8 @@ mod tests {
 			}
 			let mut sent = vec![0; length];
 			reader.read_exact(&mut sent).unwrap();
-			let answer = String::from("HTTP/1.1 ") + &status.to_string() + " X\r\nContent-Length: " + &body.len().to_string() + "\r\nConnection: close\r\n\r\n" + body;
+			let answer =
+				String::from("HTTP/1.1 ") + &status.to_string() + " X\r\nContent-Length: " + &body.len().to_string() + "\r\n" + headers + "Connection: close\r\n\r\n" + body;
 			reader.get_mut().write_all(answer.as_bytes()).unwrap();
 			head + &String::from_utf8(sent).unwrap()
 		});
@@ -220,7 +254,7 @@ mod tests {
 	/// Never the real routine (server#1584): a stub on this machine.
 	#[test]
 	fn curl_fires_the_routine_and_reads_its_session() {
-		let (url, handle) = stub(200, r#"{"type":"routine_fire","claude_code_session_id":"session_01S"}"#);
+		let (url, handle) = stub(200, "", r#"{"type":"routine_fire","claude_code_session_id":"session_01S"}"#);
 		let mut curl = Curl {
 			url,
 			token: String::from("sk-ant-oat01-test"),
@@ -236,7 +270,7 @@ mod tests {
 		assert!(lower.contains("anthropic-version: 2023-06-01\r\n"), "{sent}");
 		assert!(sent.ends_with(BODY), "{sent}");
 
-		let (url, handle) = stub(401, r#"{"type":"error"}"#);
+		let (url, handle) = stub(401, "", r#"{"type":"error"}"#);
 		let refused = Curl {
 			url,
 			token: String::from("revoked"),
@@ -245,6 +279,16 @@ mod tests {
 		.fire();
 		handle.join().unwrap();
 		assert_eq!((refused.outcome, refused.status), (Outcome::Unauthorized, Some(401)));
+
+		let (url, handle) = stub(429, "Retry-After: 1800\r\n", r#"{"type":"error"}"#);
+		let limited = Curl {
+			url,
+			token: String::from("t"),
+			proto: "=http",
+		}
+		.fire();
+		handle.join().unwrap();
+		assert_eq!((limited.outcome, limited.retry_after), (Outcome::RateLimited, Some(1800)));
 	}
 
 	#[test]

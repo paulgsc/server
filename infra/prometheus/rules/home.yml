@@ -752,7 +752,7 @@ groups:
   # "Rust Rounds on call" routine when a rust- ask is due. Its own host unit
   # (apps/ringer, nix/modules/home-ringer.nix) counts each fire that did not
   # start a session in ${STORAGE}/routine/ringer/state.json; file_host exports
-  # the totals as routine_ring_failures{step}, which only rise, held as last
+  # the totals as home_routine_ring_failures{step}, which only rise, held as last
   # read while the file can't be read. A due ask that no fire reaches
   # reaches the owner instead (RA1).
   - name: home-ringer
@@ -761,7 +761,7 @@ groups:
         # Every fire that did not start a session, whatever its status:
         # each is tried again after 5 to 30 minutes, so three in an hour is
         # an endpoint that keeps failing, not one blip.
-        expr: sum(increase(routine_ring_failures{step="failed"}[1h])) >= 3
+        expr: sum(increase(home_routine_ring_failures{step="failed"}[1h])) >= 3
         labels:
           objective: RA1
           says: "Home's ringer failed to start the Rust Rounds on-call routine 3 times in the last hour, so a due ask is waiting: `journalctl -u home-ringer` says why."
@@ -769,7 +769,7 @@ groups:
         # A 401: the routine's token was revoked or is wrong. No fire will
         # start a session until the owner mints a new one and sets
         # ROUTINE_FIRE_TOKEN in deploy/home/ringer.sops.env.
-        expr: sum(increase(routine_ring_failures{step="unauthorized"}[1h])) > 0
+        expr: sum(increase(home_routine_ring_failures{step="unauthorized"}[1h])) > 0
         labels:
           objective: RA1
           says: "The Rust Rounds on-call routine refused home's token (401): mint a new one at claude.ai/code/routines and set ROUTINE_FIRE_TOKEN in deploy/home/ringer.sops.env."
@@ -777,7 +777,7 @@ groups:
         # A 429: the routine's 30 fires an hour, or the account's 100. The
         # ringer fires at most three times per ask, so this is something
         # else firing the routine, or asks far beyond any week's.
-        expr: sum(increase(routine_ring_failures{step="rate_limited"}[1h])) > 0
+        expr: sum(increase(home_routine_ring_failures{step="rate_limited"}[1h])) > 0
         labels:
           objective: RA1
           says: "The Rust Rounds on-call routine was rate limited (429) in the last hour, so a due ask waits: check what else fires it at claude.ai/code/routines."
@@ -785,7 +785,7 @@ groups:
         # An ask fired three times, each starting a session, and still
         # unanswered 30 minutes after the last: the routine runs and does
         # not answer it. Counted once per ask.
-        expr: sum(increase(routine_ring_failures{step="unheard"}[1h])) > 0
+        expr: sum(increase(home_routine_ring_failures{step="unheard"}[1h])) > 0
         labels:
           objective: RA1
           says: "A Rust Rounds ask was put to the on-call routine three times and is still unanswered: the routine's last session says why."

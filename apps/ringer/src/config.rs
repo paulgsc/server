@@ -38,7 +38,10 @@ pub struct Config {
 
 	/// The routine's API token. Never logged, and sent to curl on its
 	/// standard input, never on a command line.
-	#[arg(long, env = "ROUTINE_FIRE_TOKEN", hide_env_values = true, value_parser = parse_token, help_heading = "Routine")]
+	///
+	/// Read as it is: clap would echo a value its parser refuses, so
+	/// [`Config::token_problem`] checks it after, never naming it.
+	#[arg(long, env = "ROUTINE_FIRE_TOKEN", hide_env_values = true, help_heading = "Routine")]
 	pub routine_fire_token: String,
 
 	/// `${STORAGE}/routine`: the marker `file_host` writes (`ring`) and the
@@ -61,12 +64,14 @@ fn parse_fire_url(value: &str) -> Result<String, String> {
 	Ok(value.to_owned())
 }
 
-/// A token: one line of printable characters, not empty.
-fn parse_token(value: &str) -> Result<String, String> {
-	if value.is_empty() || value.chars().any(|c| c.is_whitespace() || c.is_control()) {
-		return Err(String::from("must be the routine's token: one word, no spaces"));
+impl Config {
+	/// What is wrong with the token, never the token: empty, or more than
+	/// one word of printable characters.
+	#[must_use]
+	pub fn token_problem(&self) -> Option<&'static str> {
+		let token = &self.routine_fire_token;
+		(token.is_empty() || token.chars().any(|c| c.is_whitespace() || c.is_control())).then_some("ROUTINE_FIRE_TOKEN must be the routine's token: one word, no spaces")
 	}
-	Ok(value.to_owned())
 }
 
 #[cfg(test)]
@@ -87,11 +92,33 @@ mod tests {
 			&[
 				("ROUTINE_FIRE_URL", "http://api.anthropic.com/v1/claude_code/routines/trig_1/fire"),
 				("ROUTINE_FIRE_URL", "https://api.anthropic.com/v1/claude_code/routines/trig_1"),
-				("ROUTINE_FIRE_TOKEN", "two words"),
 				("RUST_LOG", "info,=[bad"),
 			],
-			&[],
+			&["ROUTINE_FIRE_TOKEN"],
 		);
+	}
+
+	/// A refused token is said without its value.
+	#[test]
+	fn a_bad_token_is_refused_without_its_value() {
+		use clap::Parser as _;
+		let parse = |token: &str| {
+			let args = [
+				"ringer",
+				"--routine-fire-url",
+				"https://api.anthropic.com/v1/claude_code/routines/t/fire",
+				"--routine-fire-token",
+				token,
+				"--routine-dir",
+				"/x",
+			];
+			Config::try_parse_from(args).unwrap()
+		};
+		assert_eq!(parse("sk-ant-oat01-ok").token_problem(), None);
+		for bad in ["Bearer sk-ant-oat01-x", "", "sk\n"] {
+			let said = parse(bad).token_problem().unwrap();
+			assert!(bad.is_empty() || !said.contains(bad), "{said}");
+		}
 	}
 
 	/// CFG7 (#503): `infra/env/ringer.json` is this `Config`.

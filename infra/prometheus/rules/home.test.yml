@@ -902,7 +902,7 @@ tests:
   - name: the ringer failing three times in an hour is RoutineRingFailing (RA1)
     interval: 1m
     input_series:
-      - series: 'routine_ring_failures{job="file_host",step="failed"}'
+      - series: 'home_routine_ring_failures{job="file_host",step="failed"}'
         values: '0x15 1x15 2x15 3x90'
     alert_rule_test:
       - eval_time: 40m
@@ -921,9 +921,9 @@ tests:
   - name: one refused token reaches the owner at once (RA1)
     interval: 1m
     input_series:
-      - series: 'routine_ring_failures{job="file_host",step="unauthorized"}'
+      - series: 'home_routine_ring_failures{job="file_host",step="unauthorized"}'
         values: '0x20 1x100'
-      - series: 'routine_ring_failures{job="file_host",step="rate_limited"}'
+      - series: 'home_routine_ring_failures{job="file_host",step="rate_limited"}'
         values: '0x120'
     alert_rule_test:
       - eval_time: 15m
@@ -942,9 +942,9 @@ tests:
   - name: a rate limit is RoutineRateLimited, and an unheard ask RoutineAskUnheard (RA1)
     interval: 1m
     input_series:
-      - series: 'routine_ring_failures{job="file_host",step="rate_limited"}'
+      - series: 'home_routine_ring_failures{job="file_host",step="rate_limited"}'
         values: '0x10 1x50'
-      - series: 'routine_ring_failures{job="file_host",step="unheard"}'
+      - series: 'home_routine_ring_failures{job="file_host",step="unheard"}'
         values: '0x30 1x30'
     alert_rule_test:
       - eval_time: 20m

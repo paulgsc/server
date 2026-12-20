@@ -18,6 +18,10 @@ fn main() -> ExitCode {
 			return ExitCode::FAILURE;
 		}
 	}
+	if let Some(problem) = config.token_problem() {
+		tracing::error!(problem, "the ringer's token is not usable");
+		return ExitCode::FAILURE;
+	}
 	let mut curl = Curl {
 		url: config.routine_fire_url,
 		token: config.routine_fire_token,

@@ -31,8 +31,13 @@ pub enum Outcome {
 	Unauthorized,
 	/// The routine's rate limit (`429`).
 	RateLimited,
-	/// Any other answer, or none.
+	/// Any other answer, or none, before the request could have reached
+	/// the routine.
 	Failed,
+	/// The request went out and nothing said whether a session started: a
+	/// timeout, or a fire kept before it is sent and never updated. Counted
+	/// as one that started, so an ask is never fired past its limit.
+	Unknown,
 	/// Not a fire: its asks were fired the most times allowed and are still
 	/// unanswered 30 minutes after the last. Kept once, so the owner hears
 	/// of each once.
@@ -54,6 +59,9 @@ pub struct Fire {
 	/// The session the routine started (`claude_code_session_id`).
 	#[serde(default, skip_serializing_if = "Option::is_none")]
 	pub session: Option<String>,
+	/// A `429`'s `Retry-After`, in seconds.
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub retry_after: Option<u32>,
 }
 
 #[derive(Default, Serialize, Deserialize)]
@@ -63,7 +71,7 @@ struct Fires {
 }
 
 /// The failure totals, which only rise: `file_host` exports each as
-/// `home_deploy_relay_failures{step}`, and `increase()` reads them.
+/// `home_routine_ring_failures{step}`, and `increase()` reads them.
 #[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Counts {
@@ -90,7 +98,7 @@ impl Counts {
 				self.ring_failed += 1;
 				self.ring_rate_limited += 1;
 			}
-			Outcome::Failed => self.ring_failed += 1,
+			Outcome::Failed | Outcome::Unknown => self.ring_failed += 1,
 			Outcome::Unheard => self.ring_unheard += 1,
 		}
 	}
@@ -155,20 +163,40 @@ pub fn write_counts(folder: &Path, counts: &Counts) -> Result<(), Broken> {
 	write_whole(&folder.join(STATE), counts, "the failure totals can't be kept")
 }
 
-/// The fires worth keeping: every one covering a stamp still `asked`, and
-/// the rest made within [`KEPT_DAYS`] of `now`, at most [`MOST_KEPT`],
-/// newest kept, oldest first.
+/// Whether `fire` holds an ask's history: a session it may have started,
+/// or its end as unheard. Never trimmed while its ask is asked.
+const fn binds(fire: &Fire) -> bool {
+	matches!(fire.outcome, Outcome::Fired | Outcome::Unknown | Outcome::Unheard)
+}
+
+/// The fires worth keeping, oldest first.
+///
+/// Every one that [`binds`] a stamp still `asked` (at most three fires and
+/// one end per ask), and of the rest, those made within [`KEPT_DAYS`] of
+/// `now`, the newest [`MOST_KEPT`]. Failures are only waits, so trimming one never fires an ask again
+/// sooner than its last wait.
 #[must_use]
 pub fn keep(fires: Vec<Fire>, asked: &[String], now: chrono::DateTime<chrono::Utc>) -> Vec<Fire> {
 	let since = now - chrono::Duration::days(KEPT_DAYS);
-	let mut kept: Vec<Fire> = fires
+	let bound = |fire: &Fire| binds(fire) && fire.stamps.iter().any(|stamp| asked.contains(stamp));
+	let rest = fires.iter().filter(|fire| !bound(fire) && fire.at >= since).count();
+	let mut skip = rest.saturating_sub(MOST_KEPT);
+	fires
 		.into_iter()
-		.filter(|fire| fire.stamps.iter().any(|stamp| asked.contains(stamp)) || fire.at >= since)
-		.collect();
-	if kept.len() > MOST_KEPT {
-		kept.drain(..kept.len() - MOST_KEPT);
-	}
-	kept
+		.filter(|fire| {
+			if bound(fire) {
+				return true;
+			}
+			if fire.at < since {
+				return false;
+			}
+			if skip > 0 {
+				skip -= 1;
+				return false;
+			}
+			true
+		})
+		.collect()
 }
 
 #[cfg(test)]
@@ -183,6 +211,7 @@ mod tests {
 			outcome: Outcome::Fired,
 			status: Some(200),
 			session: Some(String::from("session_01")),
+			retry_after: None,
 		}
 	}
 
@@ -228,5 +257,24 @@ mod tests {
 			kept.iter().map(|each| each.at.to_rfc3339()).collect::<Vec<_>>(),
 			["2026-10-02T00:00:00+00:00", "2026-12-19T00:00:00+00:00"]
 		);
+	}
+
+	/// A flood of failures never trims an asked stamp's sessions or its end.
+	#[test]
+	fn the_bound_trims_failures_never_an_asks_history() {
+		let now = Utc.with_ymd_and_hms(2026, 12, 20, 18, 0, 0).unwrap();
+		let asked = String::from("rust-20261201T000000000Z");
+		let mut fires = vec![fire("2026-12-01T00:00:00Z", &asked)];
+		fires[0].outcome = Outcome::Unheard;
+		for minutes in 0..50 + i64::try_from(super::MOST_KEPT).unwrap() {
+			let mut failed = fire("2026-12-02T00:00:00Z", &asked);
+			failed.at += chrono::Duration::minutes(minutes);
+			failed.outcome = Outcome::Failed;
+			fires.push(failed);
+		}
+		let kept = keep(fires, &[asked], now);
+		assert_eq!(kept.len(), super::MOST_KEPT + 1);
+		assert_eq!(kept[0].outcome, Outcome::Unheard, "its end is kept");
+		assert_eq!(kept[1].at, Utc.with_ymd_and_hms(2026, 12, 2, 0, 50, 0).unwrap(), "the oldest failures go");
 	}
 }

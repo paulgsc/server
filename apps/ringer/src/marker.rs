@@ -1,5 +1,9 @@
 //! The ring marker `file_host` writes (`${STORAGE}/routine/ring`): every
 //! `rust-` ask still unanswered, with its due. The ringer only reads it.
+//!
+//! The shape, agreed with `file_host`'s side (server#1584):
+//! `{"schema":"server.routine-ring/1","at":<written>,"due":[{"stamp":"rust-…","due":<instant>}]}`,
+//! soonest first, always present, `"due":[]` when nothing waits.
 
 use crate::Broken;
 use chrono::{DateTime, Utc};
@@ -30,6 +34,8 @@ struct Marker {
 	/// When `file_host` wrote it: part of the shape, not used.
 	#[serde(rename = "at")]
 	_written: String,
+	/// Every unanswered ask, due or not, soonest first.
+	#[serde(rename = "due")]
 	asks: Vec<Entry>,
 }
 
@@ -97,22 +103,22 @@ mod tests {
 
 	#[test]
 	fn a_marker_reads_as_its_asks() {
-		let body = br#"{"schema":"server.routine-ring/1","at":"2026-12-20T18:00:00.000Z","asks":[
+		let body = br#"{"schema":"server.routine-ring/1","at":"2026-12-20T18:00:00.000Z","due":[
 			{"stamp":"rust-20261220T180000123Z","due":"2026-12-20T18:30:00.000Z"},
 			{"stamp":"rust-20261220T170000000Z","due":"2026-12-20T09:00:00-08:00"}]}"#;
 		let asks = parse(body).unwrap();
 		assert_eq!(asks.len(), 2);
 		assert_eq!(asks[1].due.to_rfc3339(), "2026-12-20T17:00:00+00:00", "an offset is an instant");
-		assert!(parse(br#"{"schema":"server.routine-ring/1","at":"x","asks":[]}"#).unwrap().is_empty());
+		assert!(parse(br#"{"schema":"server.routine-ring/1","at":"x","due":[]}"#).unwrap().is_empty());
 	}
 
 	#[test]
 	fn a_marker_out_of_shape_is_refused() {
 		for body in [
-			r#"{"schema":"server.routine-ring/2","at":"x","asks":[]}"#,
-			r#"{"schema":"server.routine-ring/1","at":"x","asks":[],"prompt":"hi"}"#,
-			r#"{"schema":"server.routine-ring/1","at":"x","asks":[{"stamp":"drama-20261220T180000123Z","due":"2026-12-20T18:30:00Z"}]}"#,
-			r#"{"schema":"server.routine-ring/1","at":"x","asks":[{"stamp":"rust-20261220T180000123Z","due":"soon"}]}"#,
+			r#"{"schema":"server.routine-ring/2","at":"x","due":[]}"#,
+			r#"{"schema":"server.routine-ring/1","at":"x","due":[],"prompt":"hi"}"#,
+			r#"{"schema":"server.routine-ring/1","at":"x","due":[{"stamp":"drama-20261220T180000123Z","due":"2026-12-20T18:30:00Z"}]}"#,
+			r#"{"schema":"server.routine-ring/1","at":"x","due":[{"stamp":"rust-20261220T180000123Z","due":"soon"}]}"#,
 			"not json",
 		] {
 			assert!(parse(body.as_bytes()).is_err(), "{body}");

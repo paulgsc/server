@@ -17,7 +17,7 @@
 //! needs one, and keep it, with its stamps, status and the session it
 //! started ([`record`]). A failed fire, a refused token (`401`) and a rate
 //! limit (`429`) are each counted in `state.json`, which `file_host` exports
-//! as `home_deploy_relay_failures{step}` for `infra/prometheus/rules/home.yml`.
+//! as `home_routine_ring_failures{step}` for `infra/prometheus/rules/home.yml`.
 //!
 //! **Never the real routine in a test**: the token is the owner's to mint
 //! once this lands, and the tests fire a stub on the machine they run on.
@@ -92,27 +92,40 @@ fn run(dir: &Path, now: DateTime<Utc>, send: &mut dyn fire::Send) -> Result<Tick
 			outcome: record::Outcome::Unheard,
 			status: None,
 			session: None,
+			retry_after: None,
 		});
 		counts.count(record::Outcome::Unheard);
 	}
+	let stamps: Vec<String> = asked.into_iter().map(|(stamp, _)| stamp).collect();
 	if !decided.fire.is_empty() {
-		let answer = send.fire();
-		counts.count(answer.outcome);
-		ticked = Ticked::Fired(answer.outcome);
+		// Kept before it is sent, as one that may start a session: a fire
+		// that can't be kept is never sent, and one sent whose answer can't
+		// be kept still counts against its ask and its hour.
 		fires.push(record::Fire {
 			at: now,
 			stamps: decided.fire,
-			outcome: answer.outcome,
-			status: answer.status,
-			session: answer.session,
+			outcome: record::Outcome::Unknown,
+			status: None,
+			session: None,
+			retry_after: None,
 		});
+		fires = record::keep(fires, &stamps, now);
+		record::write_fires(&folder, fires.clone())?;
+		let answer = send.fire();
+		counts.count(answer.outcome);
+		ticked = Ticked::Fired(answer.outcome);
+		if let Some(sent) = fires.last_mut() {
+			sent.outcome = answer.outcome;
+			sent.status = answer.status;
+			sent.session = answer.session;
+			sent.retry_after = answer.retry_after;
+		}
 	}
 	if decided.unheard.is_empty() && ticked == Ticked::Quiet {
 		return Ok(ticked);
 	}
 	// The fire first: a fire kept and not counted is a count short; a count
 	// kept and not its fire would fire again.
-	let stamps: Vec<String> = asked.into_iter().map(|(stamp, _)| stamp).collect();
 	record::write_fires(&folder, record::keep(fires, &stamps, now))?;
 	record::write_counts(&folder, &counts)?;
 	Ok(ticked)
@@ -139,10 +152,11 @@ mod tests {
 				status: Some(match self.answer {
 					Outcome::Unauthorized => 401,
 					Outcome::RateLimited => 429,
-					Outcome::Failed => 503,
+					Outcome::Failed | Outcome::Unknown => 503,
 					Outcome::Fired | Outcome::Unheard => 200,
 				}),
 				session: (self.answer == Outcome::Fired).then(|| String::from("session_01")),
+				retry_after: None,
 			}
 		}
 	}
@@ -153,7 +167,7 @@ mod tests {
 
 	fn ring(dir: &Path, asks: &[(&str, &str)]) {
 		let asks: Vec<serde_json::Value> = asks.iter().map(|(stamp, due)| serde_json::json!({ "stamp": stamp, "due": due })).collect();
-		let body = serde_json::json!({ "schema": "server.routine-ring/1", "at": "2026-12-20T17:00:00Z", "asks": asks });
+		let body = serde_json::json!({ "schema": "server.routine-ring/1", "at": "2026-12-20T17:00:00Z", "due": asks });
 		std::fs::write(dir.join("ring"), body.to_string()).unwrap();
 	}
 
@@ -211,6 +225,17 @@ mod tests {
 		assert_eq!(record::counts(&folder).unwrap().ring_unheard, 1, "fired three times, still unanswered: the owner hears");
 		assert_eq!(tick(dir.path(), at + Duration::hours(1), &mut stand), Ticked::Quiet);
 		assert_eq!((stand.fired, record::counts(&folder).unwrap().ring_unheard), (5, 1), "once");
+	}
+
+	/// A fire that can't be kept is never sent: the folder is a file here.
+	#[test]
+	fn nothing_fires_that_cant_be_kept() {
+		let dir = tempfile::tempdir().unwrap();
+		ring(dir.path(), &[("rust-20261220T170000000Z", "2026-12-20T17:30:00Z")]);
+		std::fs::write(dir.path().join("ringer"), b"not a folder").unwrap();
+		let mut stand = Stand { fired: 0, answer: Outcome::Fired };
+		assert!(matches!(tick(dir.path(), now(), &mut stand), Ticked::Broken(_)));
+		assert_eq!(stand.fired, 0);
 	}
 
 	#[test]
