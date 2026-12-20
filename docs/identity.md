@@ -2689,7 +2689,10 @@ nowhere is marked as such and belongs to review.
     deletion, and once at start,
     `file_host` writes the ring marker, `${STORAGE}/routine/ring`
     (`routine_ring::ring`): at most 100 unanswered asks of every subject, the latest
-    due, as stamps and instants only, with `answers: true` (answered asks are left out), never a subject, a ref or a text. It
+    due, as stamps and instants only, with `answers: true` (answered asks are left out), never a subject, a ref or a text.
+    The read takes the 100 asks due latest and then drops the answered ones,
+    so it stays bounded; an unanswered ask older than those 100 falls off the
+    marker, long after the ringer stopped refiring it. It
     is the table's one read across subjects, read from the end of
     `drama_prompt_by_due`, and the ringer, which reads only that file, never
     reaches the database or the
