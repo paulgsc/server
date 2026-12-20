@@ -1012,7 +1012,8 @@ nowhere is marked as such and belongs to review.
     paulgsc/server#509), `reflection` (each written reflection home
     keeps, as the routine's minimum, invariant 29; paulgsc/some-ui#2178),
     `prompt` (each drama prompt home keeps, as the routine's minimum,
-    invariant 31; paulgsc/some-ui#2179), `feedback` (each note on the
+    invariant 31; paulgsc/some-ui#2179; and each Rust Rounds ask, invariant
+    31; paulgsc/server#1584), `feedback` (each note on the
     call's or Playoff Delta's episodes home keeps, invariant 38;
     paulgsc/some-ui#2745, paulgsc/server#985) and
     `pickup` (each Studio take the owner moved to `ready-for-pickup`, once
@@ -1088,8 +1089,8 @@ nowhere is marked as such and belongs to review.
       `PUT /routine/prompts/:stamp`, `PUT /feeds/:feed/notes/:id` and the
       poller's `file_transcripts`, `file_pickups` and `file_leetype_logs`: a
       decisions or scouts file the phone filed, which of the routine's
-      lessons it opened, a written reflection, a drama prompt, a note on an
-      episode, a transcript, a Studio take's pickup, or a LeetType session's
+      lessons it opened, a written reflection, a drama prompt, a Rust Rounds
+      ask, a note on an episode, a transcript, a Studio take's pickup, or a LeetType session's
       log, its bytes, hash and when.
       The jobs route files a decisions or scouts file as the phone sent it,
       a voice note it names by the phone's id included (paulgsc/server#508;
@@ -1114,7 +1115,10 @@ nowhere is marked as such and belongs to review.
       stamp and its markdown, and nothing else (the same decision D2;
       paulgsc/some-ui#2179). Its scene notes are named in it by id only;
       what home heard in each goes as its transcript. A prompt sent again
-      files nothing.
+      files nothing. Under a `rust-` stamp the same route files the Rust
+      Rounds ask as `<stamp>.prompt.json` in `some-ui.rust-ask/1`: its stamp,
+      `ask`, `due` and `ref`, and nothing else (invariant 31,
+      paulgsc/server#1584).
       The episode notes route files each note on the call's or Playoff
       Delta's episodes it keeps for the first time (invariant 38; a note on
       any other feed is filed nowhere, paulgsc/server#985), in the transaction that keeps it, as
@@ -2672,8 +2676,9 @@ nowhere is marked as such and belongs to review.
     take. After each `PUT` of an ask, a repeat included, after an account's
     deletion, and once at start,
     `file_host` writes the ring marker, `${STORAGE}/routine/ring`
-    (`routine_watch::ring`): at most 100 asks of every subject, the latest
-    due, as stamps and instants only, never a subject, a ref or a text. It
+    (`routine_ring::ring`): at most 100 asks of every subject, the latest
+    due, as stamps and instants only, with `answers: false` (no answer is
+    read yet, so the ringer never refires), never a subject, a ref or a text. It
     is the table's one read across subjects, read from the end of
     `drama_prompt_by_due`, and the ringer, which reads only that file, never
     reaches the database or the
@@ -2692,7 +2697,8 @@ nowhere is marked as such and belongs to review.
     `a_prompt_the_mailbox_would_refuse_is_refused_and_nothing_is_filed`,
     `a_rust_ask_is_kept_once_and_filed_once` and
     `an_ask_home_would_not_keep_is_refused_and_nothing_is_filed`, and
-    `routine_watch`'s `the_ring_marker_holds_the_asks_and_nothing_else`.
+    `routine_ring`'s `the_ring_marker_holds_the_asks_and_nothing_else`, and `lifecycle`'s
+    `drama_prompt_has_one_production_writer_which_holds_its_rule`.
     *Not enforced:* that nothing else writes the table, which
     `git grep -n drama_prompt -- '*.rs'` shows today; and that
     `drama_prompt_repo::carries` reads a text as the mailbox's

@@ -308,7 +308,7 @@ fn prompt_refusal(err: drama_prompt_repo::PromptError) -> FileHostError {
 /// prompt or ask home holds is always on its way to the routine and none is
 /// filed twice. The same bytes again change nothing. Once an ask is
 /// committed, or found held, the ring marker is written afresh
-/// (`routine_watch::ring`), so the ringer starts the on-call routine when it
+/// (`routine_ring::ring`), so the ringer starts the on-call routine when it
 /// is due. A marker that cannot be written is counted and the answer is
 /// still 200, the ask held: the next `PUT` of an ask, or the next start,
 /// writes it; a repeat mends a write lost with a dropped request.
@@ -355,7 +355,7 @@ pub(crate) async fn put_prompt(
 	// A repeat too: a phone retries when the first answer was lost, and the
 	// marker write that request owed may have been lost with it.
 	if matches!(prompt, drama_prompt_repo::Asked::Rust(_)) {
-		crate::routine_watch::ring(&db, std::path::Path::new(crate::routine_watch::RING_FOLDER)).await;
+		crate::routine_ring::ring(&db).await;
 	}
 	Ok(Json(PromptKept { change: change.as_str(), prompt }))
 }

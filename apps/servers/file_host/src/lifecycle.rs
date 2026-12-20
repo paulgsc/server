@@ -951,6 +951,22 @@ fn clock_record_has_one_production_writer_which_holds_its_kinds() {
 	assert_eq!(at, ["crates/db/clock/src/lib.rs"], "{found:#?}");
 }
 
+/// `drama_prompt`'s rule, a `drama-` row with its text and none of `ask`,
+/// `due` and `ref`, a `rust-` row with all three and an empty text, is held
+/// by its type, not a CHECK (call C2571, paulgsc/server#1584): its one
+/// production writer is `drama_prompt_repo::put_prompt`, which writes only
+/// what `parse` read into `Asked`. Any other `INSERT` or `REPLACE` literal
+/// into it fails here until it is that writer. *It does not see* SQL built
+/// at run time.
+#[test]
+fn drama_prompt_has_one_production_writer_which_holds_its_rule() {
+	let repo = Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../../.."));
+	let roots = ["crates", "apps"];
+	let found = production_sites(repo, &roots, &BTreeSet::from(["drama_prompt"]), insert_sites);
+	let at: Vec<&str> = found.iter().map(|(file, _, _, _)| file.as_str()).collect();
+	assert_eq!(at, ["crates/db/drama_prompt/src/lib.rs"], "{found:#?}");
+}
+
 /// The scan above is only worth having if it can fail: it sees each kind of
 /// rewrite in plain and raw literals, and skips comments and every shape of
 /// test code.

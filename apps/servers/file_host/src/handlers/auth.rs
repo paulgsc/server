@@ -674,7 +674,7 @@ pub(crate) async fn delete_subject(auth: &AuthContext, subject: &str) -> Result<
 	tx.commit().await?;
 	// The ring marker named the subject's Rust Rounds asks by stamp; written
 	// afresh, it names none of them (paulgsc/server#1584).
-	crate::routine_watch::ring(auth.pool(), std::path::Path::new(crate::routine_watch::RING_FOLDER)).await;
+	crate::routine_ring::ring(auth.pool()).await;
 	Ok(())
 }
 

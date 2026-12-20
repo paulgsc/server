@@ -71,7 +71,8 @@ link and a let-go receipt are still written for an episode rendered before (`fee
    beside the drama prompts (paulgsc/server#1584, call C2571, 2026-12-20), its `ask`, `due` and
    `ref` came by `ADD COLUMN`, with no rebuild, and the rule that a `drama-` row has its text and
    none of the three, a `rust-` row all three and an empty text, is held by
-   `drama_prompt_repo::Asked` and its one writer, `put_prompt`. #512 stays open for every other
+   `drama_prompt_repo::Asked` and its one writer, `put_prompt`, which `file_host`'s
+   `drama_prompt_has_one_production_writer_which_holds_its_rule` holds the same way. #512 stays open for every other
    table's lists. This invariant holds either way. *It does
    not cover* what deletes a trigger allows: most append-only tables let their rows go with the
    account, by design.

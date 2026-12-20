@@ -75,7 +75,7 @@ pub enum Process {
 	JobsNotice,
 	MailboxPasses,
 	ReportWeeks,
-	RoutineRinger,
+	RustAsksRinger,
 	RustEssays,
 	RustRoundsRuns,
 	SnipsPickup,
@@ -98,7 +98,7 @@ impl Process {
 		Self::JobsNotice,
 		Self::MailboxPasses,
 		Self::ReportWeeks,
-		Self::RoutineRinger,
+		Self::RustAsksRinger,
 		Self::RustEssays,
 		Self::RustRoundsRuns,
 		Self::SnipsPickup,
@@ -122,7 +122,7 @@ impl Process {
 			Self::JobsNotice => "jobs-notice",
 			Self::MailboxPasses => "mailbox-passes",
 			Self::ReportWeeks => "report-weeks",
-			Self::RoutineRinger => "routine-ringer",
+			Self::RustAsksRinger => "rust-asks-ringer",
 			Self::RustEssays => "rust-essays",
 			Self::RustRoundsRuns => "rust-rounds-runs",
 			Self::SnipsPickup => "snips-pickup",
@@ -236,11 +236,11 @@ steps! {
 	/// answer in time), kept as one loss; the last loss it is allowed keeps it
 	/// as `runner-lost`. Counted once per loss kept.
 	RustRoundsRunLost => RustRoundsRuns, "run_lost";
-	/// The ring marker the ringer reads (`routine_watch::ring`,
+	/// The ring marker the ringer reads (`routine_ring::ring`,
 	/// paulgsc/server#1584) could not be read from home's asks or written:
 	/// the asks are held, and the next ask's commit, or the next start,
 	/// writes it whole. Counted once per write that failed.
-	RingMarker => RoutineRinger, "write_marker";
+	RingMarker => RustAsksRinger, "write_marker";
 	/// A study nudge was claimed and sent, no device confirmed it, and a
 	/// delivery timed out: the intervention is spent and kept, never sent
 	/// again (#1180). Counted when it is kept; a process that dies between
