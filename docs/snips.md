@@ -284,7 +284,9 @@ one whose name and body name different runs. It is said at warn
 
 **A capture whose fetch for its list fails** goes behind every other run
 not yet listed, kept in memory as an essay's commit is kept by its `.retry`
-mark, so it never holds an older capture back. That pass counts as failing,
+mark, so it never holds an older capture back. Like that mark, it is set
+before the fetch begins and cleared once the run gives its list, so a fetch
+the pass's deadline cuts off goes behind the others too. That pass counts as failing,
 so a capture that keeps failing is heard. Failed looks at the newest runs
 are retried hourly and are not counted, like any other lookup.
 

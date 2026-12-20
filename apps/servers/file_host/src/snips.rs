@@ -573,8 +573,8 @@ pub struct Picked {
 	/// The marks of the newest runs ([`NEWEST`]) when the pass looked them
 	/// up: what the caller's memory of listed runs is pruned to.
 	pub newest: Option<Vec<String>>,
-	/// The run whose bundle the pass fetched for its list and could not, by
-	/// mark: tried again behind the other runs, and the pass is failing.
+	/// The run whose list the pass fetched and could not get, by mark: tried
+	/// again behind the other runs, and the pass is failing.
 	pub list_failed: Option<String>,
 }
 
@@ -1050,12 +1050,21 @@ fn waits_on_a_fetch(retry: &Path, gone: &Path) -> bool {
 ///
 /// The look runs when the pass downloaded nothing, for a list the mailbox
 /// lacks (C2540): `listed` holds the marks of the runs whose list was put or
-/// settled, and `tried` those whose fetch for a list failed, longest ago
-/// first, which go behind every other run.
+/// settled, and `tried` those whose fetch for a list was begun and gave
+/// none, longest ago first, which go behind every other run. A run goes to
+/// its back before its fetch begins and leaves once it gives a list, so a
+/// fetch the pass's deadline cuts off rotates too.
 ///
 /// # Errors
 /// As [`run_once`].
-pub async fn run_pass<C: Capture>(db: &SqlitePool, capture: &C, essays: &Path, folders: &Folders, listed: &BTreeSet<String>, tried: &[String]) -> Result<Picked, sqlx::Error> {
+pub async fn run_pass<C: Capture>(
+	db: &SqlitePool,
+	capture: &C,
+	essays: &Path,
+	folders: &Folders,
+	listed: &BTreeSet<String>,
+	tried: &mut Vec<String>,
+) -> Result<Picked, sqlx::Error> {
 	let mut picked = run_once(db, capture, essays, folders).await?;
 	if !picked.downloaded {
 		list_newest(capture, &folders.snips, listed, tried, &mut picked).await;
@@ -1104,7 +1113,7 @@ async fn clear(path: &Path, picked: &mut Picked) {
 /// commit, or else downloaded and checked whole for the list alone, its
 /// pictures dropped with the stage. A run whose bundle is gone or refused
 /// is settled with no list.
-async fn list_newest<C: Capture>(capture: &C, folder: &Path, listed: &BTreeSet<String>, tried: &[String], picked: &mut Picked) {
+async fn list_newest<C: Capture>(capture: &C, folder: &Path, listed: &BTreeSet<String>, tried: &mut Vec<String>, picked: &mut Picked) {
 	let mut runs = match capture.newest().await {
 		Ok(runs) => runs,
 		Err(kind) => {
@@ -1116,7 +1125,9 @@ async fn list_newest<C: Capture>(capture: &C, folder: &Path, listed: &BTreeSet<S
 	runs.sort_by_key(|run| std::cmp::Reverse((run.id, run.run_attempt)));
 	runs.dedup_by_key(|run| run.id);
 	runs.truncate(NEWEST);
-	picked.newest = Some(runs.iter().map(Run::mark).collect());
+	let newest: Vec<String> = runs.iter().map(Run::mark).collect();
+	tried.retain(|mark| newest.contains(mark));
+	picked.newest = Some(newest);
 	runs.retain(|run| !listed.contains(&run.mark()));
 	// A run whose fetch failed goes behind the others, as an essay's
 	// `.retry` does, so none holds another back.
@@ -1124,10 +1135,16 @@ async fn list_newest<C: Capture>(capture: &C, folder: &Path, listed: &BTreeSet<S
 	let Some(run) = untried.or_else(|| tried.iter().find_map(|mark| runs.iter().find(|run| &run.mark() == mark))).cloned() else {
 		return;
 	};
+	// To the back before anything is asked, so a fetch cut off by the
+	// deadline rotates as one that failed does.
+	let mark = run.mark();
+	tried.retain(|tried| *tried != mark);
+	tried.push(mark.clone());
 	// The cache is by commit: it holds this run's list only when its
 	// manifest names this run (a commit captured twice is two runs).
 	match tokio::fs::read(bundle_of(folder, &run.head_sha).join("manifest.json")).await {
 		Ok(manifest) if run_of(&manifest).as_deref() == Some(run.id.to_string().as_str()) => {
+			tried.retain(|tried| *tried != mark);
 			picked.lists.push(List::of(&run, Some(&manifest), false));
 			return;
 		}
@@ -1135,11 +1152,13 @@ async fn list_newest<C: Capture>(capture: &C, folder: &Path, listed: &BTreeSet<S
 		Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
 		Err(_) => {
 			picked.failures.push("drive");
+			picked.list_failed = Some(mark);
 			return;
 		}
 	}
 	if tokio::fs::create_dir_all(folder).await.is_err() {
 		picked.failures.push("drive");
+		picked.list_failed = Some(mark);
 		return;
 	}
 	let zip = folder.join(String::from(".") + &run.head_sha + ".list.zip.partial");
@@ -1163,10 +1182,13 @@ async fn list_newest<C: Capture>(capture: &C, folder: &Path, listed: &BTreeSet<S
 	clear(&zip, picked).await;
 	clear(&stage, picked).await;
 	match outcome {
-		Ok(manifest) => picked.lists.push(List::of(&run, manifest.as_deref(), false)),
+		Ok(manifest) => {
+			tried.retain(|tried| *tried != mark);
+			picked.lists.push(List::of(&run, manifest.as_deref(), false));
+		}
 		Err(kind) => {
 			picked.failures.push(kind);
-			picked.list_failed = Some(run.mark());
+			picked.list_failed = Some(mark);
 		}
 	}
 }

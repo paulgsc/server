@@ -949,7 +949,7 @@ async fn a_snips_bundle_fetched_for_an_essay_gives_its_list() {
 	let zip = bundle(&commit(0), 10, &[(b"settings-png", "/settings")], |_| {});
 	fake.run(run(10, 0), Ok(Some(zip.clone())));
 	*fake.newest.lock().unwrap() = Some(Ok(vec![run(10, 0)]));
-	let picked = run_pass(&pool, &fake, &dirs.essays, &dirs.folders(), &BTreeSet::new(), &[]).await.unwrap();
+	let picked = run_pass(&pool, &fake, &dirs.essays, &dirs.folders(), &BTreeSet::new(), &mut Vec::new()).await.unwrap();
 	assert_eq!(picked.fetched, 1);
 	let name = String::from("snips-") + &commit(0) + "-10.json";
 	assert_eq!(
@@ -967,11 +967,11 @@ async fn a_snips_bundle_fetched_for_an_essay_gives_its_list() {
 
 	// Listed, then the newest captures' look finds nothing new to fetch.
 	let listed = BTreeSet::from([String::from("10.1")]);
-	let picked = run_pass(&pool, &fake, &dirs.essays, &dirs.folders(), &listed, &[]).await.unwrap();
+	let picked = run_pass(&pool, &fake, &dirs.essays, &dirs.folders(), &listed, &mut Vec::new()).await.unwrap();
 	assert_eq!((picked.lists.len(), picked.downloaded), (0, false));
 	assert_eq!(picked.newest, Some(vec![String::from("10.1")]));
 	// Not listed (a restart): read from the cache, never downloaded again.
-	let picked = run_pass(&pool, &fake, &dirs.essays, &dirs.folders(), &BTreeSet::new(), &[]).await.unwrap();
+	let picked = run_pass(&pool, &fake, &dirs.essays, &dirs.folders(), &BTreeSet::new(), &mut Vec::new()).await.unwrap();
 	assert_eq!(
 		picked.lists.iter().map(|list| (list.name.as_str(), list.essay)).collect::<Vec<_>>(),
 		[(name.as_str(), false)]
@@ -983,7 +983,7 @@ async fn a_snips_bundle_fetched_for_an_essay_gives_its_list() {
 	// first run's list, so the second's is fetched, never named from it.
 	fake.run(run(11, 0), Ok(Some(bundle(&commit(0), 11, &[(b"settings-png", "/settings")], |_| {}))));
 	*fake.newest.lock().unwrap() = Some(Ok(vec![run(10, 0), run(11, 0)]));
-	let picked = run_pass(&pool, &fake, &dirs.essays, &dirs.folders(), &listed, &[]).await.unwrap();
+	let picked = run_pass(&pool, &fake, &dirs.essays, &dirs.folders(), &listed, &mut Vec::new()).await.unwrap();
 	assert!(picked.downloaded);
 	assert_eq!(picked.lists.iter().map(|list| list.run.as_str()).collect::<Vec<_>>(), ["11.1"]);
 	assert_eq!(body_run(&picked.lists[0]), "11");
@@ -1011,7 +1011,7 @@ async fn the_newest_captures_are_listed_one_download_a_pass_and_nothing_kept() {
 	let mut listed = BTreeSet::new();
 	let mut lists = Vec::new();
 	for _ in 0..4 {
-		let picked = run_pass(&pool, &fake, &dirs.essays, &dirs.folders(), &listed, &[]).await.unwrap();
+		let picked = run_pass(&pool, &fake, &dirs.essays, &dirs.folders(), &listed, &mut Vec::new()).await.unwrap();
 		assert_eq!(picked.newest, Some(vec![String::from("21.1"), String::from("20.1"), String::from("19.1")]));
 		assert!(picked.failures.is_empty() && picked.list_failed.is_none(), "{picked:?}");
 		for list in picked.lists {
@@ -1033,7 +1033,7 @@ async fn the_newest_captures_are_listed_one_download_a_pass_and_nothing_kept() {
 	assert!(left.is_empty(), "no picture is kept for a list: {left:?}");
 
 	*fake.newest.lock().unwrap() = Some(Err("timeout"));
-	let picked = run_pass(&pool, &fake, &dirs.essays, &dirs.folders(), &listed, &[]).await.unwrap();
+	let picked = run_pass(&pool, &fake, &dirs.essays, &dirs.folders(), &listed, &mut Vec::new()).await.unwrap();
 	assert_eq!((picked.failures, picked.newest), (vec!["timeout"], None), "a failed look prunes nothing");
 }
 
@@ -1042,7 +1042,7 @@ async fn a_manifest_naming_another_run_gives_no_list() {
 	let (pool, dirs, fake) = (pool().await, dirs(), Fake::default());
 	fake.run(run(30, 1), Ok(Some(bundle(&commit(1), 29, &[(b"a", "/a")], |_| {}))));
 	*fake.newest.lock().unwrap() = Some(Ok(vec![run(30, 1)]));
-	let picked = run_pass(&pool, &fake, &dirs.essays, &dirs.folders(), &BTreeSet::new(), &[]).await.unwrap();
+	let picked = run_pass(&pool, &fake, &dirs.essays, &dirs.folders(), &BTreeSet::new(), &mut Vec::new()).await.unwrap();
 	assert_eq!(picked.lists.len(), 1);
 	assert!(picked.lists[0].mismatched && picked.lists[0].body.is_none(), "{:?}", picked.lists);
 }
@@ -1054,18 +1054,67 @@ async fn a_capture_whose_fetch_fails_goes_behind_the_others_and_is_said() {
 	fake.run(run(40, 4), Ok(Some(bundle(&commit(4), 40, &[(b"a", "/a")], |_| {}))));
 	*fake.newest.lock().unwrap() = Some(Ok(vec![run(40, 4), run(41, 3)]));
 	let mut tried = Vec::new();
-	let picked = run_pass(&pool, &fake, &dirs.essays, &dirs.folders(), &BTreeSet::new(), &tried).await.unwrap();
+	let picked = run_pass(&pool, &fake, &dirs.essays, &dirs.folders(), &BTreeSet::new(), &mut tried).await.unwrap();
 	assert_eq!((picked.list_failed.as_deref(), picked.failures.as_slice()), (Some("41.1"), ["timeout"].as_slice()));
 	assert!(picked.lists.is_empty());
-	tried.push(String::from("41.1"));
-	let picked = run_pass(&pool, &fake, &dirs.essays, &dirs.folders(), &BTreeSet::new(), &tried).await.unwrap();
+	assert_eq!(tried, ["41.1"]);
+	let picked = run_pass(&pool, &fake, &dirs.essays, &dirs.folders(), &BTreeSet::new(), &mut tried).await.unwrap();
 	assert_eq!(
 		picked.lists.iter().map(|list| list.run.as_str()).collect::<Vec<_>>(),
 		["40.1"],
 		"the failed run waits behind the other"
 	);
+	assert_eq!(tried, ["41.1"], "a run that gave its list is not tried");
 	let listed = BTreeSet::from([String::from("40.1")]);
-	let picked = run_pass(&pool, &fake, &dirs.essays, &dirs.folders(), &listed, &tried).await.unwrap();
+	let picked = run_pass(&pool, &fake, &dirs.essays, &dirs.folders(), &listed, &mut tried).await.unwrap();
 	assert_eq!(picked.list_failed.as_deref(), Some("41.1"), "then it is tried again");
 	assert_eq!(*fake.asked.lock().unwrap(), [41, 40, 41]);
+	*fake.newest.lock().unwrap() = Some(Ok(vec![run(40, 4)]));
+	run_pass(&pool, &fake, &dirs.essays, &dirs.folders(), &listed, &mut tried).await.unwrap();
+	assert!(tried.is_empty(), "pruned to the newest");
+}
+
+#[tokio::test]
+async fn a_capture_fetch_the_deadline_cuts_off_goes_behind_the_others() {
+	let (pool, dirs) = (pool().await, dirs());
+	let fake = HangsOn { fake: Fake::default(), run: 51 };
+	fake.fake.run(run(50, 4), Ok(Some(bundle(&commit(4), 50, &[(b"a", "/a")], |_| {}))));
+	*fake.fake.newest.lock().unwrap() = Some(Ok(vec![run(50, 4), run(51, 3)]));
+	let mut tried = Vec::new();
+	let cut = tokio::time::timeout(
+		std::time::Duration::from_millis(50),
+		run_pass(&pool, &fake, &dirs.essays, &dirs.folders(), &BTreeSet::new(), &mut tried),
+	)
+	.await;
+	assert!(cut.is_err(), "the deadline cuts the newest run's fetch off");
+	assert_eq!(tried, ["51.1"], "marked before it was asked");
+	let picked = run_pass(&pool, &fake, &dirs.essays, &dirs.folders(), &BTreeSet::new(), &mut tried).await.unwrap();
+	assert_eq!(
+		picked.lists.iter().map(|list| list.run.as_str()).collect::<Vec<_>>(),
+		["50.1"],
+		"the next pass takes the other first"
+	);
+}
+
+/// GitHub as `Fake`, but a bundle of `run` never comes.
+struct HangsOn {
+	fake: Fake,
+	run: i64,
+}
+
+impl Capture for HangsOn {
+	async fn runs(&self, family: Family, key: &str) -> Result<Vec<Run>, &'static str> {
+		self.fake.runs(family, key).await
+	}
+
+	async fn bundle(&self, family: Family, run: &Run, into: &Path) -> Result<Bundle, &'static str> {
+		if run.id == self.run {
+			std::future::pending::<()>().await;
+		}
+		self.fake.bundle(family, run, into).await
+	}
+
+	async fn newest(&self) -> Result<Vec<Run>, &'static str> {
+		self.fake.newest().await
+	}
 }
