@@ -496,8 +496,9 @@ pub fn is_note_id(id: &str) -> bool {
 	is_name(id, MAX_ID_CHARS) && !ROUTE_NAMES.contains(&id)
 }
 
-/// Whether `of_ref` names what a [`Of::RustRound`] note answers: a card of a
-/// round, or a ticket of a week.
+/// Whether `of_ref` names what a [`Of::RustRound`] note is said for: a card
+/// of a round, or a ticket, point, paste, opening question or friction of a
+/// week.
 ///
 /// - **A card:** `<round>:<card>`, or `<round>:<card>:<note>` on a refine
 ///   card, `<note>` the earlier note's id (which may itself hold `:`): a
@@ -2667,7 +2668,8 @@ mod tests {
 			"07:30Z is before 09:00Z; two takes of one ref, by id at a tie"
 		);
 		assert_eq!(held[0].recorded_at, "2026-11-10T07:30:00.000Z", "as home keeps it: UTC");
-		assert!(frictions(&mut conn, B, "2026-w47").await.unwrap().is_empty());
+		let theirs: Vec<String> = frictions(&mut conn, B, "2026-w46").await.unwrap().into_iter().map(|each| each.take).collect();
+		assert_eq!(theirs, ["theirs"], "B's own, and none of A's");
 		assert_eq!(friction_of("2026-w46", "2026-w46:QM-311:voice:friction"), Some((String::from("QM-311"), "voice")));
 		for other in [
 			"2026-w46:QM-311:2",
