@@ -1532,7 +1532,10 @@ nowhere is marked as such and belongs to review.
     way at a step of a ticket's flow (RR33, paulgsc/some-ui#4055, C2551),
     `<week>:<ticket>:<step>:friction`, step `read`, `academy` or `voice`,
     which is never an answer: a send naming
-    one is a `422`, and the week's record lists it from the notes
+    one is a `422`, and the week's record lists it from the notes; or for
+    what to focus on next (RR34, paulgsc/some-ui#4056), `<week>:FOCUS:<at>`,
+    the moment in a paste ref's form, likewise never an answer and listed
+    from the notes
     (`voice_repo::is_rust_round_ref`; any other `ref` is a `422`). It
     carries nothing beside it (`20261102000100_add_rust_round_to_voice_note`),
     is heard by the transcriber like every note, and has its transcript
@@ -2459,9 +2462,10 @@ nowhere is marked as such and belongs to review.
     plays (for each question, the newest take of its answer that this week's
     send or an earlier week's names under the week's opening version and
     that was not deleted, so a week with no new take reuses the last, C736),
-    its pastes, its friction takes (RR33: each held `rust-round` note of the
-    subject said for `<week>:<ticket>:<step>:friction`, read from the notes,
-    so one said after the deadline is listed too), and
+    its pastes, its friction and focus takes (RR33, RR34: each held
+    `rust-round` note of the subject said for `<week>:<ticket>:<step>:friction`
+    or `<week>:FOCUS:<at>`, read from the notes, so one said after the
+    deadline is listed too), and
     how often each ticket was opened, which is the phone's engagement events
     (`left` at the ticket's place, invariant 34) counted in the week's window,
     so there is no second counter. A ticket no take answered is listed as

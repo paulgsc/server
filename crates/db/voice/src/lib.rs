@@ -497,7 +497,7 @@ pub fn is_note_id(id: &str) -> bool {
 }
 
 /// Whether `of_ref` names what a [`Of::RustRound`] note is said for: a card
-/// of a round, or a ticket, point, paste, opening question or friction of a
+/// of a round, or a ticket, point, paste, opening question, friction or focus of a
 /// week.
 ///
 /// - **A card:** `<round>:<card>`, or `<round>:<card>:<note>` on a refine
@@ -527,7 +527,15 @@ pub fn is_note_id(id: &str) -> bool {
 ///   Several takes may share one, each its own note. It is never an answer: no answer's `ref` ends in
 ///   [`FRICTION`], so a send naming one is refused
 ///   (`rust_round_repo::sent::take_refs`), and the week's record lists it on
-///   its own ([`frictions`]).
+///   its own ([`week_takes`]).
+///
+/// - **What to focus on next** (RR34, paulgsc/some-ui#4056):
+///   `<week>:FOCUS:<at>`, like `2026-w46:FOCUS:2026-11-09T17:04:00.000Z`, the
+///   week it was said in and the moment the phone names it by, in the
+///   paste's form ([`instant`]). It is never an answer: no answer's `ref`
+///   names [`FOCUS`], so a send naming one is refused, and the week's record
+///   lists it on its own ([`week_takes`]). `FOCUS` is neither a slug nor a
+///   ticket's key, so it reads as neither.
 ///
 /// - **An answer to a week's opening question** (paulgsc/some-ui#3269, C736):
 ///   `<week>:opening:<n>`, like `2026-w47:opening:2`, n from 1 to 3, the
@@ -545,7 +553,7 @@ pub fn is_rust_round_ref(of_ref: &str) -> bool {
 	let opening = is_week_id(first) && second == OPENING;
 	let card = !opening && is_slug(first) && is_slug(second) && rest.is_none_or(is_note_id);
 	let ticket = is_week_id(first) && is_ticket_key(second) && rest.is_none_or(|rest| is_point(rest) || friction_step(rest).is_some());
-	let paste = is_week_id(first) && second == PASTE && rest.is_some_and(|at| instant(at).as_deref() == Some(at));
+	let paste = is_week_id(first) && (second == PASTE || second == FOCUS) && rest.is_some_and(|at| instant(at).as_deref() == Some(at));
 	let answer = opening && rest.is_some_and(is_opening_question);
 	card || ticket || paste || answer
 }
@@ -627,6 +635,17 @@ const READ: &str = "read";
 
 /// The second part of a pasted error's `ref` ([`is_rust_round_ref`]).
 const PASTE: &str = "PASTE";
+
+/// The second part of a focus take's `ref` ([`is_rust_round_ref`], RR34).
+pub const FOCUS: &str = "FOCUS";
+
+/// The moment a focus take's `ref` names in `week` (`<week>:FOCUS:<at>`,
+/// RR34), or `None` for any other `ref`.
+#[must_use]
+pub fn focus_of(week: &str, of_ref: &str) -> Option<String> {
+	let at = of_ref.strip_prefix(week)?.strip_prefix(':')?.strip_prefix(FOCUS)?.strip_prefix(':')?;
+	(is_week_id(week) && instant(at).as_deref() == Some(at)).then(|| at.to_owned())
+}
 
 /// What a game bite said with no game known starts its `ref` with
 /// (paulgsc/some-ui#3721, GWB22): `day:YYYY-MM-DD`.
@@ -865,7 +884,7 @@ pub fn describe(id: &str, said: Said<'_>, body: &[u8]) -> Result<Note, Vec<Probl
 		(Some(Of::RustRound), Some(of_ref)) if !is_rust_round_ref(of_ref) => {
 			problems.push((
 				"ref",
-				"not what a Rust Rounds note answers: <round>:<card>, <round>:<card>:<note> on a refine card, <week>:<ticket>, <week>:<ticket>:<n>, <week>:<ticket>:<step>:friction, <week>:opening:<n>, or <week>:PASTE:<at>",
+				"not what a Rust Rounds note answers: <round>:<card>, <round>:<card>:<note> on a refine card, <week>:<ticket>, <week>:<ticket>:<n>, <week>:<ticket>:<step>:friction, <week>:opening:<n>, <week>:PASTE:<at>, or <week>:FOCUS:<at>",
 			));
 			None
 		}
@@ -1047,7 +1066,7 @@ pub async fn ref_of(conn: &mut SqliteConnection, subject: &str, note_id: &str, o
 	Ok(row.map(|row| (row.of_kind == of.as_str()).then_some(row.of_ref)))
 }
 
-/// A friction take of a week (RR33, paulgsc/some-ui#4055), as [`frictions`]
+/// A friction take of a week (RR33, paulgsc/some-ui#4055), as [`week_takes`]
 /// reads it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Friction {
@@ -1061,20 +1080,43 @@ pub struct Friction {
 	pub recorded_at: String,
 }
 
-/// Every friction take `subject` holds said in `week` (RR33).
+/// A focus take of a week (RR34, paulgsc/some-ui#4056), as [`week_takes`]
+/// reads it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Focus {
+	/// The moment its `ref` names, which the phone and the routine match it by.
+	pub at: String,
+	/// The take's voice-note id.
+	pub take: String,
+	/// When the phone recorded it.
+	pub recorded_at: String,
+}
+
+/// The takes of a week that answer nothing, as [`week_takes`] reads them.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct WeekTakes {
+	/// Its friction takes (RR33).
+	pub friction: Vec<Friction>,
+	/// Its focus takes (RR34).
+	pub focus: Vec<Focus>,
+}
+
+/// Every friction take (RR33) and focus take (RR34) `subject` holds said in
+/// `week`.
 ///
-/// Each is an [`Of::RustRound`] note whose `ref` is
-/// `<week>:<ticket>:<step>:friction` ([`friction_of`]), in the order they were
-/// recorded (as instants, then by id for a tie).
+/// A friction take is an [`Of::RustRound`] note whose `ref` is
+/// `<week>:<ticket>:<step>:friction` ([`friction_of`]), a focus take one
+/// whose `ref` is `<week>:FOCUS:<at>` ([`focus_of`]). Each list is in the
+/// order they were recorded (as instants, then by id for a tie).
 ///
 /// A note deleted from My data is no longer held, so it is not listed. It
-/// reads the notes, never a send: friction said after the week's deadline
+/// reads the notes, never a send: a take said after the week's deadline
 /// is listed as any other. One range of `voice_note_by_ref`, filtered on
 /// the subject, as `interview`'s week read is.
 ///
 /// # Errors
 /// Any `sqlx` failure.
-pub async fn frictions(conn: &mut SqliteConnection, subject: &str, week: &str) -> Result<Vec<Friction>, sqlx::Error> {
+pub async fn week_takes(conn: &mut SqliteConnection, subject: &str, week: &str) -> Result<WeekTakes, sqlx::Error> {
 	let of = Of::RustRound.as_str();
 	// Every ref of the week, and no other: `:` sorts just before `;`.
 	let from = String::from(week) + ":";
@@ -1090,20 +1132,27 @@ pub async fn frictions(conn: &mut SqliteConnection, subject: &str, week: &str) -
 	)
 	.fetch_all(&mut *conn)
 	.await?;
-	let mut frictions: Vec<Friction> = notes
-		.into_iter()
-		.filter_map(|note| {
-			let (ticket, step) = friction_of(week, &note.of_ref)?;
-			Some(Friction {
+	let mut takes = WeekTakes::default();
+	for note in notes {
+		if let Some((ticket, step)) = friction_of(week, &note.of_ref) {
+			takes.friction.push(Friction {
 				ticket,
 				step,
 				take: note.note_id,
 				recorded_at: note.recorded_at,
-			})
-		})
-		.collect();
-	frictions.sort_by(|a, b| (rust_round_repo::time_order_key(&a.recorded_at), a.take.as_str()).cmp(&(rust_round_repo::time_order_key(&b.recorded_at), b.take.as_str())));
-	Ok(frictions)
+			});
+		} else if let Some(at) = focus_of(week, &note.of_ref) {
+			takes.focus.push(Focus {
+				at,
+				take: note.note_id,
+				recorded_at: note.recorded_at,
+			});
+		}
+	}
+	let order = |take: &str, at: &str| (rust_round_repo::time_order_key(at), take.to_owned());
+	takes.friction.sort_by_key(|each| order(&each.take, &each.recorded_at));
+	takes.focus.sort_by_key(|each| order(&each.take, &each.recorded_at));
+	Ok(takes)
 }
 
 /// What [`VoiceError::Rewritten`] says.
@@ -1376,8 +1425,8 @@ async fn held_bite(conn: &mut SqliteConnection, subject: &str, note_id: &str) ->
 #[cfg(test)]
 mod tests {
 	use super::{
-		audio_body, audio_head, date_of, day_of, describe, friction_of, frictions, is_game_ref, is_interview_ref, is_note_id, is_rust_round_ref, put_note, whole, AudioHead,
-		Change, Note, Of, Said, SaidBite, VoiceError, MAX_LINE_CHARS, NOTE_CEILING, PLAYED_BACK,
+		audio_body, audio_head, date_of, day_of, describe, focus_of, friction_of, is_game_ref, is_interview_ref, is_note_id, is_rust_round_ref, put_note, week_takes, whole,
+		AudioHead, Change, Note, Of, Said, SaidBite, VoiceError, MAX_LINE_CHARS, NOTE_CEILING, PLAYED_BACK,
 	};
 	use sqlx::{sqlite::SqlitePoolOptions, SqlitePool};
 
@@ -2550,6 +2599,7 @@ mod tests {
 			"2026-w46:QM-311:read:friction",
 			"2026-w46:QM-311:academy:friction",
 			"2026-w46:QM-311:voice:friction",
+			"2026-w46:FOCUS:2026-11-09T17:04:00.000Z",
 		] {
 			assert!(is_rust_round_ref(good), "{good}");
 			let note = describe("r1", said_take("rust-round", good), b"said").unwrap();
@@ -2596,6 +2646,10 @@ mod tests {
 			"2026-w46:QM-311:1:verdict",
 			"2026-w46:opening:read:friction",
 			"2026-w46:PASTE:read:friction",
+			"2026-w46:FOCUS",
+			"2026-w46:FOCUS:",
+			"2026-w46:FOCUS:2026-11-09T17:04:00Z",
+			"2026-w54:FOCUS:2026-11-09T17:04:00.000Z",
 		] {
 			assert!(!is_rust_round_ref(bad), "{bad}");
 			let refused = describe("r1", said_take("rust-round", bad), b"said").unwrap_err();
@@ -2634,12 +2688,13 @@ mod tests {
 		}
 	}
 
-	/// RR33 (paulgsc/some-ui#4055): a week's friction takes are its subject's
-	/// Rust Rounds notes whose `ref` is `<week>:<ticket>:<step>:friction`, in
-	/// the order they were recorded, as instants; no answer, no other week's,
-	/// no other subject's and no other kind's.
+	/// RR33 (paulgsc/some-ui#4055) and RR34 (paulgsc/some-ui#4056): a week's
+	/// friction and focus takes are its subject's Rust Rounds notes whose
+	/// `ref` is `<week>:<ticket>:<step>:friction` or `<week>:FOCUS:<at>`, in
+	/// the order they were recorded, as instants; no answer, no paste's note,
+	/// no other week's, no other subject's and no other kind's.
 	#[tokio::test]
-	async fn a_weeks_friction_is_its_friction_takes_in_recorded_order() {
+	async fn a_weeks_friction_and_focus_are_its_takes_in_recorded_order() {
 		let pool = pool().await;
 		for (subject, id, of, of_ref, at) in [
 			(A, "late", "rust-round", "2026-w46:QM-311:academy:friction", "2026-11-10T09:00:00Z"),
@@ -2651,6 +2706,10 @@ mod tests {
 			(A, "card", "rust-round", "indexing-01:a", "2026-11-10T08:00:00Z"),
 			(A, "interview", "interview", "2026-w46:about-you", "2026-11-10T08:00:00Z"),
 			(B, "theirs", "rust-round", "2026-w46:QM-311:voice:friction", "2026-11-10T08:00:00Z"),
+			(A, "focus-late", "rust-round", "2026-w46:FOCUS:2026-11-11T10:00:00.000Z", "2026-11-11T10:00:00Z"),
+			(A, "focus-early", "rust-round", "2026-w46:FOCUS:2026-11-10T10:00:00.000Z", "2026-11-10T10:00:00Z"),
+			(A, "paste-note", "rust-round", "2026-w46:PASTE:2026-11-10T10:00:00.000Z", "2026-11-10T10:00:00Z"),
+			(A, "focus-next", "rust-round", "2026-w47:FOCUS:2026-11-17T10:00:00.000Z", "2026-11-17T10:00:00Z"),
 		] {
 			let said = Said {
 				at: Some(at),
@@ -2660,7 +2719,8 @@ mod tests {
 			put(&pool, subject, &note, id.as_bytes()).await.unwrap();
 		}
 		let mut conn = pool.acquire().await.unwrap();
-		let held = frictions(&mut conn, A, "2026-w46").await.unwrap();
+		let takes = week_takes(&mut conn, A, "2026-w46").await.unwrap();
+		let held = takes.friction;
 		let listed: Vec<(&str, &str, &str)> = held.iter().map(|each| (each.ticket.as_str(), each.step, each.take.as_str())).collect();
 		assert_eq!(
 			listed,
@@ -2668,8 +2728,27 @@ mod tests {
 			"07:30Z is before 09:00Z; two takes of one ref, by id at a tie"
 		);
 		assert_eq!(held[0].recorded_at, "2026-11-10T07:30:00.000Z", "as home keeps it: UTC");
-		let theirs: Vec<String> = frictions(&mut conn, B, "2026-w46").await.unwrap().into_iter().map(|each| each.take).collect();
-		assert_eq!(theirs, ["theirs"], "B's own, and none of A's");
+		let focus: Vec<(&str, &str)> = takes.focus.iter().map(|each| (each.at.as_str(), each.take.as_str())).collect();
+		assert_eq!(
+			focus,
+			[("2026-11-10T10:00:00.000Z", "focus-early"), ("2026-11-11T10:00:00.000Z", "focus-late")],
+			"this week's focus takes, by when recorded, with the moment their ref names"
+		);
+		let theirs = week_takes(&mut conn, B, "2026-w46").await.unwrap();
+		assert_eq!(
+			theirs.friction.iter().map(|each| each.take.as_str()).collect::<Vec<_>>(),
+			["theirs"],
+			"B's own, and none of A's"
+		);
+		assert!(theirs.focus.is_empty());
+		assert_eq!(focus_of("2026-w46", "2026-w46:FOCUS:2026-11-10T10:00:00.000Z").as_deref(), Some("2026-11-10T10:00:00.000Z"));
+		for other in [
+			"2026-w46:PASTE:2026-11-10T10:00:00.000Z",
+			"2026-w47:FOCUS:2026-11-10T10:00:00.000Z",
+			"2026-w46:FOCUS:2026-11-10T10:00:00Z",
+		] {
+			assert_eq!(focus_of("2026-w46", other), None, "{other}");
+		}
 		assert_eq!(friction_of("2026-w46", "2026-w46:QM-311:voice:friction"), Some((String::from("QM-311"), "voice")));
 		for other in [
 			"2026-w46:QM-311:2",

@@ -1095,6 +1095,7 @@ mod tests {
 				"unanswered": ["QM-2", "QM-3"],
 				"pastes": [{ "at": "2026-10-02T09:00:00.000Z", "text": "error[E0502]: cannot borrow", "note": null, "receivedAt": record["pastes"][0]["receivedAt"] }],
 				"friction": [],
+				"focus": [],
 			}),
 			"the open after the deadline and B's are not counted"
 		);
@@ -1381,12 +1382,22 @@ mod tests {
 		assert_eq!(refused["error"]["details"]["answers[0].take"], json!([rust_round_repo::sent::TAKE_ELSEWHERE]), "{refused}");
 		let drafts: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM rust_week_draft").fetch_one(&pool).await.unwrap();
 		assert_eq!(drafts, 0, "a refused send drafts nothing");
+		// RR34: a focus take is never an answer either.
+		hold_note_at(&pool, A, "next", "2026-w53:FOCUS:2026-10-13T19:00:00.000Z", "2026-10-13T19:00:00.000Z").await;
+		let focus = send.replace("\"stuck\"", "\"next\"");
+		let (status, _, refused) = call(&app, Method::PUT, SENT, Some(&phone), None, focus.as_bytes()).await;
+		assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "focus is never scored");
+		assert_eq!(refused["error"]["details"]["answers[0].take"], json!([rust_round_repo::sent::TAKE_ELSEWHERE]), "{refused}");
 		let (status, _, record) = call(&app, Method::GET, RECORD, Some(&phone), None, b"").await;
 		assert_eq!(status, StatusCode::OK);
 		assert_eq!(record["sent"], Value::Null);
 		assert_eq!(
 			record["friction"],
 			json!([{ "ticket": "QM-1", "step": "voice", "take": "stuck", "recordedAt": "2026-10-13T18:00:00.000Z" }])
+		);
+		assert_eq!(
+			record["focus"],
+			json!([{ "at": "2026-10-13T19:00:00.000Z", "take": "next", "recordedAt": "2026-10-13T19:00:00.000Z" }])
 		);
 	}
 
@@ -1409,6 +1420,8 @@ mod tests {
 		hold_note_at(&pool, A, "next-week", "2026-w41:QM-1:read:friction", "2026-10-06T09:00:00.000Z").await;
 		hold_note_at(&pool, A, "answer", "2026-w40:QM-1:1", "2026-10-02T08:00:00.000Z").await;
 		hold_note_at(&pool, B, "theirs", "2026-w40:QM-1:read:friction", "2026-10-02T09:00:00.000Z").await;
+		hold_note_at(&pool, A, "focus-late", "2026-w40:FOCUS:2026-10-07T09:00:00.000Z", "2026-10-07T09:00:00.000Z").await;
+		hold_note_at(&pool, B, "focus-theirs", "2026-w40:FOCUS:2026-10-03T09:00:00.000Z", "2026-10-03T09:00:00.000Z").await;
 		let (status, _, record) = call(&app, Method::GET, RECORD, Some(&phone), None, b"").await;
 		assert_eq!(status, StatusCode::OK);
 		assert_eq!((&record["closed"], &record["sent"]), (&json!(true), &Value::Null));
@@ -1419,7 +1432,12 @@ mod tests {
 				{ "ticket": "QM-3", "step": "academy", "take": "after", "recordedAt": "2026-10-06T09:00:00.000Z" },
 			])
 		);
-		assert_eq!(record["unanswered"], json!(["QM-1", "QM-2", "QM-3"]), "friction answers nothing");
+		assert_eq!(
+			record["focus"],
+			json!([{ "at": "2026-10-07T09:00:00.000Z", "take": "focus-late", "recordedAt": "2026-10-07T09:00:00.000Z" }]),
+			"focus said after the deadline is listed; B's is not"
+		);
+		assert_eq!(record["unanswered"], json!(["QM-1", "QM-2", "QM-3"]), "friction and focus answer nothing");
 	}
 
 	/// Before the deadline every send is a draft: a later one replaces it, an
