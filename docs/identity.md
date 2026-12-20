@@ -2699,8 +2699,8 @@ nowhere is marked as such and belongs to review.
     `an_ask_home_would_not_keep_is_refused_and_nothing_is_filed`, and
     `routine_ring`'s `the_ring_marker_holds_the_asks_and_nothing_else`, and `lifecycle`'s
     `drama_prompt_has_one_production_writer_which_holds_its_rule`.
-    *Not enforced:* that nothing else writes the table, which
-    `git grep -n drama_prompt -- '*.rs'` shows today; and that
+    *Not enforced:* that no SQL built at run time writes the table, which
+    the writer scan cannot see; and that
     `drama_prompt_repo::carries` reads a text as the mailbox's
     `carriesRefusal` does, which a change on either side can break (each
     side's tests pin the same cases).
