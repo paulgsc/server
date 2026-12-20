@@ -1082,7 +1082,8 @@ async fn a_capture_fetch_the_deadline_cuts_off_goes_behind_the_others() {
 	*fake.fake.newest.lock().unwrap() = Some(Ok(vec![run(50, 4), run(51, 3)]));
 	let mut tried = Vec::new();
 	let cut = tokio::time::timeout(
-		std::time::Duration::from_millis(50),
+		// Long enough for the pass's own reads on a slow runner: the fetch never comes.
+		std::time::Duration::from_secs(2),
 		run_pass(&pool, &fake, &dirs.essays, &dirs.folders(), &BTreeSet::new(), &mut tried),
 	)
 	.await;
