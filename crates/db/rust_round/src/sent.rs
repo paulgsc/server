@@ -148,6 +148,52 @@ pub struct OpeningTake {
 	pub ms: Option<u64>,
 }
 
+/// Why a step was handed off (RR35, paulgsc/some-ui#4057): to work it
+/// through with a partner model. The only purpose so far.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum HandOffPurpose {
+	Partner,
+}
+
+/// The model a hand-off came back with, or `none` when the owner came back
+/// without one's answer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum CameBackWith {
+	Claude,
+	Chatgpt,
+	Gemini,
+	Other,
+	None,
+}
+
+/// A hand-off's return: what it came back with, and when.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CameBack {
+	pub with: CameBackWith,
+	pub at: String,
+}
+
+/// One ticket handed off to work it through with a model.
+///
+/// Kept as how the owner worked (RR35, paulgsc/some-ui#4057; calls C2551,
+/// C2581). It is never an answer: a ticket handed off and not said is
+/// unanswered.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct HandOff {
+	/// The ticket's key, one of the week's.
+	pub ticket: String,
+	pub purpose: HandOffPurpose,
+	/// When it was handed off.
+	pub at: String,
+	/// Its return, once it came back.
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub came_back: Option<CameBack>,
+}
+
 /// A week's answers as sent: the phone's `WeekSent`
 /// (paulgsc/some-ui `packages/ui/rust-rounds/src/lib/week-play/spec.ts`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -174,6 +220,11 @@ pub struct Sent {
 	/// none, and a send without them is kept without the key.
 	#[serde(default, skip_serializing_if = "Vec::is_empty")]
 	pub opening: Vec<OpeningTake>,
+	/// Every hand-off of a ticket this week, each with its return (RR35,
+	/// contract epoch 43). None counts as an answer. A phone from before it
+	/// sends none, and a send without them is kept without the key.
+	#[serde(default, rename = "handOffs", skip_serializing_if = "Vec::is_empty")]
+	pub hand_offs: Vec<HandOff>,
 }
 
 impl WeekSend for Sent {
@@ -287,13 +338,17 @@ pub(crate) fn sent_in_window(at: &str, window: Option<&Window>, now: &str, probl
 /// a question the week's opening doesn't ask, one read under another
 /// version than the week's, and the same two of its
 /// take and `recordedAt` as an answer's. The opening is no answer: a send of
-/// it alone, every ticket passed, has none.
+/// it alone, every ticket passed, has none. And of the hand-offs (RR35): a
+/// ticket the week does not name, an `at` that is not an instant or is after
+/// the send's, two of one ticket at one moment, and a `cameBack.at` that is
+/// not an instant, before its hand-off or after the send. A hand-off is no
+/// answer either.
 pub fn read_sent(body: &[u8], week: &Week, now: &str) -> Result<Sent, Vec<Problem>> {
 	let value = json_object(body, SENT_CEILING, "is larger than 16 KiB")?;
 	let sent: Sent = serde_json::from_value(value).map_err(|_| {
 		vec![(
 			String::from("body"),
-			"must be a week sent: week, at, answers, passed, verdicts and opening, and nothing else",
+			"must be a week sent: week, at, answers, passed, verdicts, opening and handOffs, and nothing else",
 		)]
 	})?;
 	let mut problems: Vec<Problem> = Vec::new();
@@ -367,6 +422,7 @@ pub fn read_sent(body: &[u8], week: &Week, now: &str) -> Result<Sent, Vec<Proble
 		}
 	}
 	opening_problems(&sent, week.opening, &mut problems);
+	hand_off_problems(&sent, &tickets, &mut problems);
 	if problems.is_empty() {
 		Ok(sent)
 	} else {
@@ -397,6 +453,38 @@ fn opening_problems(sent: &Sent, opening: Option<OpeningSet>, problems: &mut Vec
 			problems.push((at("recordedAt"), "must be an RFC 3339 instant"));
 		} else if instant_order(&take.recorded_at, &sent.at) == Some(Ordering::Greater) {
 			problems.push((at("recordedAt"), "must not be after the week was sent"));
+		}
+	}
+}
+
+/// The problems with `sent`'s hand-offs (RR35), of a week whose tickets are
+/// `tickets`, onto `problems` ([`read_sent`]).
+fn hand_off_problems(sent: &Sent, tickets: &[&str], problems: &mut Vec<Problem>) {
+	for (index, hand_off) in sent.hand_offs.iter().enumerate() {
+		let at = |field: &str| String::from("handOffs[") + &index.to_string() + "]." + field;
+		if !tickets.contains(&hand_off.ticket.as_str()) {
+			problems.push((at("ticket"), "must be one of the week's tickets"));
+		}
+		let handed = is_instant(&hand_off.at);
+		if !handed {
+			problems.push((at("at"), "must be an RFC 3339 instant"));
+		} else if instant_order(&hand_off.at, &sent.at) == Some(Ordering::Greater) {
+			problems.push((at("at"), "must not be after the week was sent"));
+		}
+		let twice = sent.hand_offs[..index]
+			.iter()
+			.any(|each| each.ticket == hand_off.ticket && (each.at == hand_off.at || instant_order(&each.at, &hand_off.at) == Some(Ordering::Equal)));
+		if twice {
+			problems.push((at("at"), "hands off a ticket at a moment an earlier hand-off does"));
+		}
+		if let Some(came_back) = &hand_off.came_back {
+			if !is_instant(&came_back.at) {
+				problems.push((at("cameBack.at"), "must be an RFC 3339 instant"));
+			} else if handed && instant_order(&came_back.at, &hand_off.at) == Some(Ordering::Less) {
+				problems.push((at("cameBack.at"), "must not be before it was handed off"));
+			} else if instant_order(&came_back.at, &sent.at) == Some(Ordering::Greater) {
+				problems.push((at("cameBack.at"), "must not be after the week was sent"));
+			}
 		}
 	}
 }
@@ -782,6 +870,96 @@ mod tests {
 			);
 		}
 		assert_eq!(verdict_of("2026-w46", "2026-w46:QM-311:2:verdict"), Some((String::from("QM-311"), 2)));
+	}
+
+	/// RR35 (paulgsc/some-ui#4057): a send keeps every hand-off of a
+	/// ticket, each with its return, as sent; none counts as an answer, and
+	/// a phone from before it sends none.
+	#[test]
+	fn a_send_keeps_every_hand_off() {
+		let week = week();
+		let mut body = sent_body("2026-11-16T07:58:00.000Z");
+		body["handOffs"] = json!([
+			{ "ticket": "QM-312", "purpose": "partner", "at": "2026-11-12T19:00:00.000Z",
+				"cameBack": { "with": "chatgpt", "at": "2026-11-12T19:20:00.000Z" } },
+			{ "ticket": "QM-312", "purpose": "partner", "at": "2026-11-12T19:30:00.000Z" },
+			{ "ticket": "QM-311", "purpose": "partner", "at": "2026-11-12T19:00:00.000Z",
+				"cameBack": { "with": "none", "at": "2026-11-16T07:58:00.000Z" } },
+		]);
+		let sent = read_sent(body.to_string().as_bytes(), &week, OPEN).unwrap();
+		assert_eq!(sent.hand_offs.len(), 3);
+		assert_eq!(sent.passed, ["QM-312"], "a hand-off answers nothing");
+		assert_eq!(serde_json::to_value(&sent).unwrap()["handOffs"], body["handOffs"], "kept as sent");
+		let without = read_sent(sent_body("2026-11-16T07:58:00.000Z").to_string().as_bytes(), &week, OPEN).unwrap();
+		assert!(serde_json::to_value(&without).unwrap().get("handOffs").is_none(), "none sent, none written");
+		// A hand-off alone is no answer: a send of only hand-offs, every
+		// ticket passed, is refused for having none.
+		let mut alone = json!({ "week": "2026-w46", "at": "2026-11-16T07:58:00.000Z", "answers": [], "passed": ["QM-311", "QM-312", "QM-313"] });
+		alone["handOffs"] = json!([{ "ticket": "QM-311", "purpose": "partner", "at": "2026-11-12T19:00:00.000Z" }]);
+		assert_eq!(
+			read_sent(alone.to_string().as_bytes(), &week, OPEN).map_err(|problems| fields(&problems)),
+			Err(vec![String::from("answers")])
+		);
+	}
+
+	/// Each refusal of a hand-off, by its field.
+	#[test]
+	fn a_hand_off_is_of_the_week_and_before_its_send() {
+		let week = week();
+		let refused = |hand_offs: Value| {
+			let mut body = sent_body("2026-11-16T07:58:00.000Z");
+			body["handOffs"] = hand_offs;
+			read_sent(body.to_string().as_bytes(), &week, OPEN).map(|_| ()).map_err(|problems| fields(&problems))
+		};
+		let one = |ticket: &str, at: &str, came_back: Option<Value>| {
+			let mut each = json!({ "ticket": ticket, "purpose": "partner", "at": at });
+			if let Some(came_back) = came_back {
+				each["cameBack"] = came_back;
+			}
+			each
+		};
+		let field = |name: &str| Err(vec![String::from(name)]);
+		assert_eq!(refused(json!([one("QM-999", "2026-11-12T19:00:00.000Z", None)])), field("handOffs[0].ticket"));
+		assert_eq!(refused(json!([one("QM-311", "yesterday", None)])), field("handOffs[0].at"));
+		assert_eq!(refused(json!([one("QM-311", "2026-11-16T07:59:00.000Z", None)])), field("handOffs[0].at"), "after the send");
+		// Twice at one moment, as an instant, whatever its offset.
+		let first = one("QM-311", "2026-11-12T19:00:00.000Z", None);
+		assert_eq!(refused(json!([first, one("QM-311", "2026-11-12T11:00:00-08:00", None)])), field("handOffs[1].at"));
+		assert_eq!(refused(json!([first, one("QM-312", "2026-11-12T19:00:00.000Z", None)])), Ok(()), "another ticket");
+		let back = |at: &str| Some(json!({ "with": "claude", "at": at }));
+		assert_eq!(refused(json!([one("QM-311", "2026-11-12T19:00:00.000Z", back("soon"))])), field("handOffs[0].cameBack.at"));
+		assert_eq!(
+			refused(json!([one("QM-311", "2026-11-12T19:00:00.000Z", back("2026-11-12T18:59:00.000Z"))])),
+			field("handOffs[0].cameBack.at"),
+			"before it was handed off"
+		);
+		assert_eq!(
+			refused(json!([one("QM-311", "2026-11-12T19:00:00.000Z", back("2026-11-16T07:59:00.000Z"))])),
+			field("handOffs[0].cameBack.at"),
+			"after the send"
+		);
+		assert_eq!(
+			refused(json!([one("QM-311", "2026-11-12T19:00:00.000Z", back("2026-11-12T19:00:00.000Z"))])),
+			Ok(()),
+			"back at once"
+		);
+		for shape in [
+			json!([{ "ticket": "QM-311", "purpose": "tutor", "at": "2026-11-12T19:00:00.000Z" }]),
+			json!([{ "ticket": "QM-311", "at": "2026-11-12T19:00:00.000Z" }]),
+			json!([{ "ticket": "QM-311", "purpose": "partner", "at": "2026-11-12T19:00:00.000Z", "model": "x" }]),
+			json!([one(
+				"QM-311",
+				"2026-11-12T19:00:00.000Z",
+				Some(json!({ "with": "copilot", "at": "2026-11-12T19:10:00.000Z" }))
+			)]),
+			json!([one(
+				"QM-311",
+				"2026-11-12T19:00:00.000Z",
+				Some(json!({ "with": "claude", "at": "2026-11-12T19:10:00.000Z", "why": "x" }))
+			)]),
+		] {
+			assert_eq!(refused(shape.clone()), field("body"), "{shape}");
+		}
 	}
 
 	/// The deadline is the week's, offset and all: a Send a minute before it

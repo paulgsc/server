@@ -597,6 +597,7 @@ mod tests {
 			passed: Vec::new(),
 			verdicts: Vec::new(),
 			opening: Vec::new(),
+			hand_offs: Vec::new(),
 		}
 	}
 

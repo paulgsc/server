@@ -37,11 +37,12 @@ use axum::{
 use chrono::{DateTime, SecondsFormat, Utc};
 use rust_round_repo::log::{LogChange, SessionEntry, SESSION_REWRITTEN};
 use rust_round_repo::sent::DraftChange;
-use rust_round_repo::sent::{Answer, Paste, Sent, StoredPaste, PASTED_TWICE, SENT_TWICE};
+use rust_round_repo::sent::{Answer, HandOff, Paste, Sent, StoredPaste, PASTED_TWICE, SENT_TWICE};
 use rust_round_repo::week::Week;
-use rust_round_repo::{Change, RoundError};
+use rust_round_repo::{instant_order, Change, RoundError};
 use serde::Serialize;
 use sqlx::{Connection, SqliteConnection, SqlitePool};
+use std::cmp::Ordering;
 use tracing::instrument;
 
 /// The pipeline and affordance the phone's ticket opens are engagement
@@ -143,6 +144,36 @@ pub struct TicketRecord {
 	/// How many times its card was opened between the week's opening and its
 	/// deadline.
 	pub opens: i64,
+	/// Each time it was handed off to work it through with a model, with its
+	/// return (RR35, paulgsc/some-ui#4057; contract epoch 43), oldest
+	/// first; omitted when it never was. A hand-off is never an answer.
+	#[serde(skip_serializing_if = "Vec::is_empty")]
+	pub hand_offs: Vec<HandOffRecord>,
+}
+
+/// One hand-off of a ticket, as the send kept it ([`TicketRecord::hand_offs`]).
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HandOffRecord {
+	/// When it was handed off.
+	pub at: String,
+	/// What it came back with, and when; absent until it did.
+	#[serde(skip_serializing_if = "Option::is_none")]
+	pub came_back: Option<rust_round_repo::sent::CameBack>,
+}
+
+/// `ticket`'s hand-offs among `hand_offs`, oldest first as instants
+/// ([`TicketRecord::hand_offs`]); `read_sent` took only instants.
+fn hand_offs_of(hand_offs: &[HandOff], ticket: &str) -> Vec<HandOffRecord> {
+	let mut of_ticket: Vec<&HandOff> = hand_offs.iter().filter(|hand_off| hand_off.ticket == ticket).collect();
+	of_ticket.sort_by(|a, b| instant_order(&a.at, &b.at).unwrap_or(Ordering::Equal));
+	of_ticket
+		.into_iter()
+		.map(|hand_off| HandOffRecord {
+			at: hand_off.at.clone(),
+			came_back: hand_off.came_back.clone(),
+		})
+		.collect()
 }
 
 /// The take of one opening question's answer a week plays
@@ -456,6 +487,7 @@ pub(crate) async fn week_record(conn: &mut SqliteConnection, subject: &str, week
 			})
 			.collect();
 		decisions.sort_by_key(|each| each.fork);
+		let hand_offs = hand_offs_of(sent.as_ref().map_or(&[][..], |held| held.sent.hand_offs.as_slice()), &program.ticket);
 		let answered = whole.is_some() || !points.is_empty();
 		if !answered {
 			unanswered.push(program.ticket.clone());
@@ -468,6 +500,7 @@ pub(crate) async fn week_record(conn: &mut SqliteConnection, subject: &str, week
 			points,
 			decisions,
 			opens: opened,
+			hand_offs,
 		});
 	}
 	let opening = opening(&mut *conn, subject, &week).await?;

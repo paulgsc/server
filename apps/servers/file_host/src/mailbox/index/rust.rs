@@ -234,6 +234,7 @@ mod tests {
 					}],
 					decisions: Vec::new(),
 					opens: 2,
+					hand_offs: Vec::new(),
 				},
 				TicketRecord {
 					ticket: String::from("QM-2"),
@@ -243,6 +244,7 @@ mod tests {
 					points: Vec::new(),
 					decisions: Vec::new(),
 					opens: 0,
+					hand_offs: Vec::new(),
 				},
 			],
 			opening: vec![OpeningRecord {
