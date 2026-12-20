@@ -309,8 +309,9 @@ fn prompt_refusal(err: drama_prompt_repo::PromptError) -> FileHostError {
 /// filed twice. The same bytes again change nothing. Once an ask is
 /// committed, or found held, the ring marker is written afresh
 /// (`routine_watch::ring`), so the ringer starts the on-call routine when it
-/// is due; a marker that cannot be written is counted, the ask stays held,
-/// and the phone's retry writes it.
+/// is due. A marker that cannot be written is counted and the answer is
+/// still 200, the ask held: the next `PUT` of an ask, or the next start,
+/// writes it; a repeat mends a write lost with a dropped request.
 ///
 /// # Errors
 /// 401 without a session, 403 from an untrusted origin, 422 naming each

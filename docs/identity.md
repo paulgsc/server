@@ -2691,7 +2691,7 @@ nowhere is marked as such and belongs to review.
     `a_prompt_the_mailbox_would_refuse_is_refused_and_nothing_is_filed`,
     `a_rust_ask_is_kept_once_and_filed_once` and
     `an_ask_home_would_not_keep_is_refused_and_nothing_is_filed`, and
-    `routine_watch`'s `the_ring_marker_holds_the_due_asks_and_nothing_else`.
+    `routine_watch`'s `the_ring_marker_holds_the_asks_and_nothing_else`.
     *Not enforced:* that nothing else writes the table, which
     `git grep -n drama_prompt -- '*.rs'` shows today; and that
     `drama_prompt_repo::carries` reads a text as the mailbox's

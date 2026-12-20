@@ -238,9 +238,11 @@ impl Prefix {
 	}
 }
 
-/// How far ahead of home's clock a `rust-` stamp may be: a stamp far ahead
-/// of its put would let an ask outlive the mailbox's listing, which archives
-/// a `prompt` file 30 days after it is put.
+/// How far ahead of home's clock a `rust-` stamp may be.
+///
+/// `due` is bounded from the stamp's moment, so a stamp far ahead of its put
+/// would let an ask fall due long after the mailbox archives its file, which
+/// it counts from the put.
 pub const MAX_STAMP_AHEAD_MINUTES: i64 = 5;
 
 /// How long after its stamp's moment an ask may be due (the mailbox's own
@@ -524,9 +526,11 @@ pub async fn put_prompt(conn: &mut SqliteConnection, subject: &str, stamp: &str,
 	Ok((Change::Added, asked))
 }
 
-/// The most asks the ring marker holds (agreed with the ringer,
-/// paulgsc/server#1584): the latest due, so an old ask never answered can
-/// never push a new one out.
+/// The most asks the ring marker holds (agreed with the ringer).
+///
+/// paulgsc/server#1584: a bound on the read and the file, far above what
+/// one owner leaves unanswered. Past it, the asks due soonest are let go
+/// first, a new one too when the 100 held are all due later.
 pub const RING_MAX: i64 = 100;
 
 /// One ask in the ring marker: its stamp and when it is due.
@@ -705,6 +709,7 @@ mod tests {
 			assert_eq!(fields(RUST, &ask(RUST, "try", due, bad)), ["ref"], "{bad}");
 		}
 		for bad in [
+			"2026-11-01T23:59:60.000Z",
 			"2026-11-01T10:00:00Z",
 			"2026-11-01T11:00:00.000+01:00",
 			"tomorrow",
@@ -785,7 +790,7 @@ mod tests {
 				.unwrap();
 		assert!(
 			plan.iter().any(|(_, _, _, detail)| detail.contains("drama_prompt_by_due")),
-			"the index, read from its end: {plan:?}"
+			"the read uses the index: {plan:?}"
 		);
 	}
 
@@ -872,6 +877,8 @@ mod tests {
 			"drama-20261031T071503120",
 			"drama-2026103xT071503120Z",
 			"drama-20260230T000000000Z",
+			"drama-20261231T235960000Z",
+			"rust-20261231T235960000Z",
 		] {
 			assert!(!is_stamp(bad), "{bad}");
 		}

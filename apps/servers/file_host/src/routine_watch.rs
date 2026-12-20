@@ -185,7 +185,7 @@ static RING_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 /// further: the asks are held, and the next write, or the next start, makes
 /// the marker good.
 pub(crate) async fn ring(db: &SqlitePool, folder: &Path) {
-	if let Err(cause) = write_ring(db, folder, Utc::now()).await {
+	if let Err(cause) = write_ring(db, folder, Utc::now).await {
 		crate::failure::Failure::alone(crate::failure::Step::RingMarker, &cause);
 	}
 }
@@ -193,8 +193,11 @@ pub(crate) async fn ring(db: &SqlitePool, folder: &Path) {
 /// What [`ring`] does, with its failure as a value: the asks read, and the
 /// marker written to a temporary file in `folder`, synced, and renamed over
 /// [`RING`], so the ringer reads a whole marker or the one before.
-async fn write_ring(db: &SqlitePool, folder: &Path, now: DateTime<Utc>) -> Result<(), String> {
+async fn write_ring(db: &SqlitePool, folder: &Path, clock: impl FnOnce() -> DateTime<Utc>) -> Result<(), String> {
 	let _one_at_a_time = RING_LOCK.lock().await;
+	// Read under the lock, so a marker written later never says an earlier
+	// `at`.
+	let now = clock();
 	let mut conn = db.acquire().await.map_err(|err| err.to_string())?;
 	let due = drama_prompt_repo::ring(&mut conn).await.map_err(|err| err.to_string())?;
 	drop(conn);
@@ -335,12 +338,12 @@ mod tests {
 	/// subject's asks, soonest first, stamps and dues only,
 	/// written whole over the last, with no temporary file left beside it.
 	#[tokio::test]
-	async fn the_ring_marker_holds_the_due_asks_and_nothing_else() {
+	async fn the_ring_marker_holds_the_asks_and_nothing_else() {
 		let pool = pool().await;
 		let folder = tempfile::tempdir().unwrap();
 		let marker = folder.path().join("routine");
 		let now: DateTime<Utc> = "2026-12-20T20:00:00.000Z".parse().unwrap();
-		write_ring(&pool, &marker, now).await.unwrap();
+		write_ring(&pool, &marker, || now).await.unwrap();
 		let read = || serde_json::from_slice::<serde_json::Value>(&std::fs::read(marker.join(RING)).unwrap()).unwrap();
 		assert_eq!(
 			read(),
@@ -362,7 +365,7 @@ mod tests {
 			.await
 			.unwrap();
 		}
-		write_ring(&pool, &marker, now).await.unwrap();
+		write_ring(&pool, &marker, || now).await.unwrap();
 		assert_eq!(
 			read(),
 			serde_json::json!({
