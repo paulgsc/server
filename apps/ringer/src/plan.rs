@@ -21,8 +21,9 @@
 //! - **Until the marker drops answered asks** (its `answers` false), an ask
 //!   still listed may be answered: it is fired once, never refired and never
 //!   unheard. The refires and the unheard end apply once `answers` is true,
-//!   and only within [`REFIRE_WINDOW`] of an ask's last session, so asks
-//!   fired before then are settled rather than refired in one burst.
+//!   and only to an ask with a session started while it was: one whose
+//!   sessions all started before is settled, so the day `answers` turns true
+//!   is no burst of refires and pages for old asks.
 //! - **An ask fired the most times and still unanswered** [`REFIRE_AFTER`]
 //!   after the last is unheard: kept once, so the owner hears of it once.
 
@@ -35,16 +36,6 @@ pub const REFIRE_AFTER: Duration = Duration::minutes(30);
 
 /// How many times an ask is fired again after its first.
 pub const REFIRES: usize = 2;
-
-/// How long after its last session an ask may still be refired, or end as
-/// unheard.
-///
-/// Its refires come 30 minutes apart, an hour later at most behind
-/// a hold; an ask whose last session is older than this was fired while
-/// home could not tell answered asks (`answers` false), or before the
-/// ringer stopped, and is settled: never refired, never unheard. So the day
-/// `answers` turns true is no burst of refires and pages for old asks.
-pub const REFIRE_WINDOW: Duration = Duration::hours(2);
 
 /// The most fires in any hour, whatever their outcome: under the routine's
 /// 30 and the account's 100, whatever the asks.
@@ -110,10 +101,12 @@ pub fn plan(asks: &[(String, DateTime<Utc>)], fires: &[Fire], now: DateTime<Utc>
 		if !answers && !started.is_empty() {
 			continue;
 		}
-		let last_started = started.iter().max();
-		if last_started.is_some_and(|last| now - *last > REFIRE_WINDOW) {
+		// Every session started while home could not tell answered asks: the
+		// ask had its one fire then, and is settled.
+		if !started.is_empty() && !of_ask.iter().any(|(fire, _)| may_have_started(fire.outcome) && fire.answers) {
 			continue;
 		}
+		let last_started = started.iter().max();
 		let waited = last_started.is_none_or(|last| now - *last >= REFIRE_AFTER);
 		if !waited {
 			continue;
@@ -158,6 +151,7 @@ mod tests {
 			status: None,
 			session: None,
 			retry_after: None,
+			answers: true,
 		}
 	}
 
@@ -238,22 +232,30 @@ mod tests {
 		assert_eq!(fires_for(&busy[1..]).fire, [STAMP]);
 	}
 
-	/// Until the marker drops answered asks, an ask is fired once: never
-	/// again, never unheard. Failures still retry until one may have started.
-	/// The day `answers` turns true, an ask fired once long before is
-	/// settled: no refire, no unheard. One fired lately keeps its refires.
+	/// The day `answers` turns true, an ask whose sessions all started before
+	/// is settled: no refire, no unheard, however recent. One started since
+	/// keeps its refires and its unheard end, however long its holds last.
 	#[test]
-	fn an_ask_whose_last_session_is_old_is_settled() {
-		assert_eq!(fires_for(&[fire(&[STAMP], 121, Outcome::Fired)]), Plan::default(), "fired under answers: false, days ago");
-		let three_old = [
-			fire(&[STAMP], 300, Outcome::Fired),
-			fire(&[STAMP], 270, Outcome::Fired),
-			fire(&[STAMP], 240, Outcome::Fired),
+	fn an_ask_fired_before_answers_is_settled() {
+		let before = |minutes: i64| {
+			let mut made = fire(&[STAMP], minutes, Outcome::Fired);
+			made.answers = false;
+			made
+		};
+		assert_eq!(fires_for(&[before(40)]), Plan::default(), "its one fire, under answers: false");
+		assert_eq!(fires_for(&[before(300), before(270), before(240)]), Plan::default(), "never a late unheard");
+		assert_eq!(fires_for(&[before(100), fire(&[STAMP], 40, Outcome::Fired)]).fire, [STAMP], "a session since: refired");
+		// Holds never settle an ask: two refires and its end, hours apart.
+		let held = [
+			fire(&[STAMP], 600, Outcome::Fired),
+			fire(&[STAMP], 400, Outcome::Fired),
+			fire(&[STAMP], 200, Outcome::Fired),
 		];
-		assert_eq!(fires_for(&three_old), Plan::default(), "never a late unheard");
-		assert_eq!(fires_for(&[fire(&[STAMP], 119, Outcome::Fired)]).fire, [STAMP], "inside the window: refired");
+		assert_eq!(fires_for(&held).unheard, [STAMP]);
 	}
 
+	/// Until the marker drops answered asks, an ask is fired once: never
+	/// again, never unheard. Failures still retry until one may have started.
 	#[test]
 	fn without_answers_an_ask_is_fired_once() {
 		let once = |fires: &[Fire]| plan(&[ask(STAMP, now() - Duration::hours(3))], fires, now(), false);

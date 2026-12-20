@@ -93,6 +93,7 @@ fn run(dir: &Path, now: DateTime<Utc>, send: &mut dyn fire::Send) -> Result<Tick
 			status: None,
 			session: None,
 			retry_after: None,
+			answers: ring.answers,
 		});
 		counts.count(record::Outcome::Unheard);
 	}
@@ -108,6 +109,7 @@ fn run(dir: &Path, now: DateTime<Utc>, send: &mut dyn fire::Send) -> Result<Tick
 			status: None,
 			session: None,
 			retry_after: None,
+			answers: ring.answers,
 		});
 		fires = record::keep(fires, &stamps, now);
 		record::write_fires(&folder, fires.clone())?;

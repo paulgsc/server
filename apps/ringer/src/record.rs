@@ -63,6 +63,11 @@ pub struct Fire {
 	/// A `429`'s `Retry-After`, in seconds.
 	#[serde(default, skip_serializing_if = "Option::is_none")]
 	pub retry_after: Option<u32>,
+	/// Whether the marker said `answers` true when it was made: only a
+	/// session started then counts toward an ask's refires and its unheard
+	/// end ([`crate::plan`]). Absent reads as false.
+	#[serde(default)]
+	pub answers: bool,
 }
 
 #[derive(Default, Serialize, Deserialize)]
@@ -213,6 +218,7 @@ mod tests {
 			status: Some(200),
 			session: Some(String::from("session_01")),
 			retry_after: None,
+			answers: true,
 		}
 	}
 
