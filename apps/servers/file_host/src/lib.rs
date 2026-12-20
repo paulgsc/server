@@ -333,13 +333,16 @@ impl AppState {
 ///   back as the record's `heard`; always on;
 /// - each ended week's engagement report (`report_weeks`), read hourly from
 ///   home's own records and given to the render worker; always on;
-/// - Run again's folders (`renders_again`): made, nothing polled.
+/// - Run again's folders (`renders_again`): made, nothing polled;
+/// - the ring marker (`routine_watch::ring`, paulgsc/server#1584): written
+///   once, awaited, so a write a disk error lost after an ask's commit is
+///   made good by the next start; nothing polled.
 ///
 /// Not here: the jobs that run alone ([`job::Job`], S15 #1280), each its own
 /// compose service on this image. The renders intake (the call's weeks,
 /// Playoff Delta's fills and the clips' frames, read hourly from
 /// `paulgsc/testing`) is the first.
-pub fn start_polls(state: &AppState) {
+pub async fn start_polls(state: &AppState) {
 	mailbox::start(state);
 	transcribe::start(state);
 	rust_rounds::start(state);
@@ -352,6 +355,7 @@ pub fn start_polls(state: &AppState) {
 	conversation_renders::start(state);
 	report_weeks::start(state);
 	renders_again::start();
+	routine_watch::ring(&state.core.shared_db, std::path::Path::new(routine_watch::RING_FOLDER)).await;
 }
 
 // TODO: Ask eh eye! do we need this?!

@@ -1,29 +1,40 @@
 //! The owner's drama prompts (paulgsc/some-ui#2179, HF4): each next scene's
 //! prompt the phone asks for ("Ask for the next scene"), sent home by its
-//! drain.
+//! drain; and, under a `rust-` stamp in the same table, the owner's Rust
+//! Rounds asks (paulgsc/server#1584, RR36): the on-call routine asked to try
+//! a paste or fold in a focus take, when it is due.
 //!
-//! `20261101000700_create_drama_prompt.up.sql` records the design; in short:
+//! `20261101000700_create_drama_prompt.up.sql` and
+//! `20261220000300_add_rust_ask_to_drama_prompt.up.sql` record the design;
+//! in short:
 //!
-//! - **Append-only.** [`put_prompt`] stores a prompt under its stamp, or
-//!   nothing when that stamp already holds the same one; a different prompt
-//!   under a held stamp is refused ([`PromptError::Rewritten`]), never
+//! - **Append-only.** [`put_prompt`] stores a prompt or ask under its
+//!   stamp, or nothing when that stamp already holds the same one; anything
+//!   else under a held stamp is refused ([`PromptError::Rewritten`]), never
 //!   stored. No row is ever updated (a trigger aborts an `UPDATE`), and
 //!   nothing here deletes. Account deletion is the one delete: its generic
 //!   sweep of `SUBJECT_SCOPED_TABLES`, and the migration's trigger on
 //!   `account`.
+//! - **The type holds the table's rule** (call C2571): a `drama-` row has
+//!   its text and no ask, due or ref; a `rust-` row has all three and an
+//!   empty text ([`Asked`]). No CHECK holds it, so a change to it costs no
+//!   rebuild; [`put_prompt`] is the one writer.
 //! - **Text only.** A prompt is its markdown. Its scene notes went home as
 //!   voice notes (`voice_note`, docs/identity.md invariant 23), and it names
 //!   them by id: a prompt that carries audio or names a Drive file, by the
 //!   Jobs mailbox's own tests ([`carries`]), is refused here, so home never
-//!   keeps one it could not hand to the routine.
+//!   keeps one it could not hand to the routine. An ask names its paste or
+//!   take by id, checked for shape only ([`is_ask_ref`]).
 //! - **The phone's rules, held here too.** A write passes [`parse`].
-//! - **Per subject, and only per subject.** Every query takes the subject and
-//!   filters on it; nothing reads across subjects.
+//! - **Per subject, but for the ring.** Every query takes the subject and
+//!   filters on it, but [`ring`]: the ring marker's read, across subjects,
+//!   which answers stamps and instants only.
 //! - **No background writer.** The one caller is `file_host`'s
 //!   `handlers::routine` (`PUT /api/v1/routine/prompts/:stamp`). A
 //!   `git grep -n drama_prompt -- '*.rs'` shows no other writer.
 
-use chrono::DateTime;
+use chrono::{DateTime, Duration, SecondsFormat, Utc};
+use rust_round_repo::week::is_week_id;
 use serde::{Deserialize, Serialize};
 use sqlx::SqliteConnection;
 
@@ -110,16 +121,141 @@ pub struct Prompt {
 	pub text: String,
 }
 
-/// Whether `stamp` is a prompt's stamp: `drama-YYYYMMDDTHHMMSSmmmZ`, at a
-/// moment the calendar has.
-#[must_use]
-pub fn is_stamp(stamp: &str) -> bool {
-	let Some(digits) = stamp.strip_prefix("drama-").and_then(|rest| rest.strip_suffix('Z')) else {
-		return false;
-	};
+/// What a Rust Rounds ask asks the on-call routine to do (RR36, RR34).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum AskKind {
+	/// Try a paste the owner sent: `ref` names it, `<week>:PASTE:<at>`.
+	Try,
+	/// Fold a focus take into the week: `ref` names it, `<week>:FOCUS:<at>`.
+	Focus,
+}
+
+impl AskKind {
+	/// The wire name, which is also the column's.
+	#[must_use]
+	pub const fn as_str(self) -> &'static str {
+		match self {
+			Self::Try => "try",
+			Self::Focus => "focus",
+		}
+	}
+
+	/// The kind `name` is, if any.
+	#[must_use]
+	pub fn named(name: &str) -> Option<Self> {
+		[Self::Try, Self::Focus].into_iter().find(|kind| kind.as_str() == name)
+	}
+
+	/// The middle part of the `ref` this kind names: `PASTE` or `FOCUS`.
+	const fn names(self) -> &'static str {
+		match self {
+			Self::Try => "PASTE",
+			Self::Focus => "FOCUS",
+		}
+	}
+}
+
+/// A Rust Rounds ask, in the phone's own shape (paulgsc/server#1584).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct RustAsk {
+	/// `rust-` and the moment it was asked, in UTC to the millisecond
+	/// (`rust-20261220T200330120Z`).
+	pub stamp: String,
+	/// What the routine is asked to do.
+	pub ask: AskKind,
+	/// When, an instant in UTC to the millisecond
+	/// (`2026-12-20T21:00:00.000Z`): not before the stamp's moment, at most
+	/// [`MAX_DUE_DAYS`] after it.
+	pub due: String,
+	/// What it is about, by id: a paste for [`AskKind::Try`], a focus take
+	/// for [`AskKind::Focus`]. Checked for shape only: each reaches home on
+	/// its own lane, so either may arrive before the ask.
+	#[serde(rename = "ref")]
+	pub of_ref: String,
+}
+
+/// One row of `drama_prompt`, as its type holds it.
+///
+/// The table's rule lives here, not in a CHECK (call C2571, 2026-12-20): a
+/// `drama-` row has its text and no ask, due or ref; a `rust-` row has all
+/// three and an empty text. [`parse`] makes only these, [`put_prompt`]
+/// writes only these, and a row that is neither reads as none
+/// ([`Asked::from_row`]).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(untagged)]
+pub enum Asked {
+	/// The next scene's prompt (HF4).
+	Drama(Prompt),
+	/// A Rust Rounds ask for the on-call routine (RR36).
+	Rust(RustAsk),
+}
+
+impl Asked {
+	/// Its stamp.
+	#[must_use]
+	pub fn stamp(&self) -> &str {
+		match self {
+			Self::Drama(prompt) => &prompt.stamp,
+			Self::Rust(ask) => &ask.stamp,
+		}
+	}
+
+	/// The row `(stamp, text, ask, due, ref)` as its type reads it, or `None`
+	/// for one that breaks the table's rule.
+	#[must_use]
+	pub fn from_row(stamp: String, text: String, ask: Option<String>, due: Option<String>, of_ref: Option<String>) -> Option<Self> {
+		match (Prefix::of(&stamp)?, ask, due, of_ref) {
+			(Prefix::Drama, None, None, None) if !text.is_empty() => Some(Self::Drama(Prompt { stamp, text })),
+			(Prefix::Rust, Some(ask), Some(due), Some(of_ref)) if text.is_empty() => Some(Self::Rust(RustAsk {
+				stamp,
+				ask: AskKind::named(&ask)?,
+				due,
+				of_ref,
+			})),
+			_ => None,
+		}
+	}
+}
+
+/// The two kinds of stamp the table holds.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Prefix {
+	Drama,
+	Rust,
+}
+
+impl Prefix {
+	const fn as_str(self) -> &'static str {
+		match self {
+			Self::Drama => "drama-",
+			Self::Rust => "rust-",
+		}
+	}
+
+	fn of(stamp: &str) -> Option<Self> {
+		[Self::Drama, Self::Rust].into_iter().find(|prefix| stamp.starts_with(prefix.as_str()))
+	}
+}
+
+/// How far ahead of home's clock a `rust-` stamp may be: a stamp far ahead
+/// of its put would let an ask outlive the mailbox's listing, which archives
+/// a `prompt` file 30 days after it is put.
+pub const MAX_STAMP_AHEAD_MINUTES: i64 = 5;
+
+/// How long after its stamp's moment an ask may be due (the mailbox's own
+/// bound on `due`, paulgsc/some-ui `apps/mailbox`).
+pub const MAX_DUE_DAYS: i64 = 28;
+
+/// The moment `stamp` names, and its kind, if it is a stamp:
+/// `drama-` or `rust-`, then `YYYYMMDDTHHMMSSmmmZ`, at a moment the calendar
+/// has.
+fn moment(stamp: &str) -> Option<(Prefix, DateTime<Utc>)> {
+	let prefix = Prefix::of(stamp)?;
+	let digits = stamp.strip_prefix(prefix.as_str())?.strip_suffix('Z')?;
 	let bytes = digits.as_bytes();
 	if bytes.len() != 18 || bytes[8] != b'T' || !bytes.iter().enumerate().all(|(at, byte)| at == 8 || byte.is_ascii_digit()) {
-		return false;
+		return None;
 	}
 	let part = |from: usize, to: usize| digits.get(from..to).unwrap_or_default();
 	let instant = [
@@ -139,7 +275,46 @@ pub fn is_stamp(stamp: &str) -> bool {
 		"Z",
 	]
 	.concat();
-	DateTime::parse_from_rfc3339(&instant).is_ok()
+	// A text that is no moment is no stamp: an answer, not a failure.
+	let Ok(at) = DateTime::parse_from_rfc3339(&instant) else {
+		return None;
+	};
+	Some((prefix, at.with_timezone(&Utc)))
+}
+
+/// Whether `stamp` is a stamp the table holds: `drama-` or `rust-`, then
+/// `YYYYMMDDTHHMMSSmmmZ`, at a moment the calendar has.
+#[must_use]
+pub fn is_stamp(stamp: &str) -> bool {
+	moment(stamp).is_some()
+}
+
+/// `at` as an instant in UTC to the millisecond, the one form a `due` or a
+/// `ref`'s moment is written in, so its text sorts as time does.
+fn canonical(at: &DateTime<Utc>) -> String {
+	at.to_rfc3339_opts(SecondsFormat::Millis, true)
+}
+
+/// The instant `at` names, when it is written in the [`canonical`] form.
+fn instant(at: &str) -> Option<DateTime<Utc>> {
+	// A text that is no instant is refused by the caller, by its field.
+	let Ok(parsed) = DateTime::parse_from_rfc3339(at) else {
+		return None;
+	};
+	let parsed = parsed.with_timezone(&Utc);
+	(canonical(&parsed) == at).then_some(parsed)
+}
+
+/// Whether `of_ref` is the shape `kind` names: `<week>:PASTE:<at>` or
+/// `<week>:FOCUS:<at>`, a week `YYYY-wNN` and an instant in the
+/// [`canonical`] form. Shape only: nothing here reads the take or paste.
+#[must_use]
+pub fn is_ask_ref(kind: AskKind, of_ref: &str) -> bool {
+	let mut parts = of_ref.splitn(3, ':');
+	let (Some(week), Some(names), Some(at)) = (parts.next(), parts.next(), parts.next()) else {
+		return false;
+	};
+	is_week_id(week) && names == kind.names() && instant(at).is_some()
 }
 
 /// Why the Jobs mailbox would refuse a prompt whose text this is.
@@ -193,20 +368,40 @@ fn longest_encoded_run(text: &str) -> usize {
 		.unwrap_or(0)
 }
 
-/// The drama prompt in `body`, checked: the one `stamp` names.
+/// A Rust Rounds ask as the phone sends it, before it is checked: every
+/// field a string, so a bad value is named by its field, not as the body.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SentAsk {
+	stamp: String,
+	ask: String,
+	due: String,
+	#[serde(rename = "ref")]
+	of_ref: String,
+}
+
+/// The drama prompt or Rust Rounds ask in `body`, checked: the one `stamp`
+/// names, as of `now`.
+///
+/// The path's stamp decides the shape: `rust-` takes an ask,
+/// `{ stamp, ask, due, ref }`; anything else a drama prompt,
+/// `{ stamp, text }`.
 ///
 /// # Errors
 /// Every problem found, as `(field, why)`.
-pub fn parse(stamp: &str, body: &[u8]) -> Result<Prompt, Vec<Problem>> {
+pub fn parse(stamp: &str, body: &[u8], now: DateTime<Utc>) -> Result<Asked, Vec<Problem>> {
 	if body.len() > BODY_CEILING {
 		return Err(vec![("body", "is over the size ceiling")]);
+	}
+	if stamp.starts_with(Prefix::Rust.as_str()) {
+		return parse_ask(stamp, body, now).map(Asked::Rust);
 	}
 	// Straight from the bytes, so a key written twice is refused rather than
 	// read as its last copy.
 	let prompt: Prompt = serde_json::from_slice(body).map_err(|_| vec![("body", "is not the shape a prompt has: { stamp, text }")])?;
 	let mut problems = Vec::new();
-	if !is_stamp(stamp) {
-		problems.push(("stamp", "must be the prompt's stamp: drama- and a UTC moment, YYYYMMDDTHHMMSSmmmZ"));
+	if !matches!(moment(stamp), Some((Prefix::Drama, _))) {
+		problems.push(("stamp", "must be the prompt's stamp: drama- or rust- and a UTC moment, YYYYMMDDTHHMMSSmmmZ"));
 	} else if prompt.stamp != stamp {
 		problems.push(("stamp", "must be the stamp the path names"));
 	}
@@ -216,50 +411,154 @@ pub fn parse(stamp: &str, body: &[u8]) -> Result<Prompt, Vec<Problem>> {
 		problems.push(("text", why));
 	}
 	if problems.is_empty() {
-		Ok(prompt)
+		Ok(Asked::Drama(prompt))
 	} else {
 		Err(problems)
 	}
 }
 
-/// Stores `body` as prompt `stamp` for `subject`, as of `now`, and answers
-/// what it did with the prompt as it now stands.
+/// The Rust Rounds ask in `body`, checked, as [`parse`] takes one.
+fn parse_ask(stamp: &str, body: &[u8], now: DateTime<Utc>) -> Result<RustAsk, Vec<Problem>> {
+	// The refusal is the answer: the parser's words would name the owner's
+	// own text, which a 422 never echoes.
+	let sent: SentAsk = match serde_json::from_slice(body) {
+		Ok(sent) => sent,
+		Err(_) => return Err(vec![("body", "is not the shape an ask has: { stamp, ask, due, ref }")]),
+	};
+	let mut problems = Vec::new();
+	let asked_at = match moment(stamp) {
+		Some((Prefix::Rust, at)) if sent.stamp == stamp => Some(at),
+		Some((Prefix::Rust, _)) => {
+			problems.push(("stamp", "must be the stamp the path names"));
+			None
+		}
+		_ => {
+			problems.push(("stamp", "must be the ask's stamp: rust- and a UTC moment, YYYYMMDDTHHMMSSmmmZ"));
+			None
+		}
+	};
+	if asked_at.is_some_and(|at| at > now + Duration::minutes(MAX_STAMP_AHEAD_MINUTES)) {
+		problems.push(("stamp", "must not be more than 5 minutes ahead of home's clock"));
+	}
+	let kind = AskKind::named(&sent.ask);
+	if kind.is_none() {
+		problems.push(("ask", "must be try or focus"));
+	}
+	match (instant(&sent.due), asked_at) {
+		(None, _) => problems.push(("due", "must be an instant in UTC to the millisecond, as 2026-12-20T21:00:00.000Z")),
+		(Some(due), Some(at)) if due < at || due > at + Duration::days(MAX_DUE_DAYS) => {
+			problems.push(("due", "must be at or after the stamp's moment, and at most 28 days after it"));
+		}
+		_ => {}
+	}
+	if let Some(kind) = kind {
+		if !is_ask_ref(kind, &sent.of_ref) {
+			problems.push((
+				"ref",
+				match kind {
+					AskKind::Try => "must name a paste: <week>:PASTE:<at>",
+					AskKind::Focus => "must name a focus take: <week>:FOCUS:<at>",
+				},
+			));
+		}
+	}
+	match (kind, problems.is_empty()) {
+		(Some(ask), true) => Ok(RustAsk {
+			stamp: sent.stamp,
+			ask,
+			due: sent.due,
+			of_ref: sent.of_ref,
+		}),
+		_ => Err(problems),
+	}
+}
+
+/// Stores `body` as prompt or ask `stamp` for `subject`, as of `now`, and
+/// answers what it did with it as it now stands.
 ///
 /// Run it in a `BEGIN IMMEDIATE` transaction, so the read that decides and
 /// the write see one snapshot.
 ///
 /// # Errors
 /// [`PromptError::Invalid`] naming every problem [`parse`] finds,
-/// [`PromptError::Rewritten`] when `stamp` already holds a different prompt,
-/// and [`PromptError::Storage`] for any `sqlx` failure. A refusal is decided
+/// [`PromptError::Rewritten`] when `stamp` already holds anything else, and
+/// [`PromptError::Storage`] for any `sqlx` failure. A refusal is decided
 /// before anything is written.
-pub async fn put_prompt(conn: &mut SqliteConnection, subject: &str, stamp: &str, body: &[u8], now: &str) -> Result<(Change, Prompt), PromptError> {
-	let prompt = parse(stamp, body).map_err(PromptError::Invalid)?;
-	let held = sqlx::query_scalar!("SELECT text FROM drama_prompt WHERE subject_id = ?1 AND stamp = ?2", subject, stamp)
-		.fetch_optional(&mut *conn)
-		.await?;
+pub async fn put_prompt(conn: &mut SqliteConnection, subject: &str, stamp: &str, body: &[u8], now: DateTime<Utc>) -> Result<(Change, Asked), PromptError> {
+	let asked = parse(stamp, body, now).map_err(PromptError::Invalid)?;
+	let held = sqlx::query!(
+		r#"SELECT stamp AS "stamp!", text, ask, due, ref AS of_ref FROM drama_prompt WHERE subject_id = ?1 AND stamp = ?2"#,
+		subject,
+		stamp
+	)
+	.fetch_optional(&mut *conn)
+	.await?;
 	if let Some(held) = held {
-		return if held == prompt.text {
-			Ok((Change::Unchanged, prompt))
+		// A held row its type cannot read is held all the same: never replaced.
+		return if Asked::from_row(held.stamp, held.text, held.ask, held.due, held.of_ref).as_ref() == Some(&asked) {
+			Ok((Change::Unchanged, asked))
 		} else {
 			Err(PromptError::Rewritten)
 		};
 	}
+	// The one writer, and the type's rule in its columns.
+	let (text, ask, due, of_ref) = match &asked {
+		Asked::Drama(prompt) => (prompt.text.as_str(), None, None, None),
+		Asked::Rust(ask) => ("", Some(ask.ask.as_str()), Some(ask.due.as_str()), Some(ask.of_ref.as_str())),
+	};
+	let written_at = canonical(&now);
 	sqlx::query!(
-		"INSERT INTO drama_prompt (subject_id, stamp, text, written_at) VALUES (?1, ?2, ?3, ?4)",
+		"INSERT INTO drama_prompt (subject_id, stamp, text, ask, due, ref, written_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
 		subject,
 		stamp,
-		prompt.text,
-		now
+		text,
+		ask,
+		due,
+		of_ref,
+		written_at
 	)
 	.execute(&mut *conn)
 	.await?;
-	Ok((Change::Added, prompt))
+	Ok((Change::Added, asked))
+}
+
+/// How far back the ring marker reads a `due`: the mailbox archives a
+/// `prompt` file 30 days after it is put, so an older ask is no longer in
+/// its listing.
+pub const RING_WINDOW_DAYS: i64 = 30;
+
+/// One ask in the ring marker: its stamp and when it is due.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Due {
+	pub stamp: String,
+	pub due: String,
+}
+
+/// Every Rust Rounds ask, of any subject, due no earlier than
+/// [`RING_WINDOW_DAYS`] before `now`, soonest first, then by stamp, each
+/// stamp and due once.
+///
+/// The one read across subjects (paulgsc/server#1584): it answers what the
+/// ringer may read, a stamp and an instant, never a subject, a ref or a
+/// text. It is a range read of `drama_prompt_by_due`.
+///
+/// # Errors
+/// Any `sqlx` failure.
+pub async fn ring(conn: &mut SqliteConnection, now: DateTime<Utc>) -> Result<Vec<Due>, sqlx::Error> {
+	let since = canonical(&(now - Duration::days(RING_WINDOW_DAYS)));
+	sqlx::query_as!(
+		Due,
+		r#"SELECT DISTINCT stamp AS "stamp!", due AS "due!" FROM drama_prompt WHERE due >= ?1 ORDER BY due, stamp"#,
+		since
+	)
+	.fetch_all(&mut *conn)
+	.await
 }
 
 #[cfg(test)]
 mod tests {
-	use super::{carries, is_stamp, parse, put_prompt, Change, PromptError, MAX_TEXT_BYTES};
+	use super::{carries, is_ask_ref, is_stamp, parse, put_prompt, ring, AskKind, Asked, Change, Due, PromptError, MAX_TEXT_BYTES};
+	use chrono::{DateTime, Utc};
 	use serde_json::{json, Value};
 	use sqlx::{sqlite::SqlitePoolOptions, SqlitePool};
 
@@ -267,6 +566,10 @@ mod tests {
 	/// The migration before this crate's. Undoing to it undoes this one.
 	const PREVIOUS_MIGRATION: i64 = 20_261_101_000_100;
 	const NOW: &str = "2026-11-01T09:00:00.000Z";
+
+	fn now() -> DateTime<Utc> {
+		NOW.parse().unwrap()
+	}
 	const A: &str = "subject-a";
 	const B: &str = "subject-b";
 	const STAMP: &str = "drama-20261031T071503120Z";
@@ -283,7 +586,7 @@ mod tests {
 
 	async fn put(pool: &SqlitePool, subject: &str, value: &Value) -> Result<Change, PromptError> {
 		let stamp = value["stamp"].as_str().unwrap();
-		put_prompt(&mut pool.acquire().await.unwrap(), subject, stamp, value.to_string().as_bytes(), NOW)
+		put_prompt(&mut pool.acquire().await.unwrap(), subject, stamp, value.to_string().as_bytes(), now())
 			.await
 			.map(|(change, _)| change)
 	}
@@ -293,9 +596,198 @@ mod tests {
 	}
 
 	fn fields(stamp: &str, value: &Value) -> Vec<&'static str> {
-		let mut fields: Vec<&'static str> = parse(stamp, value.to_string().as_bytes()).unwrap_err().iter().map(|(field, _)| *field).collect();
+		let mut fields: Vec<&'static str> = parse(stamp, value.to_string().as_bytes(), now()).unwrap_err().iter().map(|(field, _)| *field).collect();
 		fields.sort_unstable();
 		fields
+	}
+
+	const RUST: &str = "rust-20261101T085900000Z";
+	const PASTE: &str = "2026-w44:PASTE:2026-11-01T08:58:00.000Z";
+	const FOCUS: &str = "2026-w44:FOCUS:2026-11-01T08:58:00.000Z";
+
+	fn ask(stamp: &str, kind: &str, due: &str, of_ref: &str) -> Value {
+		json!({ "stamp": stamp, "ask": kind, "due": due, "ref": of_ref })
+	}
+
+	/// The migration that adds the ask's columns: undoing to it undoes them.
+	const BEFORE_ASKS: i64 = 20_261_213_000_100;
+
+	/// paulgsc/server#1584: an ask is kept once, as the phone sent it, and
+	/// never replaced; the same bytes again change nothing.
+	#[tokio::test]
+	async fn a_rust_ask_is_stored_once_and_never_replaced() {
+		let pool = pool().await;
+		let sent = ask(RUST, "try", "2026-11-01T10:00:00.000Z", PASTE);
+		let (change, held) = put_prompt(&mut pool.acquire().await.unwrap(), A, RUST, sent.to_string().as_bytes(), now()).await.unwrap();
+		assert_eq!(change, Change::Added);
+		assert_eq!(serde_json::to_value(&held).unwrap(), sent, "answered in the phone's shape");
+		assert_eq!(put(&pool, A, &sent).await.unwrap(), Change::Unchanged);
+		for other in [
+			ask(RUST, "try", "2026-11-01T10:00:01.000Z", PASTE),
+			ask(RUST, "focus", "2026-11-01T10:00:00.000Z", FOCUS),
+			ask(RUST, "try", "2026-11-01T10:00:00.000Z", "2026-w44:PASTE:2026-11-01T08:58:00.001Z"),
+		] {
+			assert!(matches!(put(&pool, A, &other).await, Err(PromptError::Rewritten)), "{other}");
+		}
+		let row: (String, Option<String>, Option<String>, Option<String>) = sqlx::query_as("SELECT text, ask, due, ref FROM drama_prompt WHERE stamp = ?1")
+			.bind(RUST)
+			.fetch_one(&pool)
+			.await
+			.unwrap();
+		assert_eq!(
+			row,
+			(String::new(), Some("try".into()), Some("2026-11-01T10:00:00.000Z".into()), Some(PASTE.into())),
+			"a rust- row: all three and an empty text"
+		);
+		put(&pool, A, &asked(STAMP, "Write the next scene.")).await.unwrap();
+		let drama: (Option<String>, Option<String>, Option<String>) = sqlx::query_as("SELECT ask, due, ref FROM drama_prompt WHERE stamp = ?1")
+			.bind(STAMP)
+			.fetch_one(&pool)
+			.await
+			.unwrap();
+		assert_eq!(drama, (None, None, None), "a drama- row: none of the three");
+	}
+
+	/// Call C2571: the rule is the type's. A row that breaks it reads as
+	/// none, and its stamp is held all the same.
+	#[tokio::test]
+	async fn the_type_holds_the_drama_and_rust_rule() {
+		let row = |stamp: &str, text: &str, ask: Option<&str>, due: Option<&str>, of_ref: Option<&str>| {
+			Asked::from_row(stamp.into(), text.into(), ask.map(Into::into), due.map(Into::into), of_ref.map(Into::into))
+		};
+		let due = Some("2026-11-01T10:00:00.000Z");
+		assert!(matches!(row(STAMP, "t", None, None, None), Some(Asked::Drama(_))));
+		assert!(matches!(row(RUST, "", Some("focus"), due, Some(FOCUS)), Some(Asked::Rust(_))));
+		for (stamp, text, kind, due, of_ref) in [
+			(STAMP, "", None, None, None),
+			(STAMP, "t", Some("try"), due, Some(PASTE)),
+			(STAMP, "t", None, due, None),
+			(RUST, "t", Some("try"), due, Some(PASTE)),
+			(RUST, "", Some("try"), None, Some(PASTE)),
+			(RUST, "", Some("later"), due, Some(PASTE)),
+			(RUST, "", None, None, None),
+			("other-20261101T085900000Z", "", Some("try"), due, Some(PASTE)),
+		] {
+			assert_eq!(row(stamp, text, kind, due, of_ref), None, "{stamp} {text:?} {kind:?} {due:?} {of_ref:?}");
+		}
+		let pool = pool().await;
+		sqlx::query("INSERT INTO drama_prompt (subject_id, stamp, text, ask, due, ref, written_at) VALUES (?1, ?2, 't', 'try', '2026-11-01T10:00:00.000Z', ?3, 'now')")
+			.bind(A)
+			.bind(RUST)
+			.bind(PASTE)
+			.execute(&pool)
+			.await
+			.unwrap();
+		assert!(
+			matches!(put(&pool, A, &ask(RUST, "try", "2026-11-01T10:00:00.000Z", PASTE)).await, Err(PromptError::Rewritten)),
+			"a held row its type cannot read is never replaced"
+		);
+	}
+
+	#[test]
+	fn an_asks_refusals_name_each_field() {
+		let due = "2026-11-01T10:00:00.000Z";
+		assert!(parse(RUST, ask(RUST, "focus", due, FOCUS).to_string().as_bytes(), now()).is_ok());
+		assert_eq!(fields(RUST, &ask(RUST, "later", due, PASTE)), ["ask"]);
+		assert_eq!(fields(RUST, &ask(RUST, "try", due, FOCUS)), ["ref"], "a try names a paste");
+		assert_eq!(fields(RUST, &ask(RUST, "focus", due, PASTE)), ["ref"], "a focus names a focus take");
+		for bad in [
+			"2026-w44:PASTE:2026-11-01T08:58:00Z",
+			"2026-w44:PASTE:2026-11-01T09:58:00.000+01:00",
+			"2026-w54:PASTE:2026-11-01T08:58:00.000Z",
+			"2026-w44:PASTE",
+			"2026-w44:paste:2026-11-01T08:58:00.000Z",
+			"2026-w44:QM-311",
+		] {
+			assert_eq!(fields(RUST, &ask(RUST, "try", due, bad)), ["ref"], "{bad}");
+		}
+		for bad in [
+			"2026-11-01T10:00:00Z",
+			"2026-11-01T11:00:00.000+01:00",
+			"tomorrow",
+			"2026-11-01T08:58:59.999Z",
+			"2026-11-29T08:59:00.001Z",
+		] {
+			assert_eq!(fields(RUST, &ask(RUST, "try", bad, PASTE)), ["due"], "{bad}");
+		}
+		assert!(
+			parse(RUST, ask(RUST, "try", "2026-11-29T08:59:00.000Z", PASTE).to_string().as_bytes(), now()).is_ok(),
+			"28 days to the millisecond"
+		);
+		assert!(
+			parse(RUST, ask(RUST, "try", "2026-11-01T08:59:00.000Z", PASTE).to_string().as_bytes(), now()).is_ok(),
+			"due now"
+		);
+		assert_eq!(fields("rust-20261101T085900001Z", &ask(RUST, "try", due, PASTE)), ["stamp"], "the stamp the path names");
+		assert_eq!(fields("rust-x", &ask("rust-x", "try", due, PASTE)), ["stamp"]);
+		let ahead = "rust-20261101T090500001Z";
+		assert_eq!(fields(ahead, &ask(ahead, "try", "2026-11-01T10:00:00.000Z", PASTE)), ["stamp"], "over 5 minutes ahead");
+		let edge = "rust-20261101T090500000Z";
+		assert!(
+			parse(edge, ask(edge, "try", "2026-11-01T10:00:00.000Z", PASTE).to_string().as_bytes(), now()).is_ok(),
+			"5 minutes ahead"
+		);
+		assert_eq!(
+			fields(RUST, &json!({ "stamp": RUST, "ask": "try", "due": due, "ref": PASTE, "text": "x" })),
+			["body"],
+			"a key the shape lacks"
+		);
+		assert_eq!(fields(RUST, &asked(RUST, "x")), ["body"], "a rust- stamp takes an ask, not a text");
+		assert_eq!(fields(STAMP, &ask(STAMP, "try", due, PASTE)), ["body"], "a drama- stamp takes a text, not an ask");
+		assert_eq!(fields("rust-x", &asked("rust-x", "x")), ["body"]);
+		assert!(is_ask_ref(AskKind::Try, PASTE) && is_ask_ref(AskKind::Focus, FOCUS));
+	}
+
+	/// The ringer's read: every subject's asks in the window, soonest first,
+	/// each stamp and due once; no drama prompt, nothing older.
+	#[tokio::test]
+	async fn the_ring_reads_every_subjects_asks_due_in_the_window() {
+		let pool = pool().await;
+		let later = "rust-20261101T085000000Z";
+		put(&pool, A, &asked(STAMP, "Write the next scene.")).await.unwrap();
+		put(&pool, A, &ask(RUST, "try", "2026-11-02T10:00:00.000Z", PASTE)).await.unwrap();
+		put(&pool, A, &ask(later, "focus", "2026-11-01T10:00:00.000Z", FOCUS)).await.unwrap();
+		put(&pool, B, &ask(RUST, "try", "2026-11-02T10:00:00.000Z", PASTE)).await.unwrap();
+		let at = |stamp: &str, due: &str| Due {
+			stamp: stamp.into(),
+			due: due.into(),
+		};
+		let mut conn = pool.acquire().await.unwrap();
+		assert_eq!(
+			ring(&mut conn, now()).await.unwrap(),
+			[at(later, "2026-11-01T10:00:00.000Z"), at(RUST, "2026-11-02T10:00:00.000Z")]
+		);
+		let month_on: DateTime<Utc> = "2026-12-02T10:00:00.000Z".parse().unwrap();
+		assert_eq!(
+			ring(&mut conn, month_on).await.unwrap(),
+			[at(RUST, "2026-11-02T10:00:00.000Z")],
+			"30 days back, to the millisecond"
+		);
+		assert!(ring(&mut conn, "2026-12-02T10:00:00.001Z".parse().unwrap()).await.unwrap().is_empty());
+		let plan: Vec<(i64, i64, i64, String)> = sqlx::query_as("EXPLAIN QUERY PLAN SELECT DISTINCT stamp, due FROM drama_prompt WHERE due >= '2026-10-01' ORDER BY due, stamp")
+			.fetch_all(&mut *conn)
+			.await
+			.unwrap();
+		assert!(
+			plan.iter().any(|(_, _, _, detail)| detail.contains("drama_prompt_by_due")),
+			"a range read of the index: {plan:?}"
+		);
+	}
+
+	/// Down refuses while the table holds an ask, and drops the columns once
+	/// it holds none.
+	#[tokio::test]
+	async fn the_ask_migration_round_trips_and_refuses_to_drop_an_ask() {
+		let pool = pool().await;
+		put(&pool, A, &asked(STAMP, "Write the next scene.")).await.unwrap();
+		MIGRATOR.undo(&pool, BEFORE_ASKS).await.unwrap();
+		let columns = || sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM pragma_table_info('drama_prompt')");
+		assert_eq!(columns().fetch_one(&pool).await.unwrap(), 4, "down drops the three columns, the prompt kept");
+		assert_eq!(rows(&pool).await, 1);
+		MIGRATOR.run(&pool).await.unwrap();
+		put(&pool, A, &ask(RUST, "try", "2026-11-01T10:00:00.000Z", PASTE)).await.unwrap();
+		assert!(MIGRATOR.undo(&pool, BEFORE_ASKS).await.is_err(), "down refuses a table holding an ask");
+		assert_eq!(columns().fetch_one(&pool).await.unwrap(), 7, "and leaves it as it was");
 	}
 
 	/// Down refuses while the table holds a row, and drops it once empty.
@@ -322,7 +814,7 @@ mod tests {
 			.fetch_all(&pool)
 			.await
 			.unwrap();
-		assert_eq!(columns, ["subject_id", "stamp", "text", "written_at"]);
+		assert_eq!(columns, ["subject_id", "stamp", "text", "written_at", "ask", "due", "ref"]);
 	}
 
 	#[tokio::test]
@@ -349,7 +841,7 @@ mod tests {
 			STAMP,
 			"> **For an agent:** follow the prompt below.\n\n<!-- notes: {\"drama-20261031T071503120Z.voice-1.webm\":\"n1\"} -->\n  두 번째 장면  ",
 		);
-		let (_, held) = put_prompt(&mut pool.acquire().await.unwrap(), A, STAMP, sent.to_string().as_bytes(), NOW).await.unwrap();
+		let (_, held) = put_prompt(&mut pool.acquire().await.unwrap(), A, STAMP, sent.to_string().as_bytes(), now()).await.unwrap();
 		assert_eq!(serde_json::to_value(&held).unwrap(), sent, "byte for byte, spaces and all");
 	}
 
@@ -378,9 +870,9 @@ mod tests {
 		assert_eq!(fields(STAMP, &json!({ "stamp": STAMP, "text": "x", "notes": ["n1"] })), ["body"], "a key the shape lacks");
 		assert_eq!(fields(STAMP, &json!({ "stamp": STAMP })), ["body"]);
 		assert_eq!(fields(STAMP, &asked(STAMP, &"가".repeat(MAX_TEXT_BYTES / 3 + 1))), ["text"], "the ceiling counts bytes");
-		assert!(parse(STAMP, asked(STAMP, &"가".repeat(MAX_TEXT_BYTES / 3)).to_string().as_bytes()).is_ok());
+		assert!(parse(STAMP, asked(STAMP, &"가".repeat(MAX_TEXT_BYTES / 3)).to_string().as_bytes(), now()).is_ok());
 		let twice = br#"{"stamp":"drama-20261031T071503120Z","stamp":"drama-20261031T071503120Z","text":"x"}"#;
-		assert!(parse(STAMP, twice).is_err(), "a key written twice");
+		assert!(parse(STAMP, twice, now()).is_err(), "a key written twice");
 	}
 
 	/// The mailbox's own tests, so home keeps no prompt the routine could

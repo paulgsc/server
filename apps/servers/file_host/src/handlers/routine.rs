@@ -286,9 +286,9 @@ pub(crate) async fn put_reflection(
 pub(crate) struct PromptKept {
 	/// `added` or `unchanged` — `drama_prompt_repo::Change`.
 	pub change: &'static str,
-	/// The prompt as home holds it, which the phone compares with what it
-	/// sent before it counts it as home's.
-	pub prompt: drama_prompt_repo::Prompt,
+	/// The prompt or ask as home holds it, which the phone compares with
+	/// what it sent before it counts it as home's.
+	pub prompt: drama_prompt_repo::Asked,
 }
 
 fn prompt_refusal(err: drama_prompt_repo::PromptError) -> FileHostError {
@@ -300,18 +300,24 @@ fn prompt_refusal(err: drama_prompt_repo::PromptError) -> FileHostError {
 }
 
 /// `PUT /routine/prompts/:stamp`, the request body being the drama prompt
-/// itself, `{ stamp, text }`, in the phone's shape.
+/// itself, `{ stamp, text }`, or, under a `rust-` stamp, the Rust Rounds ask,
+/// `{ stamp, ask, due, ref }` (paulgsc/server#1584), in the phone's shape.
 ///
 /// Kept in `drama_prompt`, and, when it is new, filed in the same
 /// `BEGIN IMMEDIATE` transaction for the mailbox's `prompt` folder, so a
-/// prompt home holds is always on its way to the routine and none is filed
-/// twice. The same prompt again changes nothing.
+/// prompt or ask home holds is always on its way to the routine and none is
+/// filed twice. The same bytes again change nothing. Once a new ask is
+/// committed, the ring marker is written afresh (`routine_watch::ring`), so
+/// the ringer starts the on-call routine when it is due; a marker that
+/// cannot be written is counted, and the ask stays held.
 ///
 /// # Errors
 /// 401 without a session, 403 from an untrusted origin, 422 naming each
 /// refused field (a stamp that is no moment, a blank text, one the mailbox
-/// would refuse as audio or a Drive link), 409 for a different prompt under
-/// a held stamp, and 500 for a storage failure.
+/// would refuse as audio or a Drive link; an ask's stamp more than 5 minutes
+/// ahead of home's clock, an ask that is neither `try` nor `focus`, a `due`
+/// outside its 28 days, a `ref` of the wrong shape), 409 for anything else
+/// under a held stamp, and 500 for a storage failure.
 #[axum::debug_handler(state = crate::AppState)]
 #[instrument(name = "routine_prompt_put", skip_all, fields(otel.kind = "server"))]
 pub(crate) async fn put_prompt(
@@ -321,15 +327,14 @@ pub(crate) async fn put_prompt(
 	Path(stamp): Path<String>,
 	body: Bytes,
 ) -> Result<Json<PromptKept>, FileHostError> {
-	let now = Utc::now().to_rfc3339_opts(SecondsFormat::Millis, true);
+	let now = Utc::now();
+	let filed_at = now.to_rfc3339_opts(SecondsFormat::Millis, true);
 	let mut tx = db.begin_with("BEGIN IMMEDIATE").await?;
-	let (change, prompt) = drama_prompt_repo::put_prompt(&mut tx, subject.as_str(), &stamp, &body, &now)
-		.await
-		.map_err(prompt_refusal)?;
+	let (change, prompt) = drama_prompt_repo::put_prompt(&mut tx, subject.as_str(), &stamp, &body, now).await.map_err(prompt_refusal)?;
 	if change == drama_prompt_repo::Change::Added {
 		let (name, bytes) = crate::mailbox::pass::prompt_file(&prompt);
 		let sha256 = hex::encode(Sha256::digest(&bytes));
-		let filed = mailbox_repo::file_outgoing(&mut tx, subject.as_str(), mailbox_repo::PROMPT, &name, &sha256, &bytes, &now)
+		let filed = mailbox_repo::file_outgoing(&mut tx, subject.as_str(), mailbox_repo::PROMPT, &name, &sha256, &bytes, &filed_at)
 			.await
 			.map_err(|err| match err {
 				mailbox_repo::MailboxError::Rewritten => FileHostError::Conflict("the mailbox's copy of this prompt already holds other words"),
@@ -344,6 +349,9 @@ pub(crate) async fn put_prompt(
 	tx.commit().await?;
 	if change == drama_prompt_repo::Change::Added {
 		outbox.filed();
+		if matches!(prompt, drama_prompt_repo::Asked::Rust(_)) {
+			crate::routine_watch::ring(&db, std::path::Path::new(crate::routine_watch::RING_FOLDER)).await;
+		}
 	}
 	Ok(Json(PromptKept { change: change.as_str(), prompt }))
 }
@@ -745,5 +753,74 @@ mod tests {
 		drop(conn);
 		let held: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM drama_prompt").fetch_one(&state.pool).await.unwrap();
 		assert_eq!(held, 0);
+	}
+
+	/// A `rust-` stamp for now, as the phone makes one, and an instant
+	/// `minutes` after it, in the form a `due` takes.
+	fn rust_now(minutes: i64) -> (String, String) {
+		let now = chrono::Utc::now();
+		let stamp = String::from("rust-") + &now.format("%Y%m%dT%H%M%S%3fZ").to_string();
+		let moment = chrono::NaiveDateTime::parse_from_str(&stamp["rust-".len()..stamp.len() - 1], "%Y%m%dT%H%M%S%3f")
+			.unwrap()
+			.and_utc();
+		let due = (moment + chrono::Duration::minutes(minutes)).to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+		(stamp, due)
+	}
+
+	/// paulgsc/server#1584: an ask is kept once, answered as the phone sent
+	/// it, filed once for the mailbox's `prompt` folder as the routine's
+	/// minimum, and never replaced.
+	#[tokio::test]
+	async fn a_rust_ask_is_kept_once_and_filed_once() {
+		let state = state().await;
+		let phone = session(&state, A).await;
+		let (stamp, due) = rust_now(60);
+		let paste = "2026-w51:PASTE:2026-12-20T20:00:00.000Z";
+		let sent = json!({ "stamp": stamp, "ask": "try", "due": due, "ref": paste });
+		assert_eq!(
+			put_prompt(state.clone(), Some(&phone), &stamp, &sent).await,
+			(StatusCode::OK, json!({ "change": "added", "prompt": sent }))
+		);
+		assert_eq!(
+			put_prompt(state.clone(), Some(&phone), &stamp, &sent).await,
+			(StatusCode::OK, json!({ "change": "unchanged", "prompt": sent }))
+		);
+		let other = json!({ "stamp": stamp, "ask": "focus", "due": due, "ref": "2026-w51:FOCUS:2026-12-20T20:00:00.000Z" });
+		assert_eq!(
+			put_prompt(state.clone(), Some(&phone), &stamp, &other).await.0,
+			StatusCode::CONFLICT,
+			"other bytes under a held stamp"
+		);
+
+		let mut conn = state.pool.acquire().await.unwrap();
+		let pending = mailbox_repo::pending_outgoing(&mut conn, A, "", 10).await.unwrap();
+		assert_eq!(pending.len(), 1, "filed once");
+		assert_eq!((pending[0].folder.as_str(), pending[0].name.clone()), ("prompt", stamp.clone() + ".prompt.json"));
+		let file: Value = serde_json::from_slice(&pending[0].body).unwrap();
+		assert_eq!(file, json!({ "schema": "some-ui.rust-ask/1", "prompt": stamp, "ask": "try", "due": due, "ref": paste }));
+	}
+
+	#[tokio::test]
+	async fn an_ask_home_would_not_keep_is_refused_and_nothing_is_filed() {
+		let state = state().await;
+		let phone = session(&state, A).await;
+		let (stamp, due) = rust_now(60);
+		let paste = "2026-w51:PASTE:2026-12-20T20:00:00.000Z";
+		let (_, late) = rust_now(28 * 24 * 60 + 1);
+		let ahead = String::from("rust-") + &(chrono::Utc::now() + chrono::Duration::minutes(6)).format("%Y%m%dT%H%M%S%3fZ").to_string();
+		for (path, body, field) in [
+			(stamp.as_str(), json!({ "stamp": stamp, "ask": "nudge", "due": due, "ref": paste }), "ask"),
+			(stamp.as_str(), json!({ "stamp": stamp, "ask": "focus", "due": due, "ref": paste }), "ref"),
+			(stamp.as_str(), json!({ "stamp": stamp, "ask": "try", "due": late, "ref": paste }), "due"),
+			(ahead.as_str(), json!({ "stamp": ahead, "ask": "try", "due": due, "ref": paste }), "stamp"),
+			(stamp.as_str(), json!({ "stamp": stamp, "text": "x" }), "body"),
+		] {
+			let (status, answer) = put_prompt(state.clone(), Some(&phone), path, &body).await;
+			assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+			let fields: Vec<&String> = answer["error"]["details"].as_object().unwrap().keys().collect();
+			assert_eq!(fields, [field], "{answer}");
+		}
+		let mut conn = state.pool.acquire().await.unwrap();
+		assert!(mailbox_repo::pending_outgoing(&mut conn, A, "", 10).await.unwrap().is_empty());
 	}
 }

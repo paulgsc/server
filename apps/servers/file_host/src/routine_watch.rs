@@ -12,10 +12,23 @@
 //!
 //! `infra/prometheus/rules/home.yml`'s `RoutineRunOverdue` compares them.
 //! Only those two instants leave home: no record's body or name.
+//!
+//! **The ring marker** (paulgsc/server#1584, RR36). The on-call routine is
+//! not scheduled: it starts when a Rust Rounds ask is due. [`ring`] writes
+//! `${STORAGE}/routine/ring` ([`RING_FOLDER`], [`RING`]) with every held ask
+//! due within the mailbox's 30-day window, soonest first, as
+//! `{"schema":"server.routine-ring/1","at":…,"due":[{"stamp","due"},…]}`:
+//! stamps and instants only, never a subject, a ref or what an ask is about.
+//! The ringer, a process of its own, reads that file and nothing else of
+//! home's, and fires the routine; `file_host` never calls Anthropic and never
+//! holds its token. It is written after each commit that adds an ask and
+//! once at start, so a write a disk error lost is made good. Nothing polls.
 
-use chrono::{DateTime, Duration, LocalResult, NaiveDate, NaiveTime, TimeZone, Utc};
+use chrono::{DateTime, Duration, LocalResult, NaiveDate, NaiveTime, SecondsFormat, TimeZone, Utc};
 use chrono_tz::Tz;
 use sqlx::SqlitePool;
+use std::path::Path;
+use tokio::io::AsyncWriteExt as _;
 
 /// The routines home holds run records for, by the name their records carry
 /// (`run-<name>-<startedAt>.json`, `"routine": "<name>"`).
@@ -143,9 +156,69 @@ pub(crate) async fn stamp(db: &SqlitePool, subject: &str, schedules: &[Schedule]
 	}
 }
 
+/// `${STORAGE}/routine` on the host: the folder of the ring marker, beside
+/// the database, as `deploy::FOLDER` is.
+#[cfg(not(test))]
+pub(crate) const RING_FOLDER: &str = "/app/dbs/routine";
+/// In tests, a folder of the test binary's own, so a handler's test writes
+/// nothing under `/app`.
+#[cfg(test)]
+pub(crate) const RING_FOLDER: &str = "/tmp/file_host-test-routine";
+/// The ring marker's file name in [`RING_FOLDER`].
+pub(crate) const RING: &str = "ring";
+/// What the ring marker is (agreed with the ringer, paulgsc/server#1584).
+pub(crate) const RING_SCHEMA: &str = "server.routine-ring/1";
+
+/// One write of the marker at a time, each reading after the last: a write
+/// that read before another ask's commit can never land after the write
+/// that read it.
+static RING_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+/// Write the ring marker into `folder` afresh, from the asks home holds as
+/// of now. A failure is counted (`failure::Step::RingMarker`) and goes no
+/// further: the asks are held, and the next write, or the next start, makes
+/// the marker good.
+pub(crate) async fn ring(db: &SqlitePool, folder: &Path) {
+	if let Err(cause) = write_ring(db, folder, Utc::now()).await {
+		crate::failure::Failure::alone(crate::failure::Step::RingMarker, &cause);
+	}
+}
+
+/// What [`ring`] does, with its failure as a value: the asks read, and the
+/// marker written to a temporary file in `folder`, synced, and renamed over
+/// [`RING`], so the ringer reads a whole marker or the one before.
+async fn write_ring(db: &SqlitePool, folder: &Path, now: DateTime<Utc>) -> Result<(), String> {
+	let _one_at_a_time = RING_LOCK.lock().await;
+	let mut conn = db.acquire().await.map_err(|err| err.to_string())?;
+	let due = drama_prompt_repo::ring(&mut conn, now).await.map_err(|err| err.to_string())?;
+	drop(conn);
+	let mut body = serde_json::json!({
+		"schema": RING_SCHEMA,
+		"at": now.to_rfc3339_opts(SecondsFormat::Millis, true),
+		"due": due,
+	})
+	.to_string();
+	body.push('\n');
+	put_atomically(folder, body.as_bytes()).await.map_err(|err| err.to_string())
+}
+
+/// `body` as [`RING`] in `folder`: a temporary file of this process's own,
+/// synced, renamed over it, and the folder synced, so a crash leaves the
+/// whole marker or the one before, never part of one.
+async fn put_atomically(folder: &Path, body: &[u8]) -> std::io::Result<()> {
+	tokio::fs::create_dir_all(folder).await?;
+	let temp = folder.join(String::from(".ring-") + &std::process::id().to_string());
+	let mut file = tokio::fs::File::create(&temp).await?;
+	file.write_all(body).await?;
+	file.sync_all().await?;
+	drop(file);
+	tokio::fs::rename(&temp, folder.join(RING)).await?;
+	tokio::fs::File::open(folder).await?.sync_all().await
+}
+
 #[cfg(test)]
 mod tests {
-	use super::{last_due, last_started, parse_schedules, started_at, Routine, Schedule};
+	use super::{last_due, last_started, parse_schedules, started_at, write_ring, Routine, Schedule, RING};
 	use chrono::{DateTime, NaiveTime, Utc};
 	use sqlx::sqlite::SqlitePoolOptions;
 	use sqlx::SqlitePool;
@@ -251,5 +324,54 @@ mod tests {
 		for body in [&b"{}"[..], b"not json", br#"{"startedAt":"yesterday"}"#] {
 			assert_eq!(started_at(body), None);
 		}
+	}
+
+	/// paulgsc/server#1584: the marker the ringer reads, as agreed: every
+	/// subject's asks due in the window, soonest first, stamps and dues only,
+	/// written whole over the last, with no temporary file left beside it.
+	#[tokio::test]
+	async fn the_ring_marker_holds_the_due_asks_and_nothing_else() {
+		let pool = pool().await;
+		let folder = tempfile::tempdir().unwrap();
+		let marker = folder.path().join("routine");
+		let now: DateTime<Utc> = "2026-12-20T20:00:00.000Z".parse().unwrap();
+		write_ring(&pool, &marker, now).await.unwrap();
+		let read = || serde_json::from_slice::<serde_json::Value>(&std::fs::read(marker.join(RING)).unwrap()).unwrap();
+		assert_eq!(
+			read(),
+			serde_json::json!({ "schema": "server.routine-ring/1", "at": "2026-12-20T20:00:00.000Z", "due": [] }),
+			"no asks, and the folder made"
+		);
+		for (subject, stamp, due) in [
+			(A, "rust-20261220T195900000Z", "2026-12-20T21:00:00.000Z"),
+			("subject-b", "rust-20261220T195800000Z", "2026-12-20T20:30:00.000Z"),
+			(A, "rust-20261101T000000000Z", "2026-11-01T00:00:00.000Z"),
+		] {
+			sqlx::query(
+				"INSERT INTO drama_prompt (subject_id, stamp, text, ask, due, ref, written_at) VALUES (?1, ?2, '', 'try', ?3, '2026-w51:PASTE:2026-12-20T19:00:00.000Z', 'now')",
+			)
+			.bind(subject)
+			.bind(stamp)
+			.bind(due)
+			.execute(&pool)
+			.await
+			.unwrap();
+		}
+		write_ring(&pool, &marker, now).await.unwrap();
+		assert_eq!(
+			read(),
+			serde_json::json!({
+				"schema": "server.routine-ring/1",
+				"at": "2026-12-20T20:00:00.000Z",
+				"due": [
+					{ "stamp": "rust-20261220T195800000Z", "due": "2026-12-20T20:30:00.000Z" },
+					{ "stamp": "rust-20261220T195900000Z", "due": "2026-12-20T21:00:00.000Z" },
+				],
+			}),
+			"soonest first; one older than 30 days is out of the mailbox's listing, so out of the marker"
+		);
+		let names: Vec<String> = std::fs::read_dir(&marker).unwrap().map(|entry| entry.unwrap().file_name().into_string().unwrap()).collect();
+		assert_eq!(names, [RING]);
+		assert!(!std::fs::read_to_string(marker.join(RING)).unwrap().contains("subject"), "no subject leaves home in it");
 	}
 }

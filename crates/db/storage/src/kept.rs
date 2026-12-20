@@ -53,7 +53,9 @@ pub enum Record {
 	/// `rust_round`: each Rust Round; since the earliest `received_at`.
 	RustRounds,
 	/// `drama_prompt`: each ask for the next scene; since the moment the
-	/// earliest was asked for (its stamp).
+	/// earliest was asked for (its stamp). Only its `drama-` rows: a `rust-`
+	/// row is a Rust Rounds ask (paulgsc/server#1584), no scene's, and the
+	/// phone has no kind for it yet.
 	SceneAsks,
 	/// `studio_sitting_event`: each Studio sitting; since its earliest
 	/// event's `at`.
@@ -157,7 +159,7 @@ pub async fn kept(conn: &mut SqliteConnection, subject: &str) -> Result<Vec<Held
 		   UNION ALL
 		   SELECT 'rust-rounds', COUNT(*), MIN(received_at) FROM rust_round WHERE subject_id = ?1
 		   UNION ALL
-		   SELECT 'scene-asks', COUNT(*), MIN(stamp) FROM drama_prompt WHERE subject_id = ?1
+		   SELECT 'scene-asks', COUNT(*), MIN(stamp) FROM drama_prompt WHERE subject_id = ?1 AND stamp LIKE 'drama-%'
 		   UNION ALL
 		   SELECT 'studio-log', COUNT(DISTINCT sitting_id), MIN(at) FROM studio_sitting_event WHERE subject_id = ?1
 		   UNION ALL
@@ -350,6 +352,14 @@ mod tests {
 			pool,
 			&[A, B],
 			"INSERT INTO drama_prompt (subject_id, stamp, text, written_at) VALUES (?1, 'drama-20260916T071503120Z', 'ask', '2026-09-16T08:00:00.000Z')",
+		)
+		.await;
+		// A Rust Rounds ask, earlier than every scene's: not a scene ask, so
+		// neither counted nor read as the earliest stamp (paulgsc/server#1584).
+		each(
+			pool,
+			&[A],
+			"INSERT INTO drama_prompt (subject_id, stamp, text, ask, due, ref, written_at) VALUES (?1, 'rust-20260901T000000000Z', '', 'try', '2026-09-01T01:00:00.000Z', '2026-w36:PASTE:2026-09-01T00:00:00.000Z', '2026-09-01T00:00:00.000Z')",
 		)
 		.await;
 		for (sitting, event, at) in [("st1", "e1", "2026-09-17T10:00:00.000Z"), ("st1", "e2", "2026-09-17T10:30:00.000Z")] {

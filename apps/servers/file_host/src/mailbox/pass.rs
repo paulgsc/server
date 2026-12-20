@@ -263,19 +263,36 @@ pub fn reflection_file(reflection: &reflection_repo::Reflection) -> (String, Vec
 /// (paulgsc/some-ui `apps/mailbox/README.md`, "What a put must satisfy").
 pub const PROMPT_SCHEMA: &str = "some-ui.drama-prompt/1";
 
-/// A drama prompt as the mailbox takes it, and its name there.
+/// What a Rust Rounds ask put to the mailbox's `prompt` folder is
+/// (paulgsc/server#1584; paulgsc/some-ui#4090).
+pub const RUST_ASK_SCHEMA: &str = "some-ui.rust-ask/1";
+
+/// A drama prompt or Rust Rounds ask as the mailbox takes it, and its name
+/// there: `<stamp>.prompt.json`, which the mailbox refuses unless it carries
+/// the `prompt` the body names.
 ///
-/// The routine's minimum (paulgsc/some-ui#2174, decision D2): its stamp and
-/// its markdown, which names its scene notes by id. Nothing of their audio:
-/// what home heard in each goes as its transcript.
+/// A drama prompt is the routine's minimum (paulgsc/some-ui#2174, decision
+/// D2): its stamp and its markdown, which names its scene notes by id.
+/// Nothing of their audio: what home heard in each goes as its transcript.
+/// An ask is its stamp, what it asks, when, and the id of what it is about;
+/// never the paste or take itself.
 #[must_use]
-pub fn prompt_file(prompt: &drama_prompt_repo::Prompt) -> (String, Vec<u8>) {
-	let name = prompt.stamp.clone() + ".prompt.json";
-	let body = serde_json::json!({
-		"schema": PROMPT_SCHEMA,
-		"prompt": prompt.stamp,
-		"text": prompt.text,
-	});
+pub fn prompt_file(asked: &drama_prompt_repo::Asked) -> (String, Vec<u8>) {
+	let name = String::from(asked.stamp()) + ".prompt.json";
+	let body = match asked {
+		drama_prompt_repo::Asked::Drama(prompt) => serde_json::json!({
+			"schema": PROMPT_SCHEMA,
+			"prompt": prompt.stamp,
+			"text": prompt.text,
+		}),
+		drama_prompt_repo::Asked::Rust(ask) => serde_json::json!({
+			"schema": RUST_ASK_SCHEMA,
+			"prompt": ask.stamp,
+			"ask": ask.ask.as_str(),
+			"due": ask.due,
+			"ref": ask.of_ref,
+		}),
+	};
 	(name, body.to_string().into_bytes())
 }
 
@@ -4899,7 +4916,7 @@ mod tests {
 			stamp: stamp.to_owned(),
 			text: String::from("Write the next scene."),
 		};
-		let (name, body) = super::prompt_file(&prompt);
+		let (name, body) = super::prompt_file(&drama_prompt_repo::Asked::Drama(prompt));
 		let mut conn = pool.acquire().await.unwrap();
 		let sha = hex::encode(Sha256::digest(&body));
 		mailbox_repo::file_outgoing(&mut conn, OWNER, "prompt", &name, &sha, &body, handed_at).await.unwrap();
@@ -4955,7 +4972,7 @@ mod tests {
 			stamp: String::from("drama-20261023T140000000Z"),
 			text: String::from("> **For an agent:** follow the prompt below.\n\nWrite the next scene."),
 		};
-		let (name, body) = super::prompt_file(&prompt);
+		let (name, body) = super::prompt_file(&drama_prompt_repo::Asked::Drama(prompt));
 		let sha = hex::encode(Sha256::digest(&body));
 		mailbox_repo::file_outgoing(&mut pool.acquire().await.unwrap(), OWNER, "prompt", &name, &sha, &body, "2026-10-23T14:00:01.000Z")
 			.await

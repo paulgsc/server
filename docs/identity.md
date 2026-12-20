@@ -2625,8 +2625,9 @@ nowhere is marked as such and belongs to review.
     *Not enforced:* that nothing else writes or reads the table, which
     `git grep -n study_note -- '*.rs'` shows today and review keeps.
 
-31. **The owner's drama prompts are append-only, one per stamp, and only
-    their stamp and markdown reach the mailbox.** `drama_prompt` keeps each
+31. **The owner's drama prompts and Rust Rounds asks are append-only, one
+    per stamp, and only their stamp and markdown, or the ask's stamp, kind,
+    due and ref, reach the mailbox.** `drama_prompt` keeps each
     next scene's prompt the phone asks for and sends home
     (paulgsc/some-ui#2179, HF4; "Ask for the next scene"): the prompt's
     stamp (`drama-` and the moment it was asked for, which the drama that
@@ -2654,15 +2655,42 @@ nowhere is marked as such and belongs to review.
     transcript (decision D2). The text holds the owner's own words, so it
     never reaches a log line: the handler records only `otel.kind`
     (invariant 6).
+    The same table and route keep the owner's Rust Rounds asks
+    (paulgsc/server#1584, RR36; RR34): under a `rust-` stamp, the body
+    `{ stamp, ask, due, ref }`, where `ask` is `try` or `focus`, `due` an
+    instant in UTC to the millisecond, from the stamp's moment to 28 days
+    after it, and `ref` the id of what it is about, a paste
+    (`<week>:PASTE:<at>`) for `try` or a focus take (`<week>:FOCUS:<at>`)
+    for `focus`, checked for shape only (each reaches home on its own lane).
+    A stamp more than 5 minutes ahead of home's clock is refused. Three
+    nullable columns hold them (`ask`, `due`, `ref`, added without a
+    rebuild); a `drama-` row has its text and none of the three, a `rust-`
+    row all three and an empty text, a rule `drama_prompt_repo`'s type
+    (`Asked`) and its one writer hold, not a CHECK (call C2571). What the
+    on-call routine reads of an ask is filed for the `prompt` folder in the
+    same transaction: its stamp, `ask`, `due` and `ref`, never the paste or
+    take. After an ask's commit, and once at start, `file_host` writes the
+    ring marker, `${STORAGE}/routine/ring` (`routine_watch::ring`): every
+    subject's asks due within the mailbox's 30-day window, as stamps and
+    instants only, never a subject, a ref or a text. It is the table's one
+    read across subjects, a range read of `drama_prompt_by_due`, and the
+    ringer, which reads only that file, never reaches the database or the
+    mailbox. My data does not count an ask as a scene ask (invariant 33).
     *Enforced by* `drama_prompt_repo`'s `the_table_holds_exactly_its_described_columns`,
     `a_prompt_is_stored_once_and_never_replaced` (an `UPDATE` is refused),
     `the_answer_is_the_prompt_as_the_phone_wrote_it`,
     `a_stamp_is_a_real_moment`, `refusals_name_each_field`,
     `a_prompt_carrying_audio_or_a_drive_link_is_refused`,
     `the_migration_round_trips_and_refuses_to_drop_a_record` and
-    `the_record_leaves_with_the_account`, and `handlers::routine`'s
-    `a_drama_prompt_is_kept_once_and_filed_once_as_text` and
-    `a_prompt_the_mailbox_would_refuse_is_refused_and_nothing_is_filed`.
+    `the_record_leaves_with_the_account`, `a_rust_ask_is_stored_once_and_never_replaced`,
+    `the_type_holds_the_drama_and_rust_rule`, `an_asks_refusals_name_each_field`,
+    `the_ring_reads_every_subjects_asks_due_in_the_window` and
+    `the_ask_migration_round_trips_and_refuses_to_drop_an_ask`, `handlers::routine`'s
+    `a_drama_prompt_is_kept_once_and_filed_once_as_text`,
+    `a_prompt_the_mailbox_would_refuse_is_refused_and_nothing_is_filed`,
+    `a_rust_ask_is_kept_once_and_filed_once` and
+    `an_ask_home_would_not_keep_is_refused_and_nothing_is_filed`, and
+    `routine_watch`'s `the_ring_marker_holds_the_due_asks_and_nothing_else`.
     *Not enforced:* that nothing else writes the table, which
     `git grep -n drama_prompt -- '*.rs'` shows today; and that
     `drama_prompt_repo::carries` reads a text as the mailbox's
@@ -2764,7 +2792,8 @@ nowhere is marked as such and belongs to review.
     and key; `written_at`), `jobs_event` (rows; `at`), `aph_entry`
     (distinct entries; `written_at`), `leetype_session_event` (distinct
     sessions; `at`), `rust_round` (rows; `received_at`), `drama_prompt`
-    (rows; the earliest stamp, as the moment it names),
+    (its `drama-` rows; the earliest stamp, as the moment it names; a
+    `rust-` ask is no scene's, and the phone has no kind for it yet),
     `studio_sitting_event` (distinct sittings; `at`),
     `studio_video_queued` (distinct videos; `queued_at`), `rust_week_final`
     and `rust_week_sent` (distinct weeks across both; `received_at`) and `rust_round_log` (distinct sessions;

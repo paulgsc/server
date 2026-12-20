@@ -1552,6 +1552,7 @@ name = "drama_prompt_repo"
 version = "0.0.0"
 dependencies = [
  "chrono",
+ "rust_round_repo",
  "serde",
  "serde_json",
  "sqlx",
