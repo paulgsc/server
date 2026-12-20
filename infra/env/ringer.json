@@ -26,7 +26,7 @@
       "values": [],
       "delimiter": null,
       "secret": true,
-      "help": "The routine's API token. Never logged, and sent to curl on its standard input, never on a command line.\n\nRead as it is: clap would echo a value its parser refuses, so [`Config::token_problem`] checks it after, never naming it.",
+      "help": "The routine's API token. Never logged, and sent to curl on its standard input, never on a command line",
       "required_when": null,
       "bounds": null,
       "class": "deployment",

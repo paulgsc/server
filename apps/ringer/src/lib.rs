@@ -167,7 +167,7 @@ mod tests {
 
 	fn ring(dir: &Path, asks: &[(&str, &str)]) {
 		let asks: Vec<serde_json::Value> = asks.iter().map(|(stamp, due)| serde_json::json!({ "stamp": stamp, "due": due })).collect();
-		let body = serde_json::json!({ "schema": "server.routine-ring/1", "at": "2026-12-20T17:00:00Z", "due": asks });
+		let body = serde_json::json!({ "schema": "server.routine-ring/1", "at": "2026-12-20T17:00:00Z", "asks": asks });
 		std::fs::write(dir.join("ring"), body.to_string()).unwrap();
 	}
 

@@ -77,7 +77,9 @@ pub fn plan(asks: &[(String, DateTime<Utc>)], fires: &[Fire], now: DateTime<Utc>
 	// MOST_PER_HOUR fires.
 	let attempts: Vec<&Fire> = fires.iter().filter(|fire| fire.outcome != Outcome::Unheard).collect();
 	let latest = attempts.iter().max_by_key(|fire| fire.at);
-	let routine_held = latest.is_some_and(|fire| !may_have_started(fire.outcome) && now - fire.at < retry_after(fire))
+	// A fire whose outcome is unknown holds the rest too, for its wait: the
+	// routine just hung or failed.
+	let routine_held = latest.is_some_and(|fire| fire.outcome != Outcome::Fired && now - fire.at < retry_after(fire))
 		|| attempts.iter().filter(|fire| now - fire.at < Duration::hours(1)).count() >= MOST_PER_HOUR;
 	for (stamp, due) in asks {
 		if *due > now {
@@ -217,5 +219,11 @@ mod tests {
 		];
 		assert_eq!(fires_for(&unknown).unheard, [STAMP], "never past three");
 		assert_eq!(fires_for(&[fire(&[STAMP], 10, Outcome::Unknown)]), Plan::default(), "waits as a session would");
+		assert_eq!(
+			fires_for(&[fire(&["rust-20261220T170000000Z"], 4, Outcome::Unknown)]),
+			Plan::default(),
+			"and holds the rest a while"
+		);
+		assert_eq!(fires_for(&[fire(&["rust-20261220T170000000Z"], 5, Outcome::Unknown)]).fire, [STAMP]);
 	}
 }

@@ -90,6 +90,9 @@ pub fn answered(status: u16, body: &[u8], retry_after: &str) -> Fired {
 		200..=299 => Outcome::Fired,
 		401 => Outcome::Unauthorized,
 		429 => Outcome::RateLimited,
+		// A server's own failure, a gateway's included, may come after the
+		// routine started a session.
+		500..=599 => Outcome::Unknown,
 		_ => Outcome::Failed,
 	};
 	let session = (outcome == Outcome::Fired)
@@ -158,10 +161,11 @@ impl Send for Curl {
 			Err(err) => return unanswered("curl did not finish", &err),
 		};
 		if !output.status.success() {
-			// 28: curl's time ran out after the request may have reached the
-			// routine, so it may have started a session.
+			// After the request may have reached the routine, so it may have
+			// started a session: 28, curl's time ran out; 52, an empty reply;
+			// 56, the answer broke off.
 			let mut failed = unanswered("curl failed", &output.status);
-			if output.status.code() == Some(28) {
+			if matches!(output.status.code(), Some(28 | 52 | 56)) {
 				failed.outcome = Outcome::Unknown;
 			}
 			return failed;
@@ -198,10 +202,10 @@ mod tests {
 		assert_eq!(answered(401, b"{}", "").outcome, Outcome::Unauthorized);
 		assert_eq!(answered(429, b"{}", "").outcome, Outcome::RateLimited);
 		assert_eq!(
-			answered(500, br#"{"claude_code_session_id":"x"}"#, ""),
+			answered(400, br#"{"claude_code_session_id":"x"}"#, ""),
 			super::Fired {
 				outcome: Outcome::Failed,
-				status: Some(500),
+				status: Some(400),
 				session: None,
 				retry_after: None
 			}
@@ -209,6 +213,8 @@ mod tests {
 		assert_eq!(answered(429, b"{}", "120").retry_after, Some(120), "a 429's wait, as it says");
 		assert_eq!(answered(429, b"{}", "Wed, 21 Oct 2026 07:28:00 GMT").retry_after, None, "a date: the ringer's own wait");
 		assert_eq!(answered(503, b"{}", "120").retry_after, None, "only a 429's");
+		assert_eq!(answered(504, b"{}", "").outcome, Outcome::Unknown, "a gateway's failure may follow a session");
+		assert_eq!(answered(404, b"{}", "").outcome, Outcome::Failed);
 	}
 
 	#[test]

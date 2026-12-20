@@ -31,11 +31,12 @@ pub enum Outcome {
 	Unauthorized,
 	/// The routine's rate limit (`429`).
 	RateLimited,
-	/// Any other answer, or none, before the request could have reached
-	/// the routine.
+	/// Any other answer, or none, before the request could have started a
+	/// session.
 	Failed,
 	/// The request went out and nothing said whether a session started: a
-	/// timeout, or a fire kept before it is sent and never updated. Counted
+	/// timeout, a reply cut off, a `5xx`, or a fire kept before it is sent
+	/// and never updated. Counted
 	/// as one that started, so an ask is never fired past its limit.
 	Unknown,
 	/// Not a fire: its asks were fired the most times allowed and are still

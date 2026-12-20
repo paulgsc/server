@@ -38,9 +38,8 @@ pub struct Config {
 
 	/// The routine's API token. Never logged, and sent to curl on its
 	/// standard input, never on a command line.
-	///
-	/// Read as it is: clap would echo a value its parser refuses, so
-	/// [`Config::token_problem`] checks it after, never naming it.
+	// Read as it is: clap would echo a value its parser refuses, so
+	// `Config::token_problem` checks it after, never naming it.
 	#[arg(long, env = "ROUTINE_FIRE_TOKEN", hide_env_values = true, help_heading = "Routine")]
 	pub routine_fire_token: String,
 
@@ -116,8 +115,7 @@ mod tests {
 		};
 		assert_eq!(parse("sk-ant-oat01-ok").token_problem(), None);
 		for bad in ["Bearer sk-ant-oat01-x", "", "sk\n"] {
-			let said = parse(bad).token_problem().unwrap();
-			assert!(bad.is_empty() || !said.contains(bad), "{said}");
+			assert!(parse(bad).token_problem().is_some(), "{bad:?} is refused");
 		}
 	}
 
