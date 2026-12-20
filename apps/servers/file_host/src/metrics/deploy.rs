@@ -185,6 +185,10 @@ pub struct RingLast {
 /// writes (`ring`) and the ringer's own folder (`ringer/`).
 pub const ROUTINE_DIR: &str = "/app/dbs/routine";
 
+/// How long the ringer keeps no fire before an unfired ask counts: longer
+/// than the longest it holds one (an hour, for a `429`).
+pub const RINGER_QUIET: chrono::Duration = chrono::Duration::minutes(90);
+
 /// How long the oldest due ask in the marker has waited with no fire kept
 /// for it, in seconds; 0 when none waits (`RoutineAskUnfired`, RA1).
 ///
@@ -192,8 +196,11 @@ pub const ROUTINE_DIR: &str = "/app/dbs/routine";
 /// sees a ringer that never runs (its units stopped, its file unreadable to
 /// it, never enabled) from the marker `file_host` writes itself and the
 /// fires the ringer keeps (`ringer/fires.json`): an ask in the first that
-/// no fire in the second names. Any fire counts, failed or not: a failing
-/// one is `RoutineRingFailing`'s.
+/// no fire in the second names, while the ringer has kept no fire at all
+/// for [`RINGER_QUIET`]. A ringer that fired lately is running: it holds a
+/// new ask behind a failure for at most an hour (its `Retry-After` cap),
+/// and that hold is `RoutineRingFailing`'s, `RoutineTokenRefused`'s or
+/// `RoutineRateLimited`'s to say, not this alert's.
 ///
 /// # Errors
 /// The marker or the fires are there and can't be read or parsed. No
@@ -208,12 +215,26 @@ pub fn unfired_seconds(dir: &std::path::Path, now: chrono::DateTime<chrono::Utc>
 	};
 	let marker = read(dir.join("ring"))?;
 	let fires = read(dir.join("ringer").join("fires.json"))?;
-	let named: Vec<&str> = fires
+	let kept: Vec<&serde_json::Value> = fires
 		.as_ref()
 		.and_then(|value| value.get("fires"))
 		.and_then(serde_json::Value::as_array)
 		.into_iter()
 		.flatten()
+		.collect();
+	// A fire within RINGER_QUIET: the ringer is running, and any ask it
+	// holds is another alert's.
+	for fire in &kept {
+		let Some(at) = fire.get("at").and_then(serde_json::Value::as_str) else {
+			return Err(std::io::Error::other("a kept fire has no time"));
+		};
+		let at = chrono::DateTime::parse_from_rfc3339(at).map_err(std::io::Error::other)?;
+		if now - at.with_timezone(&chrono::Utc) < RINGER_QUIET {
+			return Ok(0.0);
+		}
+	}
+	let named: Vec<&str> = kept
+		.iter()
 		.filter_map(|fire| fire.get("stamps").and_then(serde_json::Value::as_array))
 		.flatten()
 		.filter_map(serde_json::Value::as_str)
@@ -435,11 +456,14 @@ mod tests {
 			"the oldest due, never fired; one not yet due is no wait"
 		);
 		std::fs::create_dir_all(dir.path().join("ringer")).unwrap();
-		let fires = serde_json::json!({ "fires": [{ "at": "2026-12-20T17:41:00Z", "stamps": ["rust-20261220T171000000Z"], "outcome": "failed" }] });
+		let fires = serde_json::json!({ "fires": [{ "at": "2026-12-20T16:00:00Z", "stamps": ["rust-20261220T171000000Z"], "outcome": "failed" }] });
 		std::fs::write(dir.path().join("ringer/fires.json"), fires.to_string()).unwrap();
+		assert!((unfired_seconds(dir.path(), now).unwrap() - 600.0).abs() < 1e-6, "a fire names its ask, failed or not");
+		let lately = serde_json::json!({ "fires": [{ "at": "2026-12-20T17:41:00Z", "stamps": ["rust-20261220T171000000Z"], "outcome": "failed" }] });
+		std::fs::write(dir.path().join("ringer/fires.json"), lately.to_string()).unwrap();
 		assert!(
-			(unfired_seconds(dir.path(), now).unwrap() - 600.0).abs() < 1e-6,
-			"a fire tried, failed or not, is the ringer running"
+			unfired_seconds(dir.path(), now).unwrap().abs() < f64::EPSILON,
+			"a ringer that fired lately is running: its holds are other alerts'"
 		);
 		std::fs::write(dir.path().join("ringer/fires.json"), b"{").unwrap();
 		assert!(unfired_seconds(dir.path(), now).is_err(), "unreadable is never 0");

@@ -783,11 +783,14 @@ groups:
           says: "The Rust Rounds on-call routine was rate limited (429) in the last hour, so a due ask waits: check what else fires it at claude.ai/code/routines."
       - alert: RoutineAskUnfired
         # Every alert above needs a fire tried. This one sees a ringer that
-        # never fires at all (its units stopped or never enabled, its token
+        # does not fire at all (its units stopped or never enabled, its token
         # file missing, a crash before it keeps anything): file_host reads its
         # own marker against the fires the ringer kept, and an ask due 5
-        # minutes with no fire kept for it, failed or not, is one. A gap
-        # (either file unreadable) is no alert; file_host's warn says it.
+        # minutes with no fire kept for it, while the ringer kept no fire at
+        # all for 90 minutes, is one. A ringer that fired lately is running,
+        # and a new ask it holds behind a failure (an hour at most) is the
+        # other alerts' to say. A gap (either file unreadable) is no alert;
+        # file_host's warn says it.
         expr: max(home_routine_ask_unfired_seconds) > 300
         labels:
           objective: RA1

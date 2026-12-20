@@ -132,7 +132,7 @@ fn unanswered(why: &str, cause: &dyn std::fmt::Display) -> Fired {
 /// Whether curl exiting with `code` came after the request may have
 /// reached the routine (`curl --manual`, "EXIT CODES").
 const fn may_have_reached(code: Option<i32>) -> bool {
-	matches!(code, Some(18 | 28 | 52 | 55 | 56 | 92))
+	matches!(code, Some(8 | 16 | 18 | 28 | 52 | 55 | 56 | 92))
 }
 
 /// curl's output, `-w` writing a line with `Retry-After` and one with the
@@ -168,7 +168,8 @@ impl Send for Curl {
 		};
 		if !output.status.success() {
 			// After the request may have reached the routine, so it may have
-			// started a session: 18, the answer was cut short; 28, curl's time
+			// started a session: 8, a reply curl can't read; 16, an HTTP/2
+			// framing error; 18, the answer was cut short; 28, curl's time
 			// ran out; 52, an empty reply; 55, the request broke off while
 			// sent; 56, the answer broke off; 92, an HTTP/2 stream reset.
 			let mut failed = unanswered("curl failed", &output.status);
@@ -226,7 +227,7 @@ mod tests {
 
 	#[test]
 	fn an_answer_cut_off_after_the_request_may_have_started_a_session() {
-		for code in [18, 28, 52, 55, 56, 92] {
+		for code in [8, 16, 18, 28, 52, 55, 56, 92] {
 			assert!(super::may_have_reached(Some(code)), "{code}");
 		}
 		for code in [6, 7, 35, 60] {
