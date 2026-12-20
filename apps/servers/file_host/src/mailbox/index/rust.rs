@@ -19,7 +19,7 @@
 //! holds, newest first, each exactly as `GET /rust-weeks/:id/record` answers
 //! it (`handlers::rust_week_record::WeekRecord`, the same struct); `asOf` is
 //! the latest of the listed weeks' deadlines and of when home took their
-//! finals and pastes, or `null` when none is listed. A late open or friction
+//! finals and pastes, or `null` when none is listed. A late open, friction or focus
 //! take changes the bytes, not `asOf`: the routine reads the weeks, not
 //! `asOf`, to see what is new.
 //!
@@ -36,14 +36,14 @@
 //! table keeps it, and what home remembers is a [`LastIndex`] in memory. The
 //! marker is the SHA-256 of the bytes: [`rust_index`] is a pure function of
 //! the records, so a pass puts only when they change (a week finalizes, a
-//! paste, an open or a friction take of a closed week reaches home late, a week leaves the
+//! paste, an open, or a friction or focus take of a closed week reaches home late, a week leaves the
 //! newest [`NEWEST_WEEKS`]), and once after a restart. What a final says of
 //! each ticket, a take or a silence, never changes once it is final, so
 //! every index that lists a week agrees with `against` on it.
 //!
 //! **Bounded per pass.** One read of the newest [`NEWEST_WEEKS`] weeks off the
 //! key's range, one of the subject's drafts, and per closed week its send,
-//! pastes, opens and friction takes, each a keyed read (the friction one
+//! pastes, opens and friction and focus takes, each a keyed read (the takes one
 //! range of `voice_note_by_ref`); a write only for a week with a draft
 //! past its deadline, which happens once a week.
 //!

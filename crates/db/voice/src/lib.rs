@@ -497,7 +497,7 @@ pub fn is_note_id(id: &str) -> bool {
 }
 
 /// Whether `of_ref` names what a [`Of::RustRound`] note is said for: a card
-/// of a round, or a ticket, point, paste, opening question or friction of a
+/// of a round, or a ticket, point, paste, opening question, friction or focus of a
 /// week.
 ///
 /// - **A card:** `<round>:<card>`, or `<round>:<card>:<note>` on a refine

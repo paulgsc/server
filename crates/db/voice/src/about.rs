@@ -360,7 +360,7 @@ fn studio(of_ref: &str, idea: Option<(String, String)>) -> About {
 /// A Rust Rounds note: a week's ticket (`<week>:<ticket>`) or one of its
 /// points (`<week>:<ticket>:<n>`), a pasted error (`<week>:PASTE:<at>`), an
 /// answer to the week's opening question n (`<week>:opening:<n>`,
-/// paulgsc/some-ui#3269: the week's, with no ticket), friction at a step of
+/// paulgsc/some-ui#3269: the week's, with no ticket), a focus take (`<week>:FOCUS:<at>`, RR34: the week's), friction at a step of
 /// a ticket (`<week>:<ticket>:<step>:friction`, RR33: its ticket, no point), or a card (`<round>:<card>[:<note>]`), as [`crate::is_rust_round_ref`] reads
 /// them. Keyed by the week, or by the round for a card.
 fn rust_round(of_ref: &str) -> About {
