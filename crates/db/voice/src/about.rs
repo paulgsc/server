@@ -19,7 +19,7 @@
 
 use crate::{
 	bite_match::{Method, Reason},
-	day_of, is_interview_ref, is_opening_question, is_point, is_rust_round_ref, How, Mode, Of, VoiceError, OPENING,
+	day_of, is_interview_ref, is_opening_question, is_point, is_rust_round_ref, How, Mode, Of, VoiceError, FOCUS, OPENING,
 };
 use game_scenarios::{Half, Phase, Scenario};
 use rust_round_repo::{
@@ -371,6 +371,8 @@ fn rust_round(of_ref: &str) -> About {
 	let owned = |part: &str| Some(part.to_owned());
 	let (week, ticket, point, round, card, pasted_at) = match (is_week_id(first), second, rest) {
 		(true, Some(PASTE), Some(at)) => (owned(first), None, None, None, None, owned(at)),
+		// RR34: a focus take is the week's, with no ticket and no paste.
+		(true, Some(FOCUS), Some(_)) => (owned(first), None, None, None, None, None),
 		(true, Some(OPENING), Some(n)) if is_opening_question(n) => (owned(first), None, None, None, None, None),
 		(true, Some(ticket), None) if is_ticket_key(ticket) => (owned(first), owned(ticket), None, None, None, None),
 		(true, Some(ticket), Some(n)) if is_ticket_key(ticket) && is_point(n) => (owned(first), owned(ticket), n.parse().ok(), None, None, None),
@@ -649,6 +651,18 @@ mod tests {
 				card: None,
 				pasted_at: Some("2026-11-17T10:00:00.000Z".into())
 			}
+		);
+		assert_eq!(
+			about(Of::RustRound, "2026-w47:FOCUS:2026-11-17T10:00:00.000Z", None).detail,
+			Detail::RustRound {
+				week: Some("2026-w47".into()),
+				ticket: None,
+				point: None,
+				round: None,
+				card: None,
+				pasted_at: None
+			},
+			"a focus take is the week's (RR34)"
 		);
 		assert_eq!(
 			about(Of::RustRound, "2026-w47:opening:2", None).detail,
