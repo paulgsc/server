@@ -1,0 +1,30 @@
+[package]
+name = "ringer"
+description = "Starts the Rust Rounds on-call routine when a rust- ask is due (server#1584)"
+readme = "README.md"
+categories = ["command-line-utilities"]
+keywords = ["routine", "rust-rounds", "home"]
+version.workspace = true
+authors.workspace = true
+repository.workspace = true
+homepage.workspace = true
+license.workspace = true
+edition.workspace = true
+
+[dependencies]
+app-config = { workspace = true }
+chrono = { workspace = true, features = ["serde"] }
+clap = { workspace = true }
+serde = { workspace = true, features = ["derive"] }
+serde_json = { workspace = true }
+tracing = { workspace = true }
+tracing-subscriber = { workspace = true, features = ["env-filter"] }
+
+[dev-dependencies]
+tempfile = { workspace = true }
+
+[lints]
+workspace = true
+
+[lib]
+doctest = false

@@ -1,0 +1,51 @@
+{
+  "binary": "ringer",
+  "about": "Starts the Rust Rounds on-call routine when a rust- ask is due (server#1584)",
+  "variables": [
+    {
+      "name": "ROUTINE_FIRE_URL",
+      "group": "Routine",
+      "required": true,
+      "default": null,
+      "kind": "string",
+      "values": [],
+      "delimiter": null,
+      "secret": false,
+      "help": "The on-call routine's fire URL, as its API trigger shows it: `https://api.anthropic.com/v1/claude_code/routines/<trigger id>/fire`",
+      "required_when": null,
+      "bounds": null,
+      "class": "deployment",
+      "why": "The address of this deployment's on-call routine: its trigger id, set once when the owner makes the routine."
+    },
+    {
+      "name": "ROUTINE_FIRE_TOKEN",
+      "group": "Routine",
+      "required": true,
+      "default": null,
+      "kind": "string",
+      "values": [],
+      "delimiter": null,
+      "secret": true,
+      "help": "The routine's API token. Never logged, and sent to curl on its standard input, never on a command line",
+      "required_when": null,
+      "bounds": null,
+      "class": "deployment",
+      "why": "A secret."
+    },
+    {
+      "name": "RUST_LOG",
+      "group": "Logging",
+      "required": false,
+      "default": "info",
+      "kind": "string",
+      "values": [],
+      "delimiter": null,
+      "secret": false,
+      "help": "`tracing` filter directives, e.g. `info,async_nats=warn`.\n\nA filter that does not parse stops the binary at start.",
+      "required_when": null,
+      "bounds": null,
+      "class": "deployment",
+      "why": "A per-role log level (dev runs at debug without a rebuild); confirmed on #617, 2026-11-01."
+    }
+  ]
+}

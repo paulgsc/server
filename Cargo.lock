@@ -4467,6 +4467,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "ringer"
+version = "0.0.0"
+dependencies = [
+ "app-config",
+ "chrono",
+ "clap",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "tracing",
+ "tracing-subscriber",
+]
+
+[[package]]
 name = "rsa"
 version = "0.9.10"
 source = "registry+https://github.com/rust-lang/crates.io-index"

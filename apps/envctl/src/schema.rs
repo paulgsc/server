@@ -173,7 +173,7 @@ mod tests {
 		let schemas = load(&Path::new(env!("CARGO_MANIFEST_DIR")).join("../../infra/env")).unwrap();
 		assert_eq!(
 			schemas.iter().map(|schema| schema.binary.as_str()).collect::<Vec<_>>(),
-			["file_host", "orchestrator", "some-obs"]
+			["file_host", "orchestrator", "some-obs", "ringer"]
 		);
 	}
 }

@@ -899,6 +899,70 @@ tests:
         alertname: DeployRelayFailing
         exp_alerts: []
 
+  - name: the ringer failing three times in an hour is RoutineRingFailing (RA1)
+    interval: 1m
+    input_series:
+      - series: 'routine_ring_failures{job="file_host",step="failed"}'
+        values: '0x15 1x15 2x15 3x90'
+    alert_rule_test:
+      - eval_time: 40m
+        alertname: RoutineRingFailing
+        exp_alerts: []
+      - eval_time: 50m
+        alertname: RoutineRingFailing
+        exp_alerts:
+          - exp_labels:
+              objective: RA1
+              says: "Home's ringer failed to start the Rust Rounds on-call routine 3 times in the last hour, so a due ask is waiting: `journalctl -u home-ringer` says why."
+      - eval_time: 130m
+        alertname: RoutineRingFailing
+        exp_alerts: []
+
+  - name: one refused token reaches the owner at once (RA1)
+    interval: 1m
+    input_series:
+      - series: 'routine_ring_failures{job="file_host",step="unauthorized"}'
+        values: '0x20 1x100'
+      - series: 'routine_ring_failures{job="file_host",step="rate_limited"}'
+        values: '0x120'
+    alert_rule_test:
+      - eval_time: 15m
+        alertname: RoutineTokenRefused
+        exp_alerts: []
+      - eval_time: 25m
+        alertname: RoutineTokenRefused
+        exp_alerts:
+          - exp_labels:
+              objective: RA1
+              says: "The Rust Rounds on-call routine refused home's token (401): mint a new one at claude.ai/code/routines and set ROUTINE_FIRE_TOKEN in deploy/home/ringer.sops.env."
+      - eval_time: 25m
+        alertname: RoutineRateLimited
+        exp_alerts: []
+
+  - name: a rate limit is RoutineRateLimited, and an unheard ask RoutineAskUnheard (RA1)
+    interval: 1m
+    input_series:
+      - series: 'routine_ring_failures{job="file_host",step="rate_limited"}'
+        values: '0x10 1x50'
+      - series: 'routine_ring_failures{job="file_host",step="unheard"}'
+        values: '0x30 1x30'
+    alert_rule_test:
+      - eval_time: 20m
+        alertname: RoutineRateLimited
+        exp_alerts:
+          - exp_labels:
+              objective: RA1
+              says: "The Rust Rounds on-call routine was rate limited (429) in the last hour, so a due ask waits: check what else fires it at claude.ai/code/routines."
+      - eval_time: 20m
+        alertname: RoutineAskUnheard
+        exp_alerts: []
+      - eval_time: 40m
+        alertname: RoutineAskUnheard
+        exp_alerts:
+          - exp_labels:
+              objective: RA1
+              says: "A Rust Rounds ask was put to the on-call routine three times and is still unanswered: the routine's last session says why."
+
   - name: the call weeks worker that stopped stamping is stale past 2 hours (CW2)
     interval: 1m
     input_series:

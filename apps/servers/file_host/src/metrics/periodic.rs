@@ -43,6 +43,8 @@ pub fn spawn(state: AppState, rate_limiter: Arc<HttpLimiter>, freshness: Duratio
 		let mut tick = tokio::time::interval(interval);
 		// What the deploy's gauges last read (`metrics::deploy::Last`).
 		let mut deploy_last = crate::metrics::deploy::Last::default();
+		// What the ringer's gauges last read (`metrics::deploy::RingLast`).
+		let mut ring_last = crate::metrics::deploy::RingLast::default();
 
 		loop {
 			tokio::select! {
@@ -67,6 +69,11 @@ pub fn spawn(state: AppState, rate_limiter: Arc<HttpLimiter>, freshness: Duratio
 						&crate::deploy::marker_since(folder),
 						chrono::Utc::now().timestamp(),
 						backups,
+					);
+					// The ringer's failure totals (server#1584): one small file.
+					crate::metrics::deploy::record_ringer(
+						&mut ring_last,
+						&crate::metrics::deploy::read_ringer(std::path::Path::new(crate::metrics::deploy::RINGER_STATE)),
 					);
 
 					// Both only read the limiter's state (eviction drops only

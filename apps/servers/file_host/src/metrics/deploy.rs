@@ -9,7 +9,9 @@
 //! that only rise: Prometheus' `increase()` reads them as counters, and a
 //! rewrite of the file (a reset) reads as one.
 //! `infra/prometheus/rules/home.yml`'s `home-deploy` group alerts on them;
-//! the Deploy row on the storage dashboard draws them.
+//! the Deploy row on the storage dashboard draws them. The ringer's failure
+//! totals (server#1584), another host unit's file, are read the same way
+//! ([`record_ringer`]) for its `RoutineRing*` alerts.
 
 use crate::deploy::{Deploy, Recorded};
 
@@ -152,9 +154,72 @@ pub fn record_state(last: &mut Last, recorded: &std::io::Result<Recorded>, marke
 	metrics::gauge!("migration_backup_bytes").set(as_f64(backups.1));
 }
 
+/// The ringer's failure totals (server#1584): `${STORAGE}/routine/ringer/state.json`,
+/// which only the ringer (`apps/ringer`, its own host unit) writes.
+pub const RINGER_STATE: &str = "/app/dbs/routine/ringer/state.json";
+
+/// The ringer's totals, as its `state.json` has them (`ringer::record::Counts`).
+#[derive(Debug, Default, Clone, PartialEq, Eq, serde::Deserialize)]
+pub struct RingCounts {
+	#[serde(default)]
+	pub ring_failed: u64,
+	#[serde(default)]
+	pub ring_unauthorized: u64,
+	#[serde(default)]
+	pub ring_rate_limited: u64,
+	#[serde(default)]
+	pub ring_unheard: u64,
+}
+
+/// What the ringer's totals were last read as, and whether its file was
+/// unreadable at the last tick; in memory only, as [`Last`].
+#[derive(Debug, Default)]
+pub struct RingLast {
+	totals: Option<RingCounts>,
+	unreadable: bool,
+}
+
+/// The ringer's totals in `path`: zero before its first write.
+///
+/// # Errors
+/// A file that is there and can't be read or parsed.
+pub fn read_ringer(path: &std::path::Path) -> std::io::Result<RingCounts> {
+	match std::fs::read(path) {
+		Ok(bytes) => serde_json::from_slice(&bytes).map_err(std::io::Error::other),
+		Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(RingCounts::default()),
+		Err(err) => Err(err),
+	}
+}
+
+/// Export the ringer's totals as `routine_ring_failures{step}`, gauges that
+/// only rise, for `RoutineRing*` (`infra/prometheus/rules/home.yml`).
+///
+/// As [`record_state`]'s run totals: while the file can't be read they stay
+/// as last read (absent since a restart), never 0, and why is logged once
+/// when it turns unreadable.
+pub fn record_ringer(last: &mut RingLast, read: &std::io::Result<RingCounts>) {
+	if let (Err(err), false) = (read, last.unreadable) {
+		tracing::warn!(error = %err, "the ringer's totals can't be read: they stay as last read");
+	}
+	last.unreadable = read.is_err();
+	if let Ok(counts) = read {
+		last.totals = Some(counts.clone());
+	}
+	if let Some(counts) = &last.totals {
+		for (step, value) in [
+			("failed", counts.ring_failed),
+			("unauthorized", counts.ring_unauthorized),
+			("rate_limited", counts.ring_rate_limited),
+			("unheard", counts.ring_unheard),
+		] {
+			metrics::gauge!("routine_ring_failures", "step" => step).set(as_f64(value));
+		}
+	}
+}
+
 #[cfg(test)]
 mod tests {
-	use super::{record_state, Last};
+	use super::{record_ringer, record_state, Last, RingCounts, RingLast};
 	use crate::deploy::{Counts, Recorded};
 	use metrics_util::debugging::{DebugValue, DebuggingRecorder};
 
@@ -239,6 +304,49 @@ mod tests {
 
 		let repaired = gauges(&mut last, &Ok(recorded(1)), &Ok(None));
 		assert_eq!(value(&repaired, "home_deploy_runs/rolled_back"), Some(1.0), "read again: as it now says");
+	}
+
+	/// The ringer's totals (server#1584), by step: held while unreadable,
+	/// absent before the first read, never 0.
+	#[test]
+	fn the_ringers_failures_are_exported_by_step_and_held_while_unreadable() {
+		let ring = |last: &mut RingLast, read: &std::io::Result<RingCounts>| {
+			let recorder = DebuggingRecorder::new();
+			let snapshotter = recorder.snapshotter();
+			metrics::with_local_recorder(&recorder, || record_ringer(last, read));
+			let mut set: Vec<(String, f64)> = snapshotter
+				.snapshot()
+				.into_vec()
+				.into_iter()
+				.filter_map(|(key, _, _, value)| match value {
+					DebugValue::Gauge(value) => key.key().labels().find(|l| l.key() == "step").map(|l| (l.value().to_owned(), value.into_inner())),
+					_ => None,
+				})
+				.collect();
+			set.sort_by(|a, b| a.0.cmp(&b.0));
+			set
+		};
+		let mut last = RingLast::default();
+		assert!(ring(&mut last, &garbled()).is_empty(), "nothing read since the start: absent");
+		let counts = RingCounts {
+			ring_failed: 3,
+			ring_unauthorized: 1,
+			ring_rate_limited: 2,
+			ring_unheard: 1,
+		};
+		let read = ring(&mut last, &Ok(counts));
+		assert_eq!(
+			read,
+			[
+				(String::from("failed"), 3.0),
+				(String::from("rate_limited"), 2.0),
+				(String::from("unauthorized"), 1.0),
+				(String::from("unheard"), 1.0)
+			]
+		);
+		assert_eq!(ring(&mut last, &garbled()), read, "held as last read");
+		let dir = tempfile::tempdir().unwrap();
+		assert_eq!(super::read_ringer(&dir.path().join("state.json")).unwrap(), RingCounts::default(), "none yet: zero");
 	}
 
 	/// The deploy relay's failures are read as the runs are (RELAY, #787).

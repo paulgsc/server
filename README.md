@@ -45,6 +45,8 @@ apps/
 │                       metrics, nudge scheduling, streaming
 ├── orchestrator/       Supervises per-stream orchestrators over the
 │                       NATS-backed transport
+├── ringer/             Starts the Rust Rounds on-call routine when an ask
+│                       is due (a host unit, nix/modules/home-ringer.nix)
 └── some-obs/           OBS WebSocket automation service
 
 crates/
@@ -111,7 +113,7 @@ for the first three.
 
 ### Configuration
 
-Each binary (`file_host`, `orchestrator`, `some-obs`) reads its environment
+Each binary (`file_host`, `orchestrator`, `some-obs`, `ringer`) reads its environment
 through one clap `Config`, in its `config.rs`, and nowhere else (#410, #484).
 `<binary> --help` lists every variable it reads, with its default. A value
 that does not parse stops the binary at start with an error naming the
@@ -147,7 +149,7 @@ its key: nothing is retyped and there is no `.env` (#614).
     declared on its binary's clap `Config`, and one whose value the declared
     parser refuses stops the binary before it does anything else, with an
     error naming the variable.
-  - _Family:_ every binary (`file_host`, `orchestrator`, `some-obs`); every
+  - _Family:_ every binary (`file_host`, `orchestrator`, `some-obs`, `ringer`); every
     variable each declares; set or unset; a value of the wrong kind or out of
     range; read from the environment or given as a flag.
   - _Proof:_ each `Config`'s `every_variable_that_does_not_parse_is_refused_by_name`

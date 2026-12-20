@@ -1,0 +1,232 @@
+//! What the ringer keeps in its own folder, `${STORAGE}/routine/ringer/`.
+//!
+//! Each fire it made (`fires.json`) and its failure totals (`state.json`,
+//! which `file_host` exports for the alerts). Nothing else writes there.
+
+use crate::Broken;
+use serde::{Deserialize, Serialize};
+use std::io::Write as _;
+use std::path::{Path, PathBuf};
+
+/// The ringer's own folder, in the routine folder.
+pub const FOLDER: &str = "ringer";
+/// Each fire the ringer made, in [`FOLDER`].
+pub const FIRES: &str = "fires.json";
+/// The ringer's failure totals, in [`FOLDER`].
+pub const STATE: &str = "state.json";
+
+/// How long a fire is kept after it was made, beyond the asks it covered:
+/// past the 28 days the mailbox keeps an ask.
+pub const KEPT_DAYS: i64 = 30;
+/// The most fires kept, newest first: bounds a ringer gone wrong.
+pub const MOST_KEPT: usize = 1000;
+
+/// How one fire, or the end of an ask's fires, came out.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Outcome {
+	/// The routine started a session.
+	Fired,
+	/// The routine refused the token (`401`).
+	Unauthorized,
+	/// The routine's rate limit (`429`).
+	RateLimited,
+	/// Any other answer, or none.
+	Failed,
+	/// Not a fire: its asks were fired the most times allowed and are still
+	/// unanswered 30 minutes after the last. Kept once, so the owner hears
+	/// of each once.
+	Unheard,
+}
+
+/// One fire, as kept.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Fire {
+	/// When it was made.
+	pub at: chrono::DateTime<chrono::Utc>,
+	/// The stamps it covered.
+	pub stamps: Vec<String>,
+	pub outcome: Outcome,
+	/// The HTTP status, when there was an answer.
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub status: Option<u16>,
+	/// The session the routine started (`claude_code_session_id`).
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub session: Option<String>,
+}
+
+#[derive(Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Fires {
+	fires: Vec<Fire>,
+}
+
+/// The failure totals, which only rise: `file_host` exports each as
+/// `home_deploy_relay_failures{step}`, and `increase()` reads them.
+#[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Counts {
+	/// Every fire that did not start a session, whatever its status.
+	pub ring_failed: u64,
+	/// Fires refused for the token (`401`).
+	pub ring_unauthorized: u64,
+	/// Fires refused for the rate limit (`429`).
+	pub ring_rate_limited: u64,
+	/// Asks fired the most times allowed and still unanswered.
+	pub ring_unheard: u64,
+}
+
+impl Counts {
+	/// Count `outcome` once.
+	pub const fn count(&mut self, outcome: Outcome) {
+		match outcome {
+			Outcome::Fired => {}
+			Outcome::Unauthorized => {
+				self.ring_failed += 1;
+				self.ring_unauthorized += 1;
+			}
+			Outcome::RateLimited => {
+				self.ring_failed += 1;
+				self.ring_rate_limited += 1;
+			}
+			Outcome::Failed => self.ring_failed += 1,
+			Outcome::Unheard => self.ring_unheard += 1,
+		}
+	}
+}
+
+/// The ringer's folder in the routine folder `dir`.
+#[must_use]
+pub fn folder(dir: &Path) -> PathBuf {
+	dir.join(FOLDER)
+}
+
+fn read_or_default<T: Default + for<'de> Deserialize<'de>>(path: &Path, what: &'static str) -> Result<T, Broken> {
+	match std::fs::read(path) {
+		Ok(bytes) => serde_json::from_slice(&bytes).map_err(|err| Broken::new(what, err)),
+		Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(T::default()),
+		Err(err) => Err(Broken::new(what, err)),
+	}
+}
+
+/// Write `value` to `path` whole: a file beside it, synced, renamed over it.
+fn write_whole<T: Serialize>(path: &Path, value: &T, what: &'static str) -> Result<(), Broken> {
+	let bytes = serde_json::to_vec_pretty(value).map_err(|err| Broken::new(what, err))?;
+	let beside = path.with_extension("json.tmp");
+	let mut file = std::fs::File::create(&beside).map_err(|err| Broken::new(what, err))?;
+	file.write_all(&bytes).map_err(|err| Broken::new(what, err))?;
+	file.sync_all().map_err(|err| Broken::new(what, err))?;
+	std::fs::rename(&beside, path).map_err(|err| Broken::new(what, err))
+}
+
+/// The fires kept in `folder`, oldest first: none before the first.
+///
+/// # Errors
+/// A file that is there and can't be read or parsed.
+pub fn fires(folder: &Path) -> Result<Vec<Fire>, Broken> {
+	read_or_default::<Fires>(&folder.join(FIRES), "the fires kept can't be read").map(|kept| kept.fires)
+}
+
+/// Keep `fires` in `folder`, as [`keep`] trims them.
+///
+/// # Errors
+/// The folder or file can't be made or written.
+pub fn write_fires(folder: &Path, fires: Vec<Fire>) -> Result<(), Broken> {
+	std::fs::create_dir_all(folder).map_err(|err| Broken::new("the ringer's folder can't be made", err))?;
+	write_whole(&folder.join(FIRES), &Fires { fires }, "the fires can't be kept")
+}
+
+/// The failure totals kept in `folder`: zero before the first.
+///
+/// # Errors
+/// A file that is there and can't be read or parsed: the totals are never
+/// written anew from nothing over one, which would read as a reset.
+pub fn counts(folder: &Path) -> Result<Counts, Broken> {
+	read_or_default(&folder.join(STATE), "the failure totals can't be read")
+}
+
+/// Keep `counts` in `folder`.
+///
+/// # Errors
+/// The folder or file can't be made or written.
+pub fn write_counts(folder: &Path, counts: &Counts) -> Result<(), Broken> {
+	std::fs::create_dir_all(folder).map_err(|err| Broken::new("the ringer's folder can't be made", err))?;
+	write_whole(&folder.join(STATE), counts, "the failure totals can't be kept")
+}
+
+/// The fires worth keeping: every one covering a stamp still `asked`, and
+/// the rest made within [`KEPT_DAYS`] of `now`, at most [`MOST_KEPT`],
+/// newest kept, oldest first.
+#[must_use]
+pub fn keep(fires: Vec<Fire>, asked: &[String], now: chrono::DateTime<chrono::Utc>) -> Vec<Fire> {
+	let since = now - chrono::Duration::days(KEPT_DAYS);
+	let mut kept: Vec<Fire> = fires
+		.into_iter()
+		.filter(|fire| fire.stamps.iter().any(|stamp| asked.contains(stamp)) || fire.at >= since)
+		.collect();
+	if kept.len() > MOST_KEPT {
+		kept.drain(..kept.len() - MOST_KEPT);
+	}
+	kept
+}
+
+#[cfg(test)]
+mod tests {
+	use super::{counts, fires, keep, write_counts, write_fires, Counts, Fire, Outcome};
+	use chrono::{TimeZone as _, Utc};
+
+	fn fire(at: &str, stamp: &str) -> Fire {
+		Fire {
+			at: chrono::DateTime::parse_from_rfc3339(at).unwrap().with_timezone(&Utc),
+			stamps: vec![stamp.to_owned()],
+			outcome: Outcome::Fired,
+			status: Some(200),
+			session: Some(String::from("session_01")),
+		}
+	}
+
+	#[test]
+	fn fires_and_counts_are_kept_and_read_back() {
+		let dir = tempfile::tempdir().unwrap();
+		let folder = dir.path().join("ringer");
+		assert!(fires(&folder).unwrap().is_empty(), "none before the first");
+		assert_eq!(counts(&folder).unwrap(), Counts::default());
+		let made = vec![fire("2026-12-20T18:00:00Z", "rust-20261220T180000000Z")];
+		write_fires(&folder, made.clone()).unwrap();
+		assert_eq!(fires(&folder).unwrap(), made);
+		let mut totals = Counts::default();
+		totals.count(Outcome::Unauthorized);
+		totals.count(Outcome::RateLimited);
+		totals.count(Outcome::Failed);
+		totals.count(Outcome::Fired);
+		totals.count(Outcome::Unheard);
+		write_counts(&folder, &totals).unwrap();
+		assert_eq!(
+			counts(&folder).unwrap(),
+			Counts {
+				ring_failed: 3,
+				ring_unauthorized: 1,
+				ring_rate_limited: 1,
+				ring_unheard: 1
+			}
+		);
+		std::fs::write(folder.join("state.json"), b"{garbled").unwrap();
+		assert!(counts(&folder).is_err(), "unreadable is never zero");
+	}
+
+	#[test]
+	fn old_fires_go_unless_their_ask_is_still_asked() {
+		let now = Utc.with_ymd_and_hms(2026, 12, 20, 18, 0, 0).unwrap();
+		let fires = vec![
+			fire("2026-10-01T00:00:00Z", "rust-20261001T000000000Z"),
+			fire("2026-10-02T00:00:00Z", "rust-20261002T000000000Z"),
+			fire("2026-12-19T00:00:00Z", "rust-20261219T000000000Z"),
+		];
+		let kept = keep(fires, &[String::from("rust-20261002T000000000Z")], now);
+		assert_eq!(
+			kept.iter().map(|each| each.at.to_rfc3339()).collect::<Vec<_>>(),
+			["2026-10-02T00:00:00+00:00", "2026-12-19T00:00:00+00:00"]
+		);
+	}
+}
