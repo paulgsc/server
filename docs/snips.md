@@ -31,6 +31,15 @@ fetches them, and `essay_media::snips`, `essay_media::pages` and
 4. **Checked whole, or refused whole.** A bundle is used only once its
    schema, commit, `SHA256SUMS` and every file check out (some-ui's
    `docs/snips.md`).
+5. **A capture's list goes to the mailbox, and only its records** (C2540).
+   Each snips bundle checked whole gives its `manifest.json`, without
+   whitespace, to the mailbox's `snips` folder as
+   `snips-<commit>-<run>.json`: never a picture. A pass that downloaded no
+   bundle for an essay makes one more GitHub list call, for the newest
+   successful `Snips Capture` runs, and may spend its one download on the
+   newest of them not listed yet. That download is checked whole and
+   dropped once its list is made: it is not a cache, so invariant 1 holds.
+   Which runs are listed is kept in memory only.
 
 ## Call C875: an expired bundle is refused, never dispatched again
 
@@ -238,8 +247,62 @@ only the steps a scene names. The render takes the steps from the scene, and
 re-checks every picture the record lists, so a record handed with fewer
 pictures than it lists would fail there. A walk is at most 99 pictures.
 
-## Not yet
+## Capture lists in the mailbox (SNIPS2's fourth step, paulgsc/server#1082)
 
-SNIPS2's fourth step puts each record, never a picture, in the mailbox for
-the routine. It waits on the mailbox Worker (`paulgsc/some-ui`'s
-`apps/mailbox`) gaining a folder for it.
+The routine never sees a picture, only metadata (the owner, 2026-11-17,
+paulgsc/some-ui#3114). So that it can name a snip by its `id` and `commit`
+before an essay does, home puts each capture's own `manifest.json`, without
+whitespace, in the mailbox's `snips` folder (added 2026-11-21,
+paulgsc/some-ui#3116; its README's "A snip list" is the contract). The
+Worker holds the list to the manifest's keys and refuses any picture, so
+home sends it as checked and nothing more.
+
+A list is put after the pickup's pass, inside its deadline, as part of
+`mailbox::pick_up_snips`:
+
+- **Added or unchanged** is done. The mailbox answers a list it holds
+  already as unchanged, so a restart that lists a run again costs one
+  request.
+- **`409`** means another attempt of that run put a different list first.
+  The mailbox keeps the first, and so does home.
+- **`413` or the Worker's refusal** won't change however often it is asked.
+  It is logged by kind and settled.
+- **Any other failure** is asked again while the run is among the newest.
+
+A run whose bundle has expired, or was refused, has no list. It is settled
+without a request.
+
+### Call C2540: which captures home lists
+
+Made by Claude (`by: claude`), 2026-12-20, for paulgsc/server#1082.
+
+**Why it was a gray area.** Until now home fetched a bundle only for a
+commit a waiting essay already named. A list exists so the routine can name
+a snip before any essay does, so lists of those bundles alone would never
+reach the routine in time. No check, convention or earlier decision said
+which other captures home should look at.
+
+**The options:**
+
+- **(a) Only bundles fetched for an essay.** This costs nothing, but it is
+  circular: the routine only learns of a capture once it has already used
+  one. Rejected.
+- **(b) The newest successful capture on `main`.** `Snips Capture` is
+  dispatch-only from any branch ("Use workflow from"). A capture the owner
+  dispatched on another branch would never reach the routine. Rejected.
+- **(c) The newest successful runs on any branch, up to `snips::NEWEST`
+  (5).** Each pass that downloaded nothing for an essay lists the newest of
+  them not yet listed, with one download a pass and newest first. **Chosen.**
+- **(d) Every successful run.** This is unbounded. A bundle older than a
+  day has expired anyway, so it adds nothing over (c). Rejected.
+
+**Cost.** One GitHub list call a pass, which is the whole idle cost. At
+most one download a pass of at most `MAX_BUNDLE`, shared with the essays'
+fetches, which go first. A run whose commit an essay already cached is
+listed from the cache, with no download. Memory of which runs are listed is
+pruned to the newest five, so a restart lists them again. The bundles of
+the five newest runs that are still fresh are downloaded once more each, at
+one a pass.
+
+**Undo.** Drop the `list_newest` step from `snips::run_pass`. Lists of the
+bundles fetched for essays still go.

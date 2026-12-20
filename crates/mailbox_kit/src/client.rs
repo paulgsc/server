@@ -49,6 +49,12 @@ pub enum Folder {
 	/// The routine's answer to a pickup, `picked-<note>-<seq>.json`: the
 	/// issue it filed the take as.
 	Picked,
+	/// A capture's list of snips, as home fetched it with the capture's
+	/// bundle: its `manifest.json` without whitespace,
+	/// `snips-<commit>-<run>.json` (SNIPS2, paulgsc/some-ui#3116). Records
+	/// only, never a picture; put by home, read by the routine, never
+	/// archived.
+	Snips,
 	/// The coordinator's ask that home deploy a release,
 	/// `deploy-<serial>(-<n>).json` (RELAY, epic #787; some-ui#3677): read
 	/// by envctl's relay on home, never by `file_host`.
@@ -73,10 +79,10 @@ impl Folder {
 	/// Every folder. A pass's archiving walks all of them but [`Self::Index`],
 	/// home's index, a view the mailbox keeps only the latest of,
 	/// [`Self::Pickup`], [`Self::Picked`] and [`Self::Outcome`], which it does
-	/// not archive yet,
+	/// not archive yet, [`Self::Snips`], which the mailbox never archives,
 	/// and the deploy relay's two, which envctl reads and puts, not
 	/// `file_host` (`file_host`'s `mailbox::pass::ARCHIVES`).
-	pub const ALL: [Self; 19] = [
+	pub const ALL: [Self; 20] = [
 		Self::Brief,
 		Self::Decisions,
 		Self::Scout,
@@ -93,6 +99,7 @@ impl Folder {
 		Self::Feedback,
 		Self::Pickup,
 		Self::Picked,
+		Self::Snips,
 		Self::Deploy,
 		Self::Deployed,
 		Self::Outcome,
@@ -118,6 +125,7 @@ impl Folder {
 			Self::Feedback => "feedback",
 			Self::Pickup => "pickup",
 			Self::Picked => "picked",
+			Self::Snips => "snips",
 			Self::Deploy => "deploy",
 			Self::Deployed => "deployed",
 			Self::Outcome => "outcome",
