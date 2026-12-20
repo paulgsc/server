@@ -228,6 +228,21 @@ mod tests {
 		);
 		assert_eq!(stand.fired, 2);
 		assert_eq!(record::counts(&dir.path().join("ringer")).unwrap().ring_unheard, 0);
+		// A fire that may have started (a timeout) is an ask's one, too.
+		stand.answer = Outcome::Unknown;
+		ring_with(dir.path(), &[("rust-20261220T210000000Z", "2026-12-20T21:00:00Z")], false);
+		assert_eq!(tick(dir.path(), now() + Duration::hours(7), &mut stand), Ticked::Fired(Outcome::Unknown));
+		stand.answer = Outcome::Fired;
+		assert_eq!(tick(dir.path(), now() + Duration::hours(8), &mut stand), Ticked::Quiet);
+		assert_eq!(stand.fired, 3);
+		// The day answers turns true, the old asks are settled: no burst.
+		ring_with(
+			dir.path(),
+			&[("rust-20261220T170000000Z", "2026-12-20T17:30:00Z"), ("rust-20261220T210000000Z", "2026-12-20T21:00:00Z")],
+			true,
+		);
+		assert_eq!(tick(dir.path(), now() + Duration::hours(10), &mut stand), Ticked::Quiet);
+		assert_eq!((stand.fired, record::counts(&dir.path().join("ringer")).unwrap().ring_unheard), (3, 0));
 	}
 
 	#[test]
