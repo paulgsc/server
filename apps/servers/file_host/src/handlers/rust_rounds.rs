@@ -482,6 +482,13 @@ mod tests {
 		}
 	}
 
+	/// No mailbox in these tests: filing wakes nothing.
+	impl FromRef<TestState> for crate::mailbox::Outbox {
+		fn from_ref(_: &TestState) -> Self {
+			Self::default()
+		}
+	}
+
 	fn module() -> Module<TestState> {
 		crate::routes::rust_rounds::rust_rounds()
 	}
@@ -1546,5 +1553,41 @@ mod tests {
 		let (_, _, other) = call(&app, Method::GET, "/rust-round-log/sessions", Some(&theirs), None, b"").await;
 		assert_eq!(other["sessions"], json!([]));
 		assert_eq!(call(&app, Method::GET, PATH, Some(&theirs), None, b"").await.0, StatusCode::NOT_FOUND);
+	}
+
+	/// paulgsc/server#1584: a paste that arrives after the `try` ask naming
+	/// it is filed for the mailbox's `prompt` folder beside the ask, once.
+	#[tokio::test]
+	async fn a_paste_a_held_ask_names_is_filed_for_it() {
+		let state = state().await;
+		let pool = state.pool.clone();
+		let phone = session(&state, A, Carrier::Bearer).await;
+		hold_week_of(&pool, A, 1, "2026-w40", "2026-09-28T00:00:00-07:00", "2026-10-04T23:59:00-07:00", None).await;
+		let stamp = "rust-20261002T090100000Z";
+		sqlx::query("INSERT INTO drama_prompt (subject_id, stamp, text, ask, due, ref, written_at) VALUES (?1, ?2, '', 'try', '2026-10-02T10:00:00.000Z', '2026-w40:PASTE:2026-10-02T09:00:00.000Z', 'now')")
+			.bind(A)
+			.bind(stamp)
+			.execute(&pool)
+			.await
+			.unwrap();
+		let app = module().into_table_router().with_state(state);
+		let paste = json!({ "at": "2026-10-02T09:00:00.000Z", "text": "error[E0502]: cannot borrow", "note": null }).to_string();
+		let path = "/rust-weeks/2026-w40/pastes/2026-10-02T09%3A00%3A00.000Z";
+		assert_eq!(call(&app, Method::PUT, path, Some(&phone), None, paste.as_bytes()).await.0, StatusCode::CREATED);
+		assert_eq!(call(&app, Method::PUT, path, Some(&phone), None, paste.as_bytes()).await.0, StatusCode::OK);
+		// The same instant written another way, with other words: kept, and
+		// the paste first filed for the ask stands.
+		let other = json!({ "at": "2026-10-02T11:00:00.000+02:00", "text": "error[E0499]", "note": null }).to_string();
+		let other_path = "/rust-weeks/2026-w40/pastes/2026-10-02T11%3A00%3A00.000%2B02%3A00";
+		assert_eq!(call(&app, Method::PUT, other_path, Some(&phone), None, other.as_bytes()).await.0, StatusCode::CREATED);
+		let mut conn = pool.acquire().await.unwrap();
+		let pending = mailbox_repo::pending_outgoing(&mut conn, A, "", 10).await.unwrap();
+		assert_eq!(pending.len(), 1, "once");
+		assert_eq!((pending[0].folder.as_str(), pending[0].name.as_str()), ("prompt", "rust-20261002T090100000Z.paste.json"));
+		let file: Value = serde_json::from_slice(&pending[0].body).unwrap();
+		assert_eq!(
+			file,
+			json!({ "schema": "some-ui.rust-paste/1", "prompt": stamp, "ref": "2026-w40:PASTE:2026-10-02T09:00:00.000Z", "text": "error[E0502]: cannot borrow" })
+		);
 	}
 }

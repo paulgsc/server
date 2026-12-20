@@ -299,6 +299,29 @@ fn prompt_refusal(err: drama_prompt_repo::PromptError) -> FileHostError {
 	}
 }
 
+/// Files `(name, bytes)` for the mailbox's `prompt` folder, in the caller's
+/// transaction: a drama prompt, a Rust Rounds ask, or the paste a `try` ask
+/// names. The same bytes again are nothing new.
+///
+/// # Errors
+/// 409 when the name is filed with other bytes, 500 for a storage failure or
+/// an account gone.
+pub(crate) async fn file_for_prompt(conn: &mut sqlx::SqliteConnection, subject: &str, (name, bytes): (String, Vec<u8>), at: &str) -> Result<(), FileHostError> {
+	let sha256 = hex::encode(Sha256::digest(&bytes));
+	let filed = mailbox_repo::file_outgoing(conn, subject, mailbox_repo::PROMPT, &name, &sha256, &bytes, at)
+		.await
+		.map_err(|err| match err {
+			mailbox_repo::MailboxError::Rewritten => FileHostError::Conflict("the mailbox's copy of this prompt already holds other words"),
+			mailbox_repo::MailboxError::Storage(err) => FileHostError::Sqlite(err),
+		})?;
+	if filed == mailbox_repo::Change::NoAccount {
+		// `SubjectId` found the account, so this is not reachable; if it
+		// were, the transaction is dropped and nothing is written.
+		return Err(FileHostError::OperationError("the account is gone".to_owned()));
+	}
+	Ok(())
+}
+
 /// `PUT /routine/prompts/:stamp`, the request body being the drama prompt
 /// itself, `{ stamp, text }`, or, under a `rust-` stamp, the Rust Rounds ask,
 /// `{ stamp, ask, due, ref }` (paulgsc/server#1584), in the phone's shape.
@@ -307,9 +330,9 @@ fn prompt_refusal(err: drama_prompt_repo::PromptError) -> FileHostError {
 /// `BEGIN IMMEDIATE` transaction for the mailbox's `prompt` folder, so a
 /// prompt or ask home holds is always on its way to the routine and none is
 /// filed twice. The same bytes again change nothing. Once an ask is
-/// committed, or found held, the ring marker is written afresh
-/// (`routine_ring::ring`), so the ringer starts the on-call routine when it
-/// is due. A marker that cannot be written is counted and the answer is
+/// committed, or found held, the ring marker is written afresh when its
+/// asks changed (`routine_ring::ring`), so the ringer starts the on-call
+/// routine when it is due. A marker that cannot be written is counted and the answer is
 /// still 200, the ask held: the next `PUT` of an ask, or the next start,
 /// writes it; a repeat mends a write lost with a dropped request.
 ///
@@ -334,18 +357,13 @@ pub(crate) async fn put_prompt(
 	let mut tx = db.begin_with("BEGIN IMMEDIATE").await?;
 	let (change, prompt) = drama_prompt_repo::put_prompt(&mut tx, subject.as_str(), &stamp, &body, now).await.map_err(prompt_refusal)?;
 	if change == drama_prompt_repo::Change::Added {
-		let (name, bytes) = crate::mailbox::pass::prompt_file(&prompt);
-		let sha256 = hex::encode(Sha256::digest(&bytes));
-		let filed = mailbox_repo::file_outgoing(&mut tx, subject.as_str(), mailbox_repo::PROMPT, &name, &sha256, &bytes, &filed_at)
-			.await
-			.map_err(|err| match err {
-				mailbox_repo::MailboxError::Rewritten => FileHostError::Conflict("the mailbox's copy of this prompt already holds other words"),
-				mailbox_repo::MailboxError::Storage(err) => FileHostError::Sqlite(err),
-			})?;
-		if filed == mailbox_repo::Change::NoAccount {
-			// `SubjectId` found the account, so this is not reachable; if it
-			// were, the transaction is dropped and nothing is written.
-			return Err(FileHostError::OperationError("the account is gone".to_owned()));
+		file_for_prompt(&mut tx, subject.as_str(), crate::mailbox::pass::prompt_file(&prompt), &filed_at).await?;
+		// A `try` ask's paste goes with it when home holds it already;
+		// otherwise `PUT /rust-weeks/:id/pastes/:at` files it on arrival.
+		if let drama_prompt_repo::Asked::Rust(ask) = &prompt {
+			if let Some(text) = drama_prompt_repo::paste_for(&mut tx, subject.as_str(), ask).await? {
+				file_for_prompt(&mut tx, subject.as_str(), crate::mailbox::pass::paste_file(ask, &text), &filed_at).await?;
+			}
 		}
 	}
 	tx.commit().await?;
@@ -826,5 +844,32 @@ mod tests {
 		}
 		let mut conn = state.pool.acquire().await.unwrap();
 		assert!(mailbox_repo::pending_outgoing(&mut conn, A, "", 10).await.unwrap().is_empty());
+	}
+
+	/// paulgsc/server#1584: a `try` ask whose paste home holds already is
+	/// filed with it, `<stamp>.paste.json`, in the same transaction.
+	#[tokio::test]
+	async fn a_try_ask_files_the_paste_home_holds() {
+		let state = state().await;
+		let phone = session(&state, A).await;
+		sqlx::query("INSERT INTO rust_week_paste (subject_id, week_id, at, text, note_id, received_at) VALUES (?1, '2026-w51', '2026-12-20T20:00:00.000Z', 'error[E0382]: use of moved value', NULL, 'now')")
+			.bind(A)
+			.execute(&state.pool)
+			.await
+			.unwrap();
+		let (stamp, due) = rust_now(60);
+		let paste = "2026-w51:PASTE:2026-12-20T20:00:00.000Z";
+		let sent = json!({ "stamp": stamp, "ask": "try", "due": due, "ref": paste });
+		assert_eq!(put_prompt(state.clone(), Some(&phone), &stamp, &sent).await.0, StatusCode::OK);
+		assert_eq!(put_prompt(state.clone(), Some(&phone), &stamp, &sent).await.0, StatusCode::OK);
+		let mut conn = state.pool.acquire().await.unwrap();
+		let pending = mailbox_repo::pending_outgoing(&mut conn, A, "", 10).await.unwrap();
+		let names: Vec<&str> = pending.iter().map(|file| file.name.as_str()).collect();
+		assert_eq!(names, [stamp.clone() + ".prompt.json", stamp.clone() + ".paste.json"], "each once, in the order filed");
+		let file: Value = serde_json::from_slice(&pending[1].body).unwrap();
+		assert_eq!(
+			file,
+			json!({ "schema": "some-ui.rust-paste/1", "prompt": stamp, "ref": paste, "text": "error[E0382]: use of moved value" })
+		);
 	}
 }

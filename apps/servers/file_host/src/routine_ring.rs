@@ -3,19 +3,23 @@
 //!
 //! The on-call routine is not scheduled: it starts when a Rust Rounds ask is
 //! due. [`ring`] writes `${STORAGE}/routine/ring` ([`folder`], [`RING`])
-//! with the held asks, at most `drama_prompt_repo::RING_MAX`, the latest
+//! with the unanswered asks, at most `drama_prompt_repo::RING_MAX`, the latest
 //! due, soonest first, as
-//! `{"schema":"server.routine-ring/1","at":…,"answers":false,"asks":[{"stamp","due"},…]}`:
+//! `{"schema":"server.routine-ring/1","at":…,"answers":true,"asks":[{"stamp","due"},…]}`:
 //! stamps and instants only, never a subject, a ref or what an ask is
 //! about. `answers` says whether `asks` leaves out the answered ones
-//! ([`ANSWERS`]). An empty list is written too, so the ringer's path unit
+//! ([`ANSWERS`], `true`: an ask is answered once its subject's `brief`
+//! holds the routine's `rust-answer-<digits>.json`). An empty list is written too, so the ringer's path unit
 //! fires. The ringer, a process of its own (`rust-asks-ringer` in the
 //! ledger), reads that file and nothing else of home's, and fires the
 //! routine; `file_host` never calls Anthropic and never holds its token.
 //!
 //! It is written after each `PUT` of an ask, a repeat included, so a phone's
 //! retry mends a write the first request lost; after an account's deletion,
-//! so the marker names none of its asks; and once at start. Nothing polls.
+//! so the marker names none of its asks; once at start; and after each
+//! mailbox pass that kept a file, which may be an answer. A write whose
+//! `asks` are what the marker already holds is skipped, so the ringer's path
+//! unit fires only on a change. Nothing polls.
 
 use chrono::{DateTime, SecondsFormat, Utc};
 use sqlx::SqlitePool;
@@ -47,11 +51,11 @@ const RING_TEMP: &str = "ring.tmp";
 /// What the ring marker is (agreed with the ringer, paulgsc/server#1584).
 const RING_SCHEMA: &str = "server.routine-ring/1";
 
-/// Whether `asks` leaves out the asks the routine answered: `false` while
-/// home reads no `rust-answer` file, so the ringer fires each ask once and
-/// never refires it (the coordinator's call, agreed with the ringer,
-/// 2026-12-20). It turns `true` with the change that reads the answers.
-const ANSWERS: bool = false;
+/// Whether `asks` leaves out the asks the routine answered: `true`, since
+/// `drama_prompt_repo::ring` drops each ask whose `rust-answer-<digits>.json`
+/// the subject's `brief` holds, so the ringer's refires apply (agreed with
+/// the ringer, 2026-12-20; it was `false` before home read the answers).
+const ANSWERS: bool = true;
 
 /// One write of the marker at a time, each reading after the last: a write
 /// that read before another ask's commit can never land after the write
@@ -78,6 +82,11 @@ async fn write_ring(db: &SqlitePool, folder: &Path, clock: impl FnOnce() -> Date
 	let mut conn = db.acquire().await.map_err(|err| err.to_string())?;
 	let due = drama_prompt_repo::ring(&mut conn).await.map_err(|err| err.to_string())?;
 	drop(conn);
+	if held_asks(folder).await.as_ref() == Some(&serde_json::json!(due)) {
+		// What the marker holds already: no write, so the ringer's path
+		// unit fires only when its asks change.
+		return Ok(());
+	}
 	let mut body = serde_json::json!({
 		"schema": RING_SCHEMA,
 		"at": now.to_rfc3339_opts(SecondsFormat::Millis, true),
@@ -87,6 +96,19 @@ async fn write_ring(db: &SqlitePool, folder: &Path, clock: impl FnOnce() -> Date
 	.to_string();
 	body.push('\n');
 	put_atomically(folder, body.as_bytes()).await.map_err(|err| err.to_string())
+}
+
+/// The `asks` the marker in `folder` holds now, or `None` when there is
+/// none that reads, or one of another schema or another `answers` (a marker
+/// an older build wrote), which a write then makes.
+async fn held_asks(folder: &Path) -> Option<serde_json::Value> {
+	let Ok(bytes) = tokio::fs::read(folder.join(RING)).await else {
+		return None;
+	};
+	let Ok(mut held) = serde_json::from_slice::<serde_json::Value>(&bytes) else {
+		return None;
+	};
+	(held["schema"] == RING_SCHEMA && held["answers"] == ANSWERS).then(|| held["asks"].take())
 }
 
 /// `body` as [`RING`] in `folder`: [`RING_TEMP`], synced, renamed over it, and the folder synced, so a crash leaves the
@@ -131,7 +153,7 @@ mod tests {
 		let read = || serde_json::from_slice::<serde_json::Value>(&std::fs::read(marker.join(RING)).unwrap()).unwrap();
 		assert_eq!(
 			read(),
-			serde_json::json!({ "schema": "server.routine-ring/1", "at": "2026-12-20T20:00:00.000Z", "answers": false, "asks": [] }),
+			serde_json::json!({ "schema": "server.routine-ring/1", "at": "2026-12-20T20:00:00.000Z", "answers": true, "asks": [] }),
 			"no asks, and the folder made"
 		);
 		for (subject, stamp, due) in [
@@ -155,7 +177,7 @@ mod tests {
 			serde_json::json!({
 				"schema": "server.routine-ring/1",
 				"at": "2026-12-20T20:00:00.000Z",
-				"answers": false,
+				"answers": true,
 				"asks": [
 					{ "stamp": "rust-20261101T000000000Z", "due": "2026-11-01T00:00:00.000Z" },
 					{ "stamp": "rust-20261220T195800000Z", "due": "2026-12-20T20:30:00.000Z" },
@@ -164,6 +186,16 @@ mod tests {
 			}),
 			"soonest first, past due or not"
 		);
+		// A marker an older build wrote, the same asks but `answers: false`:
+		// written over, so the ringer learns its refires now apply.
+		let mut older = read();
+		older["answers"] = serde_json::json!(false);
+		std::fs::write(marker.join(RING), older.to_string()).unwrap();
+		write_ring(&pool, &marker, || now).await.unwrap();
+		assert_eq!(read()["answers"], true);
+		let later: DateTime<Utc> = "2026-12-20T20:05:00.000Z".parse().unwrap();
+		write_ring(&pool, &marker, || later).await.unwrap();
+		assert_eq!(read()["at"], "2026-12-20T20:00:00.000Z", "the same asks: no write, so the ringer's path unit stays quiet");
 		let names: Vec<String> = std::fs::read_dir(&marker).unwrap().map(|entry| entry.unwrap().file_name().into_string().unwrap()).collect();
 		assert_eq!(names, [RING]);
 		assert!(!std::fs::read_to_string(marker.join(RING)).unwrap().contains("subject"), "no subject leaves home in it");

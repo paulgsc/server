@@ -698,6 +698,18 @@ async fn tick(db: &SqlitePool, context: &MailboxContext, cause: bell::Cause) -> 
 		return settled && !snips_failed;
 	};
 	crate::routine_watch::stamp(db, &subject, &context.schedules, chrono::Utc::now()).await;
+	// A pass that kept a file may have kept the on-call routine's answer to
+	// a Rust Rounds ask (`rust-answer-…` in `brief`), which takes the ask
+	// out of the ring marker (paulgsc/server#1584). Any file kept, not only
+	// an answer: one index read and one small write, after a pass that did
+	// work anyway.
+	let kept = match &result {
+		Ok(outcome) => outcome.kept,
+		Err(err) => err.outcome.kept,
+	};
+	if kept > 0 {
+		crate::routine_ring::ring(db).await;
+	}
 	let mut notice_failed = false;
 	if let Some(sender) = context.notice.as_deref() {
 		let told = crate::jobs_notice::run_once(db, &context.deletion, &subject, sender, chrono::Utc::now()).await;
