@@ -75,6 +75,10 @@ pub fn spawn(state: AppState, rate_limiter: Arc<HttpLimiter>, freshness: Duratio
 						&mut ring_last,
 						&crate::metrics::deploy::read_ringer(std::path::Path::new(crate::metrics::deploy::RINGER_STATE)),
 					);
+					crate::metrics::deploy::record_unfired(
+						&mut ring_last,
+						&crate::metrics::deploy::unfired_seconds(std::path::Path::new(crate::metrics::deploy::ROUTINE_DIR), chrono::Utc::now()),
+					);
 
 					// Both only read the limiter's state (eviction drops only
 					// clients whose bucket is full, which decide the same either

@@ -171,12 +171,79 @@ pub struct RingCounts {
 	pub ring_unheard: u64,
 }
 
-/// What the ringer's totals were last read as, and whether its file was
-/// unreadable at the last tick; in memory only, as [`Last`].
+/// What the ringer's totals were last read as, and whether its file, or
+/// the marker and its fires, were unreadable at the last tick; in memory
+/// only, as [`Last`].
 #[derive(Debug, Default)]
 pub struct RingLast {
 	totals: Option<RingCounts>,
 	unreadable: bool,
+	unfired_unreadable: bool,
+}
+
+/// The routine folder, `${STORAGE}/routine`: the ring marker `file_host`
+/// writes (`ring`) and the ringer's own folder (`ringer/`).
+pub const ROUTINE_DIR: &str = "/app/dbs/routine";
+
+/// How long the oldest due ask in the marker has waited with no fire kept
+/// for it, in seconds; 0 when none waits (`RoutineAskUnfired`, RA1).
+///
+/// The ringer's other alerts each need a fire to have been tried; this one
+/// sees a ringer that never runs (its units stopped, its file unreadable to
+/// it, never enabled) from the marker `file_host` writes itself and the
+/// fires the ringer keeps (`ringer/fires.json`): an ask in the first that
+/// no fire in the second names. Any fire counts, failed or not: a failing
+/// one is `RoutineRingFailing`'s.
+///
+/// # Errors
+/// The marker or the fires are there and can't be read or parsed. No
+/// marker is no ask; no fires file is no fire.
+pub fn unfired_seconds(dir: &std::path::Path, now: chrono::DateTime<chrono::Utc>) -> std::io::Result<f64> {
+	let read = |path: std::path::PathBuf| -> std::io::Result<Option<serde_json::Value>> {
+		match std::fs::read(path) {
+			Ok(bytes) => serde_json::from_slice(&bytes).map(Some).map_err(std::io::Error::other),
+			Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(None),
+			Err(err) => Err(err),
+		}
+	};
+	let marker = read(dir.join("ring"))?;
+	let fires = read(dir.join("ringer").join("fires.json"))?;
+	let named: Vec<&str> = fires
+		.as_ref()
+		.and_then(|value| value.get("fires"))
+		.and_then(serde_json::Value::as_array)
+		.into_iter()
+		.flatten()
+		.filter_map(|fire| fire.get("stamps").and_then(serde_json::Value::as_array))
+		.flatten()
+		.filter_map(serde_json::Value::as_str)
+		.collect();
+	let asks = marker.as_ref().and_then(|value| value.get("asks")).and_then(serde_json::Value::as_array);
+	let mut oldest = 0.0_f64;
+	for ask in asks.into_iter().flatten() {
+		let (Some(stamp), Some(due)) = (ask.get("stamp").and_then(serde_json::Value::as_str), ask.get("due").and_then(serde_json::Value::as_str)) else {
+			return Err(std::io::Error::other("an ask in the ring marker has no stamp or due"));
+		};
+		let due = chrono::DateTime::parse_from_rfc3339(due).map_err(std::io::Error::other)?;
+		let waited = (now - due.with_timezone(&chrono::Utc)).num_milliseconds();
+		if waited > 0 && !named.contains(&stamp) {
+			#[allow(clippy::cast_precision_loss, reason = "milliseconds of a wait under 30 days are exact in f64")]
+			let seconds = waited as f64 / 1000.0;
+			oldest = oldest.max(seconds);
+		}
+	}
+	Ok(oldest)
+}
+
+/// Export [`unfired_seconds`] as `home_routine_ask_unfired_seconds`: a gap
+/// (`NaN`) while the marker or the fires can't be read, logged once when
+/// they turn unreadable.
+pub fn record_unfired(last: &mut RingLast, read: &std::io::Result<f64>) {
+	if let (Err(err), false) = (read, last.unfired_unreadable) {
+		tracing::warn!(error = %err, "the ring marker or the ringer's fires can't be read: how long an ask waits is unknown");
+	}
+	last.unfired_unreadable = read.is_err();
+	metrics::gauge!("home_routine_ask_unfired_seconds").set(read.as_ref().map_or(f64::NAN, |seconds| *seconds));
 }
 
 /// The ringer's totals in `path`: zero before its first write.
@@ -219,7 +286,7 @@ pub fn record_ringer(last: &mut RingLast, read: &std::io::Result<RingCounts>) {
 
 #[cfg(test)]
 mod tests {
-	use super::{record_ringer, record_state, Last, RingCounts, RingLast};
+	use super::{record_ringer, record_state, unfired_seconds, Last, RingCounts, RingLast};
 	use crate::deploy::{Counts, Recorded};
 	use metrics_util::debugging::{DebugValue, DebuggingRecorder};
 
@@ -347,6 +414,35 @@ mod tests {
 		assert_eq!(ring(&mut last, &garbled()), read, "held as last read");
 		let dir = tempfile::tempdir().unwrap();
 		assert_eq!(super::read_ringer(&dir.path().join("state.json")).unwrap(), RingCounts::default(), "none yet: zero");
+	}
+
+	/// `RoutineAskUnfired`'s age: the oldest due ask the ringer kept no fire
+	/// for, 0 when none waits, and an error when either file doesn't read.
+	#[test]
+	fn an_ask_due_with_no_fire_is_aged_from_its_due() {
+		use chrono::TimeZone as _;
+		let dir = tempfile::tempdir().unwrap();
+		let now = chrono::Utc.with_ymd_and_hms(2026, 12, 20, 18, 0, 0).unwrap();
+		assert!(unfired_seconds(dir.path(), now).unwrap().abs() < f64::EPSILON, "no marker, no ask");
+		let marker = serde_json::json!({ "schema": "server.routine-ring/1", "at": "2026-12-20T17:00:00.000Z", "asks": [
+			{ "stamp": "rust-20261220T170000000Z", "due": "2026-12-20T17:50:00.000Z" },
+			{ "stamp": "rust-20261220T171000000Z", "due": "2026-12-20T17:40:00.000Z" },
+			{ "stamp": "rust-20261220T172000000Z", "due": "2026-12-20T18:30:00.000Z" },
+		] });
+		std::fs::write(dir.path().join("ring"), marker.to_string()).unwrap();
+		assert!(
+			(unfired_seconds(dir.path(), now).unwrap() - 1200.0).abs() < 1e-6,
+			"the oldest due, never fired; one not yet due is no wait"
+		);
+		std::fs::create_dir_all(dir.path().join("ringer")).unwrap();
+		let fires = serde_json::json!({ "fires": [{ "at": "2026-12-20T17:41:00Z", "stamps": ["rust-20261220T171000000Z"], "outcome": "failed" }] });
+		std::fs::write(dir.path().join("ringer/fires.json"), fires.to_string()).unwrap();
+		assert!(
+			(unfired_seconds(dir.path(), now).unwrap() - 600.0).abs() < 1e-6,
+			"a fire tried, failed or not, is the ringer running"
+		);
+		std::fs::write(dir.path().join("ringer/fires.json"), b"{").unwrap();
+		assert!(unfired_seconds(dir.path(), now).is_err(), "unreadable is never 0");
 	}
 
 	/// The deploy relay's failures are read as the runs are (RELAY, #787).

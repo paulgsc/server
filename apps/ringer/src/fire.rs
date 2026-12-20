@@ -129,6 +129,12 @@ fn unanswered(why: &str, cause: &dyn std::fmt::Display) -> Fired {
 	}
 }
 
+/// Whether curl exiting with `code` came after the request may have
+/// reached the routine (`curl --manual`, "EXIT CODES").
+const fn may_have_reached(code: Option<i32>) -> bool {
+	matches!(code, Some(18 | 28 | 52 | 55 | 56 | 92))
+}
+
 /// curl's output, `-w` writing a line with `Retry-After` and one with the
 /// status after the body: the body, the header's value and the status.
 fn split_output(stdout: &[u8]) -> Option<(&[u8], &[u8], &[u8])> {
@@ -162,10 +168,11 @@ impl Send for Curl {
 		};
 		if !output.status.success() {
 			// After the request may have reached the routine, so it may have
-			// started a session: 28, curl's time ran out; 52, an empty reply;
-			// 56, the answer broke off.
+			// started a session: 18, the answer was cut short; 28, curl's time
+			// ran out; 52, an empty reply; 55, the request broke off while
+			// sent; 56, the answer broke off; 92, an HTTP/2 stream reset.
 			let mut failed = unanswered("curl failed", &output.status);
-			if matches!(output.status.code(), Some(28 | 52 | 56)) {
+			if may_have_reached(output.status.code()) {
 				failed.outcome = Outcome::Unknown;
 			}
 			return failed;
@@ -215,6 +222,17 @@ mod tests {
 		assert_eq!(answered(503, b"{}", "120").retry_after, None, "only a 429's");
 		assert_eq!(answered(504, b"{}", "").outcome, Outcome::Unknown, "a gateway's failure may follow a session");
 		assert_eq!(answered(404, b"{}", "").outcome, Outcome::Failed);
+	}
+
+	#[test]
+	fn an_answer_cut_off_after_the_request_may_have_started_a_session() {
+		for code in [18, 28, 52, 55, 56, 92] {
+			assert!(super::may_have_reached(Some(code)), "{code}");
+		}
+		for code in [6, 7, 35, 60] {
+			assert!(!super::may_have_reached(Some(code)), "{code}: never reached it");
+		}
+		assert!(!super::may_have_reached(None), "killed before it said");
 	}
 
 	#[test]

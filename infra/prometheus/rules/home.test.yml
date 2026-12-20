@@ -939,6 +939,25 @@ tests:
         alertname: RoutineRateLimited
         exp_alerts: []
 
+  - name: an ask due 5 minutes with no fire is RoutineAskUnfired, and a fired one is not (RA1)
+    interval: 1m
+    input_series:
+      - series: 'home_routine_ask_unfired_seconds{job="file_host"}'
+        values: '0x5 60 120 180 240 300 360 420 0x10'
+    alert_rule_test:
+      - eval_time: 9m
+        alertname: RoutineAskUnfired
+        exp_alerts: []
+      - eval_time: 11m
+        alertname: RoutineAskUnfired
+        exp_alerts:
+          - exp_labels:
+              objective: RA1
+              says: "A Rust Rounds ask has been due for 5 minutes and home's ringer has not tried to fire the on-call routine for it: `systemctl status home-ringer.path home-ringer.timer home-ringer` says why."
+      - eval_time: 14m
+        alertname: RoutineAskUnfired
+        exp_alerts: []
+
   - name: a rate limit is RoutineRateLimited, and an unheard ask RoutineAskUnheard (RA1)
     interval: 1m
     input_series:
