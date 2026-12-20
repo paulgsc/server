@@ -399,7 +399,7 @@ async fn walks_share_the_one_queue_after_pages_and_before_snips_and_a_failing_on
 	hold_essay(&pool, "snipped-2026-11-22", &[(commit(0), id)]).await;
 	hold_page_essay(&pool, "paged-2026-11-23", &[super::scene(101, &actions, URL, AT)]).await;
 	hold_walk_essay(&pool, "walked-2026-11-24", &[scene(301, "jobs", None)]).await;
-	fake.run(run(1, 0), Ok(Some(bundle(&commit(0), &[(b"a", "/a")], |_| {}))));
+	fake.run(run(1, 0), Ok(Some(bundle(&commit(0), 1, &[(b"a", "/a")], |_| {}))));
 	fake.page_run(page_run(101), Ok(Some(pages_bundle(&[(b"actions-png", page_record)], |_| {}))));
 	fake.walk_run(walk_run(301), Ok(Some(walks_bundle(301, &[("jobs", 1)], |_| {}))));
 	for _ in 0..3 {

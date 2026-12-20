@@ -266,16 +266,27 @@ A list is put after the pickup's pass, inside its deadline, as part of
 - **`409`** means another attempt of that run put a different list first.
   The mailbox keeps the first, and so does home.
 - **`413` or the Worker's refusal** won't change however often it is asked.
-  It is logged by kind and settled.
-- **Any other failure** keeps the list in memory, to put again each pass
-  while the run is among the newest (at most five lists held). Its bundle is
-  never fetched again for it. A list stays held until the mailbox answers its
-  put, so a pass cut off by its deadline loses none. The pickup's pass then
-  counts as failing, as a failed fetch does, so the next pass comes at the
-  15-minute pace.
+  It is settled and said at warn, by kind.
+- **Any other failure** keeps the list in memory, to put again each pass.
+  Its bundle is never fetched again for it. A list stays held until the
+  mailbox answers its put, so a pass cut off by its deadline loses none. A
+  list fetched for an essay is held until it is put. Of the newest captures'
+  lists, at most five are held, each only while its run is among the newest.
+  The pickup's pass then counts as failing, as a failed fetch does, so the
+  next pass comes at the 15-minute pace and a mailbox that keeps refusing is
+  heard.
 
 A run whose bundle has expired, or was refused, has no list. It is settled
-without a request.
+without a request. So is a manifest whose `run` is not the run it was
+fetched as: the Worker holds a list's name to its body, so home never sends
+one whose name and body name different runs. It is said at warn
+(`run_mismatch`).
+
+**A capture whose fetch for its list fails** goes behind every other run
+not yet listed, kept in memory as an essay's commit is kept by its `.retry`
+mark, so it never holds an older capture back. That pass counts as failing,
+so a capture that keeps failing is heard. Failed looks at the newest runs
+are retried hourly and are not counted, like any other lookup.
 
 ### Call C2540: which captures home lists
 

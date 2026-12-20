@@ -573,6 +573,9 @@ pub struct Picked {
 	/// The marks of the newest runs ([`NEWEST`]) when the pass looked them
 	/// up: what the caller's memory of listed runs is pruned to.
 	pub newest: Option<Vec<String>>,
+	/// The run whose bundle the pass fetched for its list and could not, by
+	/// mark: tried again behind the other runs, and the pass is failing.
+	pub list_failed: Option<String>,
 }
 
 /// A capture's list of snips for the mailbox's `snips` folder (C2540).
@@ -583,17 +586,29 @@ pub struct List {
 	/// Its name there, `snips-<commit>-<run>.json`.
 	pub name: String,
 	/// Its manifest without whitespace, or `None` for a run that has no list
-	/// to give (its bundle expired or was refused): settled, never put.
+	/// to give (its bundle expired or was refused, or its manifest names
+	/// another run): settled, never put.
 	pub body: Option<Vec<u8>>,
+	/// Its manifest names another run than the one it was fetched as: the
+	/// mailbox holds a list's name to its body, so it is refused here.
+	pub mismatched: bool,
+	/// Fetched for a waiting essay, not for the newest captures: held to
+	/// put again whether or not its run is among the newest.
+	pub essay: bool,
 }
 
 impl List {
-	/// `run`'s list, its manifest `manifest`, as checked, or `None`.
-	fn of(run: &Run, manifest: Option<&[u8]>) -> Self {
+	/// `run`'s list, its manifest `manifest`, as checked, or `None`. A
+	/// manifest whose `run` is not `run` gives none.
+	fn of(run: &Run, manifest: Option<&[u8]>, essay: bool) -> Self {
+		let id = run.id.to_string();
+		let mismatched = manifest.is_some_and(|manifest| run_of(manifest).as_deref() != Some(id.as_str()));
 		Self {
 			run: run.mark(),
-			name: String::from("snips-") + &run.head_sha + "-" + &run.id.to_string() + ".json",
-			body: manifest.map(without_whitespace),
+			name: String::from("snips-") + &run.head_sha + "-" + &id + ".json",
+			body: manifest.filter(|_| !mismatched).map(without_whitespace),
+			mismatched,
+			essay,
 		}
 	}
 }
@@ -1031,16 +1046,19 @@ fn waits_on_a_fetch(retry: &Path, gone: &Path) -> bool {
 	}
 }
 
-/// The pickup's pass, then, when it downloaded nothing, a look at the newest
-/// captures for a list the mailbox lacks (C2540): `listed` holds the marks of
-/// the runs whose list was put or settled.
+/// The pickup's pass, then a look at the newest captures for a list.
+///
+/// The look runs when the pass downloaded nothing, for a list the mailbox
+/// lacks (C2540): `listed` holds the marks of the runs whose list was put or
+/// settled, and `tried` those whose fetch for a list failed, longest ago
+/// first, which go behind every other run.
 ///
 /// # Errors
 /// As [`run_once`].
-pub async fn run_pass<C: Capture>(db: &SqlitePool, capture: &C, essays: &Path, folders: &Folders, listed: &BTreeSet<String>) -> Result<Picked, sqlx::Error> {
+pub async fn run_pass<C: Capture>(db: &SqlitePool, capture: &C, essays: &Path, folders: &Folders, listed: &BTreeSet<String>, tried: &[String]) -> Result<Picked, sqlx::Error> {
 	let mut picked = run_once(db, capture, essays, folders).await?;
 	if !picked.downloaded {
-		list_newest(capture, &folders.snips, listed, &mut picked).await;
+		list_newest(capture, &folders.snips, listed, tried, &mut picked).await;
 	}
 	Ok(picked)
 }
@@ -1050,7 +1068,7 @@ pub async fn run_pass<C: Capture>(db: &SqlitePool, capture: &C, essays: &Path, f
 /// newest captures' look while the run is among them.
 async fn list_cached(folder: &Path, run: &Run, picked: &mut Picked) {
 	match tokio::fs::read(bundle_of(folder, &run.head_sha).join("manifest.json")).await {
-		Ok(manifest) => picked.lists.push(List::of(run, Some(&manifest))),
+		Ok(manifest) => picked.lists.push(List::of(run, Some(&manifest), true)),
 		Err(_) => picked.failures.push("drive"),
 	}
 }
@@ -1081,11 +1099,12 @@ async fn clear(path: &Path, picked: &mut Picked) {
 }
 
 /// The newest of `Snips Capture`'s [`NEWEST`] newest runs whose mark is not
-/// in `listed` gives its list: from the cache when an essay fetched its
+/// in `listed`, and not in `tried` unless every such run is (then the one
+/// tried longest ago), gives its list: from the cache when an essay fetched its
 /// commit, or else downloaded and checked whole for the list alone, its
 /// pictures dropped with the stage. A run whose bundle is gone or refused
 /// is settled with no list.
-async fn list_newest<C: Capture>(capture: &C, folder: &Path, listed: &BTreeSet<String>, picked: &mut Picked) {
+async fn list_newest<C: Capture>(capture: &C, folder: &Path, listed: &BTreeSet<String>, tried: &[String], picked: &mut Picked) {
 	let mut runs = match capture.newest().await {
 		Ok(runs) => runs,
 		Err(kind) => {
@@ -1098,14 +1117,18 @@ async fn list_newest<C: Capture>(capture: &C, folder: &Path, listed: &BTreeSet<S
 	runs.dedup_by_key(|run| run.id);
 	runs.truncate(NEWEST);
 	picked.newest = Some(runs.iter().map(Run::mark).collect());
-	let Some(run) = runs.into_iter().find(|run| !listed.contains(&run.mark())) else {
+	runs.retain(|run| !listed.contains(&run.mark()));
+	// A run whose fetch failed goes behind the others, as an essay's
+	// `.retry` does, so none holds another back.
+	let untried = runs.iter().find(|run| !tried.contains(&run.mark()));
+	let Some(run) = untried.or_else(|| tried.iter().find_map(|mark| runs.iter().find(|run| &run.mark() == mark))).cloned() else {
 		return;
 	};
 	// The cache is by commit: it holds this run's list only when its
 	// manifest names this run (a commit captured twice is two runs).
 	match tokio::fs::read(bundle_of(folder, &run.head_sha).join("manifest.json")).await {
 		Ok(manifest) if run_of(&manifest).as_deref() == Some(run.id.to_string().as_str()) => {
-			picked.lists.push(List::of(&run, Some(&manifest)));
+			picked.lists.push(List::of(&run, Some(&manifest), false));
 			return;
 		}
 		Ok(_) => {}
@@ -1140,8 +1163,11 @@ async fn list_newest<C: Capture>(capture: &C, folder: &Path, listed: &BTreeSet<S
 	clear(&zip, picked).await;
 	clear(&stage, picked).await;
 	match outcome {
-		Ok(manifest) => picked.lists.push(List::of(&run, manifest.as_deref())),
-		Err(kind) => picked.failures.push(kind),
+		Ok(manifest) => picked.lists.push(List::of(&run, manifest.as_deref(), false)),
+		Err(kind) => {
+			picked.failures.push(kind);
+			picked.list_failed = Some(run.mark());
+		}
 	}
 }
 
