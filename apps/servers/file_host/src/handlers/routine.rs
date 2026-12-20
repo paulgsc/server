@@ -306,10 +306,11 @@ fn prompt_refusal(err: drama_prompt_repo::PromptError) -> FileHostError {
 /// Kept in `drama_prompt`, and, when it is new, filed in the same
 /// `BEGIN IMMEDIATE` transaction for the mailbox's `prompt` folder, so a
 /// prompt or ask home holds is always on its way to the routine and none is
-/// filed twice. The same bytes again change nothing. Once a new ask is
-/// committed, the ring marker is written afresh (`routine_watch::ring`), so
-/// the ringer starts the on-call routine when it is due; a marker that
-/// cannot be written is counted, and the ask stays held.
+/// filed twice. The same bytes again change nothing. Once an ask is
+/// committed, or found held, the ring marker is written afresh
+/// (`routine_watch::ring`), so the ringer starts the on-call routine when it
+/// is due; a marker that cannot be written is counted, the ask stays held,
+/// and the phone's retry writes it.
 ///
 /// # Errors
 /// 401 without a session, 403 from an untrusted origin, 422 naming each
@@ -349,9 +350,11 @@ pub(crate) async fn put_prompt(
 	tx.commit().await?;
 	if change == drama_prompt_repo::Change::Added {
 		outbox.filed();
-		if matches!(prompt, drama_prompt_repo::Asked::Rust(_)) {
-			crate::routine_watch::ring(&db, std::path::Path::new(crate::routine_watch::RING_FOLDER)).await;
-		}
+	}
+	// A repeat too: a phone retries when the first answer was lost, and the
+	// marker write that request owed may have been lost with it.
+	if matches!(prompt, drama_prompt_repo::Asked::Rust(_)) {
+		crate::routine_watch::ring(&db, std::path::Path::new(crate::routine_watch::RING_FOLDER)).await;
 	}
 	Ok(Json(PromptKept { change: change.as_str(), prompt }))
 }

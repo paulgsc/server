@@ -2669,12 +2669,13 @@ nowhere is marked as such and belongs to review.
     (`Asked`) and its one writer hold, not a CHECK (call C2571). What the
     on-call routine reads of an ask is filed for the `prompt` folder in the
     same transaction: its stamp, `ask`, `due` and `ref`, never the paste or
-    take. After an ask's commit, and once at start, `file_host` writes the
-    ring marker, `${STORAGE}/routine/ring` (`routine_watch::ring`): every
-    subject's asks due within the mailbox's 30-day window, as stamps and
-    instants only, never a subject, a ref or a text. It is the table's one
-    read across subjects, a range read of `drama_prompt_by_due`, and the
-    ringer, which reads only that file, never reaches the database or the
+    take. After each `PUT` of an ask, a repeat included, and once at start,
+    `file_host` writes the ring marker, `${STORAGE}/routine/ring`
+    (`routine_watch::ring`): at most 100 asks of every subject, the latest
+    due, as stamps and instants only, never a subject, a ref or a text. It
+    is the table's one read across subjects, read from the end of
+    `drama_prompt_by_due`, and the ringer, which reads only that file, never
+    reaches the database or the
     mailbox. My data does not count an ask as a scene ask (invariant 33).
     *Enforced by* `drama_prompt_repo`'s `the_table_holds_exactly_its_described_columns`,
     `a_prompt_is_stored_once_and_never_replaced` (an `UPDATE` is refused),
@@ -2684,7 +2685,7 @@ nowhere is marked as such and belongs to review.
     `the_migration_round_trips_and_refuses_to_drop_a_record` and
     `the_record_leaves_with_the_account`, `a_rust_ask_is_stored_once_and_never_replaced`,
     `the_type_holds_the_drama_and_rust_rule`, `an_asks_refusals_name_each_field`,
-    `the_ring_reads_every_subjects_asks_due_in_the_window` and
+    `the_ring_reads_every_subjects_latest_asks` and
     `the_ask_migration_round_trips_and_refuses_to_drop_an_ask`, `handlers::routine`'s
     `a_drama_prompt_is_kept_once_and_filed_once_as_text`,
     `a_prompt_the_mailbox_would_refuse_is_refused_and_nothing_is_filed`,

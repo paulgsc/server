@@ -279,7 +279,8 @@ fn moment(stamp: &str) -> Option<(Prefix, DateTime<Utc>)> {
 	let Ok(at) = DateTime::parse_from_rfc3339(&instant) else {
 		return None;
 	};
-	Some((prefix, at.with_timezone(&Utc)))
+	// A leap second (`:60`), which chrono reads and the mailbox does not.
+	(at.timestamp_subsec_nanos() < 1_000_000_000).then(|| (prefix, at.with_timezone(&Utc)))
 }
 
 /// Whether `stamp` is a stamp the table holds: `drama-` or `rust-`, then
@@ -302,7 +303,8 @@ fn instant(at: &str) -> Option<DateTime<Utc>> {
 		return None;
 	};
 	let parsed = parsed.with_timezone(&Utc);
-	(canonical(&parsed) == at).then_some(parsed)
+	// A leap second (`:60`), which chrono reads and the mailbox does not.
+	(canonical(&parsed) == at && parsed.timestamp_subsec_nanos() < 1_000_000_000).then_some(parsed)
 }
 
 /// Whether `of_ref` is the shape `kind` names: `<week>:PASTE:<at>` or
@@ -401,7 +403,7 @@ pub fn parse(stamp: &str, body: &[u8], now: DateTime<Utc>) -> Result<Asked, Vec<
 	let prompt: Prompt = serde_json::from_slice(body).map_err(|_| vec![("body", "is not the shape a prompt has: { stamp, text }")])?;
 	let mut problems = Vec::new();
 	if !matches!(moment(stamp), Some((Prefix::Drama, _))) {
-		problems.push(("stamp", "must be the prompt's stamp: drama- or rust- and a UTC moment, YYYYMMDDTHHMMSSmmmZ"));
+		problems.push(("stamp", "must be the prompt's stamp: drama- and a UTC moment, YYYYMMDDTHHMMSSmmmZ"));
 	} else if prompt.stamp != stamp {
 		problems.push(("stamp", "must be the stamp the path names"));
 	}
@@ -522,10 +524,10 @@ pub async fn put_prompt(conn: &mut SqliteConnection, subject: &str, stamp: &str,
 	Ok((Change::Added, asked))
 }
 
-/// How far back the ring marker reads a `due`: the mailbox archives a
-/// `prompt` file 30 days after it is put, so an older ask is no longer in
-/// its listing.
-pub const RING_WINDOW_DAYS: i64 = 30;
+/// The most asks the ring marker holds (agreed with the ringer,
+/// paulgsc/server#1584): the latest due, so an old ask never answered can
+/// never push a new one out.
+pub const RING_MAX: i64 = 100;
 
 /// One ask in the ring marker: its stamp and when it is due.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -534,30 +536,31 @@ pub struct Due {
 	pub due: String,
 }
 
-/// Every Rust Rounds ask, of any subject, due no earlier than
-/// [`RING_WINDOW_DAYS`] before `now`, soonest first, then by stamp, each
-/// stamp and due once.
+/// The [`RING_MAX`] Rust Rounds asks, of any subject, due latest, past or
+/// future, answered soonest first, then by stamp, each stamp and due once.
 ///
 /// The one read across subjects (paulgsc/server#1584): it answers what the
 /// ringer may read, a stamp and an instant, never a subject, a ref or a
-/// text. It is a range read of `drama_prompt_by_due`.
+/// text. It reads `drama_prompt_by_due` from its end, at most [`RING_MAX`]
+/// entries.
 ///
 /// # Errors
 /// Any `sqlx` failure.
-pub async fn ring(conn: &mut SqliteConnection, now: DateTime<Utc>) -> Result<Vec<Due>, sqlx::Error> {
-	let since = canonical(&(now - Duration::days(RING_WINDOW_DAYS)));
-	sqlx::query_as!(
+pub async fn ring(conn: &mut SqliteConnection) -> Result<Vec<Due>, sqlx::Error> {
+	let mut due = sqlx::query_as!(
 		Due,
-		r#"SELECT DISTINCT stamp AS "stamp!", due AS "due!" FROM drama_prompt WHERE due >= ?1 ORDER BY due, stamp"#,
-		since
+		r#"SELECT DISTINCT stamp AS "stamp!", due AS "due!" FROM drama_prompt WHERE due IS NOT NULL ORDER BY due DESC, stamp DESC LIMIT ?1"#,
+		RING_MAX
 	)
 	.fetch_all(&mut *conn)
-	.await
+	.await?;
+	due.reverse();
+	Ok(due)
 }
 
 #[cfg(test)]
 mod tests {
-	use super::{carries, is_ask_ref, is_stamp, parse, put_prompt, ring, AskKind, Asked, Change, Due, PromptError, MAX_TEXT_BYTES};
+	use super::{carries, is_ask_ref, is_stamp, parse, put_prompt, ring, AskKind, Asked, Change, Due, PromptError, MAX_TEXT_BYTES, RING_MAX};
 	use chrono::{DateTime, Utc};
 	use serde_json::{json, Value};
 	use sqlx::{sqlite::SqlitePoolOptions, SqlitePool};
@@ -738,10 +741,10 @@ mod tests {
 		assert!(is_ask_ref(AskKind::Try, PASTE) && is_ask_ref(AskKind::Focus, FOCUS));
 	}
 
-	/// The ringer's read: every subject's asks in the window, soonest first,
-	/// each stamp and due once; no drama prompt, nothing older.
+	/// The ringer's read: every subject's asks, soonest first, each stamp
+	/// and due once, no drama prompt; past the cap, the latest due.
 	#[tokio::test]
-	async fn the_ring_reads_every_subjects_asks_due_in_the_window() {
+	async fn the_ring_reads_every_subjects_latest_asks() {
 		let pool = pool().await;
 		let later = "rust-20261101T085000000Z";
 		put(&pool, A, &asked(STAMP, "Write the next scene.")).await.unwrap();
@@ -754,23 +757,35 @@ mod tests {
 		};
 		let mut conn = pool.acquire().await.unwrap();
 		assert_eq!(
-			ring(&mut conn, now()).await.unwrap(),
+			ring(&mut conn).await.unwrap(),
 			[at(later, "2026-11-01T10:00:00.000Z"), at(RUST, "2026-11-02T10:00:00.000Z")]
 		);
-		let month_on: DateTime<Utc> = "2026-12-02T10:00:00.000Z".parse().unwrap();
-		assert_eq!(
-			ring(&mut conn, month_on).await.unwrap(),
-			[at(RUST, "2026-11-02T10:00:00.000Z")],
-			"30 days back, to the millisecond"
-		);
-		assert!(ring(&mut conn, "2026-12-02T10:00:00.001Z".parse().unwrap()).await.unwrap().is_empty());
-		let plan: Vec<(i64, i64, i64, String)> = sqlx::query_as("EXPLAIN QUERY PLAN SELECT DISTINCT stamp, due FROM drama_prompt WHERE due >= '2026-10-01' ORDER BY due, stamp")
-			.fetch_all(&mut *conn)
-			.await
-			.unwrap();
+		for n in 0..RING_MAX {
+			let two = |n: i64| if n < 10 { String::from("0") + &n.to_string() } else { n.to_string() };
+			let (hour, minute) = (two(n / 60), two(n % 60));
+			sqlx::query("INSERT INTO drama_prompt (subject_id, stamp, text, ask, due, ref, written_at) VALUES (?1, ?2, '', 'try', ?3, ?4, 'now')")
+				.bind(A)
+				.bind(String::from("rust-20261103T") + &hour + &minute + "00000Z")
+				.bind(String::from("2026-11-03T") + &hour + ":" + &minute + ":00.000Z")
+				.bind(PASTE)
+				.execute(&mut *conn)
+				.await
+				.unwrap();
+		}
+		let held = ring(&mut conn).await.unwrap();
+		assert_eq!(held.len(), 100, "at most RING_MAX");
+		assert_eq!(held[0], at("rust-20261103T000000000Z", "2026-11-03T00:00:00.000Z"), "the latest due kept");
+		assert!(!held.iter().any(|kept| kept.stamp == RUST || kept.stamp == later), "the earliest let go");
+		assert_eq!(held[99].due, "2026-11-03T01:39:00.000Z", "soonest first, the latest last");
+		let plan: Vec<(i64, i64, i64, String)> =
+			sqlx::query_as("EXPLAIN QUERY PLAN SELECT DISTINCT stamp, due FROM drama_prompt WHERE due IS NOT NULL ORDER BY due DESC, stamp DESC LIMIT ?1")
+				.bind(RING_MAX)
+				.fetch_all(&mut *conn)
+				.await
+				.unwrap();
 		assert!(
 			plan.iter().any(|(_, _, _, detail)| detail.contains("drama_prompt_by_due")),
-			"a range read of the index: {plan:?}"
+			"the index, read from its end: {plan:?}"
 		);
 	}
 

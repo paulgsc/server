@@ -20,8 +20,8 @@
 -- rebuild for every change to it.
 --
 -- The ring marker's read (`drama_prompt_repo::ring`) is the one read across
--- subjects: the asks whose `due` falls within the mailbox's 30-day archive
--- window, by this index, and only their stamps and dues.
+-- subjects: at most 100 asks, the latest due, by this index read from its
+-- end, and only their stamps and dues.
 ALTER TABLE drama_prompt ADD COLUMN ask TEXT;
 ALTER TABLE drama_prompt ADD COLUMN due TEXT;
 ALTER TABLE drama_prompt ADD COLUMN ref TEXT;

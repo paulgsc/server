@@ -122,7 +122,7 @@ const TABLE_LIFECYCLE: &[(&str, Lifecycle, &str)] = &[
 		Corpus,
 		"one row per publication of corpus content (the nudge's epoch); only appended today, but no trigger holds it",
 	),
-	("drama_prompt", AppendOnly, "each next-scene prompt the owner asked for (HF4)"),
+	("drama_prompt", AppendOnly, "each next-scene prompt the owner asked for (HF4), and each Rust Rounds ask (RR36)"),
 	(
 		"engagement_charge",
 		State,
