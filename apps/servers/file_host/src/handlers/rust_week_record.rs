@@ -11,7 +11,8 @@
 //! the deadline, the final after it), the takes of the week's opening it
 //! plays (paulgsc/some-ui#3269, C736: for each question, the newest kept
 //! take of its answer from that week or an earlier one), the errors pasted
-//! in it, and how often each ticket was opened, read from the phone's
+//! in it, the friction said in it (RR33, from the voice notes), and how
+//! often each ticket was opened, read from the phone's
 //! engagement events in `app_event` (CK2, ENG4) rather than a counter of
 //! its own. A ticket no take answered by the deadline is a silence, and the
 //! record says so whether or not the phone ever sent anything: not answering
@@ -103,6 +104,27 @@ pub struct WeekRecord {
 	pub unanswered: Vec<String>,
 	/// The errors pasted in the week, in the order they were made.
 	pub pastes: Vec<StoredPaste>,
+	/// What was in the way, said at a ticket's fork (RR33,
+	/// paulgsc/some-ui#4055; contract epoch 41): every friction take the
+	/// subject holds said in this week (`<week>:<ticket>:<n>:friction`), in
+	/// the order they were recorded. Read from the voice notes, never the
+	/// send, so friction said after the deadline is listed too and never
+	/// touches the draft; a take deleted from My data is not. Never scored:
+	/// a send naming one as an answer is refused.
+	pub friction: Vec<FrictionRecord>,
+}
+
+/// One friction take of a week ([`WeekRecord::friction`]).
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FrictionRecord {
+	pub ticket: String,
+	/// The fork it was said at, counted from 1.
+	pub fork: u8,
+	/// The take's voice-note id.
+	pub take: String,
+	/// When it was recorded, as home keeps it.
+	pub recorded_at: String,
 }
 
 /// When a week was sent.
@@ -471,6 +493,16 @@ pub(crate) async fn week_record(conn: &mut SqliteConnection, subject: &str, week
 		});
 	}
 	let opening = opening(&mut *conn, subject, &week).await?;
+	let friction = voice_repo::frictions(&mut *conn, subject, &week.id)
+		.await?
+		.into_iter()
+		.map(|each| FrictionRecord {
+			ticket: each.ticket,
+			fork: each.fork,
+			take: each.take,
+			recorded_at: each.recorded_at,
+		})
+		.collect();
 	Ok(Some(WeekRecord {
 		week: week.id,
 		opens: window.opens,
@@ -485,6 +517,7 @@ pub(crate) async fn week_record(conn: &mut SqliteConnection, subject: &str, week
 		opening,
 		unanswered,
 		pastes,
+		friction,
 	}))
 }
 

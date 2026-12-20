@@ -19,7 +19,7 @@
 
 use crate::{
 	bite_match::{Method, Reason},
-	day_of, is_interview_ref, is_opening_question, is_point, How, Mode, Of, VoiceError, OPENING,
+	day_of, is_interview_ref, is_opening_question, is_point, is_rust_round_ref, How, Mode, Of, VoiceError, OPENING,
 };
 use game_scenarios::{Half, Phase, Scenario};
 use rust_round_repo::{
@@ -373,6 +373,8 @@ fn rust_round(of_ref: &str) -> About {
 		(true, Some(OPENING), Some(n)) if is_opening_question(n) => (owned(first), None, None, None, None, None),
 		(true, Some(ticket), None) if is_ticket_key(ticket) => (owned(first), owned(ticket), None, None, None, None),
 		(true, Some(ticket), Some(n)) if is_ticket_key(ticket) && is_point(n) => (owned(first), owned(ticket), n.parse().ok(), None, None, None),
+		// RR33: friction at a fork names its ticket and no point: it answers none.
+		(true, Some(ticket), Some(_)) if is_ticket_key(ticket) && is_rust_round_ref(of_ref) => (owned(first), owned(ticket), None, None, None, None),
 		(_, Some(card), _) => (None, None, None, owned(first), owned(card), None),
 		(_, None, _) => (None, None, None, None, None, None),
 	};
@@ -661,7 +663,8 @@ mod tests {
 		);
 		// RR24: a take of one point names its ticket and point, read from the
 		// `ref`; a take of the whole ticket names no point.
-		for (of_ref, point) in [("2026-w47:QM-312:2", Some(2)), ("2026-w47:QM-312", None)] {
+		// RR33: a friction take names its ticket and no point.
+		for (of_ref, point) in [("2026-w47:QM-312:2", Some(2)), ("2026-w47:QM-312", None), ("2026-w47:QM-312:2:friction", None)] {
 			assert_eq!(
 				about(Of::RustRound, of_ref, None).detail,
 				Detail::RustRound {

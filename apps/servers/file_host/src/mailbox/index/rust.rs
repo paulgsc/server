@@ -9,8 +9,10 @@
 //! and for each of its points answered on its own (RR24), the takes of the
 //! week's opening it plays (paulgsc/some-ui#3269), the owner's
 //! decision at each fork the send carried (RR29, paulgsc/some-ui#3257),
-//! and the errors pasted in the week, which the next week is seeded from
-//! (paulgsc/some-ui#2685).
+//! the errors pasted in the week, which the next week is seeded from
+//! (paulgsc/some-ui#2685), and the friction takes said in it (RR33,
+//! paulgsc/some-ui#4055), whose transcripts the routine pulls as it does
+//! every take's.
 //!
 //! `{"schema":"some-ui.routine-index/1","routine":"rust","asOf","weeks":[…]}`:
 //! `weeks` is every final week among the [`NEWEST_WEEKS`] newest weeks home
@@ -39,7 +41,8 @@
 //!
 //! **Bounded per pass.** One read of the newest [`NEWEST_WEEKS`] weeks off the
 //! key's range, one of the subject's drafts, and per closed week its send,
-//! pastes and opens, each a keyed read; a write only for a week with a draft
+//! pastes, opens and friction takes, each a keyed read (the friction one
+//! range of `voice_note_by_ref`); a write only for a week with a draft
 //! past its deadline, which happens once a week.
 //!
 //! **What it carries:** the subject's own weeks, and nothing beyond them: a
@@ -205,7 +208,7 @@ pub(in crate::mailbox) async fn put_rust_index<T: MailboxTransport>(
 #[cfg(test)]
 mod tests {
 	use super::{fitted, rust_index};
-	use crate::handlers::rust_week_record::{OpeningRecord, PointRecord, SentAt, TicketRecord, WeekRecord};
+	use crate::handlers::rust_week_record::{FrictionRecord, OpeningRecord, PointRecord, SentAt, TicketRecord, WeekRecord};
 	use crate::mailbox::pass::MAILBOX_BODY_CEILING;
 	use rust_round_repo::sent::StoredPaste;
 	use serde_json::{json, Value};
@@ -263,6 +266,12 @@ mod tests {
 				})
 				.into_iter()
 				.collect(),
+			friction: vec![FrictionRecord {
+				ticket: String::from("QM-2"),
+				fork: 1,
+				take: String::from("f1"),
+				recorded_at: String::from("2026-11-16T08:00:00.000Z"),
+			}],
 		}
 	}
 
@@ -291,6 +300,8 @@ mod tests {
 					"opening": [{ "n": 1, "take": "2026-w45:opening:1", "recordedAt": "2026-11-04T16:00:00.000Z", "week": "2026-w45", "version": 1, "ms": 24_000 }],
 					"unanswered": ["QM-2"],
 					"pastes": [{ "at": "2026-11-13T09:00:00.000Z", "text": "error[E0502]: cannot borrow", "note": null, "receivedAt": "2026-11-17T09:00:00.000Z" }],
+					// RR33 (paulgsc/some-ui#4055): the friction said in the week, from the voice notes.
+					"friction": [{ "ticket": "QM-2", "fork": 1, "take": "f1", "recordedAt": "2026-11-16T08:00:00.000Z" }],
 				}],
 			})
 		);

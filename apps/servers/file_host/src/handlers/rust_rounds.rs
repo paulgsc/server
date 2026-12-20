@@ -1094,6 +1094,7 @@ mod tests {
 				"opening": [],
 				"unanswered": ["QM-2", "QM-3"],
 				"pastes": [{ "at": "2026-10-02T09:00:00.000Z", "text": "error[E0502]: cannot borrow", "note": null, "receivedAt": record["pastes"][0]["receivedAt"] }],
+				"friction": [],
 			}),
 			"the open after the deadline and B's are not counted"
 		);
@@ -1326,6 +1327,99 @@ mod tests {
 		assert!(refused["error"]["details"]["answers[0].take"].is_array(), "{refused}");
 		let (status, _, _) = call(&app, Method::PUT, SENT, Some(&phone), None, &send("2026-10-14T09:01:00.000Z", "not-yet")).await;
 		assert_eq!(status, StatusCode::CREATED, "a take home does not hold yet is not refused");
+	}
+
+	/// A Rust Rounds voice note home holds, said for `of_ref` and recorded
+	/// `at`.
+	async fn hold_note_at(pool: &SqlitePool, subject: &str, note: &str, of_ref: &str, at: &str) {
+		sqlx::query(
+			"INSERT INTO voice_note (subject_id, note_id, of_kind, of_ref, recorded_at, content_type, size, sha256, stored_at)
+			 VALUES (?1, ?2, 'rust-round', ?3, ?4, 'audio/ogg', 4, 's', 'now')",
+		)
+		.bind(subject)
+		.bind(note)
+		.bind(of_ref)
+		.bind(at)
+		.execute(pool)
+		.await
+		.unwrap();
+	}
+
+	/// RR33 (paulgsc/some-ui#4055, C2551): a friction take is never an
+	/// answer. A send naming one for the ticket and point its `ref` names is
+	/// refused as a take said elsewhere, and nothing is drafted; the week's
+	/// record lists it all the same, from the voice notes.
+	#[tokio::test]
+	async fn a_friction_take_is_refused_as_an_answer_and_listed_on_the_record() {
+		const SENT: &str = "/rust-weeks/2026-w53/sent";
+		const RECORD: &str = "/rust-weeks/2026-w53/record";
+		let state = state().await;
+		let pool = state.pool.clone();
+		let phone = session(&state, A, Carrier::Bearer).await;
+		let app = module().into_table_router().with_state(state);
+		// QM-1 has two speak-to points, so its point 1 is an answer a send may name.
+		let ticket = |key: &str| json!({ "id": key, "program": "fn main() {}\n", "speakTo": ["a", "b"] });
+		let week = json!({
+			"schema": "some-ui.rust-week/1", "id": "2026-w53", "opens": "2026-10-12T00:00:00-07:00", "due": "2099-12-31T23:59:00-08:00",
+			"tickets": [ticket("QM-1"), ticket("QM-2"), ticket("QM-3")],
+		})
+		.to_string();
+		hold_file(&pool, A, 3, &rust_round_repo::week::mailbox_name("2026-w53"), &week).await;
+		let read = rust_round_repo::week::read(week.as_bytes()).unwrap();
+		rust_round_repo::queue_week(&mut pool.acquire().await.unwrap(), &read, "2026-09-28T08:00:00.000Z")
+			.await
+			.unwrap();
+		hold_note_at(&pool, A, "stuck", "2026-w53:QM-1:1:friction", "2026-10-13T18:00:00.000Z").await;
+		let send = json!({
+			"week": "2026-w53", "at": "2026-10-14T09:00:00.000Z",
+			"answers": [{ "ticket": "QM-1", "point": 1, "take": "stuck", "recordedAt": "2026-10-13T18:00:00.000Z" }],
+			"passed": ["QM-2", "QM-3"],
+		})
+		.to_string();
+		let (status, _, refused) = call(&app, Method::PUT, SENT, Some(&phone), None, send.as_bytes()).await;
+		assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "friction is never scored");
+		assert_eq!(refused["error"]["details"]["answers[0].take"], json!([rust_round_repo::sent::TAKE_ELSEWHERE]), "{refused}");
+		let drafts: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM rust_week_draft").fetch_one(&pool).await.unwrap();
+		assert_eq!(drafts, 0, "a refused send drafts nothing");
+		let (status, _, record) = call(&app, Method::GET, RECORD, Some(&phone), None, b"").await;
+		assert_eq!(status, StatusCode::OK);
+		assert_eq!(record["sent"], Value::Null);
+		assert_eq!(
+			record["friction"],
+			json!([{ "ticket": "QM-1", "fork": 1, "take": "stuck", "recordedAt": "2026-10-13T18:00:00.000Z" }])
+		);
+	}
+
+	/// RR33: a closed week's record lists every friction take its subject
+	/// holds said in it, in recorded order, said after the deadline or not,
+	/// and none deleted from My data, of another week, or of another
+	/// subject; the week's final is what it was.
+	#[tokio::test]
+	async fn a_closed_weeks_record_lists_its_friction_from_the_voice_notes() {
+		const RECORD: &str = "/rust-weeks/2026-w40/record";
+		let state = state().await;
+		let pool = state.pool.clone();
+		let phone = session(&state, A, Carrier::Bearer).await;
+		let app = module().into_table_router().with_state(state);
+		hold_dated_week(&pool, A, 1, "2026-w40", "2026-09-28T00:00:00-07:00", "2026-10-04T23:59:00-07:00").await;
+		hold_note_at(&pool, A, "after", "2026-w40:QM-3:2:friction", "2026-10-06T09:00:00.000Z").await;
+		hold_note_at(&pool, A, "before", "2026-w40:QM-1:1:friction", "2026-10-02T09:00:00.000Z").await;
+		hold_note_at(&pool, A, "gone", "2026-w40:QM-2:1:friction", "2026-10-03T09:00:00.000Z").await;
+		delete_note(&pool, A, "gone").await;
+		hold_note_at(&pool, A, "next-week", "2026-w41:QM-1:1:friction", "2026-10-06T09:00:00.000Z").await;
+		hold_note_at(&pool, A, "answer", "2026-w40:QM-1:1", "2026-10-02T08:00:00.000Z").await;
+		hold_note_at(&pool, B, "theirs", "2026-w40:QM-1:1:friction", "2026-10-02T09:00:00.000Z").await;
+		let (status, _, record) = call(&app, Method::GET, RECORD, Some(&phone), None, b"").await;
+		assert_eq!(status, StatusCode::OK);
+		assert_eq!((&record["closed"], &record["sent"]), (&json!(true), &Value::Null));
+		assert_eq!(
+			record["friction"],
+			json!([
+				{ "ticket": "QM-1", "fork": 1, "take": "before", "recordedAt": "2026-10-02T09:00:00.000Z" },
+				{ "ticket": "QM-3", "fork": 2, "take": "after", "recordedAt": "2026-10-06T09:00:00.000Z" },
+			])
+		);
+		assert_eq!(record["unanswered"], json!(["QM-1", "QM-2", "QM-3"]), "friction answers nothing");
 	}
 
 	/// Before the deadline every send is a draft: a later one replaces it, an

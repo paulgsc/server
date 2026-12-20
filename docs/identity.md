@@ -1528,7 +1528,10 @@ nowhere is marked as such and belongs to review.
     week's ticket (RR13, paulgsc/some-ui#2688), `<week>:<ticket>` such as
     `2026-w46:QM-311`, which no card's ref can read as, or for the answer to
     a week's opening question n (paulgsc/some-ui#3269, C736),
-    `<week>:opening:<n>`, the week it was said in
+    `<week>:opening:<n>`, the week it was said in, or for what was in the
+    way at a ticket's fork n (RR33, paulgsc/some-ui#4055, C2551),
+    `<week>:<ticket>:<n>:friction`, which is never an answer: a send naming
+    one is a `422`, and the week's record lists it from the notes
     (`voice_repo::is_rust_round_ref`; any other `ref` is a `422`). It
     carries nothing beside it (`20261102000100_add_rust_round_to_voice_note`),
     is heard by the transcriber like every note, and has its transcript
