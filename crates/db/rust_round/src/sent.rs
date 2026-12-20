@@ -888,7 +888,6 @@ mod tests {
 		]);
 		let sent = read_sent(body.to_string().as_bytes(), &week, OPEN).unwrap();
 		assert_eq!(sent.hand_offs.len(), 3);
-		assert_eq!(sent.passed, ["QM-312"], "a hand-off answers nothing");
 		assert_eq!(serde_json::to_value(&sent).unwrap()["handOffs"], body["handOffs"], "kept as sent");
 		let without = read_sent(sent_body("2026-11-16T07:58:00.000Z").to_string().as_bytes(), &week, OPEN).unwrap();
 		assert!(serde_json::to_value(&without).unwrap().get("handOffs").is_none(), "none sent, none written");

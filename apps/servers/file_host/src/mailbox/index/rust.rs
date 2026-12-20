@@ -45,7 +45,8 @@
 //! **What it carries:** the subject's own weeks, and nothing beyond them: a
 //! take is named by its voice note's id, never audio (docs/identity.md
 //! invariant 23), and a paste is the owner's own error text, which the
-//! routine reads. No peer address or client id is in any record. Nothing of a
+//! routine reads. A ticket's hand-offs (RR35) are moments and which model
+//! it came back with, never words. No peer address or client id is in any record. Nothing of a
 //! record reaches a log line.
 //!
 //! **Too big:** a body over the mailbox's ceiling drops its oldest weeks until
