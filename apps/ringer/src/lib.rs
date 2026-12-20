@@ -77,12 +77,12 @@ pub fn tick(dir: &Path, now: DateTime<Utc>, send: &mut dyn fire::Send) -> Ticked
 }
 
 fn run(dir: &Path, now: DateTime<Utc>, send: &mut dyn fire::Send) -> Result<Ticked, Broken> {
-	let asks = marker::read(dir)?;
+	let ring = marker::read(dir)?;
 	let folder = record::folder(dir);
 	let kept = record::fires(&folder)?;
 	let mut counts = record::counts(&folder)?;
-	let asked: Vec<(String, DateTime<Utc>)> = asks.into_iter().map(|ask| (ask.stamp, ask.due)).collect();
-	let decided = plan::plan(&asked, &kept, now);
+	let asked: Vec<(String, DateTime<Utc>)> = ring.asks.into_iter().map(|ask| (ask.stamp, ask.due)).collect();
+	let decided = plan::plan(&asked, &kept, now, ring.answers);
 	let mut fires = kept;
 	let mut ticked = Ticked::Quiet;
 	if !decided.unheard.is_empty() {
@@ -166,8 +166,13 @@ mod tests {
 	}
 
 	fn ring(dir: &Path, asks: &[(&str, &str)]) {
+		ring_with(dir, asks, true);
+	}
+
+	/// The marker, with `answers` as `file_host` writes it.
+	fn ring_with(dir: &Path, asks: &[(&str, &str)], answers: bool) {
 		let asks: Vec<serde_json::Value> = asks.iter().map(|(stamp, due)| serde_json::json!({ "stamp": stamp, "due": due })).collect();
-		let body = serde_json::json!({ "schema": "server.routine-ring/1", "at": "2026-12-20T17:00:00Z", "asks": asks });
+		let body = serde_json::json!({ "schema": "server.routine-ring/1", "at": "2026-12-20T17:00:00Z", "answers": answers, "asks": asks });
 		std::fs::write(dir.join("ring"), body.to_string()).unwrap();
 	}
 
@@ -198,6 +203,31 @@ mod tests {
 		ring(dir.path(), &[]);
 		assert_eq!(tick(dir.path(), now() + Duration::hours(2), &mut stand), Ticked::Quiet);
 		assert_eq!(stand.fired, 2);
+	}
+
+	/// Before home drops answered asks (`answers: false`), each ask is fired
+	/// once: never refired, never unheard, however long it stays listed.
+	#[test]
+	fn without_answers_each_ask_is_fired_once_and_never_unheard() {
+		let dir = tempfile::tempdir().unwrap();
+		let mut stand = Stand { fired: 0, answer: Outcome::Fired };
+		ring_with(dir.path(), &[("rust-20261220T170000000Z", "2026-12-20T17:30:00Z")], false);
+		assert_eq!(tick(dir.path(), now(), &mut stand), Ticked::Fired(Outcome::Fired));
+		for hours in 1..6 {
+			assert_eq!(tick(dir.path(), now() + Duration::hours(hours), &mut stand), Ticked::Quiet);
+		}
+		ring_with(
+			dir.path(),
+			&[("rust-20261220T170000000Z", "2026-12-20T17:30:00Z"), ("rust-20261220T200000000Z", "2026-12-20T20:00:00Z")],
+			false,
+		);
+		assert_eq!(
+			tick(dir.path(), now() + Duration::hours(6), &mut stand),
+			Ticked::Fired(Outcome::Fired),
+			"a new ask has its one"
+		);
+		assert_eq!(stand.fired, 2);
+		assert_eq!(record::counts(&dir.path().join("ringer")).unwrap().ring_unheard, 0);
 	}
 
 	#[test]

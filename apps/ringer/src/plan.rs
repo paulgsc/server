@@ -18,6 +18,9 @@
 //! - **A fire that may have started a session counts as one**: a timeout, or
 //!   one kept before it was sent whose answer was never kept.
 //! - **No hour holds more than [`MOST_PER_HOUR`] fires**, whatever the asks.
+//! - **Until the marker drops answered asks** (its `answers` false), an ask
+//!   still listed may be answered: it is fired once, never refired and never
+//!   unheard. The refires and the unheard end apply once `answers` is true.
 //! - **An ask fired the most times and still unanswered** [`REFIRE_AFTER`]
 //!   after the last is unheard: kept once, so the owner hears of it once.
 
@@ -69,7 +72,7 @@ pub struct Plan {
 /// What to do for `asks` (each stamp and due) at `now`, given every fire
 /// kept, oldest first.
 #[must_use]
-pub fn plan(asks: &[(String, DateTime<Utc>)], fires: &[Fire], now: DateTime<Utc>) -> Plan {
+pub fn plan(asks: &[(String, DateTime<Utc>)], fires: &[Fire], now: DateTime<Utc>, answers: bool) -> Plan {
 	let mut plan = Plan::default();
 	// Every fire, of any ask, holds them all: the latest fire, when it
 	// failed, holds every ask for its wait (a refused token or a rate limit
@@ -90,6 +93,11 @@ pub fn plan(asks: &[(String, DateTime<Utc>)], fires: &[Fire], now: DateTime<Utc>
 			continue;
 		}
 		let started: Vec<DateTime<Utc>> = of_ask.iter().filter(|(fire, _)| may_have_started(fire.outcome)).map(|(_, at)| *at).collect();
+		// Until the marker drops answered asks, one still listed may be
+		// answered: fired once, never again, and never unheard.
+		if !answers && !started.is_empty() {
+			continue;
+		}
 		let last_started = started.iter().max();
 		let waited = last_started.is_none_or(|last| now - *last >= REFIRE_AFTER);
 		if !waited {
@@ -139,7 +147,7 @@ mod tests {
 	}
 
 	fn fires_for(fires: &[Fire]) -> Plan {
-		plan(&[ask(STAMP, now() - Duration::minutes(1))], fires, now())
+		plan(&[ask(STAMP, now() - Duration::minutes(1))], fires, now(), true)
 	}
 
 	#[test]
@@ -149,7 +157,12 @@ mod tests {
 			ask("rust-20261220T175900000Z", now()),
 			ask("rust-20261220T180100000Z", now() + Duration::minutes(1)),
 		];
-		assert_eq!(plan(&asks, &[], now()).fire, ["rust-20261220T170000000Z", "rust-20261220T175900000Z"]);
+		assert_eq!(plan(&asks, &[], now(), true).fire, ["rust-20261220T170000000Z", "rust-20261220T175900000Z"]);
+		assert_eq!(
+			plan(&asks, &[], now(), false).fire,
+			["rust-20261220T170000000Z", "rust-20261220T175900000Z"],
+			"the same first fire either way"
+		);
 	}
 
 	#[test]
@@ -208,6 +221,23 @@ mod tests {
 		let busy: Vec<Fire> = (0..12).map(|n| fire(&["rust-20261220T170000000Z"], 59 - n * 4, Outcome::Fired)).collect();
 		assert_eq!(fires_for(&busy), Plan::default());
 		assert_eq!(fires_for(&busy[1..]).fire, [STAMP]);
+	}
+
+	/// Until the marker drops answered asks, an ask is fired once: never
+	/// again, never unheard. Failures still retry until one may have started.
+	#[test]
+	fn without_answers_an_ask_is_fired_once() {
+		let once = |fires: &[Fire]| plan(&[ask(STAMP, now() - Duration::hours(3))], fires, now(), false);
+		assert_eq!(once(&[]).fire, [STAMP]);
+		assert_eq!(once(&[fire(&[STAMP], 120, Outcome::Fired)]), Plan::default(), "an hour and more later: no refire");
+		let three = [fire(&[STAMP], 150, Outcome::Fired), fire(&[STAMP], 120, Outcome::Fired), fire(&[STAMP], 90, Outcome::Fired)];
+		assert_eq!(once(&three), Plan::default(), "never unheard");
+		assert_eq!(once(&[fire(&[STAMP], 120, Outcome::Unknown)]), Plan::default(), "one that may have started is its one");
+		assert_eq!(
+			once(&[fire(&[STAMP], 10, Outcome::Failed)]).fire,
+			[STAMP],
+			"a failure is no fire: tried again after its wait"
+		);
 	}
 
 	#[test]
