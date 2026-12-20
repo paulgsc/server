@@ -23,7 +23,8 @@
 //! ringer, a process of its own, reads that file and nothing else of home's,
 //! and fires the routine; `file_host` never calls Anthropic and never holds
 //! its token. It is written after each `PUT` of an ask, a repeat included,
-//! so a phone's retry mends a write the first request lost, and once at
+//! so a phone's retry mends a write the first request lost, after an
+//! account's deletion, so the marker names none of its asks, and once at
 //! start. Nothing polls.
 
 use chrono::{DateTime, Duration, LocalResult, NaiveDate, NaiveTime, SecondsFormat, TimeZone, Utc};

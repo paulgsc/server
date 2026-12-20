@@ -2669,7 +2669,8 @@ nowhere is marked as such and belongs to review.
     (`Asked`) and its one writer hold, not a CHECK (call C2571). What the
     on-call routine reads of an ask is filed for the `prompt` folder in the
     same transaction: its stamp, `ask`, `due` and `ref`, never the paste or
-    take. After each `PUT` of an ask, a repeat included, and once at start,
+    take. After each `PUT` of an ask, a repeat included, after an account's
+    deletion, and once at start,
     `file_host` writes the ring marker, `${STORAGE}/routine/ring`
     (`routine_watch::ring`): at most 100 asks of every subject, the latest
     due, as stamps and instants only, never a subject, a ref or a text. It

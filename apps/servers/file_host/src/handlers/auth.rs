@@ -658,7 +658,8 @@ pub(crate) async fn delete_account(State(auth): State<AuthContext>, BrowserSubje
 }
 
 /// Delete every row `subject` owns, once no request acting for a subject is
-/// still running (`AuthContext::exclude_requests`). A write such a request
+/// still running (`AuthContext::exclude_requests`), then write the ring
+/// marker afresh without its asks. A write such a request
 /// makes either lands first and is deleted here, or comes after a session
 /// lookup that finds nothing.
 pub(crate) async fn delete_subject(auth: &AuthContext, subject: &str) -> Result<(), FileHostError> {
@@ -671,6 +672,9 @@ pub(crate) async fn delete_subject(auth: &AuthContext, subject: &str) -> Result<
 		sqlx::query(&statement).bind(subject).execute(&mut *tx).await?;
 	}
 	tx.commit().await?;
+	// The ring marker named the subject's Rust Rounds asks by stamp; written
+	// afresh, it names none of them (paulgsc/server#1584).
+	crate::routine_watch::ring(auth.pool(), std::path::Path::new(crate::routine_watch::RING_FOLDER)).await;
 	Ok(())
 }
 
