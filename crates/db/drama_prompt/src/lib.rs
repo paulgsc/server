@@ -528,8 +528,8 @@ pub async fn put_prompt(conn: &mut SqliteConnection, subject: &str, stamp: &str,
 
 /// The most asks the ring marker holds (agreed with the ringer).
 ///
-/// paulgsc/server#1584: a bound on the read and the file, far above what
-/// one owner leaves unanswered. Past it, the asks due soonest are let go
+/// paulgsc/server#1584: a bound on the read and the file, far above the
+/// asks one owner holds due ahead. Past it, the asks due soonest are let go
 /// first, a new one too when the 100 held are all due later.
 pub const RING_MAX: i64 = 100;
 
@@ -541,7 +541,7 @@ pub struct Due {
 }
 
 /// The [`RING_MAX`] Rust Rounds asks, of any subject, due latest, past or
-/// future, answered soonest first, then by stamp, each stamp and due once.
+/// future, returned soonest first, then by stamp, each stamp and due once.
 ///
 /// The one read across subjects (paulgsc/server#1584): it answers what the
 /// ringer may read, a stamp and an instant, never a subject, a ref or a
