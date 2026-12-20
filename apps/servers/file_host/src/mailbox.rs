@@ -508,20 +508,28 @@ pub struct Lists {
 
 /// Puts each list held unput, then each of `lists`, in the mailbox's `snips`
 /// folder (SNIPS2's fourth step, C2540), and marks each one's run listed in
-/// `lists_held`, so the pickup never fetches it again. A run with no list
-/// to give is settled without a request; one whose put may yet go through
-/// is held to put again. `newest`, when the pass looked the newest runs up,
-/// is what both are pruned to first, so neither grows.
+/// `held`, so the pickup never fetches it again. A run with no list to give
+/// is settled without a request. A list stays in `held.unput` until the
+/// mailbox has answered its put, so a pass cut off by its deadline mid-put
+/// loses none, and one whose put may yet go through stays to be put again.
+/// `newest`, when the pass looked the newest runs up, is what both are
+/// pruned to first, and at most `snips::NEWEST` lists stay held once the
+/// puts are answered: one dropped past that is no longer listed, so the
+/// pickup may fetch it again.
 pub(crate) async fn put_lists<T: mailbox_kit::MailboxTransport>(mailbox: &Mailbox<T>, lists: Vec<crate::snips::List>, newest: Option<&[String]>, held: &mut Lists) -> Listed {
 	if let Some(newest) = newest {
 		held.listed.retain(|run| newest.contains(run));
 		held.unput.retain(|list| newest.contains(&list.run));
 	}
-	let mut done = Listed::default();
-	let pending: Vec<crate::snips::List> = std::mem::take(&mut held.unput).into_iter().chain(lists).collect();
-	for list in pending {
+	for list in lists {
 		held.listed.insert(list.run.clone());
-		let Some(body) = list.body.clone() else {
+		if list.body.is_some() {
+			held.unput.push(list);
+		}
+	}
+	let mut done = Listed::default();
+	for list in held.unput.clone() {
+		let Some(body) = list.body else {
 			continue;
 		};
 		match mailbox.put(mailbox_kit::Folder::Snips, &list.name, body).await {
@@ -530,12 +538,15 @@ pub(crate) async fn put_lists<T: mailbox_kit::MailboxTransport>(mailbox: &Mailbo
 			Err(err @ (mailbox_kit::MailboxError::TooBig | mailbox_kit::MailboxError::Refused(_))) => done.settled.push(err.kind()),
 			Err(err) => {
 				done.failed.push(err.kind());
-				held.unput.push(list);
+				continue;
 			}
 		}
+		held.unput.retain(|kept| kept.run != list.run);
 	}
 	let over = held.unput.len().saturating_sub(crate::snips::NEWEST);
-	held.unput.drain(..over);
+	for dropped in held.unput.drain(..over) {
+		held.listed.remove(&dropped.run);
+	}
 	done
 }
 
@@ -567,7 +578,9 @@ async fn pick_up_snips(db: &SqlitePool, capture: &crate::snips::GitHub, mailbox:
 		crate::metrics::mailbox::record_snips_pickup_pass(true);
 		return true;
 	};
-	let failing = done.is_err();
+	// A list the mailbox didn't take yet is work owed, as a failed fetch is:
+	// the next pass comes `UNHELD` later, not the held hour (Codex on #1563).
+	let failing = done.is_err() || !put.failed.is_empty();
 	crate::metrics::mailbox::record_snips_pickup_pass(failing);
 	if put != Listed::default() {
 		if put.failed.is_empty() {
@@ -778,5 +791,6 @@ mod tests {
 		put_lists(&mailbox, many, None, &mut held).await;
 		assert_eq!(held.unput.len(), crate::snips::NEWEST, "at most the newest few are held");
 		assert_eq!(held.unput[0].run, "15.1", "the oldest go first");
+		assert!(!held.listed.contains("10.1") && held.listed.contains("15.1"), "one dropped may be fetched again");
 	}
 }

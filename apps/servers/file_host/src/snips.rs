@@ -1103,9 +1103,15 @@ async fn list_newest<C: Capture>(capture: &C, folder: &Path, listed: &BTreeSet<S
 	};
 	// The cache is by commit: it holds this run's list only when its
 	// manifest names this run (a commit captured twice is two runs).
-	if let Ok(manifest) = tokio::fs::read(bundle_of(folder, &run.head_sha).join("manifest.json")).await {
-		if run_of(&manifest).as_deref() == Some(run.id.to_string().as_str()) {
+	match tokio::fs::read(bundle_of(folder, &run.head_sha).join("manifest.json")).await {
+		Ok(manifest) if run_of(&manifest).as_deref() == Some(run.id.to_string().as_str()) => {
 			picked.lists.push(List::of(&run, Some(&manifest)));
+			return;
+		}
+		Ok(_) => {}
+		Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+		Err(_) => {
+			picked.failures.push("drive");
 			return;
 		}
 	}

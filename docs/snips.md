@@ -269,7 +269,10 @@ A list is put after the pickup's pass, inside its deadline, as part of
   It is logged by kind and settled.
 - **Any other failure** keeps the list in memory, to put again each pass
   while the run is among the newest (at most five lists held). Its bundle is
-  never fetched again for it.
+  never fetched again for it. A list stays held until the mailbox answers its
+  put, so a pass cut off by its deadline loses none. The pickup's pass then
+  counts as failing, as a failed fetch does, so the next pass comes at the
+  15-minute pace.
 
 A run whose bundle has expired, or was refused, has no list. It is settled
 without a request.
