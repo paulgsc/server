@@ -50,7 +50,9 @@
 //!   (`transcript`), text only, and each finished `LeetType` session's log
 //!   (`leetype-log`), with no soundbite, and each Studio take ready for
 //!   pickup (`pickup`), its labels and what home heard, never its comment or
-//!   audio, all of which it files itself, and
+//!   audio, all of which it files itself, each capture's list of snips
+//!   (`snips`), its manifest's records and never a picture (`crate::snips`,
+//!   C2540), and
 //!   the Jobs routine's index (`index`), its bookkeeping computed from those
 //!   same tables ([`index`]): a view, not a record, which home keeps no copy
 //!   of and never archives. The weekly call's index is the same kind of view,
@@ -87,6 +89,7 @@ use crate::{AppState, Config};
 use axum::extract::FromRef;
 use mailbox_kit::{Mailbox, ReqwestTransport, Token};
 use sqlx::SqlitePool;
+use std::collections::BTreeSet;
 use std::sync::Arc;
 use std::time::Duration;
 use tracing::{error, info, warn};
@@ -178,6 +181,9 @@ pub struct MailboxContext {
 	/// The snips, pages and walks pickup, through `SNIPS_GITHUB_TOKEN`, or `None`
 	/// when the deployment picks up none (`crate::snips`).
 	pub snips: Option<Arc<crate::snips::GitHub>>,
+	/// The capture lists put in the mailbox's `snips` folder, settled, or
+	/// waiting to be put again ([`Lists`], C2540). Memory only.
+	pub snips_listed: Arc<tokio::sync::Mutex<Lists>>,
 }
 
 /// Wakes the mailbox's pass loop when home files something for the mailbox,
@@ -276,6 +282,7 @@ impl MailboxContext {
 		}
 		Ok(Some(Self {
 			snips,
+			snips_listed: Arc::default(),
 			mailbox: Arc::new(mailbox),
 			subject,
 			interval,
@@ -472,13 +479,114 @@ async fn watch(db: &SqlitePool, context: &MailboxContext) {
 	}
 }
 
+/// What putting a pass's capture lists in the mailbox's `snips` folder did,
+/// by count and kind: never a name or a body.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub(crate) struct Listed {
+	/// Lists the mailbox holds now, added or already there.
+	pub put: usize,
+	/// Lists the mailbox did not take and never will as they stand: by kind
+	/// (`conflict`, another attempt's list held under the name, kept;
+	/// `too_big`, over its 1 MiB cap; `refused`, its own check), settled.
+	pub settled: Vec<&'static str>,
+	/// Lists not put this time, by kind: asked again while their run is
+	/// among the newest.
+	pub failed: Vec<&'static str>,
+}
+
+/// What home remembers of the capture lists (C2540), in memory only: a
+/// restart lists the newest runs again.
+#[derive(Debug, Default)]
+pub struct Lists {
+	/// The runs, by mark, whose list is put, settled or in `unput`: the
+	/// pickup fetches none of them for a list again.
+	pub listed: BTreeSet<String>,
+	/// Lists made but not put yet: put again each pass, never fetched
+	/// again. An essay's stays until it is put; at most `snips::NEWEST` of
+	/// the newest captures' stay, the oldest dropped first and unlisted.
+	pub unput: Vec<crate::snips::List>,
+	/// The runs, by mark, whose fetch for a list was begun and gave none,
+	/// longest ago first: tried again behind every other run, and kept by
+	/// `snips::run_pass` itself.
+	pub tried: Vec<String>,
+}
+
+/// Puts each list held unput, then each of `lists`, in the mailbox's `snips`
+/// folder (SNIPS2's fourth step, C2540), and marks each one's run listed in
+/// `held`, so the pickup never fetches it again. A run with no list to give
+/// is settled without a request, as one whose manifest names another run
+/// (`run_mismatch`, said at warn). A list stays in `held.unput` until the
+/// mailbox has answered its put, so a pass cut off by its deadline mid-put
+/// loses none, and one whose put may yet go through stays to be put again.
+/// `newest`, when the pass looked the newest runs up, is what `listed` and
+/// the newest captures' held lists are pruned to
+/// first; an essay's held list is never pruned, as the essays bound it. At
+/// most `snips::NEWEST` of the newest captures' lists stay held once the
+/// puts are answered: one dropped past that is no longer listed, so the
+/// pickup may fetch it again.
+pub(crate) async fn put_lists<T: mailbox_kit::MailboxTransport>(mailbox: &Mailbox<T>, lists: Vec<crate::snips::List>, newest: Option<&[String]>, held: &mut Lists) -> Listed {
+	if let Some(newest) = newest {
+		held.listed.retain(|run| newest.contains(run));
+		held.unput.retain(|list| list.essay || newest.contains(&list.run));
+	}
+	let mut done = Listed::default();
+	for list in lists {
+		held.listed.insert(list.run.clone());
+		if list.mismatched {
+			done.settled.push("run_mismatch");
+		} else if list.body.is_some() {
+			held.unput.push(list);
+		}
+	}
+	for list in held.unput.clone() {
+		let Some(body) = list.body else {
+			continue;
+		};
+		match mailbox.put(mailbox_kit::Folder::Snips, &list.name, body).await {
+			Ok(mailbox_kit::Put::Added { .. } | mailbox_kit::Put::Unchanged { .. }) => done.put += 1,
+			Ok(mailbox_kit::Put::Conflict) => done.settled.push("conflict"),
+			Err(err @ (mailbox_kit::MailboxError::TooBig | mailbox_kit::MailboxError::Refused(_))) => done.settled.push(err.kind()),
+			Err(err) => {
+				done.failed.push(err.kind());
+				continue;
+			}
+		}
+		held.unput.retain(|kept| kept.run != list.run);
+	}
+	let mut over = held.unput.iter().filter(|list| !list.essay).count().saturating_sub(crate::snips::NEWEST);
+	held.unput.retain(|list| {
+		if over == 0 || list.essay {
+			return true;
+		}
+		over -= 1;
+		held.listed.remove(&list.run);
+		false
+	});
+	done
+}
+
 /// The snips, pages and walks pickup's pass (`crate::snips`), after the mailbox's
-/// own work: counts and kinds, never a token, URL or record. True when the
+/// own work, then each capture list it made put in the mailbox: counts and
+/// kinds, never a token, URL or record. True when the
 /// pass failed (`snips_pickup_pass_failing`), so `tick` does not count the
 /// pass as settled and the next one comes `UNHELD` later, not the held hour.
-async fn pick_up_snips(db: &SqlitePool, capture: &crate::snips::GitHub) -> bool {
+async fn pick_up_snips(db: &SqlitePool, capture: &crate::snips::GitHub, mailbox: &Mailbox<ReqwestTransport>, listed: &tokio::sync::Mutex<Lists>) -> bool {
 	let (essays, folders) = (std::path::Path::new(crate::cards_essays::ESSAYS_FOLDER), crate::snips::Folders::server());
-	let Ok(done) = tokio::time::timeout(crate::snips::PASS_DEADLINE, crate::snips::run_once(db, capture, essays, &folders)).await else {
+	// The one pass loop is the only caller, so this never waits.
+	let mut listed = listed.lock().await;
+	let pass = async {
+		let held = &mut *listed;
+		let mut done = crate::snips::run_pass(db, capture, essays, &folders, &held.listed, &mut held.tried).await;
+		let put = match &mut done {
+			Ok(picked) => {
+				let lists = std::mem::take(&mut picked.lists);
+				put_lists(mailbox, lists, picked.newest.as_deref(), held).await
+			}
+			Err(_) => Listed::default(),
+		};
+		(done, put)
+	};
+	let Ok((done, put)) = tokio::time::timeout(crate::snips::PASS_DEADLINE, pass).await else {
 		// What it left half-made goes next pass (`snips::run_once`). A pass
 		// that could not finish left its retry level as it stood, so it is
 		// failing (#1229).
@@ -486,10 +594,27 @@ async fn pick_up_snips(db: &SqlitePool, capture: &crate::snips::GitHub) -> bool 
 		crate::metrics::mailbox::record_snips_pickup_pass(true);
 		return true;
 	};
-	let failing = done.is_err();
+	// A list the mailbox didn't take yet is work owed, as a failed fetch is:
+	// the next pass comes `UNHELD` later, not the held hour (Codex on #1563).
+	// So is a capture's bundle fetched for its list and not got: it is tried
+	// again behind the others, and heard if it keeps failing.
+	let failing = match &done {
+		Ok(picked) => picked.list_failed.is_some() || !put.failed.is_empty(),
+		Err(_) => true,
+	};
 	crate::metrics::mailbox::record_snips_pickup_pass(failing);
+	if put != Listed::default() {
+		// A list the mailbox will never take as it is, said (the mailbox's
+		// README: "home says so"); another attempt's list kept is not news.
+		let refused = put.settled.iter().any(|kind| *kind != "conflict");
+		if put.failed.is_empty() && !refused {
+			info!(put = put.put, settled = ?put.settled, "Snips lists put in the mailbox");
+		} else {
+			warn!(put = put.put, settled = ?put.settled, failed = ?put.failed, "Snips lists not all put in the mailbox; asked again next pass");
+		}
+	}
 	match done {
-		Ok(picked) if picked == crate::snips::Picked::default() => {}
+		Ok(picked) if picked.fetched == 0 && picked.gone == 0 && picked.dropped == 0 && picked.failures.is_empty() => {}
 		Ok(picked) if picked.failures.is_empty() => info!(fetched = picked.fetched, gone = picked.gone, dropped = picked.dropped, "Snips pickup pass"),
 		Ok(picked) => warn!(fetched = picked.fetched, gone = picked.gone, failures = ?picked.failures, "Snips pickup pass did not finish; asked again next pass"),
 		Err(err) => error!(error = %err, "Snips pickup pass failed"),
@@ -567,7 +692,7 @@ async fn tick(db: &SqlitePool, context: &MailboxContext, cause: bell::Cause) -> 
 		}
 		// A snip names no person: picked up whether or not there is an account.
 		let snips_failed = match context.snips.as_deref() {
-			Some(capture) => pick_up_snips(db, capture).await,
+			Some(capture) => pick_up_snips(db, capture, &context.mailbox, &context.snips_listed).await,
 			None => false,
 		};
 		return settled && !snips_failed;
@@ -593,8 +718,122 @@ async fn tick(db: &SqlitePool, context: &MailboxContext, cause: bell::Cause) -> 
 	}
 	// Last, after what a phone or the routine waits on.
 	let snips_failed = match context.snips.as_deref() {
-		Some(capture) => pick_up_snips(db, capture).await,
+		Some(capture) => pick_up_snips(db, capture, &context.mailbox, &context.snips_listed).await,
 		None => false,
 	};
 	settled && !notice_failed && !snips_failed
+}
+
+#[cfg(test)]
+mod tests {
+	use super::*;
+	use mailbox_kit::{MailboxTransport, Method, Request, Response};
+	use std::sync::Mutex;
+
+	const BASE: &str = "https://mailbox.example";
+
+	/// Answers each put by its name's first word after `snips-`.
+	#[derive(Default)]
+	struct Answers(Mutex<Vec<String>>);
+
+	impl MailboxTransport for &Answers {
+		type Error = &'static str;
+
+		async fn send(&self, request: Request) -> Result<Response, Self::Error> {
+			assert_eq!(request.method, Method::Put);
+			let path = request.url.strip_prefix(BASE).unwrap().to_owned();
+			self.0.lock().unwrap().push(path.clone());
+			let name = path.strip_prefix("/v1/snips/items/").unwrap();
+			let answer = |status: u16, body: &str| {
+				Ok(Response {
+					status,
+					body: body.as_bytes().to_vec(),
+				})
+			};
+			match name.split('-').nth(1).unwrap() {
+				"added" => answer(201, r#"{"change":"added","seq":1}"#),
+				"same" => answer(200, r#"{"change":"unchanged","seq":1}"#),
+				"other" => answer(409, "{}"),
+				"big" => answer(413, "{}"),
+				"bad" => answer(422, r#"{"error":"a snip list carries no picture"}"#),
+				_ => Err("connection refused"),
+			}
+		}
+	}
+
+	fn list(run: &str, word: &str, body: bool) -> crate::snips::List {
+		crate::snips::List {
+			run: String::from(run),
+			name: String::from("snips-") + word + "-1.json",
+			body: body.then(|| b"{}".to_vec()),
+			mismatched: false,
+			essay: false,
+		}
+	}
+
+	#[tokio::test]
+	async fn each_list_is_put_and_its_run_kept_unless_the_put_may_yet_go_through() {
+		let answers = Answers::default();
+		let mailbox = Mailbox::new(BASE, Token::new(String::from("t")), &answers).unwrap();
+		let mismatched = crate::snips::List {
+			mismatched: true,
+			..list("8.2", "added", false)
+		};
+		let lists = vec![
+			list("1.1", "added", true),
+			list("2.1", "same", true),
+			list("3.1", "other", true),
+			list("4.1", "big", true),
+			list("5.1", "bad", true),
+			list("6.1", "down", true),
+			list("7.1", "gone", false),
+			mismatched,
+		];
+		let newest: Vec<String> = (1..=8).map(|run| run.to_string() + ".1").chain([String::from("8.2")]).collect();
+		let essay = crate::snips::List {
+			essay: true,
+			..list("90.1", "down", true)
+		};
+		let mut held = Lists {
+			listed: BTreeSet::from([String::from("8.1"), String::from("9.1")]),
+			unput: vec![list("9.1", "down", true), essay],
+			tried: Vec::new(),
+		};
+		let done = put_lists(&mailbox, lists, Some(&newest), &mut held).await;
+		assert_eq!(
+			done,
+			Listed {
+				put: 2,
+				settled: vec!["run_mismatch", "conflict", "too_big", "refused"],
+				failed: vec!["transport", "transport"],
+			}
+		);
+		let kept: Vec<&str> = held.listed.iter().map(String::as_str).collect();
+		assert_eq!(
+			kept,
+			["1.1", "2.1", "3.1", "4.1", "5.1", "6.1", "7.1", "8.1", "8.2"],
+			"pruned to the newest; the one that failed is held, not fetched again"
+		);
+		let unput: Vec<&str> = held.unput.iter().map(|list| list.run.as_str()).collect();
+		assert_eq!(unput, ["90.1", "6.1"], "an essay's list is never pruned; a failed one is held to put again");
+		assert_eq!(answers.0.lock().unwrap().len(), 7, "a run with no list, or one pruned, makes no request");
+
+		// The next pass puts what it held, whatever else it made, and holds it
+		// again while the mailbox can't take it.
+		let done = put_lists(&mailbox, Vec::new(), None, &mut held).await;
+		assert_eq!(done.failed, ["transport", "transport"]);
+		assert_eq!(held.unput.len(), 2);
+		let many: Vec<_> = (10..20).map(|run| list(&(run.to_string() + ".1"), "down", true)).collect();
+		put_lists(&mailbox, many, None, &mut held).await;
+		let unput: Vec<&str> = held.unput.iter().map(|list| list.run.as_str()).collect();
+		assert_eq!(
+			unput,
+			["90.1", "15.1", "16.1", "17.1", "18.1", "19.1"],
+			"at most the newest few of the captures' are held, the oldest go first"
+		);
+		assert!(
+			!held.listed.contains("10.1") && !held.listed.contains("6.1") && held.listed.contains("15.1"),
+			"one dropped may be fetched again"
+		);
+	}
 }

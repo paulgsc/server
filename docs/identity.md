@@ -1017,7 +1017,11 @@ nowhere is marked as such and belongs to review.
     paulgsc/some-ui#2745, paulgsc/server#985) and
     `pickup` (each Studio take the owner moved to `ready-for-pickup`, once
     heard: its labels and what home heard, never the move's comment and never
-    audio; paulgsc/some-ui#2875, CONVEYOR3).
+    audio; paulgsc/some-ui#2875, CONVEYOR3) and `snips` (each capture's list
+    of snips, its `manifest.json` without whitespace: records of screens of
+    the app on sample data, never a picture and nothing of a person; put
+    after the snips pickup's pass, from bundles it checked whole, the newest
+    captures' included, C2540; paulgsc/server#1082).
     The poller also holds one connection open to the mailbox's bell
     (`mailbox::bell`, paulgsc/server#500), outbound like every request it
     makes, with the same `MAILBOX_TOKEN` in its `Authorization` header and

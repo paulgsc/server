@@ -5659,14 +5659,16 @@ mod tests {
 	}
 
 	/// The index is a view, never archived or asked for (owner, #509),
-	/// pickups and their answers are not archived yet (CONVEYOR3), and the
-	/// deploy relay's folders are envctl's, not `file_host`'s (RELAY, #787).
+	/// pickups and their answers are not archived yet (CONVEYOR3), a snip
+	/// list is never archived (C946), and the deploy relay's folders are
+	/// envctl's, not `file_host`'s (RELAY, #787).
 	#[test]
 	fn archiving_walks_every_folder_but_the_index_and_the_pickups() {
 		let unwalked = [
 			mailbox_kit::Folder::Index,
 			mailbox_kit::Folder::Pickup,
 			mailbox_kit::Folder::Picked,
+			mailbox_kit::Folder::Snips,
 			mailbox_kit::Folder::Outcome,
 			mailbox_kit::Folder::Deploy,
 			mailbox_kit::Folder::Deployed,

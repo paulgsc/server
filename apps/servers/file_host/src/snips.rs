@@ -69,8 +69,19 @@
 //! standing it comes after pages and before snips, since a walk is named by
 //! its run and a new run is a new cut list.
 //!
-//! Not yet: putting each record in the mailbox for the routine (SNIPS2's
-//! fourth step) waits on the mailbox Worker gaining a folder for it.
+//! **Each capture's list goes to the mailbox** (SNIPS2's fourth step,
+//! paulgsc/server#1082, C2540): so the routine can name a snip by its `id`
+//! and `commit` before any essay does. A snips bundle checked whole gives its
+//! `manifest.json`, without whitespace, as a [`List`]: one fetched for a
+//! waiting essay, and, when the pass downloaded nothing else, the newest of
+//! [`NEWEST`] successful `Snips Capture` runs not listed yet ([`run_pass`]),
+//! downloaded and checked whole for its list alone, then dropped (no picture
+//! is kept for it), or read from the cache when an essay already fetched its
+//! commit and its manifest names that run. [`crate::mailbox`] puts each in
+//! the `snips` folder, and holds a list it could not put to put again, never
+//! fetching its bundle again for it. Which runs were listed is kept in
+//! memory only, so a restart lists the newest again, at most one download a
+//! pass, and the mailbox answers a list it holds as unchanged. The one GitHub list call a pass adds is the whole idle cost.
 
 pub mod pages;
 pub mod walks;
@@ -124,6 +135,10 @@ pub const MANIFEST_SCHEMA: &str = "some-ui.snips/1";
 
 /// The most commits a pass looks up.
 pub const COMMITS_LOOKED: usize = 5;
+
+/// The newest successful `Snips Capture` runs a pass looks at for a list the
+/// mailbox lacks (C2540): one list call, and at most one download, a pass.
+pub const NEWEST: usize = 5;
 
 /// The most bytes home downloads of one bundle. The first green run's 101
 /// snips were well under this.
@@ -345,6 +360,10 @@ pub trait Capture: Send + Sync {
 	/// `run`'s bundle of `family`, saved to `into`, at most [`MAX_BUNDLE`]
 	/// bytes.
 	fn bundle(&self, family: Family, run: &Run, into: &Path) -> impl Future<Output = Result<Bundle, &'static str>> + Send;
+
+	/// `Snips Capture`'s newest successful runs, at most [`NEWEST`], in any
+	/// order (C2540).
+	fn newest(&self) -> impl Future<Output = Result<Vec<Run>, &'static str>> + Send;
 }
 
 /// [`Capture`] over GitHub's REST API with `SNIPS_GITHUB_TOKEN`.
@@ -490,6 +509,11 @@ impl Capture for GitHub {
 		}
 	}
 
+	async fn newest(&self) -> Result<Vec<Run>, &'static str> {
+		let url = String::from(REPOSITORY) + "/actions/workflows/" + WORKFLOW + "/runs?status=success&per_page=" + &NEWEST.to_string();
+		Ok(self.json::<Runs>(&url).await?.workflow_runs)
+	}
+
 	async fn bundle(&self, family: Family, run: &Run, into: &Path) -> Result<Bundle, &'static str> {
 		let wanted = family.artifact(run);
 		let url = String::from(REPOSITORY) + "/actions/runs/" + &run.id.to_string() + "/artifacts?per_page=100&name=" + &wanted;
@@ -541,6 +565,79 @@ pub struct Picked {
 	/// `unreadable`, `drive`, or `unfinished`, a run not concluded
 	/// yet): asked again next pass.
 	pub failures: Vec<&'static str>,
+	/// Whether the pass asked GitHub for a bundle: at most one a pass, for an
+	/// essay or for a list.
+	pub downloaded: bool,
+	/// The capture lists this pass made for the mailbox's `snips` folder.
+	pub lists: Vec<List>,
+	/// The marks of the newest runs ([`NEWEST`]) when the pass looked them
+	/// up: what the caller's memory of listed runs is pruned to.
+	pub newest: Option<Vec<String>>,
+	/// The run whose list the pass fetched and could not get, by mark: tried
+	/// again behind the other runs, and the pass is failing.
+	pub list_failed: Option<String>,
+}
+
+/// A capture's list of snips for the mailbox's `snips` folder (C2540).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct List {
+	/// The run it is of, as a `.gone` mark names it (`<run>.<attempt>`).
+	pub run: String,
+	/// Its name there, `snips-<commit>-<run>.json`.
+	pub name: String,
+	/// Its manifest without whitespace, or `None` for a run that has no list
+	/// to give (its bundle expired or was refused, or its manifest names
+	/// another run): settled, never put.
+	pub body: Option<Vec<u8>>,
+	/// Its manifest names another run than the one it was fetched as: the
+	/// mailbox holds a list's name to its body, so it is refused here.
+	pub mismatched: bool,
+	/// Fetched for a waiting essay, not for the newest captures: held to
+	/// put again whether or not its run is among the newest.
+	pub essay: bool,
+}
+
+impl List {
+	/// `run`'s list, its manifest `manifest`, as checked, or `None`. A
+	/// manifest whose `run` is not `run` gives none.
+	fn of(run: &Run, manifest: Option<&[u8]>, essay: bool) -> Self {
+		let id = run.id.to_string();
+		let mismatched = manifest.is_some_and(|manifest| run_of(manifest).as_deref() != Some(id.as_str()));
+		Self {
+			run: run.mark(),
+			name: String::from("snips-") + &run.head_sha + "-" + &id + ".json",
+			body: manifest.filter(|_| !mismatched).map(without_whitespace),
+			mismatched,
+			essay,
+		}
+	}
+}
+
+/// `json` without the whitespace between its tokens: the bytes the mailbox
+/// holds a list as (the bundle writes it indented). Whitespace inside a
+/// string is kept.
+#[must_use]
+pub fn without_whitespace(json: &[u8]) -> Vec<u8> {
+	let mut out = Vec::with_capacity(json.len());
+	let (mut in_string, mut escaped) = (false, false);
+	for &byte in json {
+		if in_string {
+			out.push(byte);
+			if escaped {
+				escaped = false;
+			} else if byte == b'\\' {
+				escaped = true;
+			} else if byte == b'"' {
+				in_string = false;
+			}
+		} else if byte == b'"' {
+			in_string = true;
+			out.push(byte);
+		} else if !matches!(byte, b' ' | b'\n' | b'\r' | b'\t') {
+			out.push(byte);
+		}
+	}
+	out
 }
 
 #[derive(Deserialize)]
@@ -872,6 +969,7 @@ pub async fn run_once<C: Capture>(db: &SqlitePool, capture: &C, essays: &Path, f
 		let zip = folder.join(String::from(".") + key + ".zip.partial");
 		let stage = folder.join(String::from(".") + key + ".partial");
 		let _ = tokio::fs::remove_dir_all(&stage).await;
+		picked.downloaded = true;
 		let outcome = match capture.bundle(family, &run, &zip).await {
 			Err(kind) => Err(kind),
 			Ok(Bundle::Gone) => Ok(Some("gone")),
@@ -896,6 +994,9 @@ pub async fn run_once<C: Capture>(db: &SqlitePool, capture: &C, essays: &Path, f
 				let _ = tokio::fs::remove_file(gone_of(folder, key)).await;
 				let _ = tokio::fs::remove_file(retry_of(folder, key)).await;
 				picked.fetched += 1;
+				if family == Family::Snips {
+					list_cached(folder, &run, &mut picked).await;
+				}
 			}
 			Ok(Some(reason)) => {
 				picked.gone += 1;
@@ -942,6 +1043,153 @@ fn waits_on_a_fetch(retry: &Path, gone: &Path) -> bool {
 		// No gone mark, or one whose time can't be read: owed either way.
 		(Ok(_), Err(_)) => true,
 		(Ok(retry), Ok(gone)) => retry > gone,
+	}
+}
+
+/// The pickup's pass, then a look at the newest captures for a list.
+///
+/// The look runs when the pass downloaded nothing, for a list the mailbox
+/// lacks (C2540): `listed` holds the marks of the runs whose list was put or
+/// settled, and `tried` those whose fetch for a list was begun and gave
+/// none, longest ago first, which go behind every other run. A run goes to
+/// its back before its fetch begins and leaves once it gives a list, so a
+/// fetch the pass's deadline cuts off rotates too.
+///
+/// # Errors
+/// As [`run_once`].
+pub async fn run_pass<C: Capture>(
+	db: &SqlitePool,
+	capture: &C,
+	essays: &Path,
+	folders: &Folders,
+	listed: &BTreeSet<String>,
+	tried: &mut Vec<String>,
+) -> Result<Picked, sqlx::Error> {
+	let mut picked = run_once(db, capture, essays, folders).await?;
+	if !picked.downloaded {
+		list_newest(capture, &folders.snips, listed, tried, &mut picked).await;
+	}
+	Ok(picked)
+}
+
+/// `run`'s list from its bundle cached in `folder`, the manifest the check
+/// passed: a drive that can't read it is a failure, asked again by the
+/// newest captures' look while the run is among them.
+async fn list_cached(folder: &Path, run: &Run, picked: &mut Picked) {
+	match tokio::fs::read(bundle_of(folder, &run.head_sha).join("manifest.json")).await {
+		Ok(manifest) => picked.lists.push(List::of(run, Some(&manifest), true)),
+		Err(_) => picked.failures.push("drive"),
+	}
+}
+
+/// The run id a manifest's `run` names, the end of its URL, when it is one.
+fn run_of(manifest: &[u8]) -> Option<String> {
+	#[derive(Deserialize)]
+	struct Of {
+		run: String,
+	}
+	match serde_json::from_slice::<Of>(manifest) {
+		Ok(of) => of.run.rsplit('/').next().filter(|id| is_run(id)).map(str::to_owned),
+		Err(_) => None,
+	}
+}
+
+/// Removes `path`, a file or a folder this pass staged; one already gone is
+/// fine, and one that won't go is a failure (the next pass drops it).
+async fn clear(path: &Path, picked: &mut Picked) {
+	let removed = if path.is_dir() {
+		tokio::fs::remove_dir_all(path).await
+	} else {
+		tokio::fs::remove_file(path).await
+	};
+	if removed.is_err_and(|err| err.kind() != std::io::ErrorKind::NotFound) {
+		picked.failures.push("drive");
+	}
+}
+
+/// The newest of `Snips Capture`'s [`NEWEST`] newest runs whose mark is not
+/// in `listed`, and not in `tried` unless every such run is (then the one
+/// tried longest ago), gives its list: from the cache when an essay fetched its
+/// commit, or else downloaded and checked whole for the list alone, its
+/// pictures dropped with the stage. A run whose bundle is gone or refused
+/// is settled with no list.
+async fn list_newest<C: Capture>(capture: &C, folder: &Path, listed: &BTreeSet<String>, tried: &mut Vec<String>, picked: &mut Picked) {
+	let mut runs = match capture.newest().await {
+		Ok(runs) => runs,
+		Err(kind) => {
+			picked.failures.push(kind);
+			return;
+		}
+	};
+	runs.retain(|run| is_commit(&run.head_sha));
+	runs.sort_by_key(|run| std::cmp::Reverse((run.id, run.run_attempt)));
+	runs.dedup_by_key(|run| run.id);
+	runs.truncate(NEWEST);
+	let newest: Vec<String> = runs.iter().map(Run::mark).collect();
+	tried.retain(|mark| newest.contains(mark));
+	picked.newest = Some(newest);
+	runs.retain(|run| !listed.contains(&run.mark()));
+	// A run whose fetch failed goes behind the others, as an essay's
+	// `.retry` does, so none holds another back.
+	let untried = runs.iter().find(|run| !tried.contains(&run.mark()));
+	let Some(run) = untried.or_else(|| tried.iter().find_map(|mark| runs.iter().find(|run| &run.mark() == mark))).cloned() else {
+		return;
+	};
+	// To the back before anything is asked, so a fetch cut off by the
+	// deadline rotates as one that failed does.
+	let mark = run.mark();
+	tried.retain(|tried| *tried != mark);
+	tried.push(mark.clone());
+	// The cache is by commit: it holds this run's list only when its
+	// manifest names this run (a commit captured twice is two runs).
+	match tokio::fs::read(bundle_of(folder, &run.head_sha).join("manifest.json")).await {
+		Ok(manifest) if run_of(&manifest).as_deref() == Some(run.id.to_string().as_str()) => {
+			tried.retain(|tried| *tried != mark);
+			picked.lists.push(List::of(&run, Some(&manifest), false));
+			return;
+		}
+		Ok(_) => {}
+		Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+		Err(_) => {
+			picked.failures.push("drive");
+			picked.list_failed = Some(mark);
+			return;
+		}
+	}
+	if tokio::fs::create_dir_all(folder).await.is_err() {
+		picked.failures.push("drive");
+		picked.list_failed = Some(mark);
+		return;
+	}
+	let zip = folder.join(String::from(".") + &run.head_sha + ".list.zip.partial");
+	let stage = folder.join(String::from(".") + &run.head_sha + ".list.partial");
+	clear(&stage, picked).await;
+	picked.downloaded = true;
+	let outcome = match capture.bundle(Family::Snips, &run, &zip).await {
+		Err(kind) => Err(kind),
+		Ok(Bundle::Gone | Bundle::TooBig) => Ok(None),
+		Ok(Bundle::Saved) => {
+			let (zip_at, stage_at, asked) = (zip.clone(), stage.clone(), run.clone());
+			match tokio::task::spawn_blocking(move || open(&zip_at, &stage_at, &asked)).await {
+				Ok(Ok(())) => tokio::fs::read(stage.join("manifest.json"))
+					.await
+					.map_or_else(|_| Err("drive"), |manifest| Ok(Some(manifest))),
+				Ok(Err(Why::Refused)) => Ok(None),
+				Ok(Err(Why::Drive)) | Err(_) => Err("drive"),
+			}
+		}
+	};
+	clear(&zip, picked).await;
+	clear(&stage, picked).await;
+	match outcome {
+		Ok(manifest) => {
+			tried.retain(|tried| *tried != mark);
+			picked.lists.push(List::of(&run, manifest.as_deref(), false));
+		}
+		Err(kind) => {
+			picked.failures.push(kind);
+			picked.list_failed = Some(mark);
+		}
 	}
 }
 
