@@ -5,7 +5,8 @@
 //! The format is paulgsc/some-ui's `some-ui.rust-week/1` and `/2`
 //! (`packages/ui/rust-rounds/src/lib/formats/week.ts`, RR11), and the
 //! routine holds a week to all of it (`readWeek`) before it puts one in the
-//! mailbox, as `rust-week-<id>.json` in `brief` ([`MAILBOX_PREFIX`]). Home
+//! mailbox, as `rust-week-<id>.json` in `brief` ([`MAILBOX_PREFIX`]), and a
+//! revision of it as `rust-week-<id>-r<N>.json` ([`parse_name`], RR34). Home
 //! checks only:
 //!
 //! - its size ([`WEEK_CEILING`] for `/1`, [`WEEK_V2_CEILING`] for `/2`), its
@@ -62,6 +63,15 @@ pub const WEEK_CEILING: usize = crate::round::ROUND_CEILING;
 /// own prose (company, story, SLA, references) is about 2 KB. In all
 /// 56 + 32 + 16 + 2 = 106 KB, under 128 KiB with a fifth to spare. The
 /// sample `/2` week, Tallowbrook (3 tickets, 5 exercises), is 11.5 KB.
+///
+/// A week revised to fold a focus in (RR34, [`parse_name`]) may hold up to 6
+/// tickets, a cap on their count, not a promise that 6 full tickets fit:
+/// 6 tickets of 8 exercises is about 84 + 48 + 24 + 2 = 158 KB, past this
+/// ceiling, which stays (the coordinator, 2026-12-21; raising it is the
+/// owner's call). The routine's `fold` refuses to put a revision past it
+/// (paulgsc/some-ui C700) and says the week is full. One that reaches home
+/// anyway does not read, so it is kept and the week stands as the revision
+/// before it (`mailbox_repo::current_revisions`).
 ///
 /// Each program a week holds still goes to the runner alone, one request
 /// each, under the runner's own `REQUEST_CEILING` (64 KiB,
@@ -145,10 +155,69 @@ pub struct Window {
 /// with nothing to do (MI6).
 pub const MAILBOX_PREFIX: &str = "rust-week-";
 
-/// The mailbox name a week is put under: `rust-week-<id>.json`.
+/// The mailbox name a week is first put under: `rust-week-<id>.json`.
 #[must_use]
 pub fn mailbox_name(id: &str) -> String {
-	String::from(MAILBOX_PREFIX) + id + ".json"
+	crate::revision::name(MAILBOX_PREFIX, id, 1)
+}
+
+/// The mailbox name revision `revision` of week `id` is put under:
+/// [`mailbox_name`] for 1, `rust-week-<id>-r<N>.json` for any other (RR34,
+/// paulgsc/some-ui#4056, C2564).
+#[must_use]
+pub fn revision_name(id: &str, revision: u32) -> String {
+	crate::revision::name(MAILBOX_PREFIX, id, revision)
+}
+
+/// The week and revision a name in the mailbox gives a week of Rust Rounds.
+///
+/// `rust-week-<id>.json` is revision 1. A week revised to fold a focus in is
+/// `rust-week-<id>-r<N>.json`, revision N, with N from 2 and no leading zero
+/// (RR34, paulgsc/some-ui#4056, C2564). Its body carries the same `id`, and
+/// every ticket the owner had started is the same as before: that check is
+/// the routine's. Every revision is kept, and the newest is the week's
+/// current body ([`crate::revision`], the family an essay's correction is in
+/// too). `None` for any other name.
+#[must_use]
+pub fn parse_name(name: &str) -> Option<(String, u32)> {
+	crate::revision::parse(MAILBOX_PREFIX, name, is_week_id)
+}
+
+/// Whether `after` follows `before` as a revision of the same week does
+/// (C2565, RR34 paulgsc/some-ui#4056).
+///
+/// A revision folds a focus into the week, and the owner may have started on
+/// any ticket already, so it equals the copy before it but in `sla` and
+/// `tickets`. In those two, every entry before stays deep-equal and in its
+/// place, new entries come only at the end, and `tickets` gains at least one.
+/// Both are read as JSON only for this: whether either is a week is
+/// [`read`]'s. `false` when either is not a JSON object.
+///
+/// Home checks it, as the routine does before it puts a revision and the
+/// phone before it takes one, so home serves and records the very revision
+/// the phone holds: one that does not follow leaves the week as it stood.
+#[must_use]
+pub fn follows(before: &[u8], after: &[u8]) -> bool {
+	let (Ok(Value::Object(mut before)), Ok(Value::Object(mut after))) = (serde_json::from_slice::<Value>(before), serde_json::from_slice::<Value>(after)) else {
+		return false;
+	};
+	// Each of the two lists: the entries before are the first entries after,
+	// and `tickets` gains one. A list a copy leaves out holds nothing.
+	for (field, gains) in [("sla", false), ("tickets", true)] {
+		let list = |value: Option<Value>| match value {
+			None => Some(Vec::new()),
+			Some(Value::Array(list)) => Some(list),
+			Some(_) => None,
+		};
+		let extends = match (list(before.remove(field)), list(after.remove(field))) {
+			(Some(was), Some(now)) => now.starts_with(&was) && (!gains || now.len() > was.len()),
+			_ => false,
+		};
+		if !extends {
+			return false;
+		}
+	}
+	before == after
 }
 
 /// The key an academy's exercise is recorded under: `<ticket>/academy/<n>`,
@@ -353,8 +422,96 @@ pub fn is_ticket_key(key: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
-	use super::{academy_key, is_ticket_key, is_week_id, mailbox_name, read, OpeningSet, Starter, TicketProgram, WEEK_CEILING, WEEK_V2_CEILING};
+	use super::{
+		academy_key, follows, is_ticket_key, is_week_id, mailbox_name, parse_name, read, revision_name, OpeningSet, Starter, TicketProgram, WEEK_CEILING, WEEK_V2_CEILING,
+	};
 	use serde_json::{json, Value};
+
+	/// A week's revision (RR34, C2564) is `-r<N>` with N from 2, the name
+	/// paulgsc/some-ui's mailbox takes: the plain name is revision 1, and no
+	/// other name reads as a week.
+	#[test]
+	fn a_week_is_named_by_its_id_and_revision() {
+		assert_eq!(parse_name(&mailbox_name("2026-w46")), Some((String::from("2026-w46"), 1)));
+		assert_eq!(parse_name(&revision_name("2026-w46", 2)), Some((String::from("2026-w46"), 2)));
+		assert_eq!(revision_name("2026-w46", 2), "rust-week-2026-w46-r2.json");
+		assert_eq!(revision_name("2026-w46", 1), mailbox_name("2026-w46"));
+		for not in [
+			"rust-week-2026-w46-r1.json",
+			"rust-week-2026-w46-r02.json",
+			"rust-week-2026-w46-r2-r3.json",
+			"rust-week-2026-w00-r2.json",
+			"rust-essay-2026-w46-r2.json",
+			"interview-week-2026-w46.json",
+		] {
+			assert_eq!(parse_name(not), None, "{not}");
+		}
+	}
+
+	/// C2565: a revision equals the copy before it but in `sla` and
+	/// `tickets`, where it only adds at the end, and `tickets` gains one.
+	#[test]
+	fn a_revision_follows_only_by_adding_tickets_at_the_end() {
+		let week = json!({ "schema": "some-ui.rust-week/2", "id": "2026-w46", "sla": [{ "s": 1 }], "tickets": [{ "id": "A-1" }, { "id": "A-2" }] });
+		let with = |edit: &dyn Fn(&mut Value)| {
+			let mut after = week.clone();
+			edit(&mut after);
+			after.to_string().into_bytes()
+		};
+		let before = week.to_string().into_bytes();
+		let added = with(&|w| w["tickets"].as_array_mut().unwrap().push(json!({ "id": "A-3" })));
+		assert!(follows(&before, &added));
+		let sla_too = with(&|w| {
+			w["tickets"].as_array_mut().unwrap().push(json!({ "id": "A-3" }));
+			w["sla"].as_array_mut().unwrap().push(json!({ "s": 2 }));
+		});
+		assert!(follows(&before, &sla_too));
+		let mut bare = week.clone();
+		bare.as_object_mut().unwrap().remove("sla");
+		assert!(follows(&bare.to_string().into_bytes(), &sla_too), "a copy that leaves `sla` out holds none");
+		assert!(follows(
+			&added,
+			&with(&|w| {
+				w["tickets"].as_array_mut().unwrap().extend([json!({ "id": "A-3" }), json!({ "id": "A-4" })]);
+			})
+		));
+		for (why, after) in [
+			("no ticket added", before.clone()),
+			("only an SLA row added", with(&|w| w["sla"].as_array_mut().unwrap().push(json!({ "s": 2 })))),
+			(
+				"a started ticket rewritten",
+				with(&|w| {
+					w["tickets"][0]["id"] = json!("A-9");
+					w["tickets"].as_array_mut().unwrap().push(json!({ "id": "A-3" }));
+				}),
+			),
+			("a ticket put first", with(&|w| w["tickets"].as_array_mut().unwrap().insert(0, json!({ "id": "A-3" })))),
+			(
+				"a ticket dropped",
+				with(&|w| {
+					w["tickets"].as_array_mut().unwrap().remove(1);
+					w["tickets"].as_array_mut().unwrap().push(json!({ "id": "A-3" }));
+				}),
+			),
+			(
+				"an SLA row rewritten",
+				with(&|w| {
+					w["sla"][0] = json!({ "s": 9 });
+					w["tickets"].as_array_mut().unwrap().push(json!({ "id": "A-3" }));
+				}),
+			),
+			(
+				"another field changed",
+				with(&|w| {
+					w["company"] = json!("x");
+					w["tickets"].as_array_mut().unwrap().push(json!({ "id": "A-3" }));
+				}),
+			),
+			("not JSON", b"{".to_vec()),
+		] {
+			assert!(!follows(&before, &after), "{why}");
+		}
+	}
 
 	/// paulgsc/some-ui's sample `/2` week, Tallowbrook
 	/// (`packages/ui/rust-rounds/src/lib/sample-week/tallowbrook.ts`), as JSON.

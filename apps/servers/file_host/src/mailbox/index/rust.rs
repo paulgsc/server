@@ -66,7 +66,6 @@ use std::collections::HashSet;
 
 use super::{index_name, put_index, stamp_of, Computed, LastIndex, INDEX_SCHEMA};
 use crate::auth::DeletionLock;
-use crate::handlers::rust_rounds::reads_as_named;
 use crate::handlers::rust_week_record::{is_closed, week_record, WeekRecord};
 use crate::mailbox::pass::{storage, Failure, Outcome, MAILBOX_BODY_CEILING};
 
@@ -157,9 +156,9 @@ pub(in crate::mailbox) async fn put_rust_index<T: MailboxTransport>(
 	};
 	let mut conn = db.acquire().await.map_err(Failure::Storage)?;
 	let held = mailbox_repo::newest_rust_weeks(&mut conn, subject, NEWEST_WEEKS).await.map_err(storage)?;
-	let closed: Vec<_> = held
-		.iter()
-		.filter_map(|file| reads_as_named(&file.id, &file.body))
+	let closed: Vec<_> = crate::handlers::rust_rounds::current_weeks(held)
+		.into_iter()
+		.map(|(_, week)| week)
 		.filter(|week| is_closed(week, &at))
 		.collect();
 	// No week is past its deadline yet: no index, and the routine writes none.
