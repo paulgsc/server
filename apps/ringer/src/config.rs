@@ -33,15 +33,19 @@ pub const RULES: Rules = Rules {
 pub struct Config {
 	/// The on-call routine's fire URL, as its API trigger shows it:
 	/// `https://api.anthropic.com/v1/claude_code/routines/<trigger id>/fire`.
+	/// Unset, the ringer ticks and fires nothing, failing each tick.
+	// Optional, as the token is: an enabled ringer that lacks either still
+	// keeps its tick, so RoutineAskUnfired hears it fire nothing.
 	#[arg(long, env = "ROUTINE_FIRE_URL", value_parser = parse_fire_url, help_heading = "Routine")]
-	pub routine_fire_url: String,
+	pub routine_fire_url: Option<String>,
 
 	/// The routine's API token. Never logged, and sent to curl on its
-	/// standard input, never on a command line.
+	/// standard input, never on a command line. Unset, the ringer ticks and
+	/// fires nothing, failing each tick.
 	// Read as it is: clap would echo a value its parser refuses, so
 	// `Config::token_problem` checks it after, never naming it.
 	#[arg(long, env = "ROUTINE_FIRE_TOKEN", hide_env_values = true, help_heading = "Routine")]
-	pub routine_fire_token: String,
+	pub routine_fire_token: Option<String>,
 
 	/// `${STORAGE}/routine`: the marker `file_host` writes (`ring`) and the
 	/// ringer's own state (`ringer/`). A flag of the unit, not a variable.
@@ -64,11 +68,13 @@ fn parse_fire_url(value: &str) -> Result<String, String> {
 }
 
 impl Config {
-	/// What is wrong with the token, never the token: empty, or more than
-	/// one word of printable characters.
+	/// What is wrong with the token, never the token: unset, empty, or more
+	/// than one word of printable characters.
 	#[must_use]
 	pub fn token_problem(&self) -> Option<&'static str> {
-		let token = &self.routine_fire_token;
+		let Some(token) = &self.routine_fire_token else {
+			return Some("ROUTINE_FIRE_TOKEN is not set: the owner sets it in deploy/<role>/ringer.sops.env");
+		};
 		(token.is_empty() || token.chars().any(|c| c.is_whitespace() || c.is_control())).then_some("ROUTINE_FIRE_TOKEN must be the routine's token: one word, no spaces")
 	}
 }
@@ -117,6 +123,9 @@ mod tests {
 		for bad in ["Bearer sk-ant-oat01-x", "", "sk\n"] {
 			assert!(parse(bad).token_problem().is_some(), "{bad:?} is refused");
 		}
+		let unset = Config::try_parse_from(["ringer", "--routine-dir", "/x"]).unwrap();
+		assert!(unset.routine_fire_url.is_none(), "an enabled ringer with neither set still starts, to keep its tick");
+		assert!(unset.token_problem().is_some_and(|problem| problem.contains("not set")));
 	}
 
 	/// CFG7 (#503): `infra/env/ringer.json` is this `Config`.

@@ -18,16 +18,29 @@ fn main() -> ExitCode {
 			return ExitCode::FAILURE;
 		}
 	}
-	if let Some(problem) = config.token_problem() {
-		tracing::error!(problem, "the ringer's token is not usable");
-		return ExitCode::FAILURE;
-	}
-	let mut curl = Curl {
-		url: config.routine_fire_url,
-		token: config.routine_fire_token,
-		proto: "=https",
+	let now = chrono::Utc::now();
+	let usable = match (&config.routine_fire_url, &config.routine_fire_token, config.token_problem()) {
+		(Some(url), Some(token), None) => Some((url.clone(), token.clone())),
+		(None, _, _) => {
+			tracing::error!("ROUTINE_FIRE_URL is not set: the owner sets it in deploy/<role>/ringer.sops.env");
+			None
+		}
+		(_, _, problem) => {
+			tracing::error!(problem, "the ringer's token is not usable");
+			None
+		}
 	};
-	match tick(&config.routine_dir, chrono::Utc::now(), &mut curl) {
+	let Some((url, token)) = usable else {
+		// Enabled and unusable: still a tick, so file_host's RoutineAskUnfired
+		// hears this ringer fire nothing, rather than taking it for one never
+		// enabled.
+		if let Err(why) = ringer::record::mark_alive(&ringer::record::folder(&config.routine_dir), now) {
+			tracing::error!(%why, "the ringer's tick can't be kept");
+		}
+		return ExitCode::FAILURE;
+	};
+	let mut curl = Curl { url, token, proto: "=https" };
+	match tick(&config.routine_dir, now, &mut curl) {
 		Ticked::Quiet => ExitCode::SUCCESS,
 		Ticked::Fired(Outcome::Fired) => {
 			tracing::info!("fired the on-call routine");

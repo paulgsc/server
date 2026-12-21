@@ -193,8 +193,8 @@ pub const RINGER_QUIET: chrono::Duration = chrono::Duration::minutes(90);
 /// for it, in seconds; 0 when none waits (`RoutineAskUnfired`, RA1).
 ///
 /// The ringer's other alerts each need a fire to have been tried; this one
-/// sees a ringer that never runs (its units stopped, its file unreadable to
-/// it, never enabled) from the marker `file_host` writes itself and the
+/// sees a ringer that has run and now fires nothing (its units stopped, its
+/// token or address missing, a crash before it keeps a fire) from the marker `file_host` writes itself and the
 /// fires the ringer keeps (`ringer/fires.json`): an ask in the first that
 /// no fire in the second names, while the ringer has kept no fire at all
 /// for [`RINGER_QUIET`]. A ringer that fired lately is running: it holds a

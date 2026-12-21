@@ -6,7 +6,7 @@
     ROUTINE_FIRE_URL = lib.mkOption {
       type = lib.types.nullOr lib.types.str;
       default = null;
-      description = "The on-call routine's fire URL, as its API trigger shows it: `https://api.anthropic.com/v1/claude_code/routines/<trigger id>/fire`\n\nUnset (null), the binary's own behaviour for an unset variable. Required.";
+      description = "The on-call routine's fire URL, as its API trigger shows it: `https://api.anthropic.com/v1/claude_code/routines/<trigger id>/fire`. Unset, the ringer ticks and fires nothing, failing each tick\n\nUnset (null), the binary's own behaviour for an unset variable.";
     };
     RUST_LOG = lib.mkOption {
       type = lib.types.nullOr lib.types.str;
@@ -16,7 +16,7 @@
   };
 
   # The variables the binary refuses to start without.
-  required = [ "ROUTINE_FIRE_URL" "ROUTINE_FIRE_TOKEN" ];
+  required = [ ];
   # Its secrets: no option, only `environmentFiles`.
   secrets = [ "ROUTINE_FIRE_TOKEN" ];
   # The binary's defaults, for the conditions below.
