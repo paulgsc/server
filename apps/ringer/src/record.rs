@@ -131,7 +131,25 @@ fn write_whole<T: Serialize>(path: &Path, value: &T, what: &'static str) -> Resu
 	let mut file = std::fs::File::create(&beside).map_err(|err| Broken::new(what, err))?;
 	file.write_all(&bytes).map_err(|err| Broken::new(what, err))?;
 	file.sync_all().map_err(|err| Broken::new(what, err))?;
-	std::fs::rename(&beside, path).map_err(|err| Broken::new(what, err))
+	std::fs::rename(&beside, path).map_err(|err| Broken::new(what, err))?;
+	// The rename is the folder's change: synced, so a fire kept before it is
+	// sent outlives a power loss, and none is sent until it would.
+	sync_folder(path.parent().unwrap_or(path), what)
+}
+
+/// Sync `folder` itself, so the names in it are on disk (a rename, a file
+/// made), not only the files' bytes.
+fn sync_folder(folder: &Path, what: &'static str) -> Result<(), Broken> {
+	std::fs::File::open(folder).and_then(|opened| opened.sync_all()).map_err(|err| Broken::new(what, err))
+}
+
+/// Make `folder` if it isn't there, and sync it and its parent, so a folder
+/// just made is linked on disk before anything is kept in it.
+fn make_folder(folder: &Path) -> Result<(), Broken> {
+	const WHAT: &str = "the ringer's folder can't be made";
+	std::fs::create_dir_all(folder).map_err(|err| Broken::new(WHAT, err))?;
+	sync_folder(folder, WHAT)?;
+	folder.parent().map_or(Ok(()), |parent| sync_folder(parent, WHAT))
 }
 
 /// The fires kept in `folder`, oldest first: none before the first.
@@ -147,7 +165,7 @@ pub fn fires(folder: &Path) -> Result<Vec<Fire>, Broken> {
 /// # Errors
 /// The folder or file can't be made or written.
 pub fn write_fires(folder: &Path, fires: Vec<Fire>) -> Result<(), Broken> {
-	std::fs::create_dir_all(folder).map_err(|err| Broken::new("the ringer's folder can't be made", err))?;
+	make_folder(folder)?;
 	write_whole(&folder.join(FIRES), &Fires { fires }, "the fires can't be kept")
 }
 
@@ -165,7 +183,7 @@ pub fn counts(folder: &Path) -> Result<Counts, Broken> {
 /// # Errors
 /// The folder or file can't be made or written.
 pub fn write_counts(folder: &Path, counts: &Counts) -> Result<(), Broken> {
-	std::fs::create_dir_all(folder).map_err(|err| Broken::new("the ringer's folder can't be made", err))?;
+	make_folder(folder)?;
 	write_whole(&folder.join(STATE), counts, "the failure totals can't be kept")
 }
 
@@ -264,6 +282,19 @@ mod tests {
 			kept.iter().map(|each| each.at.to_rfc3339()).collect::<Vec<_>>(),
 			["2026-10-02T00:00:00+00:00", "2026-12-19T00:00:00+00:00"]
 		);
+	}
+
+	/// A folder made fresh, nested, is synced and kept in; a folder that
+	/// can't be synced is a failure, never a fire kept only in the cache.
+	#[test]
+	fn a_kept_fire_is_synced_with_its_folder() {
+		let dir = tempfile::tempdir().unwrap();
+		let folder = dir.path().join("routine").join("ringer");
+		let made = vec![fire("2026-12-20T18:00:00Z", "rust-20261220T180000000Z")];
+		write_fires(&folder, made.clone()).unwrap();
+		assert_eq!(fires(&folder).unwrap(), made);
+		assert!(!folder.join("fires.json.tmp").exists(), "renamed, not left beside");
+		assert!(super::sync_folder(&dir.path().join("gone"), "test").is_err());
 	}
 
 	/// A flood of failures never trims an asked stamp's sessions or its end.
