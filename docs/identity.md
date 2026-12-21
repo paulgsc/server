@@ -2476,7 +2476,10 @@ nowhere is marked as such and belongs to review.
     its pastes, its friction and focus takes (RR33, RR34: each held
     `rust-round` note of the subject said for `<week>:<ticket>:<step>:friction`
     or `<week>:FOCUS:<at>`, read from the notes, so one said after the
-    deadline is listed too), and
+    deadline is listed too), each ticket's hand-offs as its send kept them
+    (RR35: the moment the owner handed it off to work it through with a
+    model, and the moment and the model's name, or `none`, when it came
+    back; never a word of the exchange, and never an answer), and
     how often each ticket was opened, which is the phone's engagement events
     (`left` at the ticket's place, invariant 34) counted in the week's window,
     so there is no second counter. A ticket no take answered is listed as
