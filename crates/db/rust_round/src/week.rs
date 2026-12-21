@@ -18,9 +18,11 @@
 //!   so a take of one point can be checked against them: `speakTo`'s length
 //!   in a `/1` week, `forks`' in a `/2` week, where fork n is point n
 //!   ([`points_field`]). The points' words are never read here;
-//! - in a `/2` week, each ticket's `academy`: 1 to [`ACADEMY_MAX`]
-//!   exercises, and each exercise's `starter`, which it records too, under
-//!   [`academy_key`] (`TB-101/academy/1`);
+//! - in a `/2` week, each ticket's `academy`: 1 to [`ACADEMY_MAX`] items,
+//!   each item's `kind` ([`AcademyKind`], RR38 paulgsc/some-ui#4060, C2551),
+//!   and each exercise's `starter`, which it records too, under
+//!   [`academy_key`] (`TB-101/academy/1`), by the item's place among all
+//!   the academy's items;
 //! - its `opening`, when it carries one (paulgsc/some-ui#3269, C736): the
 //!   standing set's `version` and how many questions it asks, 1 to
 //!   [`OPENING_MOST`], so a take of an answer can be checked against them
@@ -80,8 +82,36 @@ pub const WEEK_CEILING: usize = crate::round::ROUND_CEILING;
 /// is. The mailbox takes up to 1 MiB a file (`MAILBOX_BODY_CEILING`).
 pub const WEEK_V2_CEILING: usize = 128 * 1024;
 
-/// The most exercises a ticket's academy holds, as the format bounds it.
+/// The most items a ticket's academy holds, as the format bounds it.
 pub const ACADEMY_MAX: usize = 8;
+
+/// What an academy item is, by its `kind` (RR38, paulgsc/some-ui#4060,
+/// C2551 item 5): one family of items, of which only an exercise holds a
+/// program for home to record.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AcademyKind {
+	/// An exercise, with no `kind` (as every item was before RR38) or
+	/// `"starter"`: it must hold its `starter`, which home records.
+	Starter,
+	/// `"tour"` or `"whatIf"`: prose and a patch the phone shows. It holds
+	/// no starter, and home records nothing of it.
+	Shown,
+}
+
+impl AcademyKind {
+	/// The kind `item` says it is, or `None` for any `kind` but those.
+	fn of(item: &Value) -> Option<Self> {
+		match item.get("kind") {
+			None => Some(Self::Starter),
+			Some(Value::String(kind)) => match kind.as_str() {
+				"starter" => Some(Self::Starter),
+				"tour" | "whatIf" => Some(Self::Shown),
+				_ => None,
+			},
+			Some(_) => None,
+		}
+	}
+}
 
 /// The most questions a week's opening asks (paulgsc/some-ui
 /// `CONVERSATION_MOST`, C738).
@@ -257,7 +287,8 @@ fn points_field(schema: Option<Schema>) -> &'static str {
 /// missing or other `schema`; an `id` that is not an ISO week; no
 /// `tickets`; a ticket whose id is not a key or is used twice, or that has
 /// no `program`; in a `/2` week, a ticket whose `academy` does not hold 1 to
-/// [`ACADEMY_MAX`] exercises, or an exercise with no `starter`; an `opening`
+/// [`ACADEMY_MAX`] items, an item whose `kind` is not one [`AcademyKind`]
+/// reads, or an exercise with no `starter`; an `opening`
 /// whose `version` is not a whole number from 1 or whose `exchanges` do not
 /// hold 1 to [`OPENING_MOST`] questions.
 pub fn read(body: &[u8]) -> Result<Week, Vec<Problem>> {
@@ -376,10 +407,20 @@ fn read_academy(ticket: &Value, key: &str, at: &impl Fn(&str) -> String, academy
 		.and_then(Value::as_array)
 		.filter(|exercises| (1..=ACADEMY_MAX).contains(&exercises.len()));
 	let Some(exercises) = exercises else {
-		problems.push((at(".academy"), "must hold 1 to 8 exercises"));
+		problems.push((at(".academy"), "must hold 1 to 8 items"));
 		return;
 	};
+	// A starter keeps its key by its place among all the items, so one after
+	// a tour or a what-if is not renumbered.
 	for (index, exercise) in exercises.iter().enumerate() {
+		match AcademyKind::of(exercise) {
+			Some(AcademyKind::Starter) => {}
+			Some(AcademyKind::Shown) => continue,
+			None => {
+				problems.push((at(&(String::from(".academy[") + &index.to_string() + "].kind")), "must be starter, tour or whatIf"));
+				continue;
+			}
+		}
 		let Some(source) = exercise.get("starter").and_then(Value::as_str) else {
 			problems.push((at(&(String::from(".academy[") + &index.to_string() + "].starter")), "must be the starter, as text"));
 			continue;
@@ -633,6 +674,39 @@ mod tests {
 		file["tickets"][1]["academy"] = json!(vec![json!({ "starter": "fn main() {}\n" }); 8]);
 		let fields: Vec<String> = read(file.to_string().as_bytes()).unwrap_err().into_iter().map(|(field, _)| field).collect();
 		assert_eq!(fields, ["tickets[0].academy"], "eight is the most, and allowed");
+	}
+
+	/// RR38 (C2551 item 5): an academy item is an exercise (no `kind`, or
+	/// `starter`), whose starter is recorded under its place among all the
+	/// items, or a tour or a what-if, which holds no starter and is neither
+	/// recorded nor refused. Any other `kind` is refused.
+	#[test]
+	fn an_academy_holds_tours_and_what_ifs_beside_its_exercises() {
+		let mut file = tallowbrook();
+		let starter = file["tickets"][0]["academy"][0]["starter"].clone();
+		file["tickets"][0]["academy"] = json!([
+			{ "kind": "tour", "title": "t", "starter": "fn main() { 91; }\n" },
+			{ "kind": "whatIf", "title": "w", "patch": "-a\n+b\n", "starter": "fn main() { 92; }\n" },
+			{ "kind": "starter", "starter": starter },
+			{ "starter": "fn main() { 4; }\n" },
+		]);
+		file["tickets"][1]["academy"] = json!([{ "kind": "tour" }]);
+		// A tour or a what-if that carries a `starter` anyway has none recorded.
+		let read = read(file.to_string().as_bytes()).unwrap();
+		let keys: Vec<(&str, usize)> = read.academy.iter().map(|starter| (starter.key.as_str(), starter.exercise)).collect();
+		assert_eq!(
+			keys,
+			[("TB-101/academy/3", 3), ("TB-101/academy/4", 4), ("TB-103/academy/1", 1)],
+			"a starter keeps its place"
+		);
+		assert_eq!(read.academy[0].source, starter.as_str().unwrap());
+
+		let mut file = tallowbrook();
+		file["tickets"][0]["academy"][1]["kind"] = json!("quiz");
+		file["tickets"][1]["academy"][0]["kind"] = json!(7);
+		file["tickets"][2]["academy"] = json!([{ "kind": "starter" }]);
+		let fields: Vec<String> = super::read(file.to_string().as_bytes()).unwrap_err().into_iter().map(|(field, _)| field).collect();
+		assert_eq!(fields, ["tickets[0].academy[1].kind", "tickets[1].academy[0].kind", "tickets[2].academy[0].starter"]);
 	}
 
 	/// A `/2` ticket's points are its forks (fork n is point n); a `speakTo`

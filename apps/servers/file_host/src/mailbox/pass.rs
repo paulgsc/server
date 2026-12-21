@@ -2458,6 +2458,24 @@ mod tests {
 		assert_eq!(held(&pool).await, ["rust-week-2026-w47.json", "rust-week-2026-w48.json"]);
 	}
 
+	/// RR38 (C2551 item 5): a `/2` week whose academy holds a tour and a
+	/// what-if around an exercise is kept, with only that exercise's starter
+	/// queued beside the ticket's program.
+	#[tokio::test]
+	async fn a_week_with_a_tour_and_a_what_if_queues_only_its_starter() {
+		let (pool, fake) = (pool().await, Fake::default());
+		let week = serde_json::json!({ "schema": "some-ui.rust-week/2", "id": "2026-w47", "tickets": [
+			{ "id": "TB-101", "program": "fn main() {}\n", "academy": [
+				{ "kind": "tour", "title": "t" },
+				{ "kind": "starter", "starter": "fn main() { 11; }\n" },
+				{ "kind": "whatIf", "title": "w", "patch": "-a\n+b\n" },
+			] },
+		] });
+		fake.add(1, "rust-week-2026-w47.json", &week.to_string());
+		assert_eq!(pass(&pool, &fake).await.unwrap().kept, 1);
+		assert_eq!(queued(&pool).await, ["fn main() {}\n", "fn main() { 11; }\n"]);
+	}
+
 	/// A `/2` week an older build kept without reading it (home held the
 	/// file and queued nothing) has its programs and starters queued by the
 	/// first pass of a build that reads it, though the mailbox never lists the
