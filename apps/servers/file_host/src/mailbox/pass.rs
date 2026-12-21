@@ -1385,8 +1385,10 @@ async fn cursor(db: &SqlitePool, subject: &str, folder: Folder) -> Result<i64, s
 /// in the same transaction (`rust_round_repo::queue_week`). So does a
 /// revision of a week, `rust-week-<id>-r<N>.json` carrying the same `id`
 /// (RR34, C2564): it is kept beside the revisions before it, and the newest
-/// that reads and follows the one before it (C2565) is the week from then on
-/// (`handlers::rust_rounds::current_weeks`). A
+/// that reads and follows the week as it stood (C2565) is the week from then
+/// on (`handlers::rust_rounds::current_weeks`); one that does not follow is
+/// kept, queues nothing and is counted, once, as any file that does not read
+/// as its name says. A
 /// program is queued once whatever holds it, so the tickets a revision keeps
 /// as they were queue nothing again. A week kept
 /// while home could not read it (a `/2` week kept by a build that read only
@@ -1429,12 +1431,34 @@ async fn keep(db: &SqlitePool, deletion: &DeletionLock, subject: &str, item: Ite
 	.find_map(|(unread, what)| unread.then_some(what));
 	let _hold = deletion.hold().await;
 	let mut tx = db.begin_with("BEGIN IMMEDIATE").await?;
+	// A revision of a week stands only if it follows the week as it stood
+	// before it, among the revisions numbered below it (C2565), as every
+	// reader folds them (`handlers::rust_rounds::current_weeks`): read in
+	// the transaction that keeps it. It is judged once, against what is
+	// held then, so it agrees with the readers' fold when no lower-numbered
+	// revision arrives after it, which the routine's numbering keeps (N is the
+	// highest held plus one, and a run that loses a race lists again). One
+	// that did would not change what any reader answers, which is always the
+	// fold of every file held, only this one count and queueing, and
+	// `queue_held_weeks` queues the standing week at the next start.
+	let revised = week.as_ref().zip(rust_round_repo::week::parse_name(item.name)).filter(|(_, (_, revision))| *revision > 1);
+	let follows = match revised {
+		Some((week, (_, revision))) => {
+			let mut held = mailbox_repo::rust_week_revisions(&mut tx, subject, &week.id).await?;
+			held.retain(|file| file.revision < i64::from(revision));
+			crate::handlers::rust_rounds::current_weeks(held)
+				.first()
+				.is_none_or(|(standing, _)| rust_round_repo::week::follows(&standing.body, item.body))
+		}
+		None => true,
+	};
+	let unread = unread.or_else(|| (!follows).then_some("a revision that follows its week as it stood (C2565)"));
 	let change = mailbox_repo::keep_item(&mut tx, subject, item, now).await?;
 	if let (Change::Added, Some((at, sha256))) = (change, &listed) {
 		let listed = voice_repo::on_drive::Listed { at, name: item.name, sha256 };
 		voice_repo::on_drive::record(&mut tx, subject, listed, now).await?;
 	}
-	if let (Change::Added, Some(week)) = (change, &week) {
+	if let (Change::Added, Some(week), true) = (change, &week, follows) {
 		rust_round_repo::queue_week(&mut tx, week, now).await?;
 	}
 	if let (Change::Added, Some(picked)) = (change, &picked) {
@@ -5611,7 +5635,9 @@ mod tests {
 	/// `rust-week-<id>-r<N>.json` with the same `id`, kept beside the week
 	/// put before and queuing only its new programs; it is not counted as a
 	/// file that does not read. One whose `id` is another week's, or named
-	/// `-r1` or `-r02`, is no revision: kept as a plain brief and counted.
+	/// `-r1` or `-r02`, is no revision, and one that rewrites a started
+	/// ticket does not follow (C2565): each is kept, queues nothing and is
+	/// counted once.
 	#[tokio::test]
 	async fn a_weeks_revision_is_kept_beside_it_with_its_new_programs_queued() {
 		let recorder = metrics_util::debugging::DebuggingRecorder::new();
@@ -5631,16 +5657,36 @@ mod tests {
 		fake.add(12, "rust-week-2026-w46-r3.json", &rust_week("2026-w47", &["fn main() { 3; }\n"]));
 		fake.add(13, "rust-week-2026-w46-r1.json", &rust_week("2026-w46", &["fn main() { 4; }\n"]));
 		fake.add(14, "rust-week-2026-w46-r02.json", &rust_week("2026-w46", &["fn main() { 5; }\n"]));
-		assert_eq!(pass_at(&pool, &fake, "2026-10-23T15:15:00.000Z").await.unwrap().kept, 3);
+		// Reads, but rewrites the started ticket (C2565): kept, queues nothing.
+		fake.add(
+			15,
+			"rust-week-2026-w46-r4.json",
+			&rust_week("2026-w46", &["fn main() { 6; }\n", "fn main() { 2; }\n", "fn main() { 7; }\n"]),
+		);
+		assert_eq!(pass_at(&pool, &fake, "2026-10-23T15:15:00.000Z").await.unwrap().kept, 4);
 		assert_eq!(queued(&pool).await, ["fn main() {}\n", "fn main() { 2; }\n"]);
-		assert_eq!(failures(&snapshotter), [(String::from("read_body"), 3)]);
-		assert_eq!(held(&pool).await.len(), 5, "every file is kept");
+		assert_eq!(failures(&snapshotter), [(String::from("read_body"), 4)], "each counted once, when kept");
+		assert_eq!(held(&pool).await.len(), 6, "every file is kept");
 
 		let mut conn = pool.acquire().await.unwrap();
 		let held = mailbox_repo::rust_weeks(&mut conn, OWNER).await.unwrap();
 		let current = crate::handlers::rust_rounds::current_weeks(held);
 		let ids: Vec<(&str, i64)> = current.iter().map(|(file, _)| (file.id.as_str(), file.revision)).collect();
-		assert_eq!(ids, [("2026-w46", 2)], "the newest revision that reads is the week");
+		assert_eq!(ids, [("2026-w46", 2)], "the newest revision that reads and follows is the week");
+		drop(conn);
+
+		// Put out of order, r6 before r5: each is judged against the revisions
+		// numbered below it, as the readers fold them, so both stand.
+		let (p0, p2, p8, p9) = ("fn main() {}\n", "fn main() { 2; }\n", "fn main() { 8; }\n", "fn main() { 9; }\n");
+		fake.add(16, "rust-week-2026-w46-r6.json", &rust_week("2026-w46", &[p0, p2, p8, p9]));
+		fake.add(17, "rust-week-2026-w46-r5.json", &rust_week("2026-w46", &[p0, p2, p8]));
+		assert_eq!(pass_at(&pool, &fake, "2026-10-23T15:30:00.000Z").await.unwrap().kept, 2);
+		assert_eq!(failures(&snapshotter), [], "neither is counted");
+		assert_eq!(queued(&pool).await, [p0, p2, p8, p9]);
+		let mut conn = pool.acquire().await.unwrap();
+		let held = mailbox_repo::rust_weeks(&mut conn, OWNER).await.unwrap();
+		let current = crate::handlers::rust_rounds::current_weeks(held);
+		assert_eq!(current.iter().map(|(file, _)| file.revision).collect::<Vec<_>>(), [6]);
 	}
 
 	/// #1178: a mock interview's week that does not read as its name says is

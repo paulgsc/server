@@ -1204,10 +1204,8 @@ pub fn current_revisions<T>(held: Vec<HeldWeek>, mut read: impl FnMut(&HeldWeek)
 		}
 		let mut standing: Option<(HeldWeek, T)> = None;
 		for file in week.into_iter().rev() {
-			if standing.as_ref().is_some_and(|(before, _)| !follows(before, &file)) {
-				continue;
-			}
-			if let Some(read) = read(&file) {
+			let Some(read) = read(&file) else { continue };
+			if standing.as_ref().is_none_or(|(before, _)| follows(before, &file)) {
 				standing = Some((file, read));
 			}
 		}

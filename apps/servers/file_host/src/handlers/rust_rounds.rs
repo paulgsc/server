@@ -321,15 +321,19 @@ pub(crate) fn reads_as_named(id: &str, body: &[u8]) -> Option<rust_round_repo::w
 pub(crate) fn current_weeks(held: Vec<mailbox_repo::HeldWeek>) -> Vec<(mailbox_repo::HeldWeek, rust_round_repo::week::Week)> {
 	mailbox_repo::current_revisions(
 		held,
-		|held| reads_as_named(&held.id, &held.body),
-		|before, after| {
-			let follows = rust_round_repo::week::follows(&before.body, &after.body);
-			if !follows {
-				// Said by kind, never by body: what the routine put is the routine's.
-				tracing::error!(kind = "rewritten", "a week's revision does not follow the one before it; the week stands as it was");
+		|held| {
+			if held.revision == 1 {
+				return reads_as_named(&held.id, &held.body);
 			}
-			follows
+			// A revision that does not read, or does not follow the week as
+			// it stood, was counted once when it was kept (`mailbox::pass`'s
+			// `keep`, #1175), and is read past silently here, on every read.
+			match rust_round_repo::week::read(&held.body) {
+				Ok(week) => (week.id == held.id).then_some(week),
+				Err(_) => None,
+			}
 		},
+		|before, after| rust_round_repo::week::follows(&before.body, &after.body),
 	)
 }
 
@@ -755,10 +759,10 @@ mod tests {
 
 	/// RR34 (C2564, C2565): a week's revisions are each kept, and the list,
 	/// the phone's read of the week and the week's record answer the newest
-	/// that reads and follows the one standing before it, by number (`-r10`
-	/// after `-r9`). A newer one home cannot read, or one that rewrites a
-	/// ticket, leaves the week as it stood; a name that is no revision (`-r1`,
-	/// `-r02`) is never the week.
+	/// that reads and follows the revision standing before it, not merely
+	/// the file before it, by number (`-r10` after `-r9`). A newer one home
+	/// cannot read, or one that rewrites a ticket, leaves the week as it
+	/// stood; a name that is no revision (`-r1`, `-r02`) is never the week.
 	#[tokio::test]
 	async fn a_week_reads_back_as_its_newest_revision_that_stands() {
 		let state = state().await;
@@ -784,18 +788,19 @@ mod tests {
 			current = revision(&names);
 			hold_file(&pool, A, seq, &rust_round_repo::week::revision_name("2026-w46", n), &current.to_string()).await;
 		}
-		hold_file(
-			&pool,
-			A,
-			5,
-			"rust-week-2026-w46-r11.json",
-			r#"{"schema":"some-ui.rust-week/9","id":"2026-w46","tickets":[]}"#,
-		)
-		.await;
+		// r11 extends r10 but home cannot read it; r12 extends r10, not r11,
+		// and stands, as it follows the week as it stood; r13 rewrites a
+		// started ticket, and does not.
+		let mut unread = current.clone();
+		unread["schema"] = json!("some-ui.rust-week/9");
+		unread["tickets"].as_array_mut().unwrap().push(json!({ "id": "QM-398", "program": "fn main() {}\n" }));
+		hold_file(&pool, A, 5, "rust-week-2026-w46-r11.json", &unread.to_string()).await;
+		current["tickets"].as_array_mut().unwrap().push(json!({ "id": "QM-397", "program": "fn main() { 12; }\n" }));
+		hold_file(&pool, A, 6, "rust-week-2026-w46-r12.json", &current.to_string()).await;
 		let mut rewritten = current.clone();
 		rewritten["tickets"][0]["program"] = json!("fn main() { 0; }\n");
 		rewritten["tickets"].as_array_mut().unwrap().push(json!({ "id": "QM-399", "program": "fn main() {}\n" }));
-		hold_file(&pool, A, 6, "rust-week-2026-w46-r12.json", &rewritten.to_string()).await;
+		hold_file(&pool, A, 11, "rust-week-2026-w46-r13.json", &rewritten.to_string()).await;
 		hold_file(&pool, A, 7, "rust-week-2026-w46-r1.json", &revision(&["fn main() { 1; }\n"]).to_string()).await;
 		hold_file(&pool, A, 8, "rust-week-2026-w46-r02.json", &revision(&["fn main() { 99; }\n"]).to_string()).await;
 		hold_week(&pool, A, 9, "2026-w45", &["fn main() { 45; }\n"]).await;
@@ -810,18 +815,18 @@ mod tests {
 		assert_eq!(status, StatusCode::OK);
 		assert_eq!(got["week"], current);
 		let tickets: Vec<&str> = got["tickets"].as_array().unwrap().iter().map(|ticket| ticket["ticket"].as_str().unwrap()).collect();
-		assert_eq!(tickets, ["QM-310", "QM-311", "QM-312", "QM-313"]);
+		assert_eq!(tickets, ["QM-310", "QM-311", "QM-312", "QM-313", "QM-397"]);
 
 		let mut conn = pool.acquire().await.unwrap();
 		let (held, week) = super::current_week(&mut conn, A, "2026-w46").await.unwrap().unwrap();
-		assert_eq!((held.revision, week.programs.len()), (10, 4));
+		assert_eq!((held.revision, week.programs.len()), (12, 5));
 		let revisions: Vec<i64> = mailbox_repo::rust_week_revisions(&mut conn, A, "2026-w46")
 			.await
 			.unwrap()
 			.iter()
 			.map(|held| held.revision)
 			.collect();
-		assert_eq!(revisions, [12, 11, 10, 9, 2, 1], "every revision kept, newest first; no name that is no revision");
+		assert_eq!(revisions, [13, 12, 11, 10, 9, 2, 1], "every revision kept, newest first; no name that is no revision");
 		assert!(super::current_week(&mut conn, A, "2026-w47").await.unwrap().is_none());
 		assert!(super::current_week(&mut conn, B, "2026-w46").await.unwrap().is_none(), "another subject holds no such week");
 

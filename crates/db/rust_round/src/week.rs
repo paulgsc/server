@@ -64,6 +64,15 @@ pub const WEEK_CEILING: usize = crate::round::ROUND_CEILING;
 /// 56 + 32 + 16 + 2 = 106 KB, under 128 KiB with a fifth to spare. The
 /// sample `/2` week, Tallowbrook (3 tickets, 5 exercises), is 11.5 KB.
 ///
+/// A week revised to fold a focus in (RR34, [`parse_name`]) may hold up to 6
+/// tickets, a cap on their count, not a promise that 6 full tickets fit:
+/// 6 tickets of 8 exercises is about 84 + 48 + 24 + 2 = 158 KB, past this
+/// ceiling, which stays (the coordinator, 2026-12-21; raising it is the
+/// owner's call). The routine's `fold` refuses to put a revision past it
+/// (paulgsc/some-ui C700) and says the week is full. One that reaches home
+/// anyway does not read, so it is kept and the week stands as the revision
+/// before it (`mailbox_repo::current_revisions`).
+///
 /// Each program a week holds still goes to the runner alone, one request
 /// each, under the runner's own `REQUEST_CEILING` (64 KiB,
 /// `rust_rounds_wire::protocol`), which this does not change: a starter
@@ -193,12 +202,15 @@ pub fn follows(before: &[u8], after: &[u8]) -> bool {
 		return false;
 	};
 	// Each of the two lists: the entries before are the first entries after,
-	// and `tickets` gains one. A list missing on both sides is no change.
+	// and `tickets` gains one. A list a copy leaves out holds nothing.
 	for (field, gains) in [("sla", false), ("tickets", true)] {
-		let (was, now) = (before.remove(field), after.remove(field));
-		let extends = match (&was, &now) {
-			(None, None) => !gains,
-			(Some(Value::Array(was)), Some(Value::Array(now))) => now.starts_with(was) && (!gains || now.len() > was.len()),
+		let list = |value: Option<Value>| match value {
+			None => Some(Vec::new()),
+			Some(Value::Array(list)) => Some(list),
+			Some(_) => None,
+		};
+		let extends = match (list(before.remove(field)), list(after.remove(field))) {
+			(Some(was), Some(now)) => now.starts_with(&was) && (!gains || now.len() > was.len()),
 			_ => false,
 		};
 		if !extends {
@@ -454,6 +466,9 @@ mod tests {
 			w["sla"].as_array_mut().unwrap().push(json!({ "s": 2 }));
 		});
 		assert!(follows(&before, &sla_too));
+		let mut bare = week.clone();
+		bare.as_object_mut().unwrap().remove("sla");
+		assert!(follows(&bare.to_string().into_bytes(), &sla_too), "a copy that leaves `sla` out holds none");
 		assert!(follows(
 			&added,
 			&with(&|w| {
