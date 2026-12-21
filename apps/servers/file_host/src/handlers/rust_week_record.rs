@@ -27,7 +27,7 @@
 //! a handler runs (invariant 9). Nothing of a body reaches a log line: the
 //! spans skip every argument (invariant 6).
 
-use crate::handlers::rust_rounds::{mailbox_failure, now, reads_as_named, tagged};
+use crate::handlers::rust_rounds::{current_week, mailbox_failure, now, tagged};
 use crate::subject::Paired;
 use crate::FileHostError;
 use axum::{
@@ -283,11 +283,8 @@ async fn held_week(conn: &mut SqliteConnection, subject: &str, id: &str) -> Resu
 	if !rust_round_repo::week::is_week_id(id) {
 		return Err(FileHostError::NotFound);
 	}
-	let held = mailbox_repo::rust_week(conn, subject, &rust_round_repo::week::mailbox_name(id))
-		.await
-		.map_err(mailbox_failure)?
-		.ok_or(FileHostError::NotFound)?;
-	reads_as_named(id, &held.body).ok_or(FileHostError::NotFound)
+	let (_, week) = current_week(conn, subject, id).await.map_err(mailbox_failure)?.ok_or(FileHostError::NotFound)?;
+	Ok(week)
 }
 
 fn refused(err: RoundError, words: &'static str) -> FileHostError {

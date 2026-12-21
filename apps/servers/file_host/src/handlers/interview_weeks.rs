@@ -229,9 +229,11 @@ pub(crate) async fn list_weeks(paired: Paired, State(db): State<SqlitePool>) -> 
 	let subject = paired.subject.as_str();
 	let mut held = mailbox_repo::interview_weeks(&mut conn, subject, -1).await.map_err(mailbox_failure)?;
 	held.extend(mailbox_repo::interview_steps(&mut conn, subject, LIST_LIMIT).await.map_err(mailbox_failure)?);
-	let weeks = held
+	// The mailbox takes no revision of a week of mock interview: each is
+	// one file, so none follows another.
+	let weeks = mailbox_repo::current_revisions(held, |held| reads_as_named(&held.id, &held.body), |_, _| false)
 		.into_iter()
-		.filter(|held| reads_as_named(&held.id, &held.body).is_some())
+		.map(|(held, _)| held)
 		.take(usize::try_from(LIST_LIMIT).unwrap_or(usize::MAX))
 		.map(|held| WeekEntry {
 			id: held.id,

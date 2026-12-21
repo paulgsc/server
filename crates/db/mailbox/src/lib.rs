@@ -1128,6 +1128,9 @@ pub struct HeldWeek {
 	/// The id its name gives, `2026-w46`. Whether the body says the same is
 	/// the reader's to check.
 	pub id: String,
+	/// Which revision of the week this is: 1 for `<prefix><id>.json`, N for
+	/// `<prefix><id>-r<N>.json` (RR34, C2564). Only the newest is read.
+	pub revision: i64,
 	/// Lowercase hex SHA-256 of the mailbox item, as the mailbox listed it.
 	pub sha256: String,
 	/// When home read it.
@@ -1136,8 +1139,10 @@ pub struct HeldWeek {
 	pub body: Vec<u8>,
 }
 
-/// Every file `subject` holds under a week of Rust Rounds' name, newest week
-/// first ([`weeks_named`] for `rust-week-`).
+/// Every file `subject` holds under a week of Rust Rounds' name.
+///
+/// Newest week first and each week's newest revision first ([`weeks_named`]
+/// for `rust-week-`): [`current_revisions`] gives each week's current body.
 ///
 /// A week is a few KiB and a year holds 52, so all are read: the caller
 /// keeps the ones that read as the week their name says before it counts any.
@@ -1145,27 +1150,80 @@ pub struct HeldWeek {
 /// # Errors
 /// Any `sqlx` failure.
 pub async fn rust_weeks(conn: &mut SqliteConnection, subject: &str) -> Result<Vec<HeldWeek>, MailboxError> {
-	weeks_named(conn, subject, WeekKind::RustRounds, -1).await
+	weeks_named(conn, subject, WeekKind::RustRounds, WeekRange::Every, -1).await
 }
 
-/// The newest `limit` files `subject` holds under a week of Rust Rounds'
-/// name, newest first: [`rust_weeks`] bounded, for a pass that reads only the
-/// latest weeks (`file_host`'s `mailbox::index::rust`).
+/// Every file of the newest `limit` weeks of Rust Rounds `subject` holds.
+///
+/// [`rust_weeks`] bounded, for a pass that reads only the latest weeks
+/// (`file_host`'s `mailbox::index::rust`).
 ///
 /// # Errors
 /// Any `sqlx` failure.
 pub async fn newest_rust_weeks(conn: &mut SqliteConnection, subject: &str, limit: i64) -> Result<Vec<HeldWeek>, MailboxError> {
-	weeks_named(conn, subject, WeekKind::RustRounds, limit).await
+	weeks_named(conn, subject, WeekKind::RustRounds, WeekRange::Every, limit).await
 }
 
-/// The newest `limit` files `subject` holds under a week of mock interview's
-/// name (paulgsc/some-ui#2935, IW4), newest first; every one for a negative
-/// `limit`.
+/// Every revision `subject` holds of the week of Rust Rounds `id`.
+///
+/// Newest first ([`weeks_named`] for one week): [`current_revisions`] gives the
+/// one the phone's read of the week, the week's record and its essay answer.
+///
+/// `id` is the caller's to check as an ISO week first: one that is not names
+/// no week, and is answered with none.
+///
+/// # Errors
+/// Any `sqlx` failure.
+pub async fn rust_week_revisions(conn: &mut SqliteConnection, subject: &str, id: &str) -> Result<Vec<HeldWeek>, MailboxError> {
+	let mut held = weeks_named(conn, subject, WeekKind::RustRounds, WeekRange::One(id), 1).await?;
+	held.retain(|week| week.id == id);
+	Ok(held)
+}
+
+/// Each week's current body, with what `read` read of it.
+///
+/// Of each week's files, as [`weeks_named`] orders them, the revision that
+/// stands: the oldest that `read` reads, then each later one that reads and
+/// that `follows` takes as following the one standing before it, in the order
+/// of weeks given.
+///
+/// So a revision home cannot read (a format newer than this build's, say), or
+/// one that does not follow (a Rust Rounds week's revision that rewrites a
+/// ticket, C2565), leaves the week as the revision before it, which is kept;
+/// a week none of whose files reads is left out.
+#[must_use]
+pub fn current_revisions<T>(held: Vec<HeldWeek>, mut read: impl FnMut(&HeldWeek) -> Option<T>, mut follows: impl FnMut(&HeldWeek, &HeldWeek) -> bool) -> Vec<(HeldWeek, T)> {
+	let mut current: Vec<(HeldWeek, T)> = Vec::new();
+	let mut files = held.into_iter().peekable();
+	while let Some(newest) = files.next() {
+		// One week's files, newest first as given, read oldest first.
+		let id = newest.id.clone();
+		let mut week = vec![newest];
+		while let Some(file) = files.next_if(|file| file.id == id) {
+			week.push(file);
+		}
+		let mut standing: Option<(HeldWeek, T)> = None;
+		for file in week.into_iter().rev() {
+			let Some(read) = read(&file) else { continue };
+			if standing.as_ref().is_none_or(|(before, _)| follows(before, &file)) {
+				standing = Some((file, read));
+			}
+		}
+		current.extend(standing);
+	}
+	current
+}
+
+/// Every file of the newest `limit` weeks of mock interview `subject` holds.
+///
+/// Newest first (paulgsc/some-ui#2935, IW4); every week's for a negative
+/// `limit`. A week of mock interview is never revised, so each week is one
+/// file: a `-r<N>` name is not read as one (`WeekKind::revised`).
 ///
 /// # Errors
 /// Any `sqlx` failure.
 pub async fn interview_weeks(conn: &mut SqliteConnection, subject: &str, limit: i64) -> Result<Vec<HeldWeek>, MailboxError> {
-	weeks_named(conn, subject, WeekKind::Interview, limit).await
+	weeks_named(conn, subject, WeekKind::Interview, WeekRange::Every, limit).await
 }
 
 /// What a real job step's mock interview session's name starts with
@@ -1206,7 +1264,7 @@ const STEP_PAST: &str = "interview-week-step.";
 pub async fn interview_steps(conn: &mut SqliteConnection, subject: &str, limit: i64) -> Result<Vec<HeldWeek>, MailboxError> {
 	let steps = sqlx::query_as!(
 		HeldWeek,
-		r#"SELECT substr(name, length(?2) - 4, length(name) - length(?2)) AS "id!: String", sha256 AS "sha256!: String", pulled_at AS "pulled_at!: String", body AS "body!: Vec<u8>"
+		r#"SELECT substr(name, length(?2) - 4, length(name) - length(?2)) AS "id!: String", 1 AS "revision!: i64", sha256 AS "sha256!: String", pulled_at AS "pulled_at!: String", body AS "body!: Vec<u8>"
 		   FROM mailbox_item
 		   WHERE subject_id = ?1 AND folder = 'brief' AND name > ?2 AND name < ?3 AND name GLOB ?2 || '?*.json'
 		   ORDER BY seq DESC
@@ -1349,38 +1407,94 @@ impl WeekKind {
 			Self::Interview => "interview-week-",
 		}
 	}
+
+	/// Whether the routine revises a week of this kind (`-r<N>`): only Rust
+	/// Rounds (RR34, C2564). paulgsc/some-ui's mailbox takes no revision of a
+	/// week of mock interview, and no reader of one expects any, so such a
+	/// name is never read as a week.
+	const fn revised(self) -> bool {
+		matches!(self, Self::RustRounds)
+	}
 }
 
-/// The newest `limit` files `subject` holds in `brief` under a week's name,
-/// `<prefix>YYYY-wNN.json`, newest first; every one for a negative `limit`.
+/// Every file of the newest `limit` weeks `subject` holds in `brief`.
 ///
-/// A week's name sorts by its id, so the newest are the first by name, read
-/// backwards off the primary key's range of week names (`prefix` up to
-/// `prefix` and `:`, the character after the digits), however many other
-/// files `brief` holds.
+/// Newest week first and each week's newest revision first; every week's for
+/// a negative `limit`.
+///
+/// A week is `<prefix>YYYY-wNN.json`, revision 1, and a revision of it
+/// `<prefix>YYYY-wNN-r<N>.json`, N from 2 with no leading zero and at most
+/// six digits (`rust_round_repo::revision`, RR34 C2564). Every revision is
+/// kept, and the newest that reads and follows the one before it is the
+/// week's current body ([`current_revisions`]). Another name in the range (an `-r1`, an `-r02`) is
+/// no revision, and is left out as any misnamed file is.
+///
+/// `ids` bounds the read to a range of names: every week's (`prefix` up to
+/// `prefix` and `:`, the character after the digits), or one week's (`id`'s
+/// name stem up to it and `/`, the character after `-` and `.`). It is read
+/// off the primary key's range, however many other files `brief` holds.
+/// **Bound: O(week files in the range).** Each week's files sort together,
+/// and the read visits each once, which a year's 52 weeks and their few
+/// revisions keep small; the bodies it answers are those of the `limit`
+/// weeks' files alone.
 ///
 /// # Errors
 /// Any `sqlx` failure.
-async fn weeks_named(conn: &mut SqliteConnection, subject: &str, kind: WeekKind, limit: i64) -> Result<Vec<HeldWeek>, MailboxError> {
+async fn weeks_named(conn: &mut SqliteConnection, subject: &str, kind: WeekKind, ids: WeekRange<'_>, limit: i64) -> Result<Vec<HeldWeek>, MailboxError> {
 	let prefix = kind.prefix();
-	let pattern = String::from(prefix) + "[0-9][0-9][0-9][0-9]-w[0-9][0-9].json";
-	let first = i64::try_from(prefix.len()).unwrap_or(i64::MAX).saturating_add(1);
+	let (from, to) = match ids {
+		WeekRange::Every => (String::from(prefix), String::from(prefix) + ":"),
+		WeekRange::One(id) => (String::from(prefix) + id, String::from(prefix) + id + "/"),
+	};
+	let first = String::from(prefix) + "[0-9][0-9][0-9][0-9]-w[0-9][0-9].json";
+	// Only a kind that is revised has a revision's name read at all.
+	let revised = kind.revised().then(|| String::from(prefix) + "[0-9][0-9][0-9][0-9]-w[0-9][0-9]-r[1-9]*.json");
+	// `at` is where the id starts, from 1, and `plain` the length of a
+	// revision 1's name: the prefix, `YYYY-wNN` and `.json`.
 	let weeks = sqlx::query_as!(
 		HeldWeek,
-		r#"SELECT substr(name, ?4, 8) AS "id!: String", sha256 AS "sha256!: String", pulled_at AS "pulled_at!: String", body AS "body!: Vec<u8>"
-		   FROM mailbox_item
-		   WHERE subject_id = ?1 AND folder = 'brief' AND name > ?2 AND name < ?2 || ':' AND name GLOB ?3
-		   ORDER BY name DESC
-		   LIMIT ?5"#,
+		r#"WITH sizes AS (SELECT length(?4) + 1 AS at, length(?4) + 13 AS plain),
+		   named AS (
+		     SELECT substr(name, sizes.at, 8) AS id,
+		       CASE WHEN length(name) = sizes.plain THEN 1
+		         ELSE CAST(substr(name, sizes.at + 10, length(name) - sizes.plain - 2) AS INTEGER) END AS revision,
+		       sha256, pulled_at, body
+		     FROM mailbox_item, sizes
+		     WHERE subject_id = ?1 AND folder = 'brief' AND name > ?2 AND name < ?3
+		       AND (name GLOB ?5
+		         OR (?6 IS NOT NULL AND name GLOB ?6
+		           AND length(name) - sizes.plain - 2 BETWEEN 1 AND 6
+		           AND substr(name, sizes.at + 10, length(name) - sizes.plain - 2) NOT GLOB '*[^0-9]*'
+		           AND CAST(substr(name, sizes.at + 10, length(name) - sizes.plain - 2) AS INTEGER) >= 2))
+		   ),
+		   weeks AS (
+		     SELECT DISTINCT id FROM named ORDER BY id DESC LIMIT ?7
+		   )
+		   SELECT id AS "id!: String", revision AS "revision!: i64", sha256 AS "sha256!: String",
+		     pulled_at AS "pulled_at!: String", body AS "body!: Vec<u8>"
+		   FROM named
+		   WHERE id IN (SELECT id FROM weeks)
+		   ORDER BY id DESC, revision DESC"#,
 		subject,
+		from,
+		to,
 		prefix,
-		pattern,
 		first,
+		revised,
 		limit
 	)
 	.fetch_all(&mut *conn)
 	.await?;
 	Ok(weeks)
+}
+
+/// Which weeks [`weeks_named`] reads.
+#[derive(Debug, Clone, Copy)]
+enum WeekRange<'a> {
+	/// Every week of its kind.
+	Every,
+	/// The week `id`, `2026-w46`, alone.
+	One(&'a str),
 }
 
 /// One Rust Rounds essay file home holds, whole.
