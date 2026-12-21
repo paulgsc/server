@@ -280,7 +280,7 @@ pub(crate) struct StarterRuns {
 pub(crate) async fn list_weeks(paired: Paired, State(db): State<SqlitePool>) -> Result<Json<WeekList>, FileHostError> {
 	let mut conn = db.acquire().await?;
 	let held = mailbox_repo::rust_weeks(&mut conn, paired.subject.as_str()).await.map_err(mailbox_failure)?;
-	let weeks = mailbox_repo::newest_reading(held, |held| reads_as_named(&held.id, &held.body))
+	let weeks = current_weeks(held)
 		.into_iter()
 		.map(|(held, _)| held)
 		.take(usize::try_from(LIST_LIMIT).unwrap_or(usize::MAX))
@@ -308,11 +308,34 @@ pub(crate) fn reads_as_named(id: &str, body: &[u8]) -> Option<rust_round_repo::w
 	}
 }
 
-/// The week `id` as `subject` holds it now, with what home read of it: its
-/// newest revision that reads as the week (RR34, C2564), or `None` for a week
-/// the subject holds no such file of. Every revision is kept, and an earlier
-/// one answers only while each after it does not read
-/// (`mailbox_repo::newest_reading`).
+/// Each week of Rust Rounds among `held` (every revision of each, as
+/// `mailbox_repo::rust_weeks` gives them) as it stands, with what home read
+/// of it, newest week first.
+///
+/// A week stands as its newest revision that reads as the week and follows
+/// the revision standing before it (`rust_round_repo::week::follows`, C2565):
+/// one that does not leaves the week as it stood, and is kept
+/// (`mailbox_repo::current_revisions`). Every reader of a week goes through
+/// here, so the list, the phone's read, the record, the index and the essay
+/// all answer the same revision.
+pub(crate) fn current_weeks(held: Vec<mailbox_repo::HeldWeek>) -> Vec<(mailbox_repo::HeldWeek, rust_round_repo::week::Week)> {
+	mailbox_repo::current_revisions(
+		held,
+		|held| reads_as_named(&held.id, &held.body),
+		|before, after| {
+			let follows = rust_round_repo::week::follows(&before.body, &after.body);
+			if !follows {
+				// Said by kind, never by body: what the routine put is the routine's.
+				tracing::error!(kind = "rewritten", "a week's revision does not follow the one before it; the week stands as it was");
+			}
+			follows
+		},
+	)
+}
+
+/// The week `id` as `subject` holds it now, with what home read of it
+/// ([`current_weeks`], RR34 C2564), or `None` for a week the subject holds no
+/// file of that reads.
 ///
 /// # Errors
 /// Any storage failure.
@@ -325,7 +348,7 @@ pub(crate) async fn current_week(
 		return Ok(None);
 	}
 	let revisions = mailbox_repo::rust_week_revisions(conn, subject, id).await?;
-	Ok(mailbox_repo::newest_reading(revisions, |held| reads_as_named(id, &held.body)).into_iter().next())
+	Ok(current_weeks(revisions).into_iter().next())
 }
 
 /// `GET /rust-weeks/:id`: the week as home keeps it, and every run kept
@@ -730,13 +753,14 @@ mod tests {
 		assert_eq!(call(&app, Method::GET, "/rust-rounds/nope", Some(&phone), None, b"").await.0, StatusCode::NOT_FOUND);
 	}
 
-	/// RR34 (C2564): a week's revisions are each kept, and the list, the
-	/// phone's read of the week and the week's record answer its newest
-	/// revision that reads, by number (`-r10` after `-r9`). A newer one home
-	/// cannot read leaves the week as the one before it; a name that is no
-	/// revision (`-r1`, `-r02`) is never the week.
+	/// RR34 (C2564, C2565): a week's revisions are each kept, and the list,
+	/// the phone's read of the week and the week's record answer the newest
+	/// that reads and follows the one standing before it, by number (`-r10`
+	/// after `-r9`). A newer one home cannot read, or one that rewrites a
+	/// ticket, leaves the week as it stood; a name that is no revision (`-r1`,
+	/// `-r02`) is never the week.
 	#[tokio::test]
-	async fn a_week_reads_back_as_its_newest_revision_that_reads() {
+	async fn a_week_reads_back_as_its_newest_revision_that_stands() {
 		let state = state().await;
 		let pool = state.pool.clone();
 		let phone = session(&state, A, Carrier::Bearer).await;
@@ -749,11 +773,16 @@ mod tests {
 				.collect();
 			json!({ "schema": "some-ui.rust-week/1", "id": "2026-w46", "tickets": tickets })
 		};
-		hold_week(&pool, A, 1, "2026-w46", &["fn main() {}\n"]).await;
+		let program = |n: u32| String::from("fn main() { ") + &n.to_string() + "; }\n";
+		let mut programs = vec![program(1)];
+		let first = revision(&[programs[0].as_str()]);
+		hold_file(&pool, A, 1, &rust_round_repo::week::mailbox_name("2026-w46"), &first.to_string()).await;
+		let mut current = first;
 		for (seq, n) in [(2, 2), (3, 9), (4, 10)] {
-			let program = String::from("fn main() { ") + &n.to_string() + "; }\n";
-			let week = revision(&["fn main() {}\n", &program]);
-			hold_file(&pool, A, seq, &rust_round_repo::week::revision_name("2026-w46", n), &week.to_string()).await;
+			programs.push(program(n));
+			let names: Vec<&str> = programs.iter().map(String::as_str).collect();
+			current = revision(&names);
+			hold_file(&pool, A, seq, &rust_round_repo::week::revision_name("2026-w46", n), &current.to_string()).await;
 		}
 		hold_file(
 			&pool,
@@ -763,10 +792,13 @@ mod tests {
 			r#"{"schema":"some-ui.rust-week/9","id":"2026-w46","tickets":[]}"#,
 		)
 		.await;
-		hold_file(&pool, A, 6, "rust-week-2026-w46-r1.json", &revision(&["fn main() { 1; }\n"]).to_string()).await;
-		hold_file(&pool, A, 7, "rust-week-2026-w46-r02.json", &revision(&["fn main() { 99; }\n"]).to_string()).await;
-		hold_week(&pool, A, 8, "2026-w45", &["fn main() { 45; }\n"]).await;
-		let current = revision(&["fn main() {}\n", "fn main() { 10; }\n"]);
+		let mut rewritten = current.clone();
+		rewritten["tickets"][0]["program"] = json!("fn main() { 0; }\n");
+		rewritten["tickets"].as_array_mut().unwrap().push(json!({ "id": "QM-399", "program": "fn main() {}\n" }));
+		hold_file(&pool, A, 6, "rust-week-2026-w46-r12.json", &rewritten.to_string()).await;
+		hold_file(&pool, A, 7, "rust-week-2026-w46-r1.json", &revision(&["fn main() { 1; }\n"]).to_string()).await;
+		hold_file(&pool, A, 8, "rust-week-2026-w46-r02.json", &revision(&["fn main() { 99; }\n"]).to_string()).await;
+		hold_week(&pool, A, 9, "2026-w45", &["fn main() { 45; }\n"]).await;
 
 		let (status, _, list) = call(&app, Method::GET, "/rust-weeks", Some(&phone), None, b"").await;
 		assert_eq!(status, StatusCode::OK);
@@ -778,20 +810,27 @@ mod tests {
 		assert_eq!(status, StatusCode::OK);
 		assert_eq!(got["week"], current);
 		let tickets: Vec<&str> = got["tickets"].as_array().unwrap().iter().map(|ticket| ticket["ticket"].as_str().unwrap()).collect();
-		assert_eq!(tickets, ["QM-310", "QM-311"]);
+		assert_eq!(tickets, ["QM-310", "QM-311", "QM-312", "QM-313"]);
 
 		let mut conn = pool.acquire().await.unwrap();
 		let (held, week) = super::current_week(&mut conn, A, "2026-w46").await.unwrap().unwrap();
-		assert_eq!((held.revision, week.programs.len()), (10, 2));
+		assert_eq!((held.revision, week.programs.len()), (10, 4));
 		let revisions: Vec<i64> = mailbox_repo::rust_week_revisions(&mut conn, A, "2026-w46")
 			.await
 			.unwrap()
 			.iter()
 			.map(|held| held.revision)
 			.collect();
-		assert_eq!(revisions, [11, 10, 9, 2, 1], "every revision kept, newest first; no name that is no revision");
+		assert_eq!(revisions, [12, 11, 10, 9, 2, 1], "every revision kept, newest first; no name that is no revision");
 		assert!(super::current_week(&mut conn, A, "2026-w47").await.unwrap().is_none());
 		assert!(super::current_week(&mut conn, B, "2026-w46").await.unwrap().is_none(), "another subject holds no such week");
+
+		// A week of mock interview is never revised: a `-r2` name is no week.
+		drop(conn);
+		let interview = r#"{"schema":"some-ui.interview-week/1","id":"2026-w46"}"#;
+		hold_file(&pool, A, 10, "interview-week-2026-w46-r2.json", interview).await;
+		let mut conn = pool.acquire().await.unwrap();
+		assert!(mailbox_repo::interview_weeks(&mut conn, A, -1).await.unwrap().is_empty());
 	}
 
 	/// A week as the mailbox pass keeps it for `subject`: in `brief`, its

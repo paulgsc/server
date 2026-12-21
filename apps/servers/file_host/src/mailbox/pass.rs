@@ -782,12 +782,7 @@ async fn queue_held_weeks(db: &SqlitePool, subject: &str, deletion: &DeletionLoc
 	let _hold = deletion.hold().await;
 	let mut tx = db.begin_with("BEGIN IMMEDIATE").await.map_err(Failure::Storage)?;
 	let held = mailbox_repo::rust_weeks(&mut tx, subject).await.map_err(storage)?;
-	// A file under a week's name that does not read as that week was counted
-	// once, when it was kept (#1175), and is no week: it queues nothing.
-	let weeks = mailbox_repo::newest_reading(held, |file| match rust_round_repo::week::read(&file.body) {
-		Ok(week) => (week.id == file.id).then_some(week),
-		Err(_) => None,
-	});
+	let weeks = crate::handlers::rust_rounds::current_weeks(held);
 	let mut written = 0;
 	for (_, week) in &weeks {
 		written += rust_round_repo::queue_week(&mut tx, week, &at).await.map_err(Failure::Storage)?;
@@ -1390,7 +1385,8 @@ async fn cursor(db: &SqlitePool, subject: &str, folder: Folder) -> Result<i64, s
 /// in the same transaction (`rust_round_repo::queue_week`). So does a
 /// revision of a week, `rust-week-<id>-r<N>.json` carrying the same `id`
 /// (RR34, C2564): it is kept beside the revisions before it, and the newest
-/// that reads is the week from then on (`mailbox_repo::newest_reading`). A
+/// that reads and follows the one before it (C2565) is the week from then on
+/// (`handlers::rust_rounds::current_weeks`). A
 /// program is queued once whatever holds it, so the tickets a revision keeps
 /// as they were queue nothing again. A week kept
 /// while home could not read it (a `/2` week kept by a build that read only
@@ -5642,7 +5638,7 @@ mod tests {
 
 		let mut conn = pool.acquire().await.unwrap();
 		let held = mailbox_repo::rust_weeks(&mut conn, OWNER).await.unwrap();
-		let current = mailbox_repo::newest_reading(held, |file| crate::handlers::rust_rounds::reads_as_named(&file.id, &file.body));
+		let current = crate::handlers::rust_rounds::current_weeks(held);
 		let ids: Vec<(&str, i64)> = current.iter().map(|(file, _)| (file.id.as_str(), file.revision)).collect();
 		assert_eq!(ids, [("2026-w46", 2)], "the newest revision that reads is the week");
 	}

@@ -139,7 +139,7 @@ pub(in crate::mailbox) async fn put_interview_index<T: MailboxTransport>(
 		.into_iter()
 		.collect();
 	let held = mailbox_repo::interview_weeks(&mut conn, subject, NEWEST_WEEKS).await.map_err(storage)?;
-	let closed: Vec<_> = mailbox_repo::newest_reading(held, |file| reads_as_named(&file.id, &file.body))
+	let closed: Vec<_> = mailbox_repo::current_revisions(held, |file| reads_as_named(&file.id, &file.body), |_, _| false)
 		.into_iter()
 		.map(|(_, week)| week)
 		.filter(|week| is_closed(week, &at))

@@ -1142,7 +1142,7 @@ pub struct HeldWeek {
 /// Every file `subject` holds under a week of Rust Rounds' name.
 ///
 /// Newest week first and each week's newest revision first ([`weeks_named`]
-/// for `rust-week-`): [`newest_reading`] gives each week's current body.
+/// for `rust-week-`): [`current_revisions`] gives each week's current body.
 ///
 /// A week is a few KiB and a year holds 52, so all are read: the caller
 /// keeps the ones that read as the week their name says before it counts any.
@@ -1166,7 +1166,7 @@ pub async fn newest_rust_weeks(conn: &mut SqliteConnection, subject: &str, limit
 
 /// Every revision `subject` holds of the week of Rust Rounds `id`.
 ///
-/// Newest first ([`weeks_named`] for one week): [`newest_reading`] gives the
+/// Newest first ([`weeks_named`] for one week): [`current_revisions`] gives the
 /// one the phone's read of the week, the week's record and its essay answer.
 ///
 /// `id` is the caller's to check as an ISO week first: one that is not names
@@ -1182,22 +1182,36 @@ pub async fn rust_week_revisions(conn: &mut SqliteConnection, subject: &str, id:
 
 /// Each week's current body, with what `read` read of it.
 ///
-/// Of each week's files, as [`weeks_named`] orders them, the newest revision
-/// `read` reads, in the order given.
+/// Of each week's files, as [`weeks_named`] orders them, the revision that
+/// stands: the oldest that `read` reads, then each later one that reads and
+/// that `follows` takes as following the one standing before it, in the order
+/// of weeks given.
 ///
-/// A revision home cannot read (a format newer than this build's, say)
-/// leaves the week as the revision before it, which is kept; a week none of
-/// whose files reads is left out.
+/// So a revision home cannot read (a format newer than this build's, say), or
+/// one that does not follow (a Rust Rounds week's revision that rewrites a
+/// ticket, C2565), leaves the week as the revision before it, which is kept;
+/// a week none of whose files reads is left out.
 #[must_use]
-pub fn newest_reading<T>(held: Vec<HeldWeek>, mut read: impl FnMut(&HeldWeek) -> Option<T>) -> Vec<(HeldWeek, T)> {
+pub fn current_revisions<T>(held: Vec<HeldWeek>, mut read: impl FnMut(&HeldWeek) -> Option<T>, mut follows: impl FnMut(&HeldWeek, &HeldWeek) -> bool) -> Vec<(HeldWeek, T)> {
 	let mut current: Vec<(HeldWeek, T)> = Vec::new();
-	for file in held {
-		if current.last().is_some_and(|(week, _)| week.id == file.id) {
-			continue;
+	let mut files = held.into_iter().peekable();
+	while let Some(newest) = files.next() {
+		// One week's files, newest first as given, read oldest first.
+		let id = newest.id.clone();
+		let mut week = vec![newest];
+		while let Some(file) = files.next_if(|file| file.id == id) {
+			week.push(file);
 		}
-		if let Some(read) = read(&file) {
-			current.push((file, read));
+		let mut standing: Option<(HeldWeek, T)> = None;
+		for file in week.into_iter().rev() {
+			if standing.as_ref().is_some_and(|(before, _)| !follows(before, &file)) {
+				continue;
+			}
+			if let Some(read) = read(&file) {
+				standing = Some((file, read));
+			}
 		}
+		current.extend(standing);
 	}
 	current
 }
@@ -1205,8 +1219,8 @@ pub fn newest_reading<T>(held: Vec<HeldWeek>, mut read: impl FnMut(&HeldWeek) ->
 /// Every file of the newest `limit` weeks of mock interview `subject` holds.
 ///
 /// Newest first (paulgsc/some-ui#2935, IW4); every week's for a negative
-/// `limit`. The mailbox takes no revision of one, so each week is one file,
-/// and [`newest_reading`] reads them as it does a Rust Rounds week's.
+/// `limit`. A week of mock interview is never revised, so each week is one
+/// file: a `-r<N>` name is not read as one (`WeekKind::revised`).
 ///
 /// # Errors
 /// Any `sqlx` failure.
@@ -1395,6 +1409,14 @@ impl WeekKind {
 			Self::Interview => "interview-week-",
 		}
 	}
+
+	/// Whether the routine revises a week of this kind (`-r<N>`): only Rust
+	/// Rounds (RR34, C2564). paulgsc/some-ui's mailbox takes no revision of a
+	/// week of mock interview, and no reader of one expects any, so such a
+	/// name is never read as a week.
+	const fn revised(self) -> bool {
+		matches!(self, Self::RustRounds)
+	}
 }
 
 /// Every file of the newest `limit` weeks `subject` holds in `brief`.
@@ -1405,8 +1427,8 @@ impl WeekKind {
 /// A week is `<prefix>YYYY-wNN.json`, revision 1, and a revision of it
 /// `<prefix>YYYY-wNN-r<N>.json`, N from 2 with no leading zero and at most
 /// six digits (`rust_round_repo::revision`, RR34 C2564). Every revision is
-/// kept, and the newest that reads is the week's current body
-/// ([`newest_reading`]). Another name in the range (an `-r1`, an `-r02`) is
+/// kept, and the newest that reads and follows the one before it is the
+/// week's current body ([`current_revisions`]). Another name in the range (an `-r1`, an `-r02`) is
 /// no revision, and is left out as any misnamed file is.
 ///
 /// `ids` bounds the read to a range of names: every week's (`prefix` up to
@@ -1427,7 +1449,8 @@ async fn weeks_named(conn: &mut SqliteConnection, subject: &str, kind: WeekKind,
 		WeekRange::One(id) => (String::from(prefix) + id, String::from(prefix) + id + "/"),
 	};
 	let first = String::from(prefix) + "[0-9][0-9][0-9][0-9]-w[0-9][0-9].json";
-	let revised = String::from(prefix) + "[0-9][0-9][0-9][0-9]-w[0-9][0-9]-r[1-9]*.json";
+	// Only a kind that is revised has a revision's name read at all.
+	let revised = kind.revised().then(|| String::from(prefix) + "[0-9][0-9][0-9][0-9]-w[0-9][0-9]-r[1-9]*.json");
 	// `at` is where the id starts, from 1, and `plain` the length of a
 	// revision 1's name: the prefix, `YYYY-wNN` and `.json`.
 	let weeks = sqlx::query_as!(
@@ -1441,7 +1464,7 @@ async fn weeks_named(conn: &mut SqliteConnection, subject: &str, kind: WeekKind,
 		     FROM mailbox_item, sizes
 		     WHERE subject_id = ?1 AND folder = 'brief' AND name > ?2 AND name < ?3
 		       AND (name GLOB ?5
-		         OR (name GLOB ?6
+		         OR (?6 IS NOT NULL AND name GLOB ?6
 		           AND length(name) - sizes.plain - 2 BETWEEN 1 AND 6
 		           AND substr(name, sizes.at + 10, length(name) - sizes.plain - 2) NOT GLOB '*[^0-9]*'
 		           AND CAST(substr(name, sizes.at + 10, length(name) - sizes.plain - 2) AS INTEGER) >= 2))

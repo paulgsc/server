@@ -174,6 +174,40 @@ pub fn parse_name(name: &str) -> Option<(String, u32)> {
 	crate::revision::parse(MAILBOX_PREFIX, name, is_week_id)
 }
 
+/// Whether `after` follows `before` as a revision of the same week does
+/// (C2565, RR34 paulgsc/some-ui#4056).
+///
+/// A revision folds a focus into the week, and the owner may have started on
+/// any ticket already, so it equals the copy before it but in `sla` and
+/// `tickets`. In those two, every entry before stays deep-equal and in its
+/// place, new entries come only at the end, and `tickets` gains at least one.
+/// Both are read as JSON only for this: whether either is a week is
+/// [`read`]'s. `false` when either is not a JSON object.
+///
+/// Home checks it, as the routine does before it puts a revision and the
+/// phone before it takes one, so home serves and records the very revision
+/// the phone holds: one that does not follow leaves the week as it stood.
+#[must_use]
+pub fn follows(before: &[u8], after: &[u8]) -> bool {
+	let (Ok(Value::Object(mut before)), Ok(Value::Object(mut after))) = (serde_json::from_slice::<Value>(before), serde_json::from_slice::<Value>(after)) else {
+		return false;
+	};
+	// Each of the two lists: the entries before are the first entries after,
+	// and `tickets` gains one. A list missing on both sides is no change.
+	for (field, gains) in [("sla", false), ("tickets", true)] {
+		let (was, now) = (before.remove(field), after.remove(field));
+		let extends = match (&was, &now) {
+			(None, None) => !gains,
+			(Some(Value::Array(was)), Some(Value::Array(now))) => now.starts_with(was) && (!gains || now.len() > was.len()),
+			_ => false,
+		};
+		if !extends {
+			return false;
+		}
+	}
+	before == after
+}
+
 /// The key an academy's exercise is recorded under: `<ticket>/academy/<n>`,
 /// `n` from 1, as `TB-101/academy/1`.
 ///
@@ -376,7 +410,9 @@ pub fn is_ticket_key(key: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
-	use super::{academy_key, is_ticket_key, is_week_id, mailbox_name, parse_name, read, revision_name, OpeningSet, Starter, TicketProgram, WEEK_CEILING, WEEK_V2_CEILING};
+	use super::{
+		academy_key, follows, is_ticket_key, is_week_id, mailbox_name, parse_name, read, revision_name, OpeningSet, Starter, TicketProgram, WEEK_CEILING, WEEK_V2_CEILING,
+	};
 	use serde_json::{json, Value};
 
 	/// A week's revision (RR34, C2564) is `-r<N>` with N from 2, the name
@@ -397,6 +433,68 @@ mod tests {
 			"interview-week-2026-w46.json",
 		] {
 			assert_eq!(parse_name(not), None, "{not}");
+		}
+	}
+
+	/// C2565: a revision equals the copy before it but in `sla` and
+	/// `tickets`, where it only adds at the end, and `tickets` gains one.
+	#[test]
+	fn a_revision_follows_only_by_adding_tickets_at_the_end() {
+		let week = json!({ "schema": "some-ui.rust-week/2", "id": "2026-w46", "sla": [{ "s": 1 }], "tickets": [{ "id": "A-1" }, { "id": "A-2" }] });
+		let with = |edit: &dyn Fn(&mut Value)| {
+			let mut after = week.clone();
+			edit(&mut after);
+			after.to_string().into_bytes()
+		};
+		let before = week.to_string().into_bytes();
+		let added = with(&|w| w["tickets"].as_array_mut().unwrap().push(json!({ "id": "A-3" })));
+		assert!(follows(&before, &added));
+		let sla_too = with(&|w| {
+			w["tickets"].as_array_mut().unwrap().push(json!({ "id": "A-3" }));
+			w["sla"].as_array_mut().unwrap().push(json!({ "s": 2 }));
+		});
+		assert!(follows(&before, &sla_too));
+		assert!(follows(
+			&added,
+			&with(&|w| {
+				w["tickets"].as_array_mut().unwrap().extend([json!({ "id": "A-3" }), json!({ "id": "A-4" })]);
+			})
+		));
+		for (why, after) in [
+			("no ticket added", before.clone()),
+			("only an SLA row added", with(&|w| w["sla"].as_array_mut().unwrap().push(json!({ "s": 2 })))),
+			(
+				"a started ticket rewritten",
+				with(&|w| {
+					w["tickets"][0]["id"] = json!("A-9");
+					w["tickets"].as_array_mut().unwrap().push(json!({ "id": "A-3" }));
+				}),
+			),
+			("a ticket put first", with(&|w| w["tickets"].as_array_mut().unwrap().insert(0, json!({ "id": "A-3" })))),
+			(
+				"a ticket dropped",
+				with(&|w| {
+					w["tickets"].as_array_mut().unwrap().remove(1);
+					w["tickets"].as_array_mut().unwrap().push(json!({ "id": "A-3" }));
+				}),
+			),
+			(
+				"an SLA row rewritten",
+				with(&|w| {
+					w["sla"][0] = json!({ "s": 9 });
+					w["tickets"].as_array_mut().unwrap().push(json!({ "id": "A-3" }));
+				}),
+			),
+			(
+				"another field changed",
+				with(&|w| {
+					w["company"] = json!("x");
+					w["tickets"].as_array_mut().unwrap().push(json!({ "id": "A-3" }));
+				}),
+			),
+			("not JSON", b"{".to_vec()),
+		] {
+			assert!(!follows(&before, &after), "{why}");
 		}
 	}
 

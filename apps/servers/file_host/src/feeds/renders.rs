@@ -1122,14 +1122,26 @@ async fn rounds_of(db: &SqlitePool, subject: &str, weeks: Weeks) -> Result<Vec<(
 		Weeks::Interview => mailbox_repo::interview_weeks(&mut conn, subject, ROUND_WEEKS_READ).await,
 	}
 	.map_err(crate::rust_essays::storage)?;
-	let current = mailbox_repo::newest_reading(held, |held| {
-		let (id, window) = match weeks {
-			Weeks::RustRounds => rust_round_repo::week::read(&held.body).ok().map(|week| (week.id, week.window)),
-			Weeks::Interview => rust_round_repo::interview::read(&held.body).ok().map(|week| (week.id, week.window)),
-		}?;
-		(id == held.id).then_some(window)
-	});
-	Ok(current.into_iter().filter_map(|(held, window)| Some((held.id, essay_monday(window.as_ref()?)?))).collect())
+	let current: Vec<(String, Option<rust_round_repo::week::Window>)> = match weeks {
+		Weeks::RustRounds => crate::handlers::rust_rounds::current_weeks(held)
+			.into_iter()
+			.map(|(held, week)| (held.id, week.window))
+			.collect(),
+		// The mailbox takes no revision of a week of mock interview.
+		Weeks::Interview => mailbox_repo::current_revisions(
+			held,
+			|held| match rust_round_repo::interview::read(&held.body) {
+				Ok(week) => (week.id == held.id).then_some(week.window),
+				// Counted once, when it was kept (#1178): no week.
+				Err(_) => None,
+			},
+			|_, _| false,
+		)
+		.into_iter()
+		.map(|(held, window)| (held.id, window))
+		.collect(),
+	};
+	Ok(current.into_iter().filter_map(|(id, window)| Some((id, essay_monday(window.as_ref()?)?))).collect())
 }
 
 /// Which part of a call's week `key` is, when its week is more than one.

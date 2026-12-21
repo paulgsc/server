@@ -695,10 +695,6 @@
         "file.take(REFUSED_CEILING + 1).read_to_end(&mut bytes).await.ok()?;": 1,
         "let file = tokio::fs::File::open(path).await.ok()?;": 1
       },
-      "fn rounds_of": {
-        "Weeks::Interview => rust_round_repo::interview::read(&held.body).ok().map(|week| (week.id, week.window)),": 1,
-        "Weeks::RustRounds => rust_round_repo::week::read(&held.body).ok().map(|week| (week.id, week.window)),": 1
-      },
       "fn seen": {
         "took: small(&status.join(\"took\")).await.and_then(|took| took.trim().parse().ok()),": 1
       },
