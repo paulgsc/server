@@ -526,11 +526,74 @@ pub async fn put_prompt(conn: &mut SqliteConnection, subject: &str, stamp: &str,
 	Ok((Change::Added, asked))
 }
 
+/// The week and the instant a paste's ref names, `<week>:PASTE:<at>`.
+fn paste_named(of_ref: &str) -> Option<(&str, DateTime<Utc>)> {
+	let mut parts = of_ref.splitn(3, ':');
+	let (Some(week), Some("PASTE"), Some(at)) = (parts.next(), parts.next(), parts.next()) else {
+		return None;
+	};
+	Some((week, instant(at)?))
+}
+
+/// The text of the paste `ask` names, if `subject` holds it: the week's
+/// pastes (a handful) read, and the one made at the ref's instant, whatever
+/// offset it was stored with. `None` for a `focus` ask.
+///
+/// # Errors
+/// Any `sqlx` failure.
+pub async fn paste_for(conn: &mut SqliteConnection, subject: &str, ask: &RustAsk) -> Result<Option<String>, sqlx::Error> {
+	let Some((week, at)) = paste_named(&ask.of_ref).filter(|_| ask.ask == AskKind::Try) else {
+		return Ok(None);
+	};
+	let pastes = rust_round_repo::sent::pastes(conn, subject, week).await?;
+	Ok(pastes.into_iter().find(|paste| same_instant(&paste.at, &at)).map(|paste| paste.text))
+}
+
+/// Whether `stored`, any RFC 3339 instant, is `at`, to the millisecond.
+fn same_instant(stored: &str, at: &DateTime<Utc>) -> bool {
+	let Ok(stored) = DateTime::parse_from_rfc3339(stored) else {
+		return false;
+	};
+	// To the millisecond, as a ref names it and `asks_naming_paste` reads it.
+	canonical(&stored.with_timezone(&Utc)) == canonical(at)
+}
+
+/// The `try` asks `subject` holds whose ref names the paste made at `at` in
+/// `week`, by stamp, so a paste that arrives after its ask is filed for it.
+///
+/// # Errors
+/// Any `sqlx` failure.
+pub async fn asks_naming_paste(conn: &mut SqliteConnection, subject: &str, week: &str, at: &str) -> Result<Vec<RustAsk>, sqlx::Error> {
+	let Ok(at) = DateTime::parse_from_rfc3339(at) else {
+		return Ok(Vec::new());
+	};
+	let of_ref = String::from(week) + ":PASTE:" + &canonical(&at.with_timezone(&Utc));
+	let rows = sqlx::query!(
+		r#"SELECT stamp AS "stamp!", text, ask, due, ref AS of_ref FROM drama_prompt
+		   WHERE subject_id = ?1 AND ref = ?2 AND ask = 'try' ORDER BY stamp"#,
+		subject,
+		of_ref
+	)
+	.fetch_all(&mut *conn)
+	.await?;
+	Ok(
+		rows
+			.into_iter()
+			.filter_map(|row| match Asked::from_row(row.stamp, row.text, row.ask, row.due, row.of_ref) {
+				Some(Asked::Rust(ask)) => Some(ask),
+				_ => None,
+			})
+			.collect(),
+	)
+}
+
 /// The most asks the ring marker holds (agreed with the ringer).
 ///
-/// paulgsc/server#1584: a bound on the read and the file, far above the
-/// asks one owner holds due ahead. Past it, the asks due soonest are let go
-/// first, a new one too when the 100 held are all due later.
+/// paulgsc/server#1584: a bound on the read and the file. The read takes
+/// the 100 asks due latest from the end of the index and then drops the
+/// answered ones, so it never reads more than 100 asks, answered or not; an
+/// unanswered ask older than those 100 is let go, long after the ringer
+/// stopped refiring it.
 pub const RING_MAX: i64 = 100;
 
 /// One ask in the ring marker: its stamp and when it is due.
@@ -540,8 +603,14 @@ pub struct Due {
 	pub due: String,
 }
 
-/// The [`RING_MAX`] Rust Rounds asks, of any subject, due latest, past or
-/// future, returned soonest first, then by stamp, each stamp and due once.
+/// The unanswered Rust Rounds asks among the [`RING_MAX`], of any subject,
+/// due latest, past or future, returned soonest first, then by stamp, each stamp
+/// and due once.
+///
+/// An ask is answered once its subject's copy of the mailbox holds the
+/// routine's answer, `rust-answer-<digits>.json` in `brief`
+/// (`some-ui.rust-answer/1`): a key read of `mailbox_item`, no table of its
+/// own.
 ///
 /// The one read across subjects (paulgsc/server#1584): it answers what the
 /// ringer may read, a stamp and an instant, never a subject, a ref or a
@@ -553,7 +622,16 @@ pub struct Due {
 pub async fn ring(conn: &mut SqliteConnection) -> Result<Vec<Due>, sqlx::Error> {
 	let mut due = sqlx::query_as!(
 		Due,
-		r#"SELECT DISTINCT stamp AS "stamp!", due AS "due!" FROM drama_prompt WHERE due IS NOT NULL ORDER BY due DESC, stamp DESC LIMIT ?1"#,
+		r#"SELECT DISTINCT ask.stamp AS "stamp!", ask.due AS "due!" FROM (
+		     SELECT subject_id, stamp, due FROM drama_prompt
+		     WHERE due IS NOT NULL ORDER BY due DESC, stamp DESC LIMIT ?1
+		   ) AS ask
+		   WHERE NOT EXISTS (
+		     SELECT 1 FROM mailbox_item AS answer
+		     WHERE answer.subject_id = ask.subject_id AND answer.folder = 'brief'
+		       AND answer.name = 'rust-answer-' || substr(ask.stamp, 6) || '.json'
+		   )
+		   ORDER BY ask.due DESC, ask.stamp DESC"#,
 		RING_MAX
 	)
 	.fetch_all(&mut *conn)
@@ -564,7 +642,7 @@ pub async fn ring(conn: &mut SqliteConnection) -> Result<Vec<Due>, sqlx::Error> 
 
 #[cfg(test)]
 mod tests {
-	use super::{carries, is_ask_ref, is_stamp, parse, put_prompt, ring, AskKind, Asked, Change, Due, PromptError, MAX_TEXT_BYTES, RING_MAX};
+	use super::{asks_naming_paste, carries, is_ask_ref, is_stamp, parse, paste_for, put_prompt, ring, AskKind, Asked, Change, Due, PromptError, MAX_TEXT_BYTES, RING_MAX};
 	use chrono::{DateTime, Utc};
 	use serde_json::{json, Value};
 	use sqlx::{sqlite::SqlitePoolOptions, SqlitePool};
@@ -746,6 +824,20 @@ mod tests {
 		assert!(is_ask_ref(AskKind::Try, PASTE) && is_ask_ref(AskKind::Focus, FOCUS));
 	}
 
+	/// `ring`'s query, word for word: `query_as!` takes only a literal, so
+	/// the plan test reads this copy, and `the_ring_reads_every_subjects_latest_asks`
+	/// fails when the two differ.
+	const RING_QUERY: &str = r#"SELECT DISTINCT ask.stamp AS "stamp!", ask.due AS "due!" FROM (
+		     SELECT subject_id, stamp, due FROM drama_prompt
+		     WHERE due IS NOT NULL ORDER BY due DESC, stamp DESC LIMIT ?1
+		   ) AS ask
+		   WHERE NOT EXISTS (
+		     SELECT 1 FROM mailbox_item AS answer
+		     WHERE answer.subject_id = ask.subject_id AND answer.folder = 'brief'
+		       AND answer.name = 'rust-answer-' || substr(ask.stamp, 6) || '.json'
+		   )
+		   ORDER BY ask.due DESC, ask.stamp DESC"#;
+
 	/// The ringer's read: every subject's asks, soonest first, each stamp
 	/// and due once, no drama prompt; past the cap, the latest due.
 	#[tokio::test]
@@ -782,15 +874,101 @@ mod tests {
 		assert_eq!(held[0], at("rust-20261103T000000000Z", "2026-11-03T00:00:00.000Z"), "the latest due kept");
 		assert!(!held.iter().any(|kept| kept.stamp == RUST || kept.stamp == later), "the earliest let go");
 		assert_eq!(held[99].due, "2026-11-03T01:39:00.000Z", "soonest first, the latest last");
-		let plan: Vec<(i64, i64, i64, String)> =
-			sqlx::query_as("EXPLAIN QUERY PLAN SELECT DISTINCT stamp, due FROM drama_prompt WHERE due IS NOT NULL ORDER BY due DESC, stamp DESC LIMIT ?1")
-				.bind(RING_MAX)
-				.fetch_all(&mut *conn)
-				.await
-				.unwrap();
+		let delimited = String::from("r#\"") + RING_QUERY + "\"#";
+		assert_eq!(
+			include_str!("lib.rs").matches(&delimited).count(),
+			2,
+			"ring()'s query and this copy are the same words, end to end"
+		);
+		let plan: Vec<(i64, i64, i64, String)> = sqlx::query_as(&(String::from("EXPLAIN QUERY PLAN ") + RING_QUERY))
+			.bind(RING_MAX)
+			.fetch_all(&mut *conn)
+			.await
+			.unwrap();
 		assert!(
 			plan.iter().any(|(_, _, _, detail)| detail.contains("drama_prompt_by_due")),
 			"the read uses the index: {plan:?}"
+		);
+	}
+
+	/// An ask is answered once its subject's copy of the mailbox holds the
+	/// routine's answer in `brief`; until then it rings.
+	#[tokio::test]
+	async fn an_answered_ask_leaves_the_ring() {
+		let pool = pool().await;
+		put(&pool, A, &ask(RUST, "try", "2026-11-01T10:00:00.000Z", PASTE)).await.unwrap();
+		put(&pool, B, &ask(RUST, "try", "2026-11-01T10:00:00.001Z", PASTE)).await.unwrap();
+		let hold = |subject: &str, folder: &str, name: &str, seq: i64| {
+			sqlx::query("INSERT INTO mailbox_item (subject_id, folder, name, seq, sha256, size, body, pulled_at) VALUES (?1, ?2, ?3, ?4, 's', 0, x'7b7d', 'now')")
+				.bind(subject.to_owned())
+				.bind(folder.to_owned())
+				.bind(name.to_owned())
+				.bind(seq)
+		};
+		let mut conn = pool.acquire().await.unwrap();
+		assert_eq!(ring(&mut conn).await.unwrap().len(), 2, "both ring, A's and B's, each due its own time");
+		hold(A, "brief", "rust-answer-20261101T085900000Z.json", 1).execute(&mut *conn).await.unwrap();
+		let ringing = ring(&mut conn).await.unwrap();
+		assert_eq!(ringing.len(), 1, "A's answered, B's under the same stamp not");
+		assert_eq!(ringing[0].due, "2026-11-01T10:00:00.001Z", "the one left is B's");
+		hold(B, "drama", "rust-answer-20261101T085900000Z.json", 1).execute(&mut *conn).await.unwrap();
+		hold(B, "brief", "rust-answer-20261101T085900001Z.json", 2).execute(&mut *conn).await.unwrap();
+		assert_eq!(ring(&mut conn).await.unwrap().len(), 1, "only its own name, in brief");
+		hold(B, "brief", "rust-answer-20261101T085900000Z.json", 3).execute(&mut *conn).await.unwrap();
+		assert!(ring(&mut conn).await.unwrap().is_empty());
+	}
+
+	/// A `try` ask's paste, found whichever arrives second, by the instant
+	/// it was made, whatever offset it was stored with.
+	#[tokio::test]
+	async fn a_try_asks_paste_is_found_by_its_instant() {
+		let pool = pool().await;
+		let mut conn = pool.acquire().await.unwrap();
+		sqlx::query("INSERT INTO rust_week_paste (subject_id, week_id, at, text, note_id, received_at) VALUES (?1, '2026-w44', '2026-11-01T09:58:00.000+01:00', 'error[E0382]', NULL, 'now')")
+			.bind(A)
+			.execute(&mut *conn)
+			.await
+			.unwrap();
+		let sent = ask(RUST, "try", "2026-11-01T10:00:00.000Z", PASTE);
+		let (_, held) = put_prompt(&mut conn, A, RUST, sent.to_string().as_bytes(), now()).await.unwrap();
+		let Asked::Rust(held) = held else { panic!("an ask") };
+		assert_eq!(paste_for(&mut conn, A, &held).await.unwrap().as_deref(), Some("error[E0382]"));
+		assert_eq!(paste_for(&mut conn, B, &held).await.unwrap(), None, "only the subject's own");
+		sqlx::query(
+			"INSERT INTO rust_week_paste (subject_id, week_id, at, text, note_id, received_at) VALUES (?1, '2026-w44', '2026-11-01T08:58:00.000400Z', 'error[E0499]', NULL, 'now')",
+		)
+		.bind(B)
+		.execute(&mut *conn)
+		.await
+		.unwrap();
+		assert_eq!(
+			paste_for(&mut conn, B, &held).await.unwrap().as_deref(),
+			Some("error[E0499]"),
+			"to the millisecond, as the ref names it"
+		);
+		assert_eq!(
+			asks_naming_paste(&mut conn, A, "2026-w44", "2026-11-01T08:58:00.000400Z").await.unwrap().len(),
+			1,
+			"both ways"
+		);
+		let named = asks_naming_paste(&mut conn, A, "2026-w44", "2026-11-01T09:58:00.000+01:00").await.unwrap();
+		assert_eq!(named, std::slice::from_ref(&held));
+		assert!(asks_naming_paste(&mut conn, A, "2026-w45", "2026-11-01T08:58:00.000Z").await.unwrap().is_empty());
+		assert!(asks_naming_paste(&mut conn, B, "2026-w44", "2026-11-01T08:58:00.000Z").await.unwrap().is_empty());
+		let focus = "rust-20261101T085800000Z";
+		// A focus row naming the paste's ref, which `parse` would refuse:
+		// only the `ask = 'try'` filter keeps it out.
+		sqlx::query("INSERT INTO drama_prompt (subject_id, stamp, text, ask, due, ref, written_at) VALUES (?1, ?2, '', 'focus', '2026-11-01T10:00:00.000Z', ?3, 'now')")
+			.bind(A)
+			.bind(focus)
+			.bind(PASTE)
+			.execute(&mut *conn)
+			.await
+			.unwrap();
+		assert_eq!(
+			asks_naming_paste(&mut conn, A, "2026-w44", "2026-11-01T08:58:00.000Z").await.unwrap(),
+			[held],
+			"a focus ask names no paste"
 		);
 	}
 

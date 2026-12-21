@@ -523,6 +523,13 @@ mod tests {
 		}
 	}
 
+	/// No mailbox in these tests: filing wakes nothing.
+	impl FromRef<TestState> for crate::mailbox::Outbox {
+		fn from_ref(_: &TestState) -> Self {
+			Self::default()
+		}
+	}
+
 	fn module() -> Module<TestState> {
 		crate::routes::rust_rounds::rust_rounds()
 	}
@@ -1624,6 +1631,45 @@ mod tests {
 		assert_eq!(record["sent"]["draft"], json!(false), "the final stands");
 	}
 
+	/// RR35 (paulgsc/some-ui#4057): a send's hand-offs are kept with it and
+	/// read back on the week's record under their ticket, oldest first, each
+	/// with its return; a ticket never handed off has no `handOffs`, and a
+	/// hand-off answers nothing.
+	#[tokio::test]
+	async fn a_weeks_record_lists_each_tickets_hand_offs() {
+		const OPEN_SENT: &str = "/rust-weeks/2026-w53/sent";
+		let state = state().await;
+		let pool = state.pool.clone();
+		let phone = session(&state, A, Carrier::Bearer).await;
+		let app = module().into_table_router().with_state(state);
+		hold_dated_week(&pool, A, 1, "2026-w53", "2026-10-12T00:00:00-07:00", "2099-12-31T23:59:00-08:00").await;
+
+		let mut body: Value = serde_json::from_slice(&sent_of("2026-w53", "2026-10-20T09:00:00.000Z")).unwrap();
+		body["handOffs"] = json!([
+			{ "ticket": "QM-2", "purpose": "partner", "at": "2026-10-20T08:00:00.000Z" },
+			{ "ticket": "QM-2", "purpose": "partner", "at": "2026-10-19T08:00:00.000Z",
+				"cameBack": { "with": "gemini", "at": "2026-10-19T08:30:00.000Z" } },
+		]);
+		let (status, _, put) = call(&app, Method::PUT, OPEN_SENT, Some(&phone), None, body.to_string().as_bytes()).await;
+		assert_eq!((status, &put["sent"]), (StatusCode::CREATED, &body), "kept as sent");
+		let (_, _, record) = call(&app, Method::GET, "/rust-weeks/2026-w53/record", Some(&phone), None, b"").await;
+		assert_eq!(
+			record["tickets"][1]["handOffs"],
+			json!([
+				{ "at": "2026-10-19T08:00:00.000Z", "cameBack": { "with": "gemini", "at": "2026-10-19T08:30:00.000Z" } },
+				{ "at": "2026-10-20T08:00:00.000Z" },
+			])
+		);
+		assert!(record["tickets"][0].get("handOffs").is_none(), "{record}");
+		assert_eq!(record["unanswered"], json!(["QM-2", "QM-3"]), "a hand-off is no answer");
+
+		let mut refused = body.clone();
+		refused["handOffs"][0]["ticket"] = json!("QM-9");
+		let (status, _, error) = call(&app, Method::PUT, OPEN_SENT, Some(&phone), None, refused.to_string().as_bytes()).await;
+		assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+		assert!(error["error"]["details"]["handOffs[0].ticket"].is_array(), "{error}");
+	}
+
 	/// A card-era session is kept as sent and read back byte for byte; it
 	/// grows by revisions, and one that rewrites it is a `409`.
 	#[tokio::test]
@@ -1668,5 +1714,41 @@ mod tests {
 		let (_, _, other) = call(&app, Method::GET, "/rust-round-log/sessions", Some(&theirs), None, b"").await;
 		assert_eq!(other["sessions"], json!([]));
 		assert_eq!(call(&app, Method::GET, PATH, Some(&theirs), None, b"").await.0, StatusCode::NOT_FOUND);
+	}
+
+	/// paulgsc/server#1584: a paste that arrives after the `try` ask naming
+	/// it is filed for the mailbox's `prompt` folder beside the ask, once.
+	#[tokio::test]
+	async fn a_paste_a_held_ask_names_is_filed_for_it() {
+		let state = state().await;
+		let pool = state.pool.clone();
+		let phone = session(&state, A, Carrier::Bearer).await;
+		hold_week_of(&pool, A, 1, "2026-w40", "2026-09-28T00:00:00-07:00", "2026-10-04T23:59:00-07:00", None).await;
+		let stamp = "rust-20261002T090100000Z";
+		sqlx::query("INSERT INTO drama_prompt (subject_id, stamp, text, ask, due, ref, written_at) VALUES (?1, ?2, '', 'try', '2026-10-02T10:00:00.000Z', '2026-w40:PASTE:2026-10-02T09:00:00.000Z', 'now')")
+			.bind(A)
+			.bind(stamp)
+			.execute(&pool)
+			.await
+			.unwrap();
+		let app = module().into_table_router().with_state(state);
+		let paste = json!({ "at": "2026-10-02T09:00:00.000Z", "text": "error[E0502]: cannot borrow", "note": null }).to_string();
+		let path = "/rust-weeks/2026-w40/pastes/2026-10-02T09%3A00%3A00.000Z";
+		assert_eq!(call(&app, Method::PUT, path, Some(&phone), None, paste.as_bytes()).await.0, StatusCode::CREATED);
+		assert_eq!(call(&app, Method::PUT, path, Some(&phone), None, paste.as_bytes()).await.0, StatusCode::OK);
+		// The same instant written another way, with other words: kept, and
+		// the paste first filed for the ask stands.
+		let other = json!({ "at": "2026-10-02T11:00:00.000+02:00", "text": "error[E0499]", "note": null }).to_string();
+		let other_path = "/rust-weeks/2026-w40/pastes/2026-10-02T11%3A00%3A00.000%2B02%3A00";
+		assert_eq!(call(&app, Method::PUT, other_path, Some(&phone), None, other.as_bytes()).await.0, StatusCode::CREATED);
+		let mut conn = pool.acquire().await.unwrap();
+		let pending = mailbox_repo::pending_outgoing(&mut conn, A, "", 10).await.unwrap();
+		assert_eq!(pending.len(), 1, "once");
+		assert_eq!((pending[0].folder.as_str(), pending[0].name.as_str()), ("prompt", "rust-20261002T090100000Z.paste.json"));
+		let file: Value = serde_json::from_slice(&pending[0].body).unwrap();
+		assert_eq!(
+			file,
+			json!({ "schema": "some-ui.rust-paste/1", "prompt": stamp, "ref": "2026-w40:PASTE:2026-10-02T09:00:00.000Z", "text": "error[E0502]: cannot borrow" })
+		);
 	}
 }

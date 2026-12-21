@@ -296,6 +296,27 @@ pub fn prompt_file(asked: &drama_prompt_repo::Asked) -> (String, Vec<u8>) {
 	(name, body.to_string().into_bytes())
 }
 
+/// What the paste a `try` ask names is, put to the mailbox's `prompt`
+/// folder beside the ask (paulgsc/server#1584).
+pub const RUST_PASTE_SCHEMA: &str = "some-ui.rust-paste/1";
+
+/// The paste a `try` ask names, as the mailbox takes it, and its name there.
+///
+/// `<stamp>.paste.json`: the ask's stamp, the paste's ref and its text (at
+/// most 20,000 characters, as home keeps it). The routine reads it with the
+/// ask, since `pnpm monday pull` copies only the weeks that have ended.
+#[must_use]
+pub fn paste_file(ask: &drama_prompt_repo::RustAsk, text: &str) -> (String, Vec<u8>) {
+	let name = ask.stamp.clone() + ".paste.json";
+	let body = serde_json::json!({
+		"schema": RUST_PASTE_SCHEMA,
+		"prompt": ask.stamp,
+		"ref": ask.of_ref,
+		"text": text,
+	});
+	(name, body.to_string().into_bytes())
+}
+
 /// What a note on an episode put to the mailbox's `feedback` folder is
 /// (paulgsc/some-ui `apps/mailbox/README.md`, "What a put must satisfy").
 pub const FEEDBACK_SCHEMA: &str = "some-ui.episode-note/1";

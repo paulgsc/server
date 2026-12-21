@@ -1316,6 +1316,7 @@ mod tests {
 			passed: vec![String::from("QM-312")],
 			verdicts: Vec::new(),
 			opening,
+			hand_offs: Vec::new(),
 		};
 		let mut conn = pool.acquire().await.unwrap();
 		rust_round_repo::sent::put_draft(&mut conn, ME, &sent, BEFORE).await.unwrap();

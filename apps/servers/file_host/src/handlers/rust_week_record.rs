@@ -11,8 +11,10 @@
 //! the deadline, the final after it), the takes of the week's opening it
 //! plays (paulgsc/some-ui#3269, C736: for each question, the newest kept
 //! take of its answer from that week or an earlier one), the errors pasted
-//! in it, the friction and focus said in it (RR33, RR34, from the voice notes), and how
-//! often each ticket was opened, read from the phone's
+//! in it, the friction and focus said in it (RR33, RR34, from the voice notes), each
+//! ticket's hand-offs as the send kept them (RR35: when it was handed off to
+//! work it through with a model, and when and with which it came back; no
+//! words), and how often each ticket was opened, read from the phone's
 //! engagement events in `app_event` (CK2, ENG4) rather than a counter of
 //! its own. A ticket no take answered by the deadline is a silence, and the
 //! record says so whether or not the phone ever sent anything: not answering
@@ -38,11 +40,12 @@ use axum::{
 use chrono::{DateTime, SecondsFormat, Utc};
 use rust_round_repo::log::{LogChange, SessionEntry, SESSION_REWRITTEN};
 use rust_round_repo::sent::DraftChange;
-use rust_round_repo::sent::{Answer, Paste, Sent, StoredPaste, PASTED_TWICE, SENT_TWICE};
+use rust_round_repo::sent::{Answer, HandOff, Paste, Sent, StoredPaste, PASTED_TWICE, SENT_TWICE};
 use rust_round_repo::week::Week;
-use rust_round_repo::{Change, RoundError};
+use rust_round_repo::{instant_order, Change, RoundError};
 use serde::Serialize;
 use sqlx::{Connection, SqliteConnection, SqlitePool};
+use std::cmp::Ordering;
 use tracing::instrument;
 
 /// The pipeline and affordance the phone's ticket opens are engagement
@@ -184,6 +187,36 @@ pub struct TicketRecord {
 	/// How many times its card was opened between the week's opening and its
 	/// deadline.
 	pub opens: i64,
+	/// Each time it was handed off to work it through with a model, with its
+	/// return (RR35, paulgsc/some-ui#4057; contract epoch 43), oldest
+	/// first; omitted when it never was. A hand-off is never an answer.
+	#[serde(skip_serializing_if = "Vec::is_empty")]
+	pub hand_offs: Vec<HandOffRecord>,
+}
+
+/// One hand-off of a ticket, as the send kept it ([`TicketRecord::hand_offs`]).
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HandOffRecord {
+	/// When it was handed off.
+	pub at: String,
+	/// What it came back with, and when; absent until it did.
+	#[serde(skip_serializing_if = "Option::is_none")]
+	pub came_back: Option<rust_round_repo::sent::CameBack>,
+}
+
+/// `ticket`'s hand-offs among `hand_offs`, oldest first as instants
+/// ([`TicketRecord::hand_offs`]); `read_sent` took only instants.
+fn hand_offs_of(hand_offs: &[HandOff], ticket: &str) -> Vec<HandOffRecord> {
+	let mut of_ticket: Vec<&HandOff> = hand_offs.iter().filter(|hand_off| hand_off.ticket == ticket).collect();
+	of_ticket.sort_by(|a, b| instant_order(&a.at, &b.at).unwrap_or(Ordering::Equal));
+	of_ticket
+		.into_iter()
+		.map(|hand_off| HandOffRecord {
+			at: hand_off.at.clone(),
+			came_back: hand_off.came_back.clone(),
+		})
+		.collect()
 }
 
 /// The take of one opening question's answer a week plays
@@ -369,6 +402,10 @@ pub(crate) async fn finalize_due(db: &SqlitePool, subject: &str) -> Result<(), F
 /// `PUT /rust-weeks/:id/pastes/:at`, the body being the paste as the phone
 /// keeps it, less its week.
 ///
+/// A new paste a held `try` ask names is filed, in the same transaction,
+/// for the mailbox's `prompt` folder (`mailbox::pass::paste_file`), once
+/// per ask: the first paste filed for an ask stands.
+///
 /// # Errors
 /// 401 without a session, 403 for a browser's or from an untrusted origin,
 /// 404 for a week the caller's subject does not hold, 422 naming each
@@ -376,7 +413,13 @@ pub(crate) async fn finalize_due(db: &SqlitePool, subject: &str) -> Result<(), F
 /// storage failure.
 #[axum::debug_handler(state = crate::AppState)]
 #[instrument(name = "rust_week_paste_put", skip_all, fields(otel.kind = "server"))]
-pub(crate) async fn put_paste(paired: Paired, State(db): State<SqlitePool>, Path((id, at)): Path<(String, String)>, body: Bytes) -> Result<Response, FileHostError> {
+pub(crate) async fn put_paste(
+	paired: Paired,
+	State(db): State<SqlitePool>,
+	State(outbox): State<crate::mailbox::Outbox>,
+	Path((id, at)): Path<(String, String)>,
+	body: Bytes,
+) -> Result<Response, FileHostError> {
 	let now = now();
 	let mut tx = db.begin_with("BEGIN IMMEDIATE").await?;
 	let week = held_week(&mut tx, paired.subject.as_str(), &id).await?;
@@ -384,7 +427,28 @@ pub(crate) async fn put_paste(paired: Paired, State(db): State<SqlitePool>, Path
 	let change = rust_round_repo::sent::put_paste(&mut tx, paired.subject.as_str(), &week.id, &paste, &now)
 		.await
 		.map_err(|err| refused(err, PASTED_TWICE))?;
+	// The paste a held `try` ask names, filed for the mailbox's `prompt`
+	// folder beside it (paulgsc/server#1584): the ask came first.
+	let mut filed = false;
+	if change == Change::Added {
+		for ask in drama_prompt_repo::asks_naming_paste(&mut tx, paired.subject.as_str(), &week.id, &paste.at).await? {
+			let (name, bytes) = crate::mailbox::pass::paste_file(&ask, &paste.text);
+			let sha256 = hex::encode(<sha2::Sha256 as sha2::Digest>::digest(&bytes));
+			match mailbox_repo::file_outgoing(&mut tx, paired.subject.as_str(), mailbox_repo::PROMPT, &name, &sha256, &bytes, &now).await {
+				Ok(mailbox_repo::Change::Added) => filed = true,
+				// Rewritten: another paste at the same instant, written in
+				// another form (`+01:00`, or below the millisecond), was
+				// filed for this ask first, and it stands; this one is kept,
+				// and is not the ask's. The read that found it wrote nothing.
+				Ok(mailbox_repo::Change::Unchanged | mailbox_repo::Change::NoAccount) | Err(mailbox_repo::MailboxError::Rewritten) => {}
+				Err(mailbox_repo::MailboxError::Storage(err)) => return Err(FileHostError::Sqlite(err)),
+			}
+		}
+	}
 	tx.commit().await?;
+	if filed {
+		outbox.filed();
+	}
 	let (status, change) = change_word(change);
 	Ok((status, Json(PasteWritten { change, paste })).into_response())
 }
@@ -494,6 +558,7 @@ pub(crate) async fn week_record(conn: &mut SqliteConnection, subject: &str, week
 			})
 			.collect();
 		decisions.sort_by_key(|each| each.fork);
+		let hand_offs = hand_offs_of(sent.as_ref().map_or(&[][..], |held| held.sent.hand_offs.as_slice()), &program.ticket);
 		let answered = whole.is_some() || !points.is_empty();
 		if !answered {
 			unanswered.push(program.ticket.clone());
@@ -506,6 +571,7 @@ pub(crate) async fn week_record(conn: &mut SqliteConnection, subject: &str, week
 			points,
 			decisions,
 			opens: opened,
+			hand_offs,
 		});
 	}
 	let opening = opening(&mut *conn, subject, &week).await?;
