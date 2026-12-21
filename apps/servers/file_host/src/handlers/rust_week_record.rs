@@ -11,8 +11,10 @@
 //! the deadline, the final after it), the takes of the week's opening it
 //! plays (paulgsc/some-ui#3269, C736: for each question, the newest kept
 //! take of its answer from that week or an earlier one), the errors pasted
-//! in it, the friction and focus said in it (RR33, RR34, from the voice notes), and how
-//! often each ticket was opened, read from the phone's
+//! in it, the friction and focus said in it (RR33, RR34, from the voice notes), each
+//! ticket's hand-offs as the send kept them (RR35: when it was handed off to
+//! work it through with a model, and when and with which it came back; no
+//! words), and how often each ticket was opened, read from the phone's
 //! engagement events in `app_event` (CK2, ENG4) rather than a counter of
 //! its own. A ticket no take answered by the deadline is a silence, and the
 //! record says so whether or not the phone ever sent anything: not answering
