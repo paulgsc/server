@@ -190,7 +190,7 @@ dev: envctl ## Migrate (backed up by a copy), then run file_host from source on 
 		cargo run -p file_host --bin file_host -- --port-fallback true $(if $(DEV_PORT_FILE),--port-file $(DEV_PORT_FILE))
 
 env-schema: envctl ## Regenerate infra/env/*.json from each binary's Config, then nix/modules/generated from those
-	@UPDATE_ENV_SCHEMA=1 $(IN_RUST_SHELL) cargo test -q -p file_host -p orchestrator -p some-obs --lib the_checked_in_schema_is_this_config
+	@UPDATE_ENV_SCHEMA=1 $(IN_RUST_SHELL) cargo test -q -p file_host -p orchestrator -p some-obs -p ringer --lib the_checked_in_schema_is_this_config
 	@$(ENVCTL_RUN) nix
 	@echo "Wrote infra/env/*.json and nix/modules/generated"
 

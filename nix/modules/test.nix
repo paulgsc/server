@@ -104,6 +104,19 @@
       relay = false;
     };
   };
+  # The ringer (server#1584): off with home-deploy until enabled; then a
+  # path unit on the marker and a one-minute timer start one oneshot unit.
+  ringer = eval {
+    services.home-deploy = {
+      enable = true;
+      user = "dev";
+      checkout = "/home/dev/server";
+      storage = "/mnt/storage/hopium";
+    };
+    services.home-ringer.enable = true;
+  };
+  ringerUnit = ringer.config.systemd.services.home-ringer;
+  ringerAlone = failed (eval {services.home-ringer.enable = true;});
 in
   lib.all (x: x) [
     (expect "a bare file-host names its required settings and secrets" (lib.all (gap: builtins.any (lib.hasInfix gap) bare) [
@@ -190,4 +203,14 @@ in
         && !(noRelay.config.systemd.services ? home-deploy-relay)
         && noRelay.config.systemd.services.home-deploy.serviceConfig.ExecStopPost == []))
     (expect "an off home-deploy declares no relay" (!(off.config.systemd.timers ? home-deploy-relay)))
+    (expect "the ringer is off until enabled" (!(deploy.config.systemd.services ? home-ringer) && !(deploy.config.systemd.timers ? home-ringer)))
+    (expect "the ringer needs home-deploy" (builtins.any (lib.hasInfix "services.home-ringer needs services.home-deploy") ringerAlone))
+    (expect "the ringer ticks when the marker changes and every minute" (ringer.config.systemd.paths.home-ringer.pathConfig.PathChanged == "/mnt/storage/hopium/routine/ring"
+        && ringer.config.systemd.paths.home-ringer.pathConfig.Unit == "home-ringer.service"
+        && ringer.config.systemd.timers.home-ringer.timerConfig.OnUnitInactiveSec == "1min"))
+    (expect "the ringer runs the flake's ringer through envctl run, its token by environment only" (ringerUnit.serviceConfig.ExecStart
+        == "${envctl} --repo /home/dev/server run --role home --app ringer -- ${flake.packages.x86_64-linux.ringer}/bin/ringer --routine-dir /mnt/storage/hopium/routine"
+        && ringerUnit.environment.SOPS == "runuser -u dev -- sops"
+        && !(lib.hasInfix "TOKEN" ringerUnit.serviceConfig.ExecStart)))
+    (expect "the ringer runs no python" (!(lib.any (package: lib.hasPrefix "python" (lib.getName package)) ringerUnit.path)))
   ]

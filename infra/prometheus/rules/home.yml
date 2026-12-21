@@ -748,6 +748,64 @@ groups:
           objective: HD2
           says: "Home's deploy relay failed 3 times in the last hour, so the coordinator's deploy asks or home's reports are not getting through: `journalctl -u home-deploy-relay` says why."
 
+  # The ringer (server#1584; RR36, paulgsc/some-ui#4058): home starts the
+  # "Rust Rounds on call" routine when a rust- ask is due. Its own host unit
+  # (apps/ringer, nix/modules/home-ringer.nix) counts each fire that did not
+  # start a session in ${STORAGE}/routine/ringer/state.json; file_host exports
+  # the totals as home_routine_ring_failures{step}, which only rise, held as last
+  # read while the file can't be read. A due ask that no fire reaches
+  # reaches the owner instead (RA1).
+  - name: home-ringer
+    rules:
+      - alert: RoutineRingFailing
+        # Every fire that did not start a session, whatever its status:
+        # each is tried again after 5 to 30 minutes, so three in an hour is
+        # an endpoint that keeps failing, not one blip.
+        expr: sum(increase(home_routine_ring_failures{step="failed"}[1h])) >= 3
+        labels:
+          objective: RA1
+          says: "Home's ringer failed to start the Rust Rounds on-call routine 3 times in the last hour, so a due ask is waiting: `journalctl -u home-ringer` says why."
+      - alert: RoutineTokenRefused
+        # A 401: the routine's token was revoked or is wrong. No fire will
+        # start a session until the owner mints a new one and sets
+        # ROUTINE_FIRE_TOKEN in deploy/home/ringer.sops.env.
+        expr: sum(increase(home_routine_ring_failures{step="unauthorized"}[1h])) > 0
+        labels:
+          objective: RA1
+          says: "The Rust Rounds on-call routine refused home's token (401): mint a new one at claude.ai/code/routines and set ROUTINE_FIRE_TOKEN in deploy/home/ringer.sops.env."
+      - alert: RoutineRateLimited
+        # A 429: the routine's 30 fires an hour, or the account's 100. The
+        # ringer fires at most three times per ask, so this is something
+        # else firing the routine, or asks far beyond any week's.
+        expr: sum(increase(home_routine_ring_failures{step="rate_limited"}[1h])) > 0
+        labels:
+          objective: RA1
+          says: "The Rust Rounds on-call routine was rate limited (429) in the last hour, so a due ask waits: check what else fires it at claude.ai/code/routines."
+      - alert: RoutineAskUnfired
+        # Every alert above needs a fire tried. This one sees a ringer that
+        # does not fire at all (its units stopped or never enabled, its token
+        # file missing, a crash before it keeps anything): file_host reads its
+        # own marker against the fires the ringer kept, and an ask due 5
+        # minutes with no fire kept for it, while the ringer kept no fire at
+        # all for 90 minutes, is one, once the ringer has ever ticked (its
+        # `ringer/alive.json`): a ringer never enabled is quiet, not a page per
+        # ask, until the owner sets its token. A ringer that fired lately is running,
+        # and a new ask it holds behind a failure (an hour at most) is the
+        # other alerts' to say. A gap (either file unreadable) is no alert;
+        # file_host's warn says it.
+        expr: max(home_routine_ask_unfired_seconds) > 300
+        labels:
+          objective: RA1
+          says: "A Rust Rounds ask has been due for 5 minutes and home's ringer has not tried to fire the on-call routine for it: `systemctl status home-ringer.path home-ringer.timer home-ringer` says why."
+      - alert: RoutineAskUnheard
+        # An ask fired three times, each starting a session, and still
+        # unanswered 30 minutes after the last: the routine runs and does
+        # not answer it. Counted once per ask.
+        expr: sum(increase(home_routine_ring_failures{step="unheard"}[1h])) > 0
+        labels:
+          objective: RA1
+          says: "A Rust Rounds ask was put to the on-call routine three times and is still unanswered: the routine's last session says why."
+
   # Home runs out of memory (LN2, #707): every kill the kernel makes for
   # memory reaches the owner, named when it can be and never dropped when it
   # can't. Home has no swap (paulgsc/dotfiles swapDevices = []), so a kill is

@@ -82,6 +82,9 @@
       # envctl, built from this flake's own source (server#1333): what the
       # home-deploy module's units run (nix/envctl).
       packages.envctl = import ./nix/envctl {inherit pkgs;};
+      # The ringer (server#1584), built the same way: what the home-ringer
+      # module's unit runs (nix/ringer).
+      packages.ringer = import ./nix/ringer {inherit pkgs;};
 
       # For consistent formatting
       formatter = pkgs.alejandra;
@@ -105,8 +108,11 @@
         }: let
           envctl = self.packages.${pkgs.stdenv.hostPlatform.system}.envctl;
         in {
-          imports = [./nix/modules/home-deploy.nix];
+          # The ringer (server#1584) shares the deploy's user, checkout and
+          # storage; off until the host enables it.
+          imports = [./nix/modules/home-deploy.nix ./nix/modules/home-ringer.nix];
           services.home-deploy.package = envctl;
+          services.home-ringer.package = self.packages.${pkgs.stdenv.hostPlatform.system}.ringer;
           # Not even with mkForce: another envctl is the gap #1333 closed.
           assertions = [
             {
