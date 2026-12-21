@@ -231,7 +231,7 @@ mod tests {
 		}
 
 		let lib = include_str!("lib.rs");
-		let start_polls = &lib[lib.find("pub fn start_polls").unwrap()..];
+		let start_polls = &lib[lib.find("pub async fn start_polls").unwrap()..];
 		let start_polls = &start_polls[..start_polls.find("\n}\n").unwrap()];
 		for moved in ["call_weeks::start(", "clips::start("] {
 			assert!(!start_polls.contains(moved), "start_polls no longer starts {moved}: it runs as its own job");

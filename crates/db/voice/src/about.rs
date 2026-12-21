@@ -19,7 +19,7 @@
 
 use crate::{
 	bite_match::{Method, Reason},
-	day_of, is_interview_ref, is_opening_question, is_point, How, Mode, Of, VoiceError, OPENING,
+	day_of, is_interview_ref, is_opening_question, is_point, is_rust_round_ref, How, Mode, Of, VoiceError, FOCUS, OPENING,
 };
 use game_scenarios::{Half, Phase, Scenario};
 use rust_round_repo::{
@@ -360,7 +360,8 @@ fn studio(of_ref: &str, idea: Option<(String, String)>) -> About {
 /// A Rust Rounds note: a week's ticket (`<week>:<ticket>`) or one of its
 /// points (`<week>:<ticket>:<n>`), a pasted error (`<week>:PASTE:<at>`), an
 /// answer to the week's opening question n (`<week>:opening:<n>`,
-/// paulgsc/some-ui#3269: the week's, with no ticket), or a card (`<round>:<card>[:<note>]`), as [`crate::is_rust_round_ref`] reads
+/// paulgsc/some-ui#3269: the week's, with no ticket), a focus take (`<week>:FOCUS:<at>`, RR34: the week's), friction at a step of
+/// a ticket (`<week>:<ticket>:<step>:friction`, RR33: its ticket, no point), or a card (`<round>:<card>[:<note>]`), as [`crate::is_rust_round_ref`] reads
 /// them. Keyed by the week, or by the round for a card.
 fn rust_round(of_ref: &str) -> About {
 	let mut parts = of_ref.splitn(3, ':');
@@ -370,9 +371,13 @@ fn rust_round(of_ref: &str) -> About {
 	let owned = |part: &str| Some(part.to_owned());
 	let (week, ticket, point, round, card, pasted_at) = match (is_week_id(first), second, rest) {
 		(true, Some(PASTE), Some(at)) => (owned(first), None, None, None, None, owned(at)),
+		// RR34: a focus take is the week's, with no ticket and no paste.
+		(true, Some(FOCUS), Some(_)) => (owned(first), None, None, None, None, None),
 		(true, Some(OPENING), Some(n)) if is_opening_question(n) => (owned(first), None, None, None, None, None),
 		(true, Some(ticket), None) if is_ticket_key(ticket) => (owned(first), owned(ticket), None, None, None, None),
 		(true, Some(ticket), Some(n)) if is_ticket_key(ticket) && is_point(n) => (owned(first), owned(ticket), n.parse().ok(), None, None, None),
+		// RR33: friction at a step names its ticket and no point: it answers none.
+		(true, Some(ticket), Some(_)) if is_ticket_key(ticket) && is_rust_round_ref(of_ref) => (owned(first), owned(ticket), None, None, None, None),
 		(_, Some(card), _) => (None, None, None, owned(first), owned(card), None),
 		(_, None, _) => (None, None, None, None, None, None),
 	};
@@ -648,6 +653,18 @@ mod tests {
 			}
 		);
 		assert_eq!(
+			about(Of::RustRound, "2026-w47:FOCUS:2026-11-17T10:00:00.000Z", None).detail,
+			Detail::RustRound {
+				week: Some("2026-w47".into()),
+				ticket: None,
+				point: None,
+				round: None,
+				card: None,
+				pasted_at: None
+			},
+			"a focus take is the week's (RR34)"
+		);
+		assert_eq!(
 			about(Of::RustRound, "2026-w47:opening:2", None).detail,
 			Detail::RustRound {
 				week: Some("2026-w47".into()),
@@ -661,7 +678,8 @@ mod tests {
 		);
 		// RR24: a take of one point names its ticket and point, read from the
 		// `ref`; a take of the whole ticket names no point.
-		for (of_ref, point) in [("2026-w47:QM-312:2", Some(2)), ("2026-w47:QM-312", None)] {
+		// RR33: a friction take names its ticket and no point.
+		for (of_ref, point) in [("2026-w47:QM-312:2", Some(2)), ("2026-w47:QM-312", None), ("2026-w47:QM-312:academy:friction", None)] {
 			assert_eq!(
 				about(Of::RustRound, of_ref, None).detail,
 				Detail::RustRound {
