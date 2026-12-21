@@ -11,8 +11,10 @@
 //! `drama`, with a record of each of its runs in `run`, and
 //! `GET /api/v1/routine/files` serves them. `LeetType`'s session files arrive
 //! in `leetype`, and `GET /api/v1/leetype/session-files` serves them. A week
-//! of Rust Rounds rides `brief` as `rust-week-<id>.json`, its programs queued
-//! for the recorder as it is kept, and `GET /api/v1/rust-weeks` serves it.
+//! of Rust Rounds rides `brief` as `rust-week-<id>.json`, and a revision of
+//! it as `rust-week-<id>-r<N>.json` (RR34), its programs queued for the
+//! recorder as it is kept, and `GET /api/v1/rust-weeks` serves each week's
+//! newest revision that reads.
 //!
 //! **When a pass runs** (MBP2, paulgsc/server#500). This repo leans against
 //! cron-shaped design (`nudge::waker`'s header): a timer should pick up work

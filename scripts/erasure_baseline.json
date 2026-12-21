@@ -1242,9 +1242,6 @@
       "fn picked": {
         ".ok()": 1
       },
-      "fn queue_held_weeks": {
-        ".filter_map(|file| rust_round_repo::week::read(&file.body).ok().filter(|week| week.id == file.id))": 1
-      },
       "fn send": {
         "let query = |key: &str| -> Option<i64> { path.split(['?', '&']).find_map(|pair| pair.strip_prefix(key)?.strip_prefix('=')?.parse().ok()) };": 1
       }
@@ -2157,9 +2154,6 @@
       },
       "fn keep_item": {
         "let size = i64::try_from(item.body.len()).unwrap_or(i64::MAX);": 1
-      },
-      "fn weeks_named": {
-        "let first = i64::try_from(prefix.len()).unwrap_or(i64::MAX).saturating_add(1);": 1
       }
     }
   },
@@ -2207,9 +2201,6 @@
     "clippy::disallowed_methods": {
       "fn opening_exchanges": {
         ".and_then(|n| u8::try_from(n).ok())": 1
-      },
-      "fn parse_name_of": {
-        "let n: u32 = n.parse().ok()?;": 1
       }
     }
   },

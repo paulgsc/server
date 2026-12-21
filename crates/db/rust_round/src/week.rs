@@ -5,7 +5,8 @@
 //! The format is paulgsc/some-ui's `some-ui.rust-week/1` and `/2`
 //! (`packages/ui/rust-rounds/src/lib/formats/week.ts`, RR11), and the
 //! routine holds a week to all of it (`readWeek`) before it puts one in the
-//! mailbox, as `rust-week-<id>.json` in `brief` ([`MAILBOX_PREFIX`]). Home
+//! mailbox, as `rust-week-<id>.json` in `brief` ([`MAILBOX_PREFIX`]), and a
+//! revision of it as `rust-week-<id>-r<N>.json` ([`parse_name`], RR34). Home
 //! checks only:
 //!
 //! - its size ([`WEEK_CEILING`] for `/1`, [`WEEK_V2_CEILING`] for `/2`), its
@@ -145,10 +146,32 @@ pub struct Window {
 /// with nothing to do (MI6).
 pub const MAILBOX_PREFIX: &str = "rust-week-";
 
-/// The mailbox name a week is put under: `rust-week-<id>.json`.
+/// The mailbox name a week is first put under: `rust-week-<id>.json`.
 #[must_use]
 pub fn mailbox_name(id: &str) -> String {
-	String::from(MAILBOX_PREFIX) + id + ".json"
+	crate::revision::name(MAILBOX_PREFIX, id, 1)
+}
+
+/// The mailbox name revision `revision` of week `id` is put under:
+/// [`mailbox_name`] for 1, `rust-week-<id>-r<N>.json` for any other (RR34,
+/// paulgsc/some-ui#4056, C2564).
+#[must_use]
+pub fn revision_name(id: &str, revision: u32) -> String {
+	crate::revision::name(MAILBOX_PREFIX, id, revision)
+}
+
+/// The week and revision a name in the mailbox gives a week of Rust Rounds.
+///
+/// `rust-week-<id>.json` is revision 1. A week revised to fold a focus in is
+/// `rust-week-<id>-r<N>.json`, revision N, with N from 2 and no leading zero
+/// (RR34, paulgsc/some-ui#4056, C2564). Its body carries the same `id`, and
+/// every ticket the owner had started is the same as before: that check is
+/// the routine's. Every revision is kept, and the newest is the week's
+/// current body ([`crate::revision`], the family an essay's correction is in
+/// too). `None` for any other name.
+#[must_use]
+pub fn parse_name(name: &str) -> Option<(String, u32)> {
+	crate::revision::parse(MAILBOX_PREFIX, name, is_week_id)
 }
 
 /// The key an academy's exercise is recorded under: `<ticket>/academy/<n>`,
@@ -353,8 +376,29 @@ pub fn is_ticket_key(key: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
-	use super::{academy_key, is_ticket_key, is_week_id, mailbox_name, read, OpeningSet, Starter, TicketProgram, WEEK_CEILING, WEEK_V2_CEILING};
+	use super::{academy_key, is_ticket_key, is_week_id, mailbox_name, parse_name, read, revision_name, OpeningSet, Starter, TicketProgram, WEEK_CEILING, WEEK_V2_CEILING};
 	use serde_json::{json, Value};
+
+	/// A week's revision (RR34, C2564) is `-r<N>` with N from 2, the name
+	/// paulgsc/some-ui's mailbox takes: the plain name is revision 1, and no
+	/// other name reads as a week.
+	#[test]
+	fn a_week_is_named_by_its_id_and_revision() {
+		assert_eq!(parse_name(&mailbox_name("2026-w46")), Some((String::from("2026-w46"), 1)));
+		assert_eq!(parse_name(&revision_name("2026-w46", 2)), Some((String::from("2026-w46"), 2)));
+		assert_eq!(revision_name("2026-w46", 2), "rust-week-2026-w46-r2.json");
+		assert_eq!(revision_name("2026-w46", 1), mailbox_name("2026-w46"));
+		for not in [
+			"rust-week-2026-w46-r1.json",
+			"rust-week-2026-w46-r02.json",
+			"rust-week-2026-w46-r2-r3.json",
+			"rust-week-2026-w00-r2.json",
+			"rust-essay-2026-w46-r2.json",
+			"interview-week-2026-w46.json",
+		] {
+			assert_eq!(parse_name(not), None, "{not}");
+		}
+	}
 
 	/// paulgsc/some-ui's sample `/2` week, Tallowbrook
 	/// (`packages/ui/rust-rounds/src/lib/sample-week/tallowbrook.ts`), as JSON.

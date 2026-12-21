@@ -53,6 +53,7 @@ pub mod essay;
 pub mod essay_video;
 pub mod interview;
 pub mod log;
+pub mod revision;
 pub mod round;
 pub mod sent;
 pub mod week;

@@ -156,9 +156,9 @@ pub(in crate::mailbox) async fn put_rust_index<T: MailboxTransport>(
 	};
 	let mut conn = db.acquire().await.map_err(Failure::Storage)?;
 	let held = mailbox_repo::newest_rust_weeks(&mut conn, subject, NEWEST_WEEKS).await.map_err(storage)?;
-	let closed: Vec<_> = held
-		.iter()
-		.filter_map(|file| reads_as_named(&file.id, &file.body))
+	let closed: Vec<_> = mailbox_repo::newest_reading(held, |file| reads_as_named(&file.id, &file.body))
+		.into_iter()
+		.map(|(_, week)| week)
 		.filter(|week| is_closed(week, &at))
 		.collect();
 	// No week is past its deadline yet: no index, and the routine writes none.

@@ -152,25 +152,10 @@ pub fn parse_name(name: &str) -> Option<(String, u32)> {
 /// `rust-essay-<week>.json` is revision 1, a correction
 /// `rust-essay-<week>-r<N>.json` revision N (2 or more, no leading zero; the
 /// coordinator's C72, paulgsc/some-ui `docs/calls.json`), and likewise
-/// `interview-essay-…`. `None` for any other name.
+/// `interview-essay-…`: [`crate::revision`]. `None` for any other name.
 #[must_use]
 pub fn parse_name_of(kind: Kind, name: &str) -> Option<(String, u32)> {
-	let stem = name.strip_prefix(prefix(kind))?.strip_suffix(".json")?;
-	let (week, revision) = match stem.split_once("-r") {
-		Some((week, n)) => {
-			let first = n.bytes().next()?;
-			if first == b'0' || !n.bytes().all(|b| b.is_ascii_digit()) || n.len() > 6 {
-				return None;
-			}
-			let n: u32 = n.parse().ok()?;
-			if n < 2 {
-				return None;
-			}
-			(week, n)
-		}
-		None => (stem, 1),
-	};
-	is_week_id(week).then(|| (week.to_owned(), revision))
+	crate::revision::parse(prefix(kind), name, is_week_id)
 }
 
 /// How an item (a ticket, a question) of the essay is answered.

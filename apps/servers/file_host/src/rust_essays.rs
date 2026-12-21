@@ -634,8 +634,8 @@ async fn due_of(conn: &mut sqlx::SqliteConnection, kind: Kind, subject: &str, we
 
 /// The Rust Rounds week `subject` holds as `week`, when it reads as one.
 async fn held_rust_week(conn: &mut sqlx::SqliteConnection, subject: &str, week: &str) -> Result<Option<rust_round_repo::week::Week>, sqlx::Error> {
-	let file = mailbox_repo::rust_week(conn, subject, &rust_round_repo::week::mailbox_name(week)).await.map_err(storage)?;
-	Ok(file.and_then(|file| crate::handlers::rust_rounds::reads_as_named(week, &file.body)))
+	let current = crate::handlers::rust_rounds::current_week(conn, subject, week).await.map_err(storage)?;
+	Ok(current.map(|(_, week)| week))
 }
 
 /// What [`WEEK_FILE`] holds for `kind`'s essay of `week`: the Rust Rounds
