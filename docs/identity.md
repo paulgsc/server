@@ -1012,7 +1012,8 @@ nowhere is marked as such and belongs to review.
     paulgsc/server#509), `reflection` (each written reflection home
     keeps, as the routine's minimum, invariant 29; paulgsc/some-ui#2178),
     `prompt` (each drama prompt home keeps, as the routine's minimum,
-    invariant 31; paulgsc/some-ui#2179), `feedback` (each note on the
+    invariant 31; paulgsc/some-ui#2179; and each Rust Rounds ask, with
+    the paste a `try` ask names, invariant 31; paulgsc/server#1584), `feedback` (each note on the
     call's or Playoff Delta's episodes home keeps, invariant 38;
     paulgsc/some-ui#2745, paulgsc/server#985) and
     `pickup` (each Studio take the owner moved to `ready-for-pickup`, once
@@ -1085,11 +1086,12 @@ nowhere is marked as such and belongs to review.
       back those behind it, latent, paulgsc/server#1414).
     - `mailbox_outgoing`, written only by `PUT /jobs/files/:name`,
       `PUT /routine/opened`, `PUT /routine/reflections/:id`,
-      `PUT /routine/prompts/:stamp`, `PUT /feeds/:feed/notes/:id` and the
+      `PUT /routine/prompts/:stamp`, `PUT /rust-weeks/:id/pastes/:at` (the
+      paste a held `try` ask names, invariant 31), `PUT /feeds/:feed/notes/:id` and the
       poller's `file_transcripts`, `file_pickups` and `file_leetype_logs`: a
       decisions or scouts file the phone filed, which of the routine's
-      lessons it opened, a written reflection, a drama prompt, a note on an
-      episode, a transcript, a Studio take's pickup, or a LeetType session's
+      lessons it opened, a written reflection, a drama prompt, a Rust Rounds
+      ask or the paste a `try` ask names, a note on an episode, a transcript, a Studio take's pickup, or a LeetType session's
       log, its bytes, hash and when.
       The jobs route files a decisions or scouts file as the phone sent it,
       a voice note it names by the phone's id included (paulgsc/server#508;
@@ -1114,7 +1116,13 @@ nowhere is marked as such and belongs to review.
       stamp and its markdown, and nothing else (the same decision D2;
       paulgsc/some-ui#2179). Its scene notes are named in it by id only;
       what home heard in each goes as its transcript. A prompt sent again
-      files nothing.
+      files nothing. Under a `rust-` stamp the same route files the Rust
+      Rounds ask as `<stamp>.prompt.json` in `some-ui.rust-ask/1`
+      (its stamp, `ask`, `due` and `ref`), and, for a `try` ask whose paste
+      home holds, `<stamp>.paste.json` in `some-ui.rust-paste/1` (the
+      stamp, the ref and the paste's text); a paste that arrives after its
+      ask is filed by `PUT /rust-weeks/:id/pastes/:at` (invariant 31,
+      paulgsc/server#1584).
       The episode notes route files each note on the call's or Playoff
       Delta's episodes it keeps for the first time (invariant 38; a note on
       any other feed is filed nowhere, paulgsc/server#985), in the transaction that keeps it, as
@@ -1532,7 +1540,10 @@ nowhere is marked as such and belongs to review.
     way at a step of a ticket's flow (RR33, paulgsc/some-ui#4055, C2551),
     `<week>:<ticket>:<step>:friction`, step `read`, `academy` or `voice`,
     which is never an answer: a send naming
-    one is a `422`, and the week's record lists it from the notes
+    one is a `422`, and the week's record lists it from the notes; or for
+    what to focus on next (RR34, paulgsc/some-ui#4056), `<week>:FOCUS:<at>`,
+    the moment in a paste ref's form, likewise never an answer and listed
+    from the notes
     (`voice_repo::is_rust_round_ref`; any other `ref` is a `422`). It
     carries nothing beside it (`20261102000100_add_rust_round_to_voice_note`),
     is heard by the transcriber like every note, and has its transcript
@@ -2443,7 +2454,10 @@ nowhere is marked as such and belongs to review.
     sent while a week was sent once (RR14); each was copied as its week's
     first draft, and nothing writes it now. `rust_week_paste`
     keeps each error pasted from the owner's own code in a week, as pasted,
-    once per moment (`PUT /rust-weeks/:id/pastes/:at`). `rust_round_log` keeps
+    once per moment (`PUT /rust-weeks/:id/pastes/:at`); the text of one a
+    Rust Rounds `try` ask names also goes to the mailbox's `prompt` folder,
+    open week or closed, as invariant 31 says (paulgsc/server#1584, the
+    owner's word pending). `rust_round_log` keeps
     each session of the card-era log (`some-ui.rust-round-log/1`) byte for
     byte as the phone sent it (`PUT /rust-round-log/sessions/:id`); a
     session that grew is kept as a new revision beside the last, and one
@@ -2459,9 +2473,13 @@ nowhere is marked as such and belongs to review.
     plays (for each question, the newest take of its answer that this week's
     send or an earlier week's names under the week's opening version and
     that was not deleted, so a week with no new take reuses the last, C736),
-    its pastes, its friction takes (RR33: each held `rust-round` note of the
-    subject said for `<week>:<ticket>:<step>:friction`, read from the notes,
-    so one said after the deadline is listed too), and
+    its pastes, its friction and focus takes (RR33, RR34: each held
+    `rust-round` note of the subject said for `<week>:<ticket>:<step>:friction`
+    or `<week>:FOCUS:<at>`, read from the notes, so one said after the
+    deadline is listed too), each ticket's hand-offs as its send kept them
+    (RR35: the moment the owner handed it off to work it through with a
+    model, and the moment and the model's name, or `none`, when it came
+    back; never a word of the exchange, and never an answer), and
     how often each ticket was opened, which is the phone's engagement events
     (`left` at the ticket's place, invariant 34) counted in the week's window,
     so there is no second counter. A ticket no take answered is listed as
@@ -2625,8 +2643,10 @@ nowhere is marked as such and belongs to review.
     *Not enforced:* that nothing else writes or reads the table, which
     `git grep -n study_note -- '*.rs'` shows today and review keeps.
 
-31. **The owner's drama prompts are append-only, one per stamp, and only
-    their stamp and markdown reach the mailbox.** `drama_prompt` keeps each
+31. **The owner's drama prompts and Rust Rounds asks are append-only, one
+    per stamp, and only their stamp and markdown, or the ask's stamp, kind,
+    due and ref and, for a `try` ask, the text of the paste it names, reach
+    the mailbox.** `drama_prompt` keeps each
     next scene's prompt the phone asks for and sends home
     (paulgsc/some-ui#2179, HF4; "Ask for the next scene"): the prompt's
     stamp (`drama-` and the moment it was asked for, which the drama that
@@ -2654,17 +2674,63 @@ nowhere is marked as such and belongs to review.
     transcript (decision D2). The text holds the owner's own words, so it
     never reaches a log line: the handler records only `otel.kind`
     (invariant 6).
+    The same table and route keep the owner's Rust Rounds asks
+    (paulgsc/server#1584, RR36; RR34): under a `rust-` stamp, the body
+    `{ stamp, ask, due, ref }`, where `ask` is `try` or `focus`, `due` an
+    instant in UTC to the millisecond, from the stamp's moment to 28 days
+    after it, and `ref` the id of what it is about, a paste
+    (`<week>:PASTE:<at>`) for `try` or a focus take (`<week>:FOCUS:<at>`)
+    for `focus`, checked for shape only (each reaches home on its own lane).
+    A stamp more than 5 minutes ahead of home's clock is refused. Three
+    nullable columns hold them (`ask`, `due`, `ref`, added without a
+    rebuild); a `drama-` row has its text and none of the three, a `rust-`
+    row all three and an empty text, a rule `drama_prompt_repo`'s type
+    (`Asked`) and its one writer hold, not a CHECK (call C2571). What the
+    on-call routine reads of an ask is filed for the `prompt` folder in the
+    same transaction: its stamp, `ask`, `due` and `ref`, never the take; a
+    `try` ask's paste goes as the one exception, below. After each `PUT` of an ask, a repeat included, after an account's
+    deletion, and once at start,
+    `file_host` writes the ring marker, `${STORAGE}/routine/ring`
+    (`routine_ring::ring`): at most 100 unanswered asks of every subject, the latest
+    due, as stamps and instants only, with `answers: true` (answered asks are left out), never a subject, a ref or a text.
+    The read takes the 100 asks due latest and then drops the answered ones,
+    so it stays bounded; an unanswered ask older than those 100 falls off the
+    marker, long after the ringer stopped refiring it. It
+    is the table's one read across subjects, read from the end of
+    `drama_prompt_by_due`, and the ringer, which reads only that file, never
+    reaches the database or the
+    mailbox. An ask leaves the marker once its subject's copy of the mailbox
+    holds the routine's answer, `rust-answer-<digits>.json` in `brief`
+    (`some-ui.rust-answer/1`, a key read of `mailbox_item`), and the marker
+    is written again after each mailbox pass that kept a file. A `try`
+    ask's paste goes to the routine too, once per ask, as
+    `<stamp>.paste.json` (`some-ui.rust-paste/1`: the stamp, the ref and the
+    paste's text, never its note): with the ask when home holds the paste,
+    else from `PUT /rust-weeks/:id/pastes/:at` when it arrives, matched to
+    the millisecond whatever offset it was written with; the first paste
+    filed for an ask stands. The marker is written only when its asks change. My data does
+    not count an ask as a scene ask (invariant 33).
     *Enforced by* `drama_prompt_repo`'s `the_table_holds_exactly_its_described_columns`,
     `a_prompt_is_stored_once_and_never_replaced` (an `UPDATE` is refused),
     `the_answer_is_the_prompt_as_the_phone_wrote_it`,
     `a_stamp_is_a_real_moment`, `refusals_name_each_field`,
     `a_prompt_carrying_audio_or_a_drive_link_is_refused`,
     `the_migration_round_trips_and_refuses_to_drop_a_record` and
-    `the_record_leaves_with_the_account`, and `handlers::routine`'s
-    `a_drama_prompt_is_kept_once_and_filed_once_as_text` and
-    `a_prompt_the_mailbox_would_refuse_is_refused_and_nothing_is_filed`.
-    *Not enforced:* that nothing else writes the table, which
-    `git grep -n drama_prompt -- '*.rs'` shows today; and that
+    `the_record_leaves_with_the_account`, `a_rust_ask_is_stored_once_and_never_replaced`,
+    `the_type_holds_the_drama_and_rust_rule`, `an_asks_refusals_name_each_field`,
+    `the_ring_reads_every_subjects_latest_asks`, `an_answered_ask_leaves_the_ring`,
+    `a_try_asks_paste_is_found_by_its_instant` and
+    `the_ask_migration_round_trips_and_refuses_to_drop_an_ask`, `handlers::routine`'s
+    `a_drama_prompt_is_kept_once_and_filed_once_as_text`,
+    `a_prompt_the_mailbox_would_refuse_is_refused_and_nothing_is_filed`,
+    `a_rust_ask_is_kept_once_and_filed_once` and
+    `an_ask_home_would_not_keep_is_refused_and_nothing_is_filed` and
+    `a_try_ask_files_the_paste_home_holds`, `handlers::rust_rounds`'s
+    `a_paste_a_held_ask_names_is_filed_for_it`, and
+    `routine_ring`'s `the_ring_marker_holds_the_asks_and_nothing_else`, and `lifecycle`'s
+    `drama_prompt_has_one_production_writer_which_holds_its_rule`.
+    *Not enforced:* that no SQL built at run time writes the table, which
+    the writer scan cannot see; and that
     `drama_prompt_repo::carries` reads a text as the mailbox's
     `carriesRefusal` does, which a change on either side can break (each
     side's tests pin the same cases).
@@ -2764,7 +2830,8 @@ nowhere is marked as such and belongs to review.
     and key; `written_at`), `jobs_event` (rows; `at`), `aph_entry`
     (distinct entries; `written_at`), `leetype_session_event` (distinct
     sessions; `at`), `rust_round` (rows; `received_at`), `drama_prompt`
-    (rows; the earliest stamp, as the moment it names),
+    (its `drama-` rows; the earliest stamp, as the moment it names; a
+    `rust-` ask is no scene's, and the phone has no kind for it yet),
     `studio_sitting_event` (distinct sittings; `at`),
     `studio_video_queued` (distinct videos; `queued_at`), `rust_week_final`
     and `rust_week_sent` (distinct weeks across both; `received_at`) and `rust_round_log` (distinct sessions;

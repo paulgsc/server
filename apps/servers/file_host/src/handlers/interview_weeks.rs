@@ -655,7 +655,10 @@ mod tests {
 			(&record["sent"], &record["unanswered"], &record["unread"]),
 			(&json!(null), &json!(["about-you", "a-conflict"]), &json!(["home-first"]))
 		);
-		let first = sent("2026-w47", &days(-1), &days(-1));
+		// One reading of the clock for both: two `days(-1)` a millisecond
+		// apart make `recordedAt` later than `at`, which is refused.
+		let yesterday = days(-1);
+		let first = sent("2026-w47", &yesterday, &yesterday);
 		let (status, _, written) = call(&app, Method::PUT, "/interview-weeks/2026-w47/sent", Some(&phone), None, &first).await;
 		assert_eq!((status, written["change"].as_str()), (StatusCode::CREATED, Some("added")));
 		assert_eq!(
@@ -731,7 +734,8 @@ mod tests {
 			(&record["week"], &record["closed"], &record["sent"]["draft"]),
 			(&json!("step-mail-18c2f"), &json!(false), &json!(true))
 		);
-		let late = sent("step-mail-0a1b2", &days(-1), &days(-1));
+		let yesterday = days(-1);
+		let late = sent("step-mail-0a1b2", &yesterday, &yesterday);
 		let (status, _, refused) = call(&app, Method::PUT, "/interview-weeks/step-mail-0a1b2/sent", Some(&phone), None, &late).await;
 		assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "past its due: {refused}");
 		for path in ["/interview-weeks/step-mail-0a1b3", "/interview-weeks/step-", "/interview-weeks/step-a.b"] {
