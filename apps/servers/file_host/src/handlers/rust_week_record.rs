@@ -372,6 +372,10 @@ pub(crate) async fn finalize_due(db: &SqlitePool, subject: &str) -> Result<(), F
 /// `PUT /rust-weeks/:id/pastes/:at`, the body being the paste as the phone
 /// keeps it, less its week.
 ///
+/// A new paste a held `try` ask names is filed, in the same transaction,
+/// for the mailbox's `prompt` folder (`mailbox::pass::paste_file`), once
+/// per ask: the first paste filed for an ask stands.
+///
 /// # Errors
 /// 401 without a session, 403 for a browser's or from an untrusted origin,
 /// 404 for a week the caller's subject does not hold, 422 naming each
@@ -379,7 +383,13 @@ pub(crate) async fn finalize_due(db: &SqlitePool, subject: &str) -> Result<(), F
 /// storage failure.
 #[axum::debug_handler(state = crate::AppState)]
 #[instrument(name = "rust_week_paste_put", skip_all, fields(otel.kind = "server"))]
-pub(crate) async fn put_paste(paired: Paired, State(db): State<SqlitePool>, Path((id, at)): Path<(String, String)>, body: Bytes) -> Result<Response, FileHostError> {
+pub(crate) async fn put_paste(
+	paired: Paired,
+	State(db): State<SqlitePool>,
+	State(outbox): State<crate::mailbox::Outbox>,
+	Path((id, at)): Path<(String, String)>,
+	body: Bytes,
+) -> Result<Response, FileHostError> {
 	let now = now();
 	let mut tx = db.begin_with("BEGIN IMMEDIATE").await?;
 	let week = held_week(&mut tx, paired.subject.as_str(), &id).await?;
@@ -387,7 +397,28 @@ pub(crate) async fn put_paste(paired: Paired, State(db): State<SqlitePool>, Path
 	let change = rust_round_repo::sent::put_paste(&mut tx, paired.subject.as_str(), &week.id, &paste, &now)
 		.await
 		.map_err(|err| refused(err, PASTED_TWICE))?;
+	// The paste a held `try` ask names, filed for the mailbox's `prompt`
+	// folder beside it (paulgsc/server#1584): the ask came first.
+	let mut filed = false;
+	if change == Change::Added {
+		for ask in drama_prompt_repo::asks_naming_paste(&mut tx, paired.subject.as_str(), &week.id, &paste.at).await? {
+			let (name, bytes) = crate::mailbox::pass::paste_file(&ask, &paste.text);
+			let sha256 = hex::encode(<sha2::Sha256 as sha2::Digest>::digest(&bytes));
+			match mailbox_repo::file_outgoing(&mut tx, paired.subject.as_str(), mailbox_repo::PROMPT, &name, &sha256, &bytes, &now).await {
+				Ok(mailbox_repo::Change::Added) => filed = true,
+				// Rewritten: another paste at the same instant, written in
+				// another form (`+01:00`, or below the millisecond), was
+				// filed for this ask first, and it stands; this one is kept,
+				// and is not the ask's. The read that found it wrote nothing.
+				Ok(mailbox_repo::Change::Unchanged | mailbox_repo::Change::NoAccount) | Err(mailbox_repo::MailboxError::Rewritten) => {}
+				Err(mailbox_repo::MailboxError::Storage(err)) => return Err(FileHostError::Sqlite(err)),
+			}
+		}
+	}
 	tx.commit().await?;
+	if filed {
+		outbox.filed();
+	}
 	let (status, change) = change_word(change);
 	Ok((status, Json(PasteWritten { change, paste })).into_response())
 }
