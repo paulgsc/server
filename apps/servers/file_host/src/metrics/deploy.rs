@@ -202,6 +202,10 @@ pub const RINGER_QUIET: chrono::Duration = chrono::Duration::minutes(90);
 /// and that hold is `RoutineRingFailing`'s, `RoutineTokenRefused`'s or
 /// `RoutineRateLimited`'s to say, not this alert's.
 ///
+/// A ringer never enabled (no `ringer/alive.json`, which the ringer writes
+/// every tick) counts no ask: until the owner sets its token and starts its
+/// units, an ask waits quietly for the routine's own schedule.
+///
 /// # Errors
 /// The marker or the fires are there and can't be read or parsed. No
 /// marker is no ask; no fires file is no fire.
@@ -213,6 +217,13 @@ pub fn unfired_seconds(dir: &std::path::Path, now: chrono::DateTime<chrono::Utc>
 			Err(err) => Err(err),
 		}
 	};
+	// A ringer never enabled (no tick kept yet: the owner has not set its
+	// token or started its units) is one quiet state, not a page per ask.
+	match std::fs::metadata(dir.join("ringer").join("alive.json")) {
+		Ok(_) => {}
+		Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(0.0),
+		Err(err) => return Err(err),
+	}
 	let marker = read(dir.join("ring"))?;
 	let fires = read(dir.join("ringer").join("fires.json"))?;
 	let kept: Vec<&serde_json::Value> = fires
@@ -451,6 +462,12 @@ mod tests {
 			{ "stamp": "rust-20261220T172000000Z", "due": "2026-12-20T18:30:00.000Z" },
 		] });
 		std::fs::write(dir.path().join("ring"), marker.to_string()).unwrap();
+		assert!(
+			unfired_seconds(dir.path(), now).unwrap().abs() < f64::EPSILON,
+			"a ringer never enabled (no tick kept) is quiet, however many asks wait"
+		);
+		std::fs::create_dir_all(dir.path().join("ringer")).unwrap();
+		std::fs::write(dir.path().join("ringer/alive.json"), br#"{"at":"2026-12-20T17:59:00Z"}"#).unwrap();
 		assert!(
 			(unfired_seconds(dir.path(), now).unwrap() - 1200.0).abs() < 1e-6,
 			"the oldest due, never fired; one not yet due is no wait"

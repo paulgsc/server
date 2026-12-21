@@ -787,7 +787,9 @@ groups:
         # file missing, a crash before it keeps anything): file_host reads its
         # own marker against the fires the ringer kept, and an ask due 5
         # minutes with no fire kept for it, while the ringer kept no fire at
-        # all for 90 minutes, is one. A ringer that fired lately is running,
+        # all for 90 minutes, is one, once the ringer has ever ticked (its
+        # `ringer/alive.json`): a ringer never enabled is quiet, not a page per
+        # ask, until the owner sets its token. A ringer that fired lately is running,
         # and a new ask it holds behind a failure (an hour at most) is the
         # other alerts' to say. A gap (either file unreadable) is no alert;
         # file_host's warn says it.

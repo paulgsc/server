@@ -14,6 +14,10 @@ pub const FOLDER: &str = "ringer";
 pub const FIRES: &str = "fires.json";
 /// The ringer's failure totals, in [`FOLDER`].
 pub const STATE: &str = "state.json";
+/// When the ringer last ticked, in [`FOLDER`]: written every tick, so
+/// `file_host` tells a ringer that runs from one never enabled
+/// (`RoutineAskUnfired` waits for it).
+pub const ALIVE: &str = "alive.json";
 
 /// How long a fire is kept after it was made, beyond the asks it covered:
 /// past the 28 days the mailbox keeps an ask.
@@ -150,6 +154,15 @@ fn make_folder(folder: &Path) -> Result<(), Broken> {
 	std::fs::create_dir_all(folder).map_err(|err| Broken::new(WHAT, err))?;
 	sync_folder(folder, WHAT)?;
 	folder.parent().map_or(Ok(()), |parent| sync_folder(parent, WHAT))
+}
+
+/// Keep `now` as the ringer's last tick in `folder` ([`ALIVE`]).
+///
+/// # Errors
+/// The folder or file can't be made or written.
+pub fn mark_alive(folder: &Path, now: chrono::DateTime<chrono::Utc>) -> Result<(), Broken> {
+	make_folder(folder)?;
+	write_whole(&folder.join(ALIVE), &serde_json::json!({ "at": now }), "the ringer's tick can't be kept")
 }
 
 /// The fires kept in `folder`, oldest first: none before the first.

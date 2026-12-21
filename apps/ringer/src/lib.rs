@@ -77,8 +77,11 @@ pub fn tick(dir: &Path, now: DateTime<Utc>, send: &mut dyn fire::Send) -> Ticked
 }
 
 fn run(dir: &Path, now: DateTime<Utc>, send: &mut dyn fire::Send) -> Result<Ticked, Broken> {
-	let ring = marker::read(dir)?;
 	let folder = record::folder(dir);
+	// Every tick says it ran, quiet or not: `file_host` reads that this
+	// ringer is enabled before it counts an ask no fire names.
+	record::mark_alive(&folder, now)?;
+	let ring = marker::read(dir)?;
 	let kept = record::fires(&folder)?;
 	let mut counts = record::counts(&folder)?;
 	let asked: Vec<(String, DateTime<Utc>)> = ring.asks.into_iter().map(|ask| (ask.stamp, ask.due)).collect();
@@ -183,7 +186,11 @@ mod tests {
 		let dir = tempfile::tempdir().unwrap();
 		let mut stand = Stand { fired: 0, answer: Outcome::Fired };
 		assert_eq!(tick(dir.path(), now(), &mut stand), Ticked::Quiet, "no marker, nothing due");
-		assert!(!dir.path().join("ringer").exists(), "a quiet tick writes nothing");
+		let written: Vec<String> = std::fs::read_dir(dir.path().join("ringer"))
+			.unwrap()
+			.map(|each| each.unwrap().file_name().to_string_lossy().into_owned())
+			.collect();
+		assert_eq!(written, ["alive.json"], "a quiet tick writes only that it ran");
 		ring(
 			dir.path(),
 			&[
