@@ -11,6 +11,7 @@ members = [
   "apps/some-obs",
   "apps/playoff_delta_job",
   "apps/envctl",
+  "apps/ringer",
 
   # crates (transitive deps of the apps above)
   "crates/app-config",
