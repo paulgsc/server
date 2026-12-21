@@ -218,7 +218,8 @@ fn points_field(schema: Option<Schema>) -> &'static str {
 /// missing or other `schema`; an `id` that is not an ISO week; no
 /// `tickets`; a ticket whose id is not a key or is used twice, or that has
 /// no `program`; in a `/2` week, a ticket whose `academy` does not hold 1 to
-/// [`ACADEMY_MAX`] exercises, or an exercise with no `starter`; an `opening`
+/// [`ACADEMY_MAX`] items, an item whose `kind` is not one [`AcademyKind`]
+/// reads, or an exercise with no `starter`; an `opening`
 /// whose `version` is not a whole number from 1 or whose `exchanges` do not
 /// hold 1 to [`OPENING_MOST`] questions.
 pub fn read(body: &[u8]) -> Result<Week, Vec<Problem>> {
@@ -527,12 +528,13 @@ mod tests {
 		let mut file = tallowbrook();
 		let starter = file["tickets"][0]["academy"][0]["starter"].clone();
 		file["tickets"][0]["academy"] = json!([
-			{ "kind": "tour", "title": "t" },
-			{ "kind": "whatIf", "title": "w", "patch": "-a\n+b\n" },
+			{ "kind": "tour", "title": "t", "starter": "fn main() { 91; }\n" },
+			{ "kind": "whatIf", "title": "w", "patch": "-a\n+b\n", "starter": "fn main() { 92; }\n" },
 			{ "kind": "starter", "starter": starter },
 			{ "starter": "fn main() { 4; }\n" },
 		]);
 		file["tickets"][1]["academy"] = json!([{ "kind": "tour" }]);
+		// A tour or a what-if that carries a `starter` anyway has none recorded.
 		let read = read(file.to_string().as_bytes()).unwrap();
 		let keys: Vec<(&str, usize)> = read.academy.iter().map(|starter| (starter.key.as_str(), starter.exercise)).collect();
 		assert_eq!(
