@@ -522,6 +522,11 @@ fn waiting_prompts(
 ) -> Vec<Asked> {
 	let mut waiting = Vec::new();
 	for file in prompts {
+		// A Rust Rounds ask shares the folder (paulgsc/server#1584): the
+		// on-call routine's, no drama prompt, and no file this index misread.
+		if file.name.starts_with("rust-") {
+			continue;
+		}
 		let (Some((prompt, mut named)), Some(taken)) = (prompt_of(file), instant(&file.handed_at)) else {
 			skipped.push(file.name.clone());
 			continue;
@@ -820,6 +825,29 @@ mod tests {
 			})
 		);
 		assert_eq!(index_name(REFLECTIONS, "20261031T150000123Z"), "index-reflections-20261031T150000123Z.json");
+	}
+
+	/// paulgsc/server#1584: a Rust Rounds ask in the `prompt` folder is the
+	/// on-call routine's, so this index neither lists it nor counts it
+	/// skipped.
+	#[test]
+	fn a_rust_ask_in_the_prompt_folder_is_no_drama_prompt() {
+		let stamp = "rust-20261030T080000000Z";
+		let ask = TakenFile {
+			name: String::from(stamp) + ".prompt.json",
+			body: json!({ "schema": "some-ui.rust-ask/1", "prompt": stamp, "ask": "try", "due": "2026-10-30T09:00:00.000Z", "ref": "2026-w44:PASTE:2026-10-30T07:59:00.000Z" })
+				.to_string()
+				.into_bytes(),
+			handed_at: String::from("2026-10-30T08:00:01.000Z"),
+		};
+		let inputs = ReflectionsInputs {
+			prompts: vec![ask, prompt("drama-20261030T070000000Z", &[], "2026-10-30T07:00:01.000Z")],
+			..ReflectionsInputs::default()
+		};
+		let value = index(&inputs, "2026-10-31T15:00:00.000Z");
+		let listed: Vec<&str> = value["prompts"].as_array().unwrap().iter().map(|asked| asked["prompt"].as_str().unwrap()).collect();
+		assert_eq!(listed, ["drama-20261030T070000000Z"]);
+		assert_eq!(value["skipped"], json!([]));
 	}
 
 	/// Step 3: one group per session and day of `at` in Los Angeles, named

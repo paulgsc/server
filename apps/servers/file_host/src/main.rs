@@ -317,7 +317,7 @@ async fn main() -> Result<()> {
 
 	// The polls, unlike the waker: the mailbox, the transcriber and the game
 	// feed. See `file_host::start_polls`.
-	file_host::start_polls(&app_state);
+	file_host::start_polls(&app_state).await;
 
 	file_host::storage::spawn(&app_state);
 
