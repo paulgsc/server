@@ -217,6 +217,13 @@ mod tests {
 		}
 	}
 
+	/// No mailbox in these tests: filing wakes nothing.
+	impl FromRef<TestState> for crate::mailbox::Outbox {
+		fn from_ref(_: &TestState) -> Self {
+			Self::default()
+		}
+	}
+
 	fn module() -> Module<TestState> {
 		crate::routes::rust_rounds::rust_rounds()
 	}
