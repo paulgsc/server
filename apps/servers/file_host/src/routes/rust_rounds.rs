@@ -34,7 +34,11 @@
 //! GET /rust-weeks/:id/record      → { week, opens, due, closed,
 //!                                   sent: { at, receivedAt, draft } | null,
 //!                                   tickets: [{ ticket, answered, take, recordedAt, opens }],
-//!                                   unanswered, pastes }, or a JSON 404
+//!                                   unanswered, pastes,
+//!                                   friction: [{ ticket, step, take, recordedAt }],
+//!                                   focus: [{ at, take, recordedAt }],
+//!                                   reflections: [{ ticket, reading, at, take, recordedAt }] },
+//!                                   or a JSON 404
 //! PUT /rust-round-log/sessions/:id → { change, id, revision }: the body is one session of the
 //!                                   card-era log; 201 added or extended, 200 the same again,
 //!                                   409 one that drops or changes what home holds, 422 why,
