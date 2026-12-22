@@ -23,6 +23,7 @@ pub mod refusals;
 pub mod report_weeks;
 pub mod routine;
 pub mod rust_essays;
+pub mod rust_rounds;
 pub mod stage;
 pub mod storage;
 pub mod transcribe;
