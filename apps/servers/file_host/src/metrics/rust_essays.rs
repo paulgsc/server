@@ -104,11 +104,62 @@ pub fn record_renders(kind: Kind, seen: &Seen) {
 	gauge(kind, Gauge::WorkerLastPass).set(seen.renders.worker_last_pass.gauge());
 }
 
+/// What the render worker has made is unknown: the tick could not read it.
+/// Every gauge [`record_renders`] sets is `NaN`, a gap, never 0 or its last
+/// value (#1183, OA6).
+pub fn record_renders_unknown(kind: Kind) {
+	for name in [Gauge::Refused, Gauge::Given, Gauge::Waiting, Gauge::Failed, Gauge::OldestWaiting, Gauge::WorkerLastPass] {
+		gauge(kind, name).set(f64::NAN);
+	}
+}
+
 /// Whether an essay home is owed has passed its Monday unrendered.
 ///
 /// Not given to the worker by its Monday at home (`feeds::renders::overdue`,
-/// paulgsc/some-ui#3478): 1 or 0, set by each pass. The render gauges above count only essays
+/// paulgsc/some-ui#3478): 1 or 0, set by each pass, and `NaN` when the pass
+/// could not read it (#1183). The render gauges above count only essays
 /// given, so a week whose essay never came read as quiet.
-pub fn record_overdue(kind: Kind, overdue: bool) {
-	gauge(kind, Gauge::OwedOverdue).set(if overdue { 1.0 } else { 0.0 });
+pub fn record_overdue(kind: Kind, overdue: Option<bool>) {
+	gauge(kind, Gauge::OwedOverdue).set(overdue.map_or(f64::NAN, |overdue| if overdue { 1.0 } else { 0.0 }));
+}
+
+#[cfg(test)]
+mod tests {
+	use super::{record_overdue, record_renders, record_renders_unknown};
+	use crate::rust_essays::{Kind, Seen};
+	use metrics_util::debugging::{DebugValue, DebuggingRecorder};
+
+	/// Every gauge `record` set, by name, in order.
+	fn gauges(record: impl FnOnce()) -> Vec<(String, f64)> {
+		let recorder = DebuggingRecorder::new();
+		let snapshotter = recorder.snapshotter();
+		metrics::with_local_recorder(&recorder, record);
+		let mut set: Vec<(String, f64)> = snapshotter
+			.snapshot()
+			.into_vec()
+			.into_iter()
+			.filter_map(|(key, _, _, value)| match value {
+				DebugValue::Gauge(value) => Some((key.key().name().to_owned(), value.into_inner())),
+				_ => None,
+			})
+			.collect();
+		set.sort_by(|a, b| a.0.cmp(&b.0));
+		set
+	}
+
+	/// #1183 (OA6): what a tick or pass could not read is `NaN` on exactly
+	/// the gauges it sets when it can, never 0, which would clear an alert.
+	#[test]
+	fn what_was_not_read_is_unknown_on_every_gauge_it_sets() {
+		let names = |set: &[(String, f64)]| set.iter().map(|(name, _)| name.clone()).collect::<Vec<_>>();
+		for kind in [Kind::RustRounds, Kind::Interview] {
+			for (unknown, read) in [
+				(gauges(|| record_renders_unknown(kind)), gauges(|| record_renders(kind, &Seen::default()))),
+				(gauges(|| record_overdue(kind, None)), gauges(|| record_overdue(kind, Some(false)))),
+			] {
+				assert!(unknown.iter().all(|(_, value)| value.is_nan()), "{unknown:?}");
+				assert_eq!(names(&unknown), names(&read));
+			}
+		}
+	}
 }

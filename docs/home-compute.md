@@ -125,10 +125,11 @@ says what holds it, or **Planned** with its issue where nothing does yet.
    The labels are closed sets (`Process`, the ledger's process ids, and
    `Step`), started at 0 at boot. The cause is logged, so keeping what
    docs/identity.md keeps out of logs out of it is the caller's duty. Held
-   by `failure`'s tests and `HomeFailures`' promtool cases. Not yet held
-   everywhere: about 140 sites still absorb a failure into an ordinary
-   value, each in a child of epic #1174, and nothing yet stops a new one
-   (the erasure ratchet, #1189, **Planned**). The owner's rule
+   by `failure`'s tests and `HomeFailures`' promtool cases, and against a new
+   site by the erasure ratchet (`scripts/check_erasures.py`, #1189, #1204),
+   for the forms clippy sees; the rest (`if let Ok`, `Err(_) => default`,
+   `.flatten()`) is review's. Not yet held everywhere: the sites that still
+   absorb a failure are the open children of epic #1174. The owner's rule
    (2026-11-24): a failure is like energy, never destroyed, and the
    bookkeeping must reconcile.
 9. **A failure that persists is a level, never a recount.** A condition
@@ -155,7 +156,10 @@ says what holds it, or **Planned** with its issue where nothing does yet.
    call's, the report weeks' and the cards essays' render
    signals a tick could not read (`report-weeks` and `cards-essays`
    `observe`, #1227; the report's also when its worker's last pass does
-   not read), the
+   not read), the Rust Rounds and interview essays' likewise (`rust-essays`'
+   `observe` and `interview_observe`, #1183) and whether one owed is overdue
+   (`overdue`, `interview_overdue`), what an essay's tidy could not remove
+   or look for (`tidy`, `interview_tidy`, `cards-essays`' `tidy`), the
    call's next-week answer, what a clips pass could not take and asks
    again, the Jobs run records waiting on a phone (`jobs-notice`'s
    `refused` and `unanswered`, #1176) and the Snips keys waiting on a fetch

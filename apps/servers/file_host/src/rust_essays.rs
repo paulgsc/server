@@ -75,7 +75,8 @@
 //! already given, so a week whose essay never came read as a quiet week.
 
 use crate::auth::owner::Owner;
-use crate::call_weeks::render::{tally, Held, Renders};
+use crate::call_weeks::render::{entries, tally, Held, Reading, Renders};
+use crate::failure::{self, Step};
 use crate::feeds::renders::WaitsOn;
 use crate::AppState;
 pub(crate) use rust_round_repo::draft::Kind;
@@ -156,6 +157,14 @@ pub(crate) struct Spec {
 	pub status: &'static str,
 	/// A waiting essay's work ([`WORK_FOLDER`]).
 	pub work: &'static str,
+	/// Held open while a tick can't read what the worker made. One of each
+	/// for each kind: the two workers run apart, and one step's level is
+	/// whole only from one writer.
+	pub observe: Step,
+	/// Held open while a tidy leaves a file or can't read a folder.
+	pub tidy: Step,
+	/// Held open while a pass can't read whether an essay owed is overdue.
+	pub overdue: Step,
 }
 
 /// What `kind` is called and where its files go.
@@ -168,6 +177,9 @@ pub(crate) const fn spec(kind: Kind) -> &'static Spec {
 			renders: RENDERS_FOLDER,
 			status: STATUS_FOLDER,
 			work: WORK_FOLDER,
+			observe: Step::RustEssaysObserve,
+			tidy: Step::RustEssaysTidy,
+			overdue: Step::RustEssaysOverdue,
 		},
 		Kind::Interview => &Spec {
 			name: "interview essays",
@@ -175,6 +187,9 @@ pub(crate) const fn spec(kind: Kind) -> &'static Spec {
 			renders: INTERVIEW_RENDERS_FOLDER,
 			status: INTERVIEW_STATUS_FOLDER,
 			work: INTERVIEW_WORK_FOLDER,
+			observe: Step::InterviewEssaysObserve,
+			tidy: Step::InterviewEssaysTidy,
+			overdue: Step::InterviewEssaysOverdue,
 		},
 	}
 }
@@ -245,7 +260,9 @@ fn start_kind(state: &AppState, kind: Kind) {
 					return;
 				}
 				_ = ticker.tick() => {
-					match tidy_tick(&db, kind, configured.as_deref()).await {
+					let tidied = tidy_tick(&db, kind, configured.as_deref()).await;
+					hold_tidy(kind, &tidied);
+					match tidied {
 						Ok(tidied) if tidied.failed > 0 => warn!(failed = tidied.failed, "{}: files that could not be removed are tried again next minute", spec.name),
 						Ok(_) => {}
 						Err(_) => error!(error = "storage", "{} tidy failed", spec.name),
@@ -305,10 +322,12 @@ async fn pass(db: &SqlitePool, kind: Kind, configured: Option<&str>) -> Result<E
 				Kind::RustRounds => crate::feeds::Feed::RustEssay,
 				Kind::Interview => crate::feeds::Feed::InterviewEssay,
 			};
-			// A failing read leaves the last value: the pass still gave what
-			// it gave.
+			// A failing read makes it unknown (`NaN`, never the last value,
+			// which would keep the alert quiet), held open while it is not
+			// read (#1183): the pass still gave what it gave.
 			if let Ok(overdue) = crate::feeds::renders::overdue(db, &crate::feeds::renders::Folders::server(), subject.as_str(), feed, chrono::Utc::now().timestamp()).await {
-				crate::metrics::rust_essays::record_overdue(kind, overdue);
+				crate::metrics::rust_essays::record_overdue(kind, Some(overdue));
+				failure::open(spec(kind).overdue, 0);
 				// Said in the log too: a week whose essay never came leaves
 				// every other line of this worker quiet. Never its week.
 				if overdue {
@@ -319,11 +338,14 @@ async fn pass(db: &SqlitePool, kind: Kind, configured: Option<&str>) -> Result<E
 				}
 			} else {
 				warn!(error = "storage", "{}: whether an essay owed is overdue was not read", spec(kind).name);
+				crate::metrics::rust_essays::record_overdue(kind, None);
+				failure::open(spec(kind).overdue, 1);
 			}
 			exported
 		}
 		Owner::NoAccount | Owner::Several => {
-			crate::metrics::rust_essays::record_overdue(kind, false);
+			crate::metrics::rust_essays::record_overdue(kind, Some(false));
+			failure::open(spec(kind).overdue, 0);
 			Ok(Exported::default())
 		}
 	}
@@ -338,6 +360,16 @@ async fn tidy_tick(db: &SqlitePool, kind: Kind, configured: Option<&str>) -> Res
 		Owner::NoAccount => tidy(db, kind, None, &Folders::server(kind), &now).await,
 		// Whose is not known: nothing is removed on a guess.
 		Owner::Several => Ok(Tidied::default()),
+	}
+}
+
+/// What a tidy left on the drive, or could not look for, held open until one
+/// leaves nothing (#1183): a copy of a take may be among it. A tidy that
+/// ended on a storage failure looked at nothing whole, and leaves it as it
+/// stands; its caller says that at error.
+fn hold_tidy(kind: Kind, tidied: &Result<Tidied, sqlx::Error>) {
+	if let Ok(tidied) = tidied {
+		failure::open(spec(kind).tidy, tidied.failed);
 	}
 }
 
@@ -710,7 +742,8 @@ pub(crate) struct Tidied {
 	pub weeks_removed: usize,
 	/// Weeks withdrawn because a take they play was deleted.
 	pub withdrawn: usize,
-	/// Files that could not be removed; tried again next minute.
+	/// Files that could not be removed, and folders that could not be read
+	/// for them; tried again next minute.
 	pub failed: usize,
 }
 
@@ -747,16 +780,21 @@ pub(crate) async fn tidy(db: &SqlitePool, kind: Kind, subject: Option<&str>, fol
 	// A `.<week>.partial` is an export that stopped half way: never one in
 	// progress, since export holds the same lock. It may hold takes, so it
 	// goes, whoever's it was.
-	done.failed += remove_partials(&folders.essays).await;
-	let on_drive = {
-		let mut weeks = weeks_in(&folders.essays).await;
-		for week in weeks_in(&folders.renders).await.into_iter().chain(weeks_in(&folders.work).await) {
-			if !weeks.contains(&week) {
-				weeks.push(week);
+	let mut on_drive = Vec::new();
+	for (name, path) in entries(&folders.essays, &mut done.failed).await {
+		if name.starts_with('.') && name.ends_with(".partial") {
+			done.failed += usize::from(remove(&path).await.is_err());
+		} else if rust_round_repo::week::is_week_id(&name) {
+			on_drive.push(name);
+		}
+	}
+	for folder in [&folders.renders, &folders.work] {
+		for (name, _) in entries(folder, &mut done.failed).await {
+			if rust_round_repo::week::is_week_id(&name) && !on_drive.contains(&name) {
+				on_drive.push(name);
 			}
 		}
-		weeks
-	};
+	}
 	for week in on_drive {
 		let (input, render, work) = (folders.essays.join(&week), folders.renders.join(&week), folders.work.join(&week));
 		// Not the subject's, or withdrawn for a deleted take: everything of
@@ -967,38 +1005,6 @@ pub(crate) async fn uses(conn: &mut sqlx::SqliteConnection, kind: Kind, subject:
 	Ok(weeks)
 }
 
-/// Removes every `.<name>.partial` directly under `folder`; how many could
-/// not be removed.
-async fn remove_partials(folder: &Path) -> usize {
-	let mut failed = 0;
-	if let Ok(mut entries) = tokio::fs::read_dir(folder).await {
-		while let Ok(Some(entry)) = entries.next_entry().await {
-			let name = entry.file_name();
-			let name = name.to_string_lossy();
-			if name.starts_with('.') && name.ends_with(".partial") {
-				failed += usize::from(remove(&entry.path()).await.is_err());
-			}
-		}
-	}
-	failed
-}
-
-/// The week folders directly under `folder`; none when it can't be read.
-async fn weeks_in(folder: &Path) -> Vec<String> {
-	let mut weeks = Vec::new();
-	if let Ok(mut entries) = tokio::fs::read_dir(folder).await {
-		while let Ok(Some(entry)) = entries.next_entry().await {
-			if let Some(name) = entry.file_name().to_str() {
-				if rust_round_repo::week::is_week_id(name) {
-					weeks.push(name.to_owned());
-				}
-			}
-		}
-	}
-	weeks.sort();
-	weeks
-}
-
 async fn remove(dir: &Path) -> std::io::Result<()> {
 	match tokio::fs::remove_dir_all(dir).await {
 		Err(error) if error.kind() != std::io::ErrorKind::NotFound => Err(error),
@@ -1072,42 +1078,40 @@ pub struct Seen {
 	pub renders: Renders,
 }
 
-/// Reads what the worker has made of each essay given to it.
+/// Reads what the worker has made of each essay given to it, or `None` when
+/// a folder of it can't be read: not known, never none (#1183).
 ///
 /// An essay given is a folder in `essays`; it reads as rendered, waiting or
 /// failed by the worker's files, as every job's (`call_weeks::render::tally`).
-pub(crate) async fn observe(essays: &Path, renders: &Path, status: &Path) -> Seen {
+pub(crate) async fn observe(essays: &Path, renders: &Path, status: &Path) -> Option<Seen> {
+	let mut unread = 0;
 	let mut held = Vec::new();
-	if let Ok(mut entries) = tokio::fs::read_dir(essays).await {
-		while let Ok(Some(entry)) = entries.next_entry().await {
-			let Some(name) = entry.file_name().to_str().map(str::to_owned) else { continue };
-			if !rust_round_repo::week::is_week_id(&name) {
-				continue;
-			}
-			let taken_at = entry
-				.metadata()
-				.await
-				.ok()
-				.and_then(|meta| meta.modified().ok())
-				.map(|at| chrono::DateTime::<chrono::Utc>::from(at).to_rfc3339())
-				.unwrap_or_default();
-			held.push(Held { key: name, taken_at });
+	for (name, path) in entries(essays, &mut unread).await {
+		if !rust_round_repo::week::is_week_id(&name) {
+			continue;
+		}
+		match tokio::fs::metadata(&path).await.and_then(|meta| meta.modified()) {
+			Ok(at) => held.push(Held {
+				key: name,
+				taken_at: chrono::DateTime::<chrono::Utc>::from(at).to_rfc3339(),
+			}),
+			// Taken back between the two reads: no longer given.
+			Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+			Err(_) => unread += 1,
 		}
 	}
-	let mut refused = 0;
-	if let Ok(mut entries) = tokio::fs::read_dir(status).await {
-		while let Ok(Some(entry)) = entries.next_entry().await {
-			let name = entry.file_name();
-			let name = name.to_string_lossy();
-			if name.ends_with(".refused.log") && !name.starts_with('.') {
-				refused += 1;
-			}
-		}
+	let refused = entries(status, &mut unread)
+		.await
+		.iter()
+		.filter(|(name, _)| name.ends_with(".refused.log") && !name.starts_with('.'))
+		.count();
+	if unread > 0 {
+		return None;
 	}
-	Seen {
+	Some(Seen {
 		refused,
 		renders: tally(&held, &[], renders, status, VIDEO).await,
-	}
+	})
 }
 
 /// The essays `subject` holds that were given to the worker, each with when
@@ -1204,10 +1208,27 @@ pub(crate) async fn waits_on(db: &SqlitePool, kind: Kind, subject: &str, status:
 	Ok(hearing.then_some(WaitsOn::TakeHearing))
 }
 
+/// What the render worker has made, as metrics.
 async fn observe_renders(kind: Kind) {
 	let spec = spec(kind);
 	let seen = observe(Path::new(spec.essays), Path::new(spec.renders), Path::new(spec.status)).await;
-	crate::metrics::rust_essays::record_renders(kind, &seen);
+	record_seen(kind, seen.as_ref());
+}
+
+/// What a tick saw, as metrics. One that could not read a folder makes them
+/// unknown (`NaN`, never 0, which would clear the alerts that read them) and
+/// logs, and it and an unreadable worker `last-pass` are held open until a
+/// tick reads them (#1183).
+fn record_seen(kind: Kind, seen: Option<&Seen>) {
+	let step = spec(kind).observe;
+	if let Some(seen) = seen {
+		crate::metrics::rust_essays::record_renders(kind, seen);
+		failure::open(step, usize::from(seen.renders.worker_last_pass == Reading::Unreadable));
+	} else {
+		warn!(error = "drive", "{}: what the render worker has made was not read", spec(kind).name);
+		crate::metrics::rust_essays::record_renders_unknown(kind);
+		failure::open(step, 1);
+	}
 }
 
 /// The pass's one log line, when it gave an essay or something went wrong.
@@ -1225,6 +1246,8 @@ fn log_pass(kind: Kind, result: &Result<Exported, sqlx::Error>) {
 #[cfg(test)]
 mod tests {
 	use super::*;
+	use crate::failure::held;
+	use metrics_util::debugging::DebuggingRecorder;
 	use rust_round_repo::sent::{Answer, OpeningTake, Sent};
 	use serde_json::json;
 	use sqlx::sqlite::SqlitePoolOptions;
@@ -1498,8 +1521,78 @@ mod tests {
 			std::fs::read_to_string(folders.status.join("2026-w45.refused.log")).unwrap(),
 			"week.id: is not the week the essay's name gives\n"
 		);
-		let seen = observe(&folders.essays, &folders.renders, &folders.status).await;
+		let seen = observe(&folders.essays, &folders.renders, &folders.status).await.unwrap();
 		assert_eq!((seen.refused, seen.renders.held, seen.renders.waiting), (2, 1, 1));
+	}
+
+	/// #1183 (OA6): a folder that can't be read is not an empty one. The
+	/// gauges the alerts read are unknown, never 0, and it is held open until
+	/// a tick reads it; a folder not made yet is empty.
+	#[tokio::test]
+	async fn a_folder_that_does_not_read_is_unknown_and_held_open_never_empty() {
+		let dir = tempfile::tempdir().unwrap();
+		let folders = folders(dir.path());
+		let missing = observe(&folders.essays, &folders.renders, &folders.status).await;
+		assert_eq!(missing, Some(Seen::default()), "not made yet: none");
+		// A file where a folder should be does not read as one.
+		let file = dir.path().join("a-file");
+		std::fs::write(&file, b"").unwrap();
+		assert_eq!(observe(&file, &folders.renders, &folders.status).await, None, "the essays given");
+		assert_eq!(observe(&folders.essays, &folders.renders, &file).await, None, "the worker's status");
+
+		let recorder = DebuggingRecorder::new();
+		let snapshotter = recorder.snapshotter();
+		for (kind, step, other) in [
+			(Kind::RustRounds, Step::RustEssaysObserve, Step::InterviewEssaysObserve),
+			(Kind::Interview, Step::InterviewEssaysObserve, Step::RustEssaysObserve),
+		] {
+			metrics::with_local_recorder(&recorder, || {
+				failure::open(other, 9);
+				record_seen(kind, None);
+			});
+			let seen = held::seen(&snapshotter);
+			assert_eq!((seen.open(step), seen.open(other)), (Some(1.0), Some(9.0)), "each kind its own level");
+			metrics::with_local_recorder(&recorder, || {
+				failure::open(step, 9);
+				record_seen(kind, missing.as_ref());
+			});
+			assert_eq!(held::open(&snapshotter, step), Some(0.0), "read again, it clears");
+			let mut stamp = Seen::default();
+			stamp.renders.worker_last_pass = Reading::Unreadable;
+			metrics::with_local_recorder(&recorder, || record_seen(kind, Some(&stamp)));
+			assert_eq!(held::open(&snapshotter, step), Some(1.0), "the worker's last pass there and unreadable");
+		}
+	}
+
+	/// #1183: a tidy that can't read a folder has not found it clean, and
+	/// what it left is held open until one leaves nothing.
+	#[tokio::test]
+	async fn a_tidy_that_cannot_read_a_folder_is_held_open_until_one_leaves_nothing() {
+		let (pool, dir) = (pool().await, tempfile::tempdir().unwrap());
+		let mut folders = folders(dir.path());
+		let clean = tidy(&pool, Kind::RustRounds, None, &folders, AFTER).await;
+		assert_eq!(clean.as_ref().unwrap().failed, 0, "folders not made yet hold nothing");
+		let file = dir.path().join("a-file");
+		std::fs::write(&file, b"").unwrap();
+		folders.work = file;
+		let left = tidy(&pool, Kind::RustRounds, None, &folders, AFTER).await;
+		assert_eq!(left.as_ref().unwrap().failed, 1);
+
+		let recorder = DebuggingRecorder::new();
+		let snapshotter = recorder.snapshotter();
+		metrics::with_local_recorder(&recorder, || hold_tidy(Kind::RustRounds, &left));
+		assert_eq!(held::open(&snapshotter, Step::RustEssaysTidy), Some(1.0));
+		// A snapshot drains the gauge, so each level is set over a sentinel.
+		metrics::with_local_recorder(&recorder, || {
+			failure::open(Step::RustEssaysTidy, 9);
+			hold_tidy(Kind::RustRounds, &Err(sqlx::Error::PoolClosed));
+		});
+		assert_eq!(held::open(&snapshotter, Step::RustEssaysTidy), Some(9.0), "a storage failure leaves it");
+		metrics::with_local_recorder(&recorder, || {
+			failure::open(Step::RustEssaysTidy, 9);
+			hold_tidy(Kind::RustRounds, &clean);
+		});
+		assert_eq!(held::open(&snapshotter, Step::RustEssaysTidy), Some(0.0));
 	}
 
 	/// HEARD1: a take home judged garbled, failed or nothing said may be a

@@ -68,7 +68,7 @@
 
 use crate::auth::owner::Owner;
 use crate::auth::DeletionLock;
-use crate::call_weeks::render::{tally, Held, Renders};
+use crate::call_weeks::render::{entries, tally, Held, Renders};
 use crate::AppState;
 use app_event_repo::report::{self, Kept};
 use app_event_repo::{IsoWeek, ZONE};
@@ -436,32 +436,6 @@ pub(crate) async fn tidy(db: &SqlitePool, owner: &Owner, folders: &Folders) -> R
 		}
 	}
 	Ok(done)
-}
-
-/// Every entry of `dir`, by name and path. A folder that is not there has
-/// none; one that does not read, or stops reading part way, counts one
-/// failure in `failed`, so a tidy that could not see a week's files is a
-/// failing tidy (`ReportWeeksFailing`), never a quiet one.
-async fn entries(dir: &Path, failed: &mut usize) -> Vec<(String, PathBuf)> {
-	let mut found = Vec::new();
-	let mut read = match tokio::fs::read_dir(dir).await {
-		Ok(read) => read,
-		Err(error) if error.kind() == std::io::ErrorKind::NotFound => return found,
-		Err(_) => {
-			*failed += 1;
-			return found;
-		}
-	};
-	loop {
-		match read.next_entry().await {
-			Ok(Some(entry)) => found.push((entry.file_name().to_string_lossy().into_owned(), entry.path())),
-			Ok(None) => return found,
-			Err(_) => {
-				*failed += 1;
-				return found;
-			}
-		}
-	}
 }
 
 /// The week a worker's file in the status folder is of: `<week>.<anything>`
