@@ -762,33 +762,6 @@ mod tests {
 
 	const BASE: &str = "https://mailbox.example";
 
-	/// #1191: the pickup's line names each bundle by family and key, on a
-	/// pass that finished and on one that did not; an idle pass says nothing.
-	#[test]
-	fn the_pickups_log_line_names_each_bundle() {
-		let took = |what: &str| vec![String::from(what)];
-		let fetched = crate::snips::Picked {
-			fetched: 1,
-			took: took("fetched walks 45394592311"),
-			..crate::snips::Picked::default()
-		};
-		let retried = crate::snips::Picked {
-			failures: vec!["timeout"],
-			took: took("retry pages 45394592312"),
-			..crate::snips::Picked::default()
-		};
-		for (picked, line) in [
-			(fetched, Some("took=[\"fetched walks 45394592311\"]")),
-			(retried, Some("took=[\"retry pages 45394592312\"]")),
-			(crate::snips::Picked::default(), None),
-		] {
-			let (captured, _guard) = crate::privacy::capture();
-			log_pickup(&Ok(picked));
-			let lines = captured.lines();
-			assert_eq!(lines.iter().find(|line| line.starts_with("took=")).map(String::as_str), line, "{lines:#?}");
-		}
-	}
-
 	/// Answers each put by its name's first word after `snips-`.
 	#[derive(Default)]
 	struct Answers(Mutex<Vec<String>>);
@@ -815,6 +788,33 @@ mod tests {
 				"bad" => answer(422, r#"{"error":"a snip list carries no picture"}"#),
 				_ => Err("connection refused"),
 			}
+		}
+	}
+
+	/// #1191: the pickup's line names each bundle by family and key, on a
+	/// pass that finished and on one that did not; an idle pass says nothing.
+	#[test]
+	fn the_pickups_log_line_names_each_bundle() {
+		let took = |what: &str| vec![String::from(what)];
+		let fetched = crate::snips::Picked {
+			fetched: 1,
+			took: took("fetched walks 45394592311"),
+			..crate::snips::Picked::default()
+		};
+		let retried = crate::snips::Picked {
+			failures: vec!["timeout"],
+			took: took("retry pages 45394592312"),
+			..crate::snips::Picked::default()
+		};
+		for (picked, line) in [
+			(fetched, Some("took=[\"fetched walks 45394592311\"]")),
+			(retried, Some("took=[\"retry pages 45394592312\"]")),
+			(crate::snips::Picked::default(), None),
+		] {
+			let (captured, _guard) = crate::privacy::capture();
+			log_pickup(&Ok(picked));
+			let lines = captured.lines();
+			assert_eq!(lines.iter().find(|line| line.starts_with("took=")).map(String::as_str), line, "{lines:#?}");
 		}
 	}
 
