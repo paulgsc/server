@@ -338,21 +338,22 @@ async fn pass(db: &SqlitePool, kind: Kind, configured: Option<&str>) -> Result<E
 /// it unknown (`NaN`, never its last value) and is held open until a pass
 /// reads it (#1183).
 fn record_owed(kind: Kind, overdue: &Result<bool, sqlx::Error>) {
-	let (level, unread) = match overdue {
-		Ok(overdue) => (Some(*overdue), 0),
-		Err(_) => (None, 1),
-	};
-	crate::metrics::rust_essays::record_overdue(kind, level);
-	failure::open(spec(kind).overdue, unread);
-	match level {
+	let spec = spec(kind);
+	if let Ok(overdue) = *overdue {
+		crate::metrics::rust_essays::record_overdue(kind, Some(overdue));
+		failure::open(spec.overdue, 0);
 		// Said in the log too: a week whose essay never came leaves every
 		// other line of this worker quiet. Never its week.
-		Some(true) => warn!(
-			"{}: an essay owed is past its Monday and not given to the worker (the board's Coming says what it waits on)",
-			spec(kind).name
-		),
-		Some(false) => {}
-		None => warn!(error = "storage", "{}: whether an essay owed is overdue was not read", spec(kind).name),
+		if overdue {
+			warn!(
+				"{}: an essay owed is past its Monday and not given to the worker (the board's Coming says what it waits on)",
+				spec.name
+			);
+		}
+	} else {
+		warn!(error = "storage", "{}: whether an essay owed is overdue was not read", spec.name);
+		crate::metrics::rust_essays::record_overdue(kind, None);
+		failure::open(spec.overdue, 1);
 	}
 }
 
