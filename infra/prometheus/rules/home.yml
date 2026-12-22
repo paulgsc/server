@@ -274,6 +274,19 @@ groups:
           objective: CW2
           says: "Every pass reading the weekly call's weeks has failed for 3 hours; file-host-server's log names what failed."
 
+      - alert: ClipsStale
+        # CL1 (#809; the owner, 2026-12-22): the clips worker reads
+        # paulgsc/testing's clip index every hour (clips::INTERVAL), sooner
+        # after a failure, and stamps each pass it starts. As CallWeeksStale,
+        # beside which it runs in file-host-renders-intake: two hours without
+        # one is a loop that stopped. RendersIntakeDown says when the whole
+        # process has.
+        expr: |
+          (time() - max(clips_last_attempt_timestamp_seconds)) > 7200
+        labels:
+          objective: CL1
+          says: "Home has not read the clip index for 2 hours (it reads it hourly), so no new clip's frames are kept."
+
       - alert: CallWeekOverdue
         # CW2 (some-ui#3478): the week the weekly routine owes has passed its
         # Friday at home and home holds none: the routine wrote none to

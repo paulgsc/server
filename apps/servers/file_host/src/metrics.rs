@@ -6,6 +6,7 @@
 pub mod build_info;
 pub mod call_weeks;
 pub mod cards_essays;
+pub mod clips;
 pub mod contention;
 pub mod conversation_renders;
 pub mod deploy;

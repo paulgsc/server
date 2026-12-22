@@ -1008,6 +1008,32 @@ tests:
         alertname: CallWeeksStale
         exp_alerts: []
 
+  - name: the clips worker that stopped stamping is stale past 2 hours (#809)
+    interval: 1m
+    input_series:
+      - series: 'clips_last_attempt_timestamp_seconds{job="file_host_renders_intake"}'
+        values: '0x130'
+    alert_rule_test:
+      - eval_time: 115m
+        alertname: ClipsStale
+        exp_alerts: []
+      - eval_time: 125m
+        alertname: ClipsStale
+        exp_alerts:
+          - exp_labels:
+              objective: CL1
+              says: "Home has not read the clip index for 2 hours (it reads it hourly), so no new clip's frames are kept."
+
+  - name: a clips worker stamping each hour is not stale (#809)
+    interval: 1m
+    input_series:
+      - series: 'clips_last_attempt_timestamp_seconds{job="file_host_renders_intake"}'
+        values: '0x59 3600x60 7200x60 10800x60 14400x60 18000x60'
+    alert_rule_test:
+      - eval_time: 5h50m
+        alertname: ClipsStale
+        exp_alerts: []
+
   - name: call weeks passes failing for 3 hours alert, and one that recovers does not (CW2)
     interval: 1m
     input_series:
