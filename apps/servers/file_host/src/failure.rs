@@ -236,6 +236,11 @@ steps! {
 	/// answer in time), kept as one loss; the last loss it is allowed keeps it
 	/// as `runner-lost`. Counted once per loss kept.
 	RustRoundsRunLost => RustRoundsRuns, "run_lost";
+	/// Open: a Rust Rounds program waits and there is no runner on this
+	/// machine to record it (nothing at its socket): every program waits
+	/// until one is there (#1182). A machine with no runner and no program
+	/// waiting owes nothing, and neither does one the operator paused.
+	RustRoundsNoRunner => RustRoundsRuns, "no_runner", open;
 	/// The ring marker the ringer reads (`routine_ring::ring`,
 	/// paulgsc/server#1584) could not be read from home's asks or written:
 	/// the asks are held, and the next ask's commit, or the next start,

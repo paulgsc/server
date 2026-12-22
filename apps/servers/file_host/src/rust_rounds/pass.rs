@@ -809,6 +809,30 @@ mod tests {
 		assert!(runs(&pool).await.iter().all(|run| run.1 == "recorded"));
 	}
 
+	/// #1182: with no runner on this machine, a program that waits for one is
+	/// held open until one records it; no program waiting owes nothing, and a
+	/// pass that could not look leaves the level as it stands.
+	#[tokio::test]
+	async fn a_program_waiting_with_no_runner_is_held_open_until_one_records_it() {
+		let pool = pool().await;
+		let recorder = DebuggingRecorder::new();
+		let snapshotter = recorder.snapshotter();
+		let _recording = metrics::set_default_local_recorder(&recorder);
+		// A snapshot drains the gauge, so each level is set over a sentinel.
+		let level = async |done: Result<Pass, sqlx::Error>| {
+			crate::failure::open(Step::RustRoundsNoRunner, 9);
+			super::super::hold_no_runner(&pool, &done).await;
+			crate::failure::held::open(&snapshotter, Step::RustRoundsNoRunner)
+		};
+		let absent = async || pass(&pool, &Fake::new(|_| Act::Absent)).await;
+		assert_eq!(level(Ok(absent().await)).await, Some(0.0), "nothing waits");
+		round(&pool, "r-01", &["one"]).await;
+		assert_eq!(level(Ok(absent().await)).await, Some(1.0));
+		assert_eq!(level(Err(sqlx::Error::PoolClosed)).await, Some(9.0), "a pass that failed leaves it");
+		assert_eq!(level(Ok(pass(&pool, &Fake::new(|_| Act::Record)).await)).await, Some(0.0), "a runner is there");
+		assert_eq!(level(Ok(absent().await)).await, Some(0.0), "recorded: none waits, with the runner gone again");
+	}
+
 	/// No runner on this machine (no socket at the toolchain ask) keeps
 	/// nothing, holds nothing against a program and is not an error: every
 	/// program waits, and a runner that appears records them all.

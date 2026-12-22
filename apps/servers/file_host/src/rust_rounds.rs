@@ -34,11 +34,14 @@
 //! is first seen and once at `INFO` when a socket is there again, never an
 //! error each pass. A runner that is deployed but down leaves its socket
 //! behind, so it is an outage ([`pass::Stop::Unreachable`]), reported at
-//! `ERROR` every pass it lasts, since the runner restarts on its own.
+//! `ERROR` every pass it lasts, since the runner restarts on its own. A
+//! machine with no runner owes nothing until a program waits for one; from
+//! then it is held open as `rust-rounds-runs`' `no_runner` (#1182).
 
 pub(crate) mod pass;
 
 use crate::call_weeks::lane::Held;
+use crate::failure::{self, Step};
 use crate::settings::{self, RustRounds};
 use crate::AppState;
 use pass::{Runner, Socket};
@@ -214,17 +217,41 @@ fn spawn(state: &AppState, context: &RustRoundsContext) {
 						say(change);
 					}
 					if !lever.recording {
+						// The operator's own wait is no failure.
+						failure::open(Step::RustRoundsNoRunner, 0);
 						continue;
 					}
 					let result = pass::run_once(&db, &runner, deadline, pass::Waits::SERVER, &mut guard, &cancel, &crate::mailbox::pass::now).await;
 					if let Some(change) = result.as_ref().ok().and_then(|done| seen.runner(done.stopped)) {
 						say(change);
 					}
+					hold_no_runner(&db, &result).await;
 					log_pass(&result);
 				}
 			}
 		}
 	});
+}
+
+/// Holds open that programs wait and no runner is on this machine to record
+/// them (#1182): every pass meets it again until one is, so it is a level.
+/// A pass or a read that failed on storage could not look, and leaves it.
+async fn hold_no_runner(db: &sqlx::SqlitePool, result: &Result<pass::Pass, sqlx::Error>) {
+	let Ok(done) = result else { return };
+	let waits = if done.stopped == Some(pass::Stop::NoRunner) {
+		let read = async { rust_round_repo::any_waits(&mut *db.acquire().await?).await };
+		match read.await {
+			Ok(waits) => waits,
+			Err(err) => {
+				crate::metrics::instruments::record_error("rust_rounds", "storage");
+				error!(error = %err, "whether a Rust Rounds program waits for a runner was not read");
+				return;
+			}
+		}
+	} else {
+		false
+	};
+	failure::open(Step::RustRoundsNoRunner, usize::from(waits));
 }
 
 /// The pass's log line, when it did anything or stopped early: counts and

@@ -158,7 +158,9 @@ says what holds it, or **Planned** with its issue where nothing does yet.
    not read), the
    call's next-week answer, what a clips pass could not take and asks
    again, the Jobs run records waiting on a phone (`jobs-notice`'s
-   `refused` and `unanswered`, #1176) and the Snips keys waiting on a fetch
+   `refused` and `unanswered`, #1176), a Rust Rounds program waiting with no
+   runner on the machine (`rust-rounds-runs`' `no_runner`, #1182) and the
+   Snips keys waiting on a fetch
    that may clear (`snips-pickup`'s `retry`, #1177). Nothing is
    stored for it and it adds no clock: the
    passes that already run set it. `HomeFailuresOpen`
