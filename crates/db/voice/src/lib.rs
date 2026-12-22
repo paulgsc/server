@@ -2846,7 +2846,7 @@ mod tests {
 	async fn a_weeks_reflections_are_its_takes_in_recorded_order() {
 		let pool = pool().await;
 		for (subject, id, of_ref, at) in [
-			(A, "late", "2026-w46:QM-311:reading:1:2026-11-11T11:00:00.000Z", "2026-11-11T11:00:00Z"),
+			(A, "late", "2026-w46:QM-311:reading:1:2026-11-09T11:00:00.000Z", "2026-11-11T11:00:00Z"),
 			(A, "early", "2026-w46:QM-312:reading:2:2026-11-10T11:00:00.000Z", "2026-11-10T11:00:00Z"),
 			(A, "next-week", "2026-w47:QM-311:reading:1:2026-11-17T11:00:00.000Z", "2026-11-17T11:00:00Z"),
 			(A, "answer", "2026-w46:QM-311:2", "2026-11-10T11:00:00Z"),
@@ -2860,19 +2860,20 @@ mod tests {
 			put(&pool, subject, &note, id.as_bytes()).await.unwrap();
 		}
 		let takes = week_takes(&mut pool.acquire().await.unwrap(), A, "2026-w46").await.unwrap();
-		let said = |ticket: &str, reading: u8, at: &str, take: &str| Reflection {
+		let said = |ticket: &str, reading: u8, at: &str, take: &str, recorded_at: &str| Reflection {
 			ticket: ticket.to_owned(),
 			reading,
 			at: at.to_owned(),
 			take: take.to_owned(),
-			recorded_at: at.to_owned(),
+			recorded_at: recorded_at.to_owned(),
 		};
 		assert_eq!(
 			takes.reflections,
 			[
-				said("QM-312", 2, "2026-11-10T11:00:00.000Z", "early"),
-				said("QM-311", 1, "2026-11-11T11:00:00.000Z", "late")
-			]
+				said("QM-312", 2, "2026-11-10T11:00:00.000Z", "early", "2026-11-10T11:00:00.000Z"),
+				said("QM-311", 1, "2026-11-09T11:00:00.000Z", "late", "2026-11-11T11:00:00.000Z")
+			],
+			"by when recorded, not by the moment the ref names"
 		);
 		assert!(takes.friction.is_empty() && takes.focus.is_empty());
 		let said = "2026-w46:QM-311:reading:2:2026-11-10T10:00:00.000Z";

@@ -1225,6 +1225,7 @@ mod tests {
 				"pastes": [{ "at": "2026-10-02T09:00:00.000Z", "text": "error[E0502]: cannot borrow", "note": null, "receivedAt": record["pastes"][0]["receivedAt"] }],
 				"friction": [],
 				"focus": [],
+				"reflections": [],
 			}),
 			"the open after the deadline and B's are not counted"
 		);
@@ -1518,7 +1519,7 @@ mod tests {
 		assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "focus is never scored");
 		assert_eq!(refused["error"]["details"]["answers[0].take"], json!([rust_round_repo::sent::TAKE_ELSEWHERE]), "{refused}");
 		// RR40: nor is a reflection on a reading, whose reading is no point.
-		hold_note_at(&pool, A, "thought", "2026-w53:QM-1:reading:1:2026-10-13T20:00:00.000Z", "2026-10-13T20:00:00.000Z").await;
+		hold_note_at(&pool, A, "thought", "2026-w53:QM-1:reading:1:2026-10-13T20:00:00.000Z", "2026-10-13T20:00:09.000Z").await;
 		let reflection = send.replace("\"stuck\"", "\"thought\"");
 		let (status, _, refused) = call(&app, Method::PUT, SENT, Some(&phone), None, reflection.as_bytes()).await;
 		assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "a reflection is never scored");
@@ -1528,7 +1529,7 @@ mod tests {
 		assert_eq!(record["sent"], Value::Null);
 		assert_eq!(
 			record["reflections"],
-			json!([{ "ticket": "QM-1", "reading": 1, "at": "2026-10-13T20:00:00.000Z", "take": "thought", "recordedAt": "2026-10-13T20:00:00.000Z" }])
+			json!([{ "ticket": "QM-1", "reading": 1, "at": "2026-10-13T20:00:00.000Z", "take": "thought", "recordedAt": "2026-10-13T20:00:09.000Z" }])
 		);
 		assert_eq!(
 			record["friction"],
