@@ -134,7 +134,7 @@ pub const SUBJECT_SCOPED_TABLES: &[(&str, &str)] = &[
 	),
 	(
 		"mailbox_item",
-		"the files home read from the Jobs mailbox for the owner (paulgsc/some-ui `apps/mailbox`), each a routine's file (the Jobs digest, the reflections routine's word sets, dramas and run records, or a LeetType session file): its bytes as the mailbox held them, its hash, size and sequence number, and when home read it; see docs/identity.md invariant 19",
+		"the files home read from the Jobs mailbox for the owner (paulgsc/some-ui `apps/mailbox`), each a routine's file (such as the Jobs digest, the reflections routine's word sets, dramas and run records, a LeetType session file, a week of Rust Rounds, or the on-call routine's answer to one of the owner's asks, which may hold its reply to a reflection of theirs): its bytes as the mailbox held them, its hash, size and sequence number, and when home read it; see docs/identity.md invariant 19",
 	),
 	(
 		"mailbox_leetype_log",
