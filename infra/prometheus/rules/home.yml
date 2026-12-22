@@ -783,20 +783,37 @@ groups:
           says: "The Rust Rounds on-call routine was rate limited (429) in the last hour, so a due ask waits: check what else fires it at claude.ai/code/routines."
       - alert: RoutineAskUnfired
         # Every alert above needs a fire tried. This one sees a ringer that
-        # does not fire at all (its units stopped or never enabled, its token
-        # file missing, a crash before it keeps anything): file_host reads its
-        # own marker against the fires the ringer kept, and an ask due 5
-        # minutes with no fire kept for it, while the ringer kept no fire at
-        # all for 90 minutes, is one, once the ringer has ever ticked (its
-        # `ringer/alive.json`): a ringer never enabled is quiet, not a page per
-        # ask, until the owner sets its token. A ringer that fired lately is running,
-        # and a new ask it holds behind a failure (an hour at most) is the
-        # other alerts' to say. A gap (either file unreadable) is no alert;
-        # file_host's warn says it.
-        expr: max(home_routine_ask_unfired_seconds) > 300
+        # does not fire at all (its units stopped, its token file missing, a
+        # crash before it keeps anything): file_host reads its own marker
+        # against the fires the ringer kept, and an ask due 5 minutes that no
+        # session was started for is one, once the ringer has ever ticked (its
+        # `ringer/alive.json`): a ringer never enabled is quiet, not a page
+        # per ask, until the owner sets its token. After a fire that failed, a
+        # ringer that still ticks waits before the next (5 to 60 minutes), and
+        # an ask counts from the end of that wait, not from its due. An ask
+        # held by the ringer's cap of 12 fires an hour does count. A gap (a
+        # file that can't be read) is RoutineRingUnreadable's.
+        #
+        # 3 minutes and then 2 more, not 5 at once: an ask put already
+        # overdue, or due while home was off, reads old at its first sample,
+        # and the ringer needs a tick (2 minutes after a boot) to fire it.
+        expr: max(home_routine_ask_unfired_seconds) > 180
+        for: 2m
         labels:
           objective: RA1
-          says: "A Rust Rounds ask has been due for 5 minutes and home's ringer has not tried to fire the on-call routine for it: `systemctl status home-ringer.path home-ringer.timer home-ringer` says why."
+          says: "A Rust Rounds ask has been due for 5 minutes and home's ringer has not started the on-call routine for it: `systemctl status home-ringer.path home-ringer.timer home-ringer` says why, unless it has already fired 12 times this hour, its limit."
+      - alert: RoutineRingUnreadable
+        # What RoutineAskUnfired reads (`read_ring`: the ring marker, the
+        # ringer's tick and its fires) or what the alerts on failed fires read
+        # (`read_totals`) can't be read, so that alert is blind. HomeFailuresOpen
+        # says it too, after about 2 hours, too late for an ask due in 2
+        # minutes. Each file is written whole and renamed, and file_host
+        # writes the marker as it starts, so 5 minutes is neither.
+        expr: max(failures_open{process="rust-asks-ringer",step=~"read_ring|read_totals"}) > 0
+        for: 5m
+        labels:
+          objective: RA1
+          says: "Home can't read the due Rust Rounds asks or its ringer's own record, so a due ask may start nothing, or a failed start go unsaid: file-host-server's log names what can't be read."
       - alert: RoutineAskUnheard
         # An ask fired three times, each starting a session, and still
         # unanswered 30 minutes after the last: the routine runs and does

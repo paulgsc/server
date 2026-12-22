@@ -79,7 +79,7 @@ pub fn tick(dir: &Path, now: DateTime<Utc>, send: &mut dyn fire::Send) -> Ticked
 fn run(dir: &Path, now: DateTime<Utc>, send: &mut dyn fire::Send) -> Result<Ticked, Broken> {
 	let folder = record::folder(dir);
 	// Every tick says it ran, quiet or not: `file_host` reads that this
-	// ringer is enabled before it counts an ask no fire names.
+	// ringer is enabled before it counts an ask no session was started for.
 	record::mark_alive(&folder, now)?;
 	let ring = marker::read(dir)?;
 	let kept = record::fires(&folder)?;
