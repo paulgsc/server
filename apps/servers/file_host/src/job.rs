@@ -120,7 +120,7 @@ fn ready(workers: &[Worker]) -> impl IntoResponse {
 /// # Errors
 /// A database behind this build, one that does not open, a worker's context
 /// that does not build, or a port that does not bind.
-pub async fn run(job: Job, config: &Config, metrics: MetricsHandle) -> anyhow::Result<()> {
+pub async fn run(job: Job, config: &Config, metrics: MetricsHandle, crash_note: &std::path::Path) -> anyhow::Result<()> {
 	crate::migrate::require_current(&config.database_url, &crate::schema::MIGRATOR)
 		.await
 		.map_err(|refused| anyhow::Error::msg([job.name(), ": ", &refused.to_string()].concat()))?;
@@ -145,6 +145,8 @@ pub async fn run(job: Job, config: &Config, metrics: MetricsHandle) -> anyhow::R
 		}
 	});
 	let listener = tokio::net::TcpListener::bind((crate::listen::BIND, crate::listen::PORT)).await?;
+	// Told once it can be scraped, as `main` does.
+	crate::crash_note::tell(crash_note);
 	let stop = cancel.clone();
 	let watched = Arc::clone(&workers);
 	// The process ends when the container is stopped, or when a worker ends

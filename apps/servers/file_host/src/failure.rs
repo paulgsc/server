@@ -71,6 +71,7 @@ pub enum Process {
 	ConversationRenders,
 	GameFeed,
 	HomeDeploy,
+	HomeServer,
 	HomeTranscription,
 	JobsNotice,
 	MailboxPasses,
@@ -86,7 +87,7 @@ pub enum Process {
 
 impl Process {
 	/// Every process, for tests and for anything that lists them.
-	pub const ALL: [Self; 18] = [
+	pub const ALL: [Self; 19] = [
 		Self::BiteMatched,
 		Self::CallWeeks,
 		Self::CardsEssays,
@@ -94,6 +95,7 @@ impl Process {
 		Self::ConversationRenders,
 		Self::GameFeed,
 		Self::HomeDeploy,
+		Self::HomeServer,
 		Self::HomeTranscription,
 		Self::JobsNotice,
 		Self::MailboxPasses,
@@ -118,6 +120,7 @@ impl Process {
 			Self::ConversationRenders => "conversation-renders",
 			Self::GameFeed => "game-feed",
 			Self::HomeDeploy => "home-deploy",
+			Self::HomeServer => "home-server",
 			Self::HomeTranscription => "home-transcription",
 			Self::JobsNotice => "jobs-notice",
 			Self::MailboxPasses => "mailbox-passes",
@@ -246,6 +249,16 @@ steps! {
 	/// the asks are held, and the next ask's commit, or the next start,
 	/// writes it whole. Counted once per write that failed.
 	RingMarker => RustAsksRinger, "write_marker";
+	/// Open: the ringer has run, and its last tick, its fires or the ring
+	/// marker can't be read, or the marker is gone, so how long a due ask
+	/// has waited is unknown and `RoutineAskUnfired` is silent
+	/// (`metrics::deploy::unfired_seconds`, RA1). `RoutineRingUnreadable`
+	/// tells the owner after 5 minutes, sooner than `HomeFailuresOpen`.
+	RingerReadRing => RustAsksRinger, "read_ring", open;
+	/// Open: the ringer's failure totals are there and can't be read, so a
+	/// failed fire is not told, and the ringer, which reads them too, fires
+	/// nothing (RA1). As `read_ring`.
+	RingerReadTotals => RustAsksRinger, "read_totals", open;
 	/// A study nudge was claimed and sent, no device confirmed it, and a
 	/// delivery timed out: the intervention is spent and kept, never sent
 	/// again (#1180). Counted when it is kept; a process that dies between
@@ -294,6 +307,12 @@ steps! {
 	/// Open: home's deploy marker is there and its time can't be read, so
 	/// how long a deploy has waited is unknown (HD3, #1208).
 	HomeDeployReadMarker => HomeDeploy, "read_marker", open;
+	/// The last run of this process (`file_host`, or a job that runs alone)
+	/// ended in a panic: told once by the next start, from the note it left
+	/// (`crate::crash_note`, #1186). The cause names which process; its own
+	/// container's log has the panic's message. A restart with no panic is not
+	/// one, nor is an end that is no panic (a kill, a C library's abort).
+	HomeServerPanicked => HomeServer, "panicked";
 	/// Open: Jobs run records no phone took this pass because every phone
 	/// met a final refusal (a key or JWT home must fix, a token FCM calls
 	/// invalid). Each is tried again every pass until a phone takes it or

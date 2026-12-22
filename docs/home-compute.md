@@ -119,7 +119,11 @@ says what holds it, or **Planned** with its issue where nothing does yet.
    Slack. Counting changes no function's shape and no outcome stored truly,
    and adds no clock: a deterministic refusal is counted once and held
    (invariant 7), and a yield is not a failure (invariant 3), so nothing
-   converts one into a `Failure`. One outcome stored falsely was corrected
+   converts one into a `Failure`. A count made as the process dies would die
+   with it, so a panic leaves a note beside the database and the next start
+   counts it once (`home-server`'s `panicked`, #1186); a restart with no
+   panic says nothing, and an end that is no panic (a kill, a C library's
+   abort) leaves no note. One outcome stored falsely was corrected
    with it: a file the mailbox can never take is now `unfit`, final, not
    `refused` and handed again (the coordinator's call on #1192's review).
    The labels are closed sets (`Process`, the ledger's process ids, and
@@ -163,9 +167,11 @@ says what holds it, or **Planned** with its issue where nothing does yet.
    call's next-week answer, what a clips pass could not take and asks
    again, the Jobs run records waiting on a phone (`jobs-notice`'s
    `refused` and `unanswered`, #1176), a Rust Rounds program waiting with no
-   runner on the machine (`rust-rounds-runs`' `no_runner`, #1182) and the
+   runner on the machine (`rust-rounds-runs`' `no_runner`, #1182), the
    Snips keys waiting on a fetch
-   that may clear (`snips-pickup`'s `retry`, #1177). Nothing is
+   that may clear (`snips-pickup`'s `retry`, #1177) and the ringer's files
+   that can't be read (`rust-asks-ringer`'s `read_ring` and `read_totals`,
+   #1584; `RoutineRingUnreadable` tells those after 5 minutes). Nothing is
    stored for it and it adds no clock: the
    passes that already run set it. `HomeFailuresOpen`
    (`infra/prometheus/rules/home.yml`) tells the owner while one stays open

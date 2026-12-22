@@ -90,15 +90,39 @@ tests:
       - series: 'mailbox_poll_alive_timestamp_seconds{job="file_host"}'
         values: '0x20'
     alert_rule_test:
-      - eval_time: 3m
+      - eval_time: 6m
         alertname: MailboxPollerStale
         exp_alerts: []
-      - eval_time: 5m
+      - eval_time: 8m
         alertname: MailboxPollerStale
         exp_alerts:
           - exp_labels:
               objective: MI3
               says: "The Jobs mailbox poller has not started a pass within its interval, its budget and a minute."
+
+  - name: a Snips pickup that runs out its whole 300 s is not a stale poller (#1234)
+    interval: 1m
+    input_series:
+      - series: 'mailbox_poll_enabled{job="file_host"}'
+        values: '1x20'
+      - series: 'mailbox_poll_interval_seconds{job="file_host"}'
+        values: '3600x20'
+      - series: 'mailbox_poll_last_attempt_timestamp_seconds{job="file_host"}'
+        values: '0x20'
+      # Stamped as the pickup starts (60), then not until the pass ends 300 s
+      # later: 5 minutes old at 6m, past the 240 s it was once told at.
+      - series: 'mailbox_poll_alive_timestamp_seconds{job="file_host"}'
+        values: '0 60 60 60 60 60 60 360 420 480 540 600 660 720 780 840 900 960 1020 1080 1140'
+    alert_rule_test:
+      - eval_time: 6m
+        alertname: MailboxPollerStale
+        exp_alerts: []
+      - eval_time: 6m45s
+        alertname: MailboxPollerStale
+        exp_alerts: []
+      - eval_time: 12m
+        alertname: MailboxPollerStale
+        exp_alerts: []
 
   - name: a bell home has not held for 30 minutes is said, and a held or switched-off one is not (#500)
     interval: 1m
@@ -939,23 +963,65 @@ tests:
         alertname: RoutineRateLimited
         exp_alerts: []
 
-  - name: an ask due 5 minutes with no fire is RoutineAskUnfired, and a fired one is not (RA1)
+  - name: an ask due 5 minutes with no session started is RoutineAskUnfired, and a started one is not (RA1)
     interval: 1m
     input_series:
       - series: 'home_routine_ask_unfired_seconds{job="file_host"}'
-        values: '0x5 60 120 180 240 300 360 420 0x10'
+        values: '0x5 60 120 180 240 300 360 420 480 0x10'
     alert_rule_test:
-      - eval_time: 9m
+      - eval_time: 10m
         alertname: RoutineAskUnfired
         exp_alerts: []
-      - eval_time: 11m
+      - eval_time: 12m
         alertname: RoutineAskUnfired
         exp_alerts:
           - exp_labels:
               objective: RA1
-              says: "A Rust Rounds ask has been due for 5 minutes and home's ringer has not tried to fire the on-call routine for it: `systemctl status home-ringer.path home-ringer.timer home-ringer` says why."
-      - eval_time: 14m
+              says: "A Rust Rounds ask has been due for 5 minutes and home's ringer has not started the on-call routine for it, or can't tell that it did (a timeout or a 5xx): `journalctl -u home-ringer` says which, unless it has stopped (`systemctl status home-ringer.timer`) or already fired 12 times this hour, its limit."
+      - eval_time: 15m
         alertname: RoutineAskUnfired
+        exp_alerts: []
+
+  - name: an ask that arrives overdue and is fired on the next tick is not RoutineAskUnfired (RA1)
+    interval: 1m
+    input_series:
+      - series: 'home_routine_ask_unfired_seconds{job="file_host"}'
+        values: '0x5 7200 7260 7320 0x10'
+    alert_rule_test:
+      - eval_time: 6m
+        alertname: RoutineAskUnfired
+        exp_alerts: []
+      - eval_time: 8m
+        alertname: RoutineAskUnfired
+        exp_alerts: []
+      - eval_time: 10m
+        alertname: RoutineAskUnfired
+        exp_alerts: []
+
+  - name: a ringer's file that can't be read for 5 minutes is RoutineRingUnreadable, once, though the ask's age is a gap (RA1)
+    interval: 1m
+    input_series:
+      - series: 'failures_open{job="file_host",process="rust-asks-ringer",step="read_ring"}'
+        values: '0x5 1x10 0x10'
+      - series: 'failures_open{job="file_host",process="rust-asks-ringer",step="read_totals"}'
+        values: '0x5 1x10 0x10'
+      - series: 'home_routine_ask_unfired_seconds{job="file_host"}'
+        values: '0x5 NaN NaN NaN NaN NaN NaN NaN NaN NaN NaN NaN 0x10'
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: RoutineRingUnreadable
+        exp_alerts: []
+      - eval_time: 12m
+        alertname: RoutineRingUnreadable
+        exp_alerts:
+          - exp_labels:
+              objective: RA1
+              says: "Home can't read the due Rust Rounds asks or its ringer's own record, so a due ask may start nothing, or a failed start go unsaid: file-host-server's log names what can't be read."
+      - eval_time: 12m
+        alertname: RoutineAskUnfired
+        exp_alerts: []
+      - eval_time: 20m
+        alertname: RoutineRingUnreadable
         exp_alerts: []
 
   - name: a rate limit is RoutineRateLimited, and an unheard ask RoutineAskUnheard (RA1)
@@ -982,6 +1048,36 @@ tests:
               objective: RA1
               says: "A Rust Rounds ask was put to the on-call routine three times and is still unanswered: the routine's last session says why."
 
+  - name: a Rust Rounds recorder that stopped waking is stale past 12 minutes (#1182)
+    interval: 1m
+    input_series:
+      - series: 'rust_rounds_last_attempt_timestamp_seconds{job="file_host"}'
+        values: '0x20'
+    alert_rule_test:
+      - eval_time: 12m
+        alertname: RustRoundsStale
+        exp_alerts: []
+      - eval_time: 13m
+        alertname: RustRoundsStale
+        exp_alerts:
+          - exp_labels:
+              objective: RC1
+              says: "Home's Rust Rounds recorder has not woken for 12 minutes (it wakes every minute), so no program is recorded."
+
+  - name: a Rust Rounds recorder in its longest pass is not stale (#1182)
+    interval: 1m
+    input_series:
+      # Woke at 0, and not again until 11 minutes: longer than a pass may take.
+      - series: 'rust_rounds_last_attempt_timestamp_seconds{job="file_host"}'
+        values: '0x10 660+60x20'
+    alert_rule_test:
+      - eval_time: 10m45s
+        alertname: RustRoundsStale
+        exp_alerts: []
+      - eval_time: 25m
+        alertname: RustRoundsStale
+        exp_alerts: []
+
   - name: the call weeks worker that stopped stamping is stale past 2 hours (CW2)
     interval: 1m
     input_series:
@@ -1006,6 +1102,32 @@ tests:
     alert_rule_test:
       - eval_time: 9h50m
         alertname: CallWeeksStale
+        exp_alerts: []
+
+  - name: the clips worker that stopped stamping is stale past 2 hours (#809)
+    interval: 1m
+    input_series:
+      - series: 'clips_last_attempt_timestamp_seconds{job="file_host_renders_intake"}'
+        values: '0x130'
+    alert_rule_test:
+      - eval_time: 115m
+        alertname: ClipsStale
+        exp_alerts: []
+      - eval_time: 125m
+        alertname: ClipsStale
+        exp_alerts:
+          - exp_labels:
+              objective: CL1
+              says: "Home has not read the clip index for 2 hours (it reads it hourly), so no new clip's frames are kept."
+
+  - name: a clips worker stamping each hour is not stale (#809)
+    interval: 1m
+    input_series:
+      - series: 'clips_last_attempt_timestamp_seconds{job="file_host_renders_intake"}'
+        values: '0x59 3600x60 7200x60 10800x60 14400x60 18000x60'
+    alert_rule_test:
+      - eval_time: 5h50m
+        alertname: ClipsStale
         exp_alerts: []
 
   - name: call weeks passes failing for 3 hours alert, and one that recovers does not (CW2)

@@ -37,6 +37,9 @@
 //! `ERROR` every pass it lasts, since the runner restarts on its own. A
 //! machine with no runner owes nothing until a program waits for one; from
 //! then it is held open as `rust-rounds-runs`' `no_runner` (#1182).
+//!
+//! **A recorder that stops** (a pass that never returns) wakes no more, and
+//! `RustRoundsStale` says so (#1182; the owner, 2026-12-22).
 
 pub(crate) mod pass;
 
@@ -77,6 +80,13 @@ pub(crate) const MIN_DEADLINE: Duration = pass::Waits::SERVER.least_deadline();
 /// How long one pass may take, every ask included
 /// (`RUST_ROUNDS_PASS_DEADLINE_SECONDS`).
 pub(crate) const PASS_DEADLINE: Duration = Duration::from_secs(600);
+
+/// How long the recorder may go without waking before `RustRoundsStale` tells
+/// (`infra/prometheus/rules/home.yml`): an interval, the longest pass, and a
+/// minute.
+const STALE_AFTER: Duration = Duration::from_secs(720);
+
+const _: () = assert!(INTERVAL.as_secs() + PASS_DEADLINE.as_secs() + 60 <= STALE_AFTER.as_secs());
 
 const _: () = assert!(INTERVAL.as_secs() >= MIN_INTERVAL.as_secs() && PASS_DEADLINE.as_secs() >= MIN_DEADLINE.as_secs());
 
@@ -204,6 +214,7 @@ fn spawn(state: &AppState, context: &RustRoundsContext) {
 					return;
 				}
 				_ = ticker.tick() => {
+					crate::metrics::rust_rounds::record_wake();
 					// The lever, once a pass (`settings::RustRounds`).
 					let lever = match settings::read::<RustRounds>(&db).await {
 						Ok(standing) => standing.value,
@@ -333,6 +344,15 @@ mod tests {
 			self.held.lock().unwrap().push(self.interactive.is_held());
 			Err(AskError::TimedOut)
 		}
+	}
+
+	/// #1182: the alert waits what [`super::STALE_AFTER`] says, so the longest
+	/// pass is never told as a recorder that stopped.
+	#[test]
+	fn the_stale_alert_waits_out_the_longest_pass() {
+		let rules = include_str!("../../../../infra/prometheus/rules/home.yml");
+		let (_, limit) = rules.split_once("(time() - max(rust_rounds_last_attempt_timestamp_seconds)) > ").unwrap();
+		assert_eq!(limit.lines().next().unwrap().trim().parse::<u64>().unwrap(), super::STALE_AFTER.as_secs());
 	}
 
 	#[test]
