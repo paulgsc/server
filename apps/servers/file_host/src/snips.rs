@@ -571,9 +571,11 @@ pub struct Picked {
 	pub gone: usize,
 	/// Cached bundles and marks no waiting essay names, removed.
 	pub dropped: usize,
-	/// Each bundle an essay names that the pass fetched, marked gone, dropped
-	/// or will ask for again, for the log line: what became of it, its family
-	/// and its key, a commit or a run of a public repository (#1191).
+	/// Each key the pass fetched, marked gone, dropped or will ask for again,
+	/// for the log line: what became of it, its family and its key, a commit or
+	/// a run of a public repository (#1191). A dropped key is one no waiting
+	/// essay names, once for its bundle and once for each mark, as `dropped`
+	/// counts them. A fetch for a list alone that failed is `list_failed`'s.
 	pub took: Vec<String>,
 	/// Each failure, by kind (`timeout`, `connect`, `transport`, `refused`,
 	/// `unreadable`, `drive`, or `unfinished`, a run not concluded

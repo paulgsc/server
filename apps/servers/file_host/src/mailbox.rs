@@ -622,7 +622,7 @@ async fn pick_up_snips(db: &SqlitePool, capture: &crate::snips::GitHub, mailbox:
 /// The pickup's log line, when it did something or something went wrong:
 /// counts, and each bundle by family and key (`snips::Picked::took`), so what
 /// a pass fetched is read off the log, not worked out from the queue's order
-/// (#1191).
+/// (#1191). A pass its deadline cut short names none.
 fn log_pickup(done: &Result<crate::snips::Picked, sqlx::Error>) {
 	match done {
 		Ok(picked) if picked.fetched == 0 && picked.gone == 0 && picked.dropped == 0 && picked.failures.is_empty() => {}
@@ -632,6 +632,7 @@ fn log_pickup(done: &Result<crate::snips::Picked, sqlx::Error>) {
 			gone = picked.gone,
 			dropped = picked.dropped,
 			took = ?picked.took,
+			list_failed = picked.list_failed,
 			failures = ?picked.failures,
 			"Snips pickup pass did not finish; asked again next pass"
 		),
