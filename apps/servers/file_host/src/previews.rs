@@ -599,11 +599,11 @@ pub(crate) fn start(state: &AppState) {
 					let pruned = prune(&folders, SystemTime::now()).await;
 					hold_open(&pruned);
 					match pruned {
-					Ok(pruned) if !(pruned.removed.is_empty() && pruned.overdue.is_empty() && pruned.swept.is_empty()) => {
-						info!(removed = pruned.removed.len(), overdue = pruned.overdue.len(), swept = pruned.swept.len(), "preview prune");
-					}
-					Ok(_) => {}
-					Err(err) => warn!(kind = ?err.kind(), "preview prune could not finish; the next one tries again"),
+						Ok(pruned) if !(pruned.removed.is_empty() && pruned.overdue.is_empty() && pruned.swept.is_empty()) => {
+							info!(removed = pruned.removed.len(), overdue = pruned.overdue.len(), swept = pruned.swept.len(), "preview prune");
+						}
+						Ok(_) => {}
+						Err(err) => warn!(kind = ?err.kind(), "preview prune could not finish; the next one tries again"),
 					}
 				},
 			}

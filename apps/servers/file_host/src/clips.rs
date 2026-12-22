@@ -42,7 +42,8 @@
 //! draws it, the next walk is kept. It is seen two ways: each pass's log line
 //! counts `mismatch`, and a walk the worker could not run at all is on the
 //! phone's Renders page as failed, its whole log on home in
-//! `renders/clip-walk-worker/<clip>-<side>.failed.log`.
+//! `renders/clip-walk-worker/<clip>-<side>.failed.log`, and held open as
+//! `clips`' `walk_failed` until one is made (#809).
 //!
 //! **Why this is a poll,** as `call_weeks`: GitHub tells home nothing, and a
 //! clip lands a few times a week. An idle pass is one request for the index.

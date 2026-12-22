@@ -118,7 +118,7 @@ pub(crate) struct Pass {
 	pub rejected: usize,
 	/// Walks given to the render worker, not made, whose last attempt failed
 	/// (its `failed.log`, which the worker removes once one is made); `None`
-	/// when the pass got no index to look by.
+	/// when the pass got no index to look by, or could not look.
 	pub walks_failed: Option<usize>,
 }
 
@@ -330,7 +330,11 @@ async fn walk<F: Fetch>(fetch: &F, at: &Taking<'_>, side: &Side, pass: &mut Pass
 		Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
 			match tokio::fs::try_exists(at.folders.walk_status.join(String::from(&key) + ".failed.log")).await {
 				Ok(failed) => pass.walks_failed = pass.walks_failed.map(|n| n + usize::from(failed)),
-				Err(_) => pass.failures.push("drive"),
+				// Not looked at, so not known: the level is left as it stands.
+				Err(_) => {
+					pass.walks_failed = None;
+					pass.failures.push("drive");
+				}
 			}
 			queue_walk(fetch, at.folders, at.clip, &key, side, pass).await;
 			Ok(())
@@ -706,8 +710,12 @@ mod tests {
 		for _ in 0..2 {
 			assert_eq!(run_once(&pool, &fake, &folders, &clock).await.unwrap().walks_failed, Some(1), "a level, not a sum");
 		}
-		std::fs::remove_file(&log).unwrap();
-		assert_eq!(run_once(&pool, &fake, &folders, &clock).await.unwrap().walks_failed, Some(0));
+		let mut blind = folders.clone();
+		blind.walk_status = log;
+		let unseen = run_once(&pool, &fake, &blind, &clock).await.unwrap();
+		assert_eq!((unseen.walks_failed, unseen.failures), (None, vec!["drive"]), "a folder that does not read says nothing");
+		finish_walk(&folders, &["Opens", "Keeps awake"]);
+		assert_eq!(run_once(&pool, &fake, &folders, &clock).await.unwrap().walks_failed, Some(0), "made");
 	}
 
 	#[tokio::test]
