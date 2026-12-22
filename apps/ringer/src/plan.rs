@@ -46,6 +46,9 @@ pub const MOST_RETRY_AFTER: Duration = Duration::hours(1);
 
 /// How long a failed fire's asks wait before the next try: a `429` its
 /// `Retry-After` when that is longer, up to [`MOST_RETRY_AFTER`].
+///
+/// `file_host` keeps the same waits (`metrics::deploy`, `RingFire::holds_until`),
+/// so an ask held here is not one `RoutineAskUnfired` counts: change both.
 #[must_use]
 pub fn retry_after(fire: &Fire) -> Duration {
 	match fire.outcome {
