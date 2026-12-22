@@ -116,7 +116,7 @@ pub mod used;
 pub mod verdict;
 
 use chrono::{DateTime, SecondsFormat, Utc};
-pub use rust_ref::{RustRef, FRICTION_STEPS};
+pub use rust_ref::RustRef;
 use rust_round_repo::{interview::is_session_id, round::is_slug};
 use serde::Serialize;
 use sha2::{Digest as _, Sha256};
@@ -948,8 +948,8 @@ pub async fn ref_of(conn: &mut SqliteConnection, subject: &str, note_id: &str, o
 pub struct Friction {
 	/// The ticket its `ref` names.
 	pub ticket: String,
-	/// The step of the ticket's flow its `ref` names, one of
-	/// [`FRICTION_STEPS`]: `read`, `academy` or `voice`.
+	/// The step of the ticket's flow its `ref` names: `read`, `academy` or
+	/// `voice`.
 	pub step: &'static str,
 	/// The take's voice-note id.
 	pub take: String,
