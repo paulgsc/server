@@ -238,10 +238,11 @@ groups:
         # every minute (rust_rounds::INTERVAL) and stamps it, paused by the
         # operator or not; a pass may take ten (rust_rounds::PASS_DEADLINE). An
         # interval, the longest pass and a minute without a wake is a recorder
-        # that stopped. As CallWeeksStale, in its own worker's times. A runner
-        # that hangs is not this: its programs are counted lost
-        # (rust-rounds-runs' run_lost), and one that is not there is held open
-        # (no_runner).
+        # that stopped. As CallWeeksStale, in its own worker's times. The
+        # runner's faults are told elsewhere: lost while holding a program, it
+        # is counted (rust-rounds-runs' run_lost); down or not answering, it is
+        # an error every pass (file-host-errors.yml); not on this machine, it is
+        # held open while a program waits (no_runner).
         expr: |
           (time() - max(rust_rounds_last_attempt_timestamp_seconds)) > 720
         labels:

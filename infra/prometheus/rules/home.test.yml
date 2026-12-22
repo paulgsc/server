@@ -1001,7 +1001,7 @@ tests:
   - name: a Rust Rounds recorder in its longest pass is not stale (#1182)
     interval: 1m
     input_series:
-      # Woke at 0, took the whole ten minutes, and woke again a minute later.
+      # Woke at 0, and not again until 11 minutes: longer than a pass may take.
       - series: 'rust_rounds_last_attempt_timestamp_seconds{job="file_host"}'
         values: '0x10 660+60x20'
     alert_rule_test:
