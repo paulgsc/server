@@ -236,6 +236,11 @@ steps! {
 	/// answer in time), kept as one loss; the last loss it is allowed keeps it
 	/// as `runner-lost`. Counted once per loss kept.
 	RustRoundsRunLost => RustRoundsRuns, "run_lost";
+	/// Open: a Rust Rounds program no toolchain has recorded waits, and there
+	/// is no runner on this machine to record it (nothing at its socket): every program waits
+	/// until one is there (#1182). A machine with no runner and no program
+	/// waiting owes nothing, and neither does one the operator paused.
+	RustRoundsNoRunner => RustRoundsRuns, "no_runner", open;
 	/// The ring marker the ringer reads (`routine_ring::ring`,
 	/// paulgsc/server#1584) could not be read from home's asks or written:
 	/// the asks are held, and the next ask's commit, or the next start,
@@ -326,9 +331,33 @@ steps! {
 	/// it is open (#1227).
 	ReportWeeksObserve => ReportWeeks, "observe", open;
 	/// Open: what the render worker made of the Cards essays, which a tick
-	/// could not read (a storage error); the `cards_essay_render_*` gauges are
-	/// unknown (`NaN`) while it is open (#1227).
+	/// could not read (a storage error), leaving the `cards_essay_render_*`
+	/// gauges unknown (`NaN`, #1227); or the worker's `last-pass` there and
+	/// unreadable (#1183).
 	CardsEssaysObserve => CardsEssays, "observe", open;
+	/// Open: files of an essay a tidy could not remove (its takes, a week let
+	/// go or withdrawn), and folders it could not read to look for them,
+	/// tried again every minute; copies of takes may stay on the drive while
+	/// it is open (#1183).
+	CardsEssaysTidy => CardsEssays, "tidy", open;
+	/// Open: what the render worker made of the Rust Rounds essays given,
+	/// which a tick could not read (a folder of theirs), or the worker's
+	/// `last-pass` there and unreadable; the gauges of what was not read are
+	/// unknown (`NaN`) while it is open (#1183).
+	RustEssaysObserve => RustEssays, "observe", open;
+	/// Open: as cards-essays' `tidy`, of the Rust Rounds essays (#1183).
+	RustEssaysTidy => RustEssays, "tidy", open;
+	/// Open: whether a Rust Rounds essay owed is overdue, which a pass could
+	/// not read (a storage error), so `rust_essays_owed_overdue` is unknown (`NaN`) and
+	/// `RustEssayOverdue` is silent while it is open (#1183).
+	RustEssaysOverdue => RustEssays, "overdue", open;
+	/// Open: as `observe`, of the interview essays (#1183).
+	InterviewEssaysObserve => RustEssays, "interview_observe", open;
+	/// Open: as `tidy`, of the interview essays (#1183).
+	InterviewEssaysTidy => RustEssays, "interview_tidy", open;
+	/// Open: as `overdue`, of the interview essays (`interview_essays_owed_overdue`,
+	/// `InterviewEssayOverdue`) (#1183).
+	InterviewEssaysOverdue => RustEssays, "interview_overdue", open;
 	/// Open: conversation steps the last pass could not give or write back
 	/// (a record that does not replay, a take refused or that does not read,
 	/// the drive, storage, or a `heard` the record's step refused). Nothing
