@@ -54,9 +54,10 @@ groups:
         # that it is alive every minute while idle, as a pass turns to its
         # Snips pickup, and after each pass, never otherwise during one: stale
         # past the heartbeat, the pickup's deadline (300 s,
-        # snips::PASS_DEADLINE, longer than the budget) and 60 s (420 s,
-        # mailbox::STALE_AFTER) means the task died or a pass hangs, in either
-        # mode. It was 240 s, which a pickup inside its deadline could pass
+        # snips::PASS_DEADLINE) and 60 s (420 s, mailbox::STALE_AFTER) means
+        # the task died or a pass hangs, in either mode, or a pass of many
+        # slow requests: the work before the pickup has no whole-pass bound
+        # yet (#524). It was 240 s, which a pickup inside its deadline could pass
         # (#1234; the owner, 2026-12-22, so a real hang is told 3 minutes
         # later).
         expr: |

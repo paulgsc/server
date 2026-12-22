@@ -128,12 +128,15 @@ pub const SETTLE: Duration = Duration::from_secs(900);
 pub const HEARTBEAT: Duration = Duration::from_secs(60);
 
 /// How long the loop may go without saying it is alive before
-/// `MailboxPollerStale` tells (`infra/prometheus/rules/home.yml`, which names
-/// the same number): a heartbeat, the longest thing it does between two
-/// stamps, and a minute. That is the Snips pickup, which stamps as it starts;
-/// the mailbox's own work before it ends sooner (120 s, AS4). It was 240 s,
-/// shorter than the pickup's own deadline, so a slow GitHub read as a dead
-/// poller (the owner, 2026-12-22, on paulgsc/server#1234).
+/// `MailboxPollerStale` tells (`infra/prometheus/rules/home.yml`): a
+/// heartbeat, the Snips pickup's deadline, and a minute. The pickup stamps as
+/// it starts. It was 240 s, shorter than the pickup's own deadline, so a slow
+/// GitHub read as a dead poller (the owner, 2026-12-22, on
+/// paulgsc/server#1234).
+///
+/// It is the pickup's bound alone: the mailbox's phases and the Jobs notice
+/// before it are held per request, not as a whole (paulgsc/server#524), so
+/// enough slow requests in one pass can still outlast it.
 const STALE_AFTER: Duration = Duration::from_secs(420);
 
 const _: () = assert!(HEARTBEAT.as_secs() + crate::snips::PASS_DEADLINE.as_secs() + 60 <= STALE_AFTER.as_secs());
@@ -760,6 +763,16 @@ mod tests {
 	use std::sync::Mutex;
 
 	const BASE: &str = "https://mailbox.example";
+
+	/// #1234: the alert waits what [`STALE_AFTER`] says, so a pickup inside
+	/// its deadline is never told as a stale poller.
+	#[test]
+	fn the_stale_alert_waits_out_a_snips_pickup() {
+		let rules = include_str!("../../../../infra/prometheus/rules/home.yml");
+		let (_, limit) = rules.split_once("(time() - max(mailbox_poll_alive_timestamp_seconds)) > ").unwrap();
+		let told: u64 = limit.lines().next().unwrap().split(" + ").map(|part| part.trim().parse::<u64>().unwrap()).sum();
+		assert_eq!(told, STALE_AFTER.as_secs());
+	}
 
 	/// Answers each put by its name's first word after `snips-`.
 	#[derive(Default)]
