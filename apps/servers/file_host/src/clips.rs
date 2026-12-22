@@ -117,6 +117,7 @@ pub(crate) fn start(intake: &crate::job::Intake) -> tokio::task::JoinHandle<()> 
 			frames: Path::new(FRAMES_FOLDER).to_path_buf(),
 			walks: Path::new(WALKS_FOLDER).to_path_buf(),
 			walk_renders: Path::new(WALK_RENDERS_FOLDER).to_path_buf(),
+			walk_status: Path::new(WALK_STATUS_FOLDER).to_path_buf(),
 		};
 		let mut schedule = crate::game_feed::pass::Target::now(chrono::Utc::now());
 		let mut ticker = tokio::time::interval(TICK);
@@ -151,9 +152,15 @@ pub(crate) fn start(intake: &crate::job::Intake) -> tokio::task::JoinHandle<()> 
 /// level, never a count. A rejected walk was removed and counted when it was
 /// (`pass::take_walk`). A pass that ended on a storage failure looked at
 /// nothing whole, and leaves it as it stands; `log_pass` says it at error.
+///
+/// So is each walk whose last render failed: the worker tries it again, and a
+/// pass that got no index did not look, and leaves that level too.
 fn hold_open(result: &Result<pass::Pass, sqlx::Error>) {
 	if let Ok(done) = result {
 		crate::failure::open(crate::failure::Step::ClipsTake, done.failures.len().saturating_sub(done.rejected));
+		if let Some(failed) = done.walks_failed {
+			crate::failure::open(crate::failure::Step::ClipsWalkFailed, failed);
+		}
 	}
 }
 
@@ -201,5 +208,20 @@ mod tests {
 			hold_open(&Ok(Pass::default()));
 		});
 		assert_eq!(held::open(&snapshotter, Step::ClipsTake), Some(0.0));
+	}
+
+	/// #809: the walks a pass saw failed are its level; a pass that got no
+	/// index leaves it.
+	#[test]
+	fn a_failed_walk_is_held_open_and_a_pass_with_no_index_leaves_it() {
+		let recorder = DebuggingRecorder::new();
+		let snapshotter = recorder.snapshotter();
+		for (walks_failed, level) in [(Some(2), 2.0), (None, 9.0), (Some(0), 0.0)] {
+			metrics::with_local_recorder(&recorder, || {
+				crate::failure::open(Step::ClipsWalkFailed, 9);
+				hold_open(&Ok(Pass { walks_failed, ..Pass::default() }));
+			});
+			assert_eq!(held::open(&snapshotter, Step::ClipsWalkFailed), Some(level), "{walks_failed:?}");
+		}
 	}
 }

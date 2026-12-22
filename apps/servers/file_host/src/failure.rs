@@ -281,6 +281,14 @@ steps! {
 	/// read. Removed, it is walked again, a new render, so each render
 	/// rejected is counted once (#809, Codex on #1221).
 	ClipsWalkRejected => Clips, "walk_rejected";
+	/// Open: walk sides given to the render worker whose last attempt failed
+	/// (`<clip>-<side>.failed.log`), tried again by the worker until one is
+	/// made (#809).
+	ClipsWalkFailed => Clips, "walk_failed", open;
+	/// Open: the last prune of template previews could not finish (the drive
+	/// refused a read or a removal), so what it left stays on the drive; the
+	/// next tries again (#1187).
+	PreviewsPrune => TemplatePreview, "prune", open;
 	/// Open: home's deploy record (`state.json`) is there and can't be read
 	/// or parsed. Every sweep meets it again until someone repairs it: envctl
 	/// refuses every on-demand or relayed pass over it and never writes it

@@ -595,16 +595,26 @@ pub(crate) fn start(state: &AppState) {
 					info!("preview prune cancelled");
 					return;
 				}
-				_ = ticker.tick() => match prune(&folders, SystemTime::now()).await {
+				_ = ticker.tick() => {
+					let pruned = prune(&folders, SystemTime::now()).await;
+					hold_open(&pruned);
+					match pruned {
 					Ok(pruned) if !(pruned.removed.is_empty() && pruned.overdue.is_empty() && pruned.swept.is_empty()) => {
 						info!(removed = pruned.removed.len(), overdue = pruned.overdue.len(), swept = pruned.swept.len(), "preview prune");
 					}
 					Ok(_) => {}
 					Err(err) => warn!(kind = ?err.kind(), "preview prune could not finish; the next one tries again"),
+					}
 				},
 			}
 		}
 	});
+}
+
+/// A prune that could not finish, held open until one does (#1187): the next
+/// meets the same file, so it is a level, and what it left stays on the drive.
+fn hold_open(pruned: &std::io::Result<Pruned>) {
+	crate::failure::open(crate::failure::Step::PreviewsPrune, usize::from(pruned.is_err()));
 }
 
 #[cfg(test)]
