@@ -382,8 +382,9 @@ pub async fn waiting(conn: &mut SqliteConnection, toolchain: &str, limit: i64) -
 	.await
 }
 
-/// Whether a program waits that no runner has recorded under any toolchain:
-/// one after the last program with a run. What [`waiting`] cannot say while
+/// Whether a program waits that no runner has recorded under any toolchain.
+///
+/// One after the last program with a run: what [`waiting`] cannot say while
 /// no runner is there to name its toolchain. Two indexed reads
 /// (`rust_round_run_by_source`'s last entry, and the range after it).
 ///
