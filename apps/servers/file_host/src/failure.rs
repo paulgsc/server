@@ -362,8 +362,9 @@ steps! {
 	/// one: out of season that is ordinary, so it is the dashboard's alone. Held until the next read of it, which
 	/// for a season waits out a game followed and its backoff, a day at most.
 	GameFeedUnreadable => GameFeed, "unreadable", open;
-	/// Open: games whose newest summary said live and held no play: its drives
-	/// missing, or not where the feed reads them. A game's first minutes are
+	/// Open: games live by the scoreboard or their own summary whose newest
+	/// summary held no play: its drives missing, or not where the feed reads
+	/// them. A game's first minutes are
 	/// one too, well inside the 2 hours `HomeFailuresOpen` waits (#1185).
 	GameFeedNoPlays => GameFeed, "no_plays", open;
 	/// Open: bites no pass has matched, said more than

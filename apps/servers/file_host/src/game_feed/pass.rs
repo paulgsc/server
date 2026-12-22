@@ -561,8 +561,10 @@ pub async fn run_once<F: Fetch>(
 		track.unreadable = still_unreadable(track.unreadable, read.as_ref());
 		match read {
 			Some(Read::Summary(summary)) => {
-				track.no_plays = summary.status.state == Some(GameState::In) && summary.plays.is_empty();
 				track.state = later(track.state, summary.status.state);
+				// Live by either page's word: a summary whose header moved
+				// says no state, and has no play to show for it.
+				track.no_plays = track.state == Some(GameState::In) && summary.plays.is_empty();
 				// The summary's own word, not the scoreboard's: the
 				// scoreboard can say `post` before the summary has the
 				// last plays.
@@ -1106,7 +1108,13 @@ mod tests {
 		pass_at(&db, &fetch, &mut schedule, now).await;
 		assert_eq!(schedule.unreadable(now, &Teams::default()), 1, "a refusal says nothing of the shape");
 
-		for (body, unreadable, no_plays) in [(b"[]".to_vec(), 1, 0), (bare.to_string().into_bytes(), 0, 1), (live.to_string().into_bytes(), 0, 0)] {
+		for (body, unreadable, no_plays) in [
+			(b"[]".to_vec(), 1, 0),
+			(bare.to_string().into_bytes(), 0, 1),
+			(live.to_string().into_bytes(), 0, 0),
+			// A page that lost its header too: the scoreboard says it is live.
+			(b"{}".to_vec(), 0, 1),
+		] {
 			now += Span::seconds(1000);
 			fetch.answer(&board_url, 200, page.to_string().as_bytes());
 			fetch.answer(&game_url, 200, &body);
