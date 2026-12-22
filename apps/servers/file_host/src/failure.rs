@@ -357,7 +357,9 @@ steps! {
 	/// Open: things the feed asks ESPN for (the scoreboard, a game's summary,
 	/// a team's season) whose newest `200` did not read as what was asked:
 	/// kept raw, and asked again, backing off. ESPN's shape has most likely
-	/// changed, so the plays of a live game are missed meanwhile (#1185).
+	/// changed, so the plays of a live game are missed meanwhile (#1185). A season
+	/// with no game in it is not one. Held until the next read of it, which
+	/// for a season waits out a game followed and its backoff, a day at most.
 	GameFeedUnreadable => GameFeed, "unreadable", open;
 	/// Open: games whose newest summary said live and held no play: its drives
 	/// missing, or not where the feed reads them. A game's first minutes are

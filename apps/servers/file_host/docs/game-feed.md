@@ -130,7 +130,11 @@ when its season was last kept):
 - **Backoff.** A 429, any other non-200, a body that does not read, or no
   answer pushes that one target out by its own cadence doubled per failure in
   a row, to at most `game_feed::CADENCE.backoff_cap` (900), or for a season
-  `CADENCE.refresh` (above). Its next good answer resets it.
+  `CADENCE.refresh` (above). Its next good answer resets it. A 200 that is
+  not JSON, or not an object, is held open meanwhile as
+  `failures_open{process="game-feed",step="unreadable"}`, and a live game
+  whose newest summary holds no play as `no_plays` (#1185): ESPN's shape has
+  most likely changed. A season with no game (`not_asked`) is neither.
 
 GW6 asks that a play show up within a minute, 8 times in 10, while a game of
 the week is live. The worker's own share is at most one cadence plus one wake,

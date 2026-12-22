@@ -246,7 +246,9 @@ fn spawn(state: &AppState, context: GameFeedContext) {
 					// pass follows no game and has not failed.
 					if !switch.following {
 						// The operator's own pause: nothing is asked again, so
-						// nothing is owed a reading.
+						// nothing is owed a reading. The first pass after it
+						// says what still stands.
+						crate::failure::open(crate::failure::Step::GameFeedShortFinal, 0);
 						crate::failure::open(crate::failure::Step::GameFeedUnreadable, 0);
 						crate::failure::open(crate::failure::Step::GameFeedNoPlays, 0);
 						crate::metrics::game_feed::record_pass(Some(&pass::Pass::default()), 0);

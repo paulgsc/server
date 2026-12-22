@@ -27,7 +27,7 @@
 
 use crate::settings::Teams;
 use chrono::{DateTime, Duration as Span, SecondsFormat, Utc};
-use game_feed_repo::{Fetched, Read, Response};
+use game_feed_repo::{FeedError, Fetched, Read, Response};
 use nfl_feed::{scoreboard::Scoreboard, GameState};
 use sqlx::SqlitePool;
 use std::{
@@ -658,12 +658,14 @@ async fn seasons<F: Fetch>(
 }
 
 /// Whether a target's newest `200` did not read (#1185), after `read`: a
-/// refusal, or no answer, leaves it as it `was`.
+/// refusal, or no answer, leaves it as it `was`. A season ESPN answers with
+/// no game (`not_asked`) did read: a team has none for months a year, and
+/// nothing on home could clear it.
 const fn still_unreadable(was: bool, read: Option<&Read>) -> bool {
 	match read {
-		Some(Read::Unreadable(_)) => true,
+		Some(Read::Unreadable(FeedError::NotJson(_) | FeedError::NotAnObject)) => true,
 		None | Some(Read::Status(_)) => was,
-		Some(Read::Scoreboard(_) | Read::Summary(_) | Read::Schedule(_)) => false,
+		Some(Read::Unreadable(FeedError::NotAsked) | Read::Scoreboard(_) | Read::Summary(_) | Read::Schedule(_)) => false,
 	}
 }
 
@@ -1043,6 +1045,30 @@ mod tests {
 		assert_eq!(schedule.followed(kickoff_plus(10_000 + 915), &Teams::default()), 0);
 		let mut conn = db.acquire().await.unwrap();
 		assert!(game_feed_repo::holds_final(&mut conn, GAME).await.unwrap());
+	}
+
+	/// #1185: a season that does not read is held until one does. One that
+	/// holds no game does read, as every team's is out of season, and a team
+	/// no longer chosen owes none.
+	#[tokio::test]
+	async fn a_season_that_does_not_read_is_held_and_an_empty_one_is_not() {
+		let db = pool().await;
+		let fetch = Canned::default();
+		let (board_url, season_url) = (nfl_feed::scoreboard_url(), nfl_feed::schedule_url("SF"));
+		let (mut now, sf) = (at(TUESDAY), teams(&["SF"]));
+		let mut schedule = Schedule::new(now);
+		let empty = br#"{"team":{"abbreviation":"SF"},"events":[]}"#;
+		for (body, kind, held) in [(&b"<html>"[..], "not_json", 1), (&empty[..], "not_asked", 0), (&b"[]"[..], "not_an_object", 1)] {
+			fetch.answer(&board_url, 200, &board(&[]));
+			fetch.answer(&season_url, 200, body);
+			assert!(season_for(&db, &fetch, &mut schedule, now, &sf).await.fetched.contains(&kind), "{kind}");
+			assert_eq!(schedule.unreadable(now, &sf), held, "{kind}");
+			// Past any backoff.
+			now += Span::days(2);
+		}
+		fetch.answer(&board_url, 200, &board(&[]));
+		season_for(&db, &fetch, &mut schedule, now, &teams(&["KC"])).await;
+		assert_eq!(schedule.unreadable(now, &teams(&["KC"])), 0, "SF is no longer chosen");
 	}
 
 	/// #1185: a `200` the feed can't read is a level, held while it is asked
