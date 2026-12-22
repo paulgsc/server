@@ -328,13 +328,12 @@ async fn walk<F: Fetch>(fetch: &F, at: &Taking<'_>, side: &Side, pass: &mut Pass
 	match tokio::fs::read(made.join(crate::clips::WALK_FILE)).await {
 		Ok(body) => take_walk(at, side, &made, &body, pass).await,
 		Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-			match tokio::fs::try_exists(at.folders.walk_status.join(String::from(&key) + ".failed.log")).await {
-				Ok(failed) => pass.walks_failed = pass.walks_failed.map(|n| n + usize::from(failed)),
+			if let Ok(failed) = tokio::fs::try_exists(at.folders.walk_status.join(String::from(&key) + ".failed.log")).await {
+				pass.walks_failed = pass.walks_failed.map(|n| n + usize::from(failed));
+			} else {
 				// Not looked at, so not known: the level is left as it stands.
-				Err(_) => {
-					pass.walks_failed = None;
-					pass.failures.push("drive");
-				}
+				pass.walks_failed = None;
+				pass.failures.push("drive");
 			}
 			queue_walk(fetch, at.folders, at.clip, &key, side, pass).await;
 			Ok(())
