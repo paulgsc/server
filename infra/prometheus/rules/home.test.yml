@@ -943,18 +943,18 @@ tests:
     interval: 1m
     input_series:
       - series: 'home_routine_ask_unfired_seconds{job="file_host"}'
-        values: '0x5 60 120 180 240 300 360 420 0x10'
+        values: '0x5 60 120 180 240 300 360 420 480 0x10'
     alert_rule_test:
       - eval_time: 10m
         alertname: RoutineAskUnfired
         exp_alerts: []
-      - eval_time: 11m
+      - eval_time: 12m
         alertname: RoutineAskUnfired
         exp_alerts:
           - exp_labels:
               objective: RA1
-              says: "A Rust Rounds ask has been due for 5 minutes and home's ringer has not started the on-call routine for it: `systemctl status home-ringer.path home-ringer.timer home-ringer` says why, unless it has already fired 12 times this hour, its limit."
-      - eval_time: 14m
+              says: "A Rust Rounds ask has been due for 5 minutes and home's ringer has not started the on-call routine for it, or can't tell that it did (a timeout or a 5xx): `journalctl -u home-ringer` says which, unless it has stopped (`systemctl status home-ringer.timer`) or already fired 12 times this hour, its limit."
+      - eval_time: 15m
         alertname: RoutineAskUnfired
         exp_alerts: []
 
@@ -962,15 +962,15 @@ tests:
     interval: 1m
     input_series:
       - series: 'home_routine_ask_unfired_seconds{job="file_host"}'
-        values: '0x5 7200 7260 0x10'
+        values: '0x5 7200 7260 7320 0x10'
     alert_rule_test:
       - eval_time: 6m
         alertname: RoutineAskUnfired
         exp_alerts: []
-      - eval_time: 7m
+      - eval_time: 8m
         alertname: RoutineAskUnfired
         exp_alerts: []
-      - eval_time: 9m
+      - eval_time: 10m
         alertname: RoutineAskUnfired
         exp_alerts: []
 

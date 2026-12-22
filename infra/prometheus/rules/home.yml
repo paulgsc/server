@@ -788,20 +788,22 @@ groups:
         # against the fires the ringer kept, and an ask due 5 minutes that no
         # session was started for is one, once the ringer has ever ticked (its
         # `ringer/alive.json`): a ringer never enabled is quiet, not a page
-        # per ask, until the owner sets its token. After a fire that failed, a
-        # ringer that still ticks waits before the next (5 to 60 minutes), and
-        # an ask counts from the end of that wait, not from its due. An ask
+        # per ask, until the owner sets its token. A fire that timed out or met
+        # a 5xx is no start either: a session may have begun, or the routine
+        # is down. After a fire that failed, or may have, a ringer that still
+        # ticks waits before the next (5 to 60 minutes), and an ask counts from
+        # the end of that wait, not from its due. An ask
         # held by the ringer's cap of 12 fires an hour does count. A gap (a
         # file that can't be read) is RoutineRingUnreadable's.
         #
-        # 3 minutes and then 2 more, not 5 at once: an ask put already
+        # 2 minutes and then 3 more, not 5 at once: an ask put already
         # overdue, or due while home was off, reads old at its first sample,
         # and the ringer needs a tick (2 minutes after a boot) to fire it.
-        expr: max(home_routine_ask_unfired_seconds) > 180
-        for: 2m
+        expr: max(home_routine_ask_unfired_seconds) > 120
+        for: 3m
         labels:
           objective: RA1
-          says: "A Rust Rounds ask has been due for 5 minutes and home's ringer has not started the on-call routine for it: `systemctl status home-ringer.path home-ringer.timer home-ringer` says why, unless it has already fired 12 times this hour, its limit."
+          says: "A Rust Rounds ask has been due for 5 minutes and home's ringer has not started the on-call routine for it, or can't tell that it did (a timeout or a 5xx): `journalctl -u home-ringer` says which, unless it has stopped (`systemctl status home-ringer.timer`) or already fired 12 times this hour, its limit."
       - alert: RoutineRingUnreadable
         # What RoutineAskUnfired reads (`read_ring`: the ring marker, the
         # ringer's tick and its fires) or what the alerts on failed fires read

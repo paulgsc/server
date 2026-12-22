@@ -233,6 +233,8 @@ struct RingFire {
 	outcome: RingOutcome,
 	#[serde(default)]
 	retry_after: Option<u32>,
+	#[serde(default)]
+	answers: bool,
 }
 
 /// How a kept fire came out (`ringer::record::Outcome`). One this build does
@@ -248,26 +250,33 @@ enum RingOutcome {
 	Unheard,
 }
 
-impl RingOutcome {
-	/// Whether the ask's session started, or may have, or its end was told
-	/// (`RoutineAskUnheard`): nothing is left for `RoutineAskUnfired` to say.
-	const fn settles(self) -> bool {
-		matches!(self, Self::Fired | Self::Unknown | Self::Unheard)
-	}
-}
-
 impl RingFire {
+	/// Whether this fire leaves `RoutineAskUnfired` nothing to say of its
+	/// asks: a session started, or their end was told (`RoutineAskUnheard`).
+	/// One that only may have started (a timeout, a `5xx`) does not, or a
+	/// routine that is down would go unsaid until the third such fire, about
+	/// 90 minutes on; unless the marker had no answers then, since the ringer
+	/// never fires that ask again.
+	const fn settles(&self) -> bool {
+		match self.outcome {
+			RingOutcome::Fired | RingOutcome::Unheard => true,
+			RingOutcome::Unknown => !self.answers,
+			RingOutcome::Failed | RingOutcome::Unauthorized | RingOutcome::RateLimited => false,
+		}
+	}
+
 	/// When the ringer may fire again after this one: the wait it keeps
 	/// after a fire that did not start a session, or may not have, whatever
 	/// ask it was for (`ringer::plan::retry_after`; change both together).
-	fn holds_until(&self) -> chrono::DateTime<chrono::Utc> {
-		let minutes = match self.outcome {
-			RingOutcome::Fired | RingOutcome::Unheard => 0,
-			RingOutcome::Failed | RingOutcome::Unknown => 5,
-			RingOutcome::Unauthorized => 30,
-			RingOutcome::RateLimited => return self.at + chrono::Duration::seconds(self.retry_after.map_or(0, i64::from).clamp(15 * 60, 60 * 60)),
+	/// None after one that started a session, which makes no ask wait.
+	fn holds_until(&self) -> Option<chrono::DateTime<chrono::Utc>> {
+		let seconds = match self.outcome {
+			RingOutcome::Fired | RingOutcome::Unheard => return None,
+			RingOutcome::Failed | RingOutcome::Unknown => 5 * 60,
+			RingOutcome::Unauthorized => 30 * 60,
+			RingOutcome::RateLimited => self.retry_after.map_or(0, i64::from).clamp(15 * 60, 60 * 60),
 		};
-		self.at + chrono::Duration::minutes(minutes)
+		Some(self.at + chrono::Duration::seconds(seconds))
 	}
 }
 
@@ -288,12 +297,13 @@ fn read_json<T: serde::de::DeserializeOwned>(path: &std::path::Path) -> std::io:
 /// sees a ringer that has run and now fires nothing (its units stopped, its
 /// token or address missing, a crash before it keeps a fire), from the
 /// marker `file_host` writes itself and the fires the ringer keeps
-/// (`ringer/fires.json`). An ask is settled only by a fire that started a
-/// session for it, or may have: one whose fire failed still waits, so a
-/// ringer that never tries it again is heard.
+/// (`ringer/fires.json`). An ask is settled only by a fire known to have
+/// started a session for it: one whose fire failed, or may have, still waits,
+/// so a ringer that never tries it again is heard, and so is a routine that
+/// is down.
 ///
 /// An ask waits from its due, or from the end of the wait the ringer keeps
-/// after a fire that failed, if that is later: a fire it may not make yet is
+/// after a fire that failed or may have, if that is later: a fire it may not make yet is
 /// not one it missed. A ringer that has stopped ([`RINGER_STOPPED`]) keeps no
 /// wait, so its asks count from their due. The ringer's cap of 12 fires an
 /// hour is no such wait: an ask it holds back is late, and no other alert
@@ -318,18 +328,19 @@ pub fn unfired_seconds(dir: &std::path::Path, now: chrono::DateTime<chrono::Utc>
 	let kept = read_json::<RingFires>(&ringer.join("fires.json"))?.unwrap_or_default().fires;
 	// An ask's end is kept as a fire and is none.
 	let latest = kept.iter().filter(|fire| fire.outcome != RingOutcome::Unheard).max_by_key(|fire| fire.at);
-	let held_until = latest.filter(|_| now - alive.at < RINGER_STOPPED).map(RingFire::holds_until);
-	let settled = |stamp: &String| kept.iter().any(|fire| fire.outcome.settles() && fire.stamps.contains(stamp));
+	let held_until = latest.filter(|_| now - alive.at < RINGER_STOPPED).and_then(RingFire::holds_until);
+	let settled = |stamp: &String| kept.iter().any(|fire| fire.settles() && fire.stamps.contains(stamp));
 	let oldest = marker.asks.iter().filter(|ask| ask.due < now && !settled(&ask.stamp)).map(|ask| ask.due).min();
 	let since = oldest.map(|due| held_until.map_or(due, |until| due.max(until)));
 	#[allow(clippy::cast_precision_loss, reason = "milliseconds of a wait under 30 days are exact in f64")]
 	Ok(since.map_or(0.0, |since| (now - since).num_milliseconds().max(0) as f64 / 1000.0))
 }
 
-/// Export [`unfired_seconds`] as `home_routine_ask_unfired_seconds`: a gap
-/// (`NaN`) while the ringer's tick, the marker or the fires can't be read,
-/// logged once when they turn unreadable, and held open at the ringer's
-/// `read_ring` meanwhile (`RoutineRingUnreadable`).
+/// Export [`unfired_seconds`] as `home_routine_ask_unfired_seconds`.
+///
+/// A gap (`NaN`) while the ringer's tick, the marker or the fires can't be
+/// read, logged once when they turn unreadable, and held open at the
+/// ringer's `read_ring` meanwhile (`RoutineRingUnreadable`).
 pub fn record_unfired(last: &mut RingLast, read: &std::io::Result<f64>) {
 	if let (Err(err), false) = (read, last.unfired_unreadable) {
 		tracing::warn!(error = %err, "the ring marker or the ringer's fires can't be read: how long an ask waits is unknown");
@@ -553,7 +564,7 @@ mod tests {
 	fn an_ask_due_with_no_session_started_is_aged_from_its_due() {
 		assert_eq!(waits(&routine(1, &[])), 20, "never fired: the oldest due, and one not yet due is no wait");
 		assert_eq!(waits(&routine(1, &[(19, "A", "fired")])), 10, "a session started for A settles A alone");
-		assert_eq!(waits(&routine(1, &[(19, "A", "unknown"), (9, "B", "fired")])), 0, "one that may have started settles too");
+		assert_eq!(waits(&routine(1, &[(19, "A", "fired"), (9, "B", "fired")])), 0);
 		assert_eq!(waits(&routine(1, &[(9, "A", "unheard"), (8, "B", "fired")])), 0, "an unheard end was told already");
 		let dir = routine(1, &[]);
 		std::fs::remove_file(dir.path().join("ringer/fires.json")).unwrap();
@@ -574,7 +585,12 @@ mod tests {
 		}
 		assert_eq!(waits(&routine(1, &[(12, "A", "failed")])), 7, "ticking, and never tried again when its wait ended");
 		assert_eq!(waits(&routine(1, &[(19, "A", "unauthorized")])), 0);
-		assert_eq!(waits(&routine(1, &[(7, "A", "unknown")])), 2, "one that may have started holds B too, for its 5 minutes");
+		assert_eq!(waits(&routine(1, &[(4, "A", "unknown")])), 0, "one that may have started holds every ask for its 5 minutes");
+		assert_eq!(
+			waits(&routine(1, &[(15, "A", "unknown"), (9, "B", "fired")])),
+			20,
+			"and is no start: the routine may be down"
+		);
 		assert_eq!(
 			waits(&routine(1, &[(30, "A", "failed"), (12, "A", "fired")])),
 			10,
@@ -585,6 +601,11 @@ mod tests {
 			0,
 			"an unheard end is no fire: the wait stands"
 		);
+		// Fired once, before the marker had answers: never fired again.
+		let dir = routine(1, &[]);
+		let once = serde_json::json!({ "fires": [{ "at": at(15).to_rfc3339(), "stamps": ["A", "B"], "outcome": "unknown", "answers": false }] });
+		std::fs::write(dir.path().join("ringer/fires.json"), once.to_string()).unwrap();
+		assert_eq!(waits(&dir), 0);
 		// A 429's own Retry-After, up to an hour.
 		let dir = routine(1, &[]);
 		for (seconds, want) in [(60, 5), (1080, 2), (86_400, 0)] {
