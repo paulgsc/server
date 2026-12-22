@@ -61,7 +61,7 @@ pub fn on_panic(note: PathBuf) {
 fn leave(note: &Path, at: Option<&Location<'_>>) {
 	let at = at.map_or_else(|| String::from("an unknown place"), |at| String::from(at.file()) + ":" + &at.line().to_string());
 	let when = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
-	let text = at + ", build " + crate::metrics::build_info::GIT_SHA + ", at " + &when + "\n";
+	let text = String::from("at ") + &at + ", build " + crate::metrics::build_info::GIT_SHA + ", at " + &when + "\n";
 	if let Err(err) = std::fs::write(note, text) {
 		#[allow(clippy::disallowed_macros)] // not tracing: the panic may be in it
 		{
@@ -90,7 +90,7 @@ pub fn tell(note: &Path) {
 		.and_then(|name| name.to_str())
 		.and_then(|name| name.strip_prefix("panicked-"))
 		.unwrap_or("this process");
-	Failure::alone(Step::HomeServerPanicked, &format_args!("the last run of {process} panicked at {said}"));
+	Failure::alone(Step::HomeServerPanicked, &format_args!("the last run of {process} panicked: {said}"));
 }
 
 #[cfg(test)]
@@ -125,7 +125,7 @@ mod tests {
 		assert!(
 			lines
 				.iter()
-				.any(|line| line.starts_with("cause=the last run of serving panicked at apps/servers/file_host/src/crash_note.rs:")),
+				.any(|line| line.starts_with("cause=the last run of serving panicked: at apps/servers/file_host/src/crash_note.rs:")),
 			"{lines:#?}"
 		);
 		assert!(!note.exists());
