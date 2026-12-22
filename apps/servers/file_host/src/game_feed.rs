@@ -245,6 +245,10 @@ fn spawn(state: &AppState, context: GameFeedContext) {
 					// schedule and every kept row stay as they are. A paused
 					// pass follows no game and has not failed.
 					if !switch.following {
+						// The operator's own pause: nothing is asked again, so
+						// nothing is owed a reading.
+						crate::failure::open(crate::failure::Step::GameFeedUnreadable, 0);
+						crate::failure::open(crate::failure::Step::GameFeedNoPlays, 0);
 						crate::metrics::game_feed::record_pass(Some(&pass::Pass::default()), 0);
 						continue;
 					}
@@ -260,10 +264,14 @@ fn spawn(state: &AppState, context: GameFeedContext) {
 					let now = chrono::Utc::now();
 					crate::metrics::game_feed::record_pass(result.as_ref().ok(), schedule.followed(now, &teams));
 					crate::metrics::game_feed::record_watch(schedule.watch(now, &teams, context.cadence), teams.len());
-					// A final ESPN served short of its plays (#1350), held open
-					// while the feed reads it again; a pass that failed leaves it.
+					// A final ESPN served short of its plays (#1350), an answer
+					// that does not read and a live game with no plays (#1185),
+					// each held open while the feed reads it again; a pass that
+					// failed leaves them.
 					if result.is_ok() {
 						crate::failure::open(crate::failure::Step::GameFeedShortFinal, schedule.short_finals());
+						crate::failure::open(crate::failure::Step::GameFeedUnreadable, schedule.unreadable(now, &teams));
+						crate::failure::open(crate::failure::Step::GameFeedNoPlays, schedule.without_plays(now, &teams));
 					}
 					// What the pass kept is the phone's offer to make
 					// again, now rather than at its next tick (GWB4).
