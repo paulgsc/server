@@ -326,8 +326,9 @@ steps! {
 	/// it is open (#1227).
 	ReportWeeksObserve => ReportWeeks, "observe", open;
 	/// Open: what the render worker made of the Cards essays, which a tick
-	/// could not read (a storage error); the `cards_essay_render_*` gauges are
-	/// unknown (`NaN`) while it is open (#1227).
+	/// could not read (a storage error), leaving the `cards_essay_render_*`
+	/// gauges unknown (`NaN`, #1227); or the worker's `last-pass` there and
+	/// unreadable (#1183).
 	CardsEssaysObserve => CardsEssays, "observe", open;
 	/// Open: files of an essay a tidy could not remove (its takes, a week let
 	/// go or withdrawn), and folders it could not read to look for them,
@@ -342,7 +343,7 @@ steps! {
 	/// Open: as cards-essays' `tidy`, of the Rust Rounds essays (#1183).
 	RustEssaysTidy => RustEssays, "tidy", open;
 	/// Open: whether a Rust Rounds essay owed is overdue, which a pass could
-	/// not read, so `rust_essays_owed_overdue` is unknown (`NaN`) and
+	/// not read (a storage error), so `rust_essays_owed_overdue` is unknown (`NaN`) and
 	/// `RustEssayOverdue` is silent while it is open (#1183).
 	RustEssaysOverdue => RustEssays, "overdue", open;
 	/// Open: as `observe`, of the interview essays (#1183).

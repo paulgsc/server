@@ -388,12 +388,13 @@ pub async fn disk() -> crate::call_weeks::render::Disk {
 }
 
 /// What the render worker has made, as metrics. A failing read makes them
-/// unknown (`NaN`, never the last values, #1227) and logs, and is held open
-/// until a tick reads it.
+/// unknown (`NaN`, never the last values, #1227) and logs, and it and an
+/// unreadable worker `last-pass` are held open until a tick reads them.
 async fn observe_renders(db: &SqlitePool) {
 	if let Ok(seen) = observe(db, Path::new(RENDERS_FOLDER), Path::new(STATUS_FOLDER)).await {
 		crate::metrics::cards_essays::record_renders(&seen);
-		crate::failure::open(crate::failure::Step::CardsEssaysObserve, 0);
+		let unread = seen.worker_last_pass == crate::call_weeks::render::Reading::Unreadable;
+		crate::failure::open(crate::failure::Step::CardsEssaysObserve, usize::from(unread));
 	} else {
 		warn!(error = "storage", "cards essay render observation failed");
 		crate::metrics::cards_essays::record_renders_unknown();

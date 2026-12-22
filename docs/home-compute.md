@@ -155,8 +155,8 @@ says what holds it, or **Planned** with its issue where nothing does yet.
    (Codex on #1221). The open steps beyond the mailbox's (#1179, #809): the
    call's, the report weeks' and the cards essays' render
    signals a tick could not read (`report-weeks` and `cards-essays`
-   `observe`, #1227; the report's also when its worker's last pass does
-   not read), the Rust Rounds and interview essays' likewise (`rust-essays`'
+   `observe`, #1227; each also when its worker's last pass does not
+   read), the Rust Rounds and interview essays' likewise (`rust-essays`'
    `observe` and `interview_observe`, #1183) and whether one owed is overdue
    (`overdue`, `interview_overdue`), what an essay's tidy could not remove
    or look for (`tidy`, `interview_tidy`, `cards-essays`' `tidy`), the

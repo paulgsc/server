@@ -263,7 +263,7 @@ fn start_kind(state: &AppState, kind: Kind) {
 					let tidied = tidy_tick(&db, kind, configured.as_deref()).await;
 					hold_tidy(kind, &tidied);
 					match tidied {
-						Ok(tidied) if tidied.failed > 0 => warn!(failed = tidied.failed, "{}: files that could not be removed are tried again next minute", spec.name),
+						Ok(Some(tidied)) if tidied.failed > 0 => warn!(failed = tidied.failed, "{}: files that could not be removed are tried again next minute", spec.name),
 						Ok(_) => {}
 						Err(_) => error!(error = "storage", "{} tidy failed", spec.name),
 					}
@@ -322,53 +322,59 @@ async fn pass(db: &SqlitePool, kind: Kind, configured: Option<&str>) -> Result<E
 				Kind::RustRounds => crate::feeds::Feed::RustEssay,
 				Kind::Interview => crate::feeds::Feed::InterviewEssay,
 			};
-			// A failing read makes it unknown (`NaN`, never the last value,
-			// which would keep the alert quiet), held open while it is not
-			// read (#1183): the pass still gave what it gave.
-			if let Ok(overdue) = crate::feeds::renders::overdue(db, &crate::feeds::renders::Folders::server(), subject.as_str(), feed, chrono::Utc::now().timestamp()).await {
-				crate::metrics::rust_essays::record_overdue(kind, Some(overdue));
-				failure::open(spec(kind).overdue, 0);
-				// Said in the log too: a week whose essay never came leaves
-				// every other line of this worker quiet. Never its week.
-				if overdue {
-					warn!(
-						"{}: an essay owed is past its Monday and not given to the worker (the board's Coming says what it waits on)",
-						spec(kind).name
-					);
-				}
-			} else {
-				warn!(error = "storage", "{}: whether an essay owed is overdue was not read", spec(kind).name);
-				crate::metrics::rust_essays::record_overdue(kind, None);
-				failure::open(spec(kind).overdue, 1);
-			}
+			// The pass still gave what it gave, whether or not this reads.
+			let owed = crate::feeds::renders::overdue(db, &crate::feeds::renders::Folders::server(), subject.as_str(), feed, chrono::Utc::now().timestamp()).await;
+			record_owed(kind, &owed);
 			exported
 		}
 		Owner::NoAccount | Owner::Several => {
-			crate::metrics::rust_essays::record_overdue(kind, Some(false));
-			failure::open(spec(kind).overdue, 0);
+			record_owed(kind, &Ok(false));
 			Ok(Exported::default())
 		}
 	}
 }
 
+/// Whether an essay owed is overdue, as a pass read it. A storage error makes
+/// it unknown (`NaN`, never its last value) and is held open until a pass
+/// reads it (#1183).
+fn record_owed(kind: Kind, overdue: &Result<bool, sqlx::Error>) {
+	let (level, unread) = match overdue {
+		Ok(overdue) => (Some(*overdue), 0),
+		Err(_) => (None, 1),
+	};
+	crate::metrics::rust_essays::record_overdue(kind, level);
+	failure::open(spec(kind).overdue, unread);
+	match level {
+		// Said in the log too: a week whose essay never came leaves every
+		// other line of this worker quiet. Never its week.
+		Some(true) => warn!(
+			"{}: an essay owed is past its Monday and not given to the worker (the board's Coming says what it waits on)",
+			spec(kind).name
+		),
+		Some(false) => {}
+		None => warn!(error = "storage", "{}: whether an essay owed is overdue was not read", spec(kind).name),
+	}
+}
+
 /// Each minute: [`tidy`] for the mailbox's subject, or for none once no
 /// account stands (so an account deleted takes its essays' files with it).
-async fn tidy_tick(db: &SqlitePool, kind: Kind, configured: Option<&str>) -> Result<Tidied, sqlx::Error> {
+/// `None` when nothing was looked at: several accounts, and whose is not known.
+async fn tidy_tick(db: &SqlitePool, kind: Kind, configured: Option<&str>) -> Result<Option<Tidied>, sqlx::Error> {
 	let now = crate::handlers::rust_rounds::now();
 	match crate::mailbox::pass_subject(db, configured).await? {
-		Owner::Subject(subject) => tidy(db, kind, Some(subject.as_str()), &Folders::server(kind), &now).await,
-		Owner::NoAccount => tidy(db, kind, None, &Folders::server(kind), &now).await,
+		Owner::Subject(subject) => tidy(db, kind, Some(subject.as_str()), &Folders::server(kind), &now).await.map(Some),
+		Owner::NoAccount => tidy(db, kind, None, &Folders::server(kind), &now).await.map(Some),
 		// Whose is not known: nothing is removed on a guess.
-		Owner::Several => Ok(Tidied::default()),
+		Owner::Several => Ok(None),
 	}
 }
 
 /// What a tidy left on the drive, or could not look for, held open until one
 /// leaves nothing (#1183): a copy of a take may be among it. A tidy that
-/// ended on a storage failure looked at nothing whole, and leaves it as it
-/// stands; its caller says that at error.
-fn hold_tidy(kind: Kind, tidied: &Result<Tidied, sqlx::Error>) {
-	if let Ok(tidied) = tidied {
+/// looked at nothing, or ended on a storage failure (said at error by its
+/// caller), leaves it as it stands.
+fn hold_tidy(kind: Kind, tidied: &Result<Option<Tidied>, sqlx::Error>) {
+	if let Ok(Some(tidied)) = tidied {
 		failure::open(spec(kind).tidy, tidied.failed);
 	}
 }
@@ -1105,6 +1111,9 @@ pub(crate) async fn observe(essays: &Path, renders: &Path, status: &Path) -> Opt
 		.iter()
 		.filter(|(name, _)| name.ends_with(".refused.log") && !name.starts_with('.'))
 		.count();
+	// Read for whether it reads: `tally` takes a video it can't see as one
+	// not made yet.
+	entries(renders, &mut unread).await;
 	if unread > 0 {
 		return None;
 	}
@@ -1216,9 +1225,9 @@ async fn observe_renders(kind: Kind) {
 }
 
 /// What a tick saw, as metrics. One that could not read a folder makes them
-/// unknown (`NaN`, never 0, which would clear the alerts that read them) and
-/// logs, and it and an unreadable worker `last-pass` are held open until a
-/// tick reads them (#1183).
+/// unknown (`NaN`, never 0, which reads as nothing wrong) and logs. The alerts
+/// on those gauges are silent meanwhile, so it, and an unreadable worker
+/// `last-pass`, are held open until a tick reads them (#1183).
 fn record_seen(kind: Kind, seen: Option<&Seen>) {
 	let step = spec(kind).observe;
 	if let Some(seen) = seen {
@@ -1539,6 +1548,7 @@ mod tests {
 		std::fs::write(&file, b"").unwrap();
 		assert_eq!(observe(&file, &folders.renders, &folders.status).await, None, "the essays given");
 		assert_eq!(observe(&folders.essays, &folders.renders, &file).await, None, "the worker's status");
+		assert_eq!(observe(&folders.essays, &file, &folders.status).await, None, "what the worker made");
 
 		let recorder = DebuggingRecorder::new();
 		let snapshotter = recorder.snapshotter();
@@ -1570,29 +1580,47 @@ mod tests {
 	async fn a_tidy_that_cannot_read_a_folder_is_held_open_until_one_leaves_nothing() {
 		let (pool, dir) = (pool().await, tempfile::tempdir().unwrap());
 		let mut folders = folders(dir.path());
-		let clean = tidy(&pool, Kind::RustRounds, None, &folders, AFTER).await;
-		assert_eq!(clean.as_ref().unwrap().failed, 0, "folders not made yet hold nothing");
+		let clean = tidy(&pool, Kind::RustRounds, None, &folders, AFTER).await.map(Some);
+		assert_eq!(clean.as_ref().unwrap(), &Some(Tidied::default()), "folders not made yet hold nothing");
 		let file = dir.path().join("a-file");
 		std::fs::write(&file, b"").unwrap();
 		folders.work = file;
-		let left = tidy(&pool, Kind::RustRounds, None, &folders, AFTER).await;
-		assert_eq!(left.as_ref().unwrap().failed, 1);
+		let left = tidy(&pool, Kind::RustRounds, None, &folders, AFTER).await.map(Some);
+		assert_eq!(left.as_ref().unwrap().as_ref().unwrap().failed, 1);
 
 		let recorder = DebuggingRecorder::new();
 		let snapshotter = recorder.snapshotter();
-		metrics::with_local_recorder(&recorder, || hold_tidy(Kind::RustRounds, &left));
-		assert_eq!(held::open(&snapshotter, Step::RustEssaysTidy), Some(1.0));
-		// A snapshot drains the gauge, so each level is set over a sentinel.
-		metrics::with_local_recorder(&recorder, || {
-			failure::open(Step::RustEssaysTidy, 9);
-			hold_tidy(Kind::RustRounds, &Err(sqlx::Error::PoolClosed));
-		});
-		assert_eq!(held::open(&snapshotter, Step::RustEssaysTidy), Some(9.0), "a storage failure leaves it");
-		metrics::with_local_recorder(&recorder, || {
-			failure::open(Step::RustEssaysTidy, 9);
-			hold_tidy(Kind::RustRounds, &clean);
-		});
-		assert_eq!(held::open(&snapshotter, Step::RustEssaysTidy), Some(0.0));
+		for (kind, step) in [(Kind::RustRounds, Step::RustEssaysTidy), (Kind::Interview, Step::InterviewEssaysTidy)] {
+			// A snapshot drains the gauge, so each level is set over a sentinel.
+			let level = |tidied| {
+				metrics::with_local_recorder(&recorder, || {
+					failure::open(step, 9);
+					hold_tidy(kind, tidied);
+				});
+				held::open(&snapshotter, step)
+			};
+			assert_eq!(level(&left), Some(1.0));
+			assert_eq!(level(&Err(sqlx::Error::PoolClosed)), Some(9.0), "a storage failure leaves it");
+			assert_eq!(level(&Ok(None)), Some(9.0), "so does a tidy that looked at nothing");
+			assert_eq!(level(&clean), Some(0.0));
+		}
+	}
+
+	/// #1183: whether an essay owed is overdue, not read, is held open, each
+	/// kind its own, until a pass reads it.
+	#[test]
+	fn an_overdue_that_was_not_read_is_held_open() {
+		let recorder = DebuggingRecorder::new();
+		let snapshotter = recorder.snapshotter();
+		for (kind, step) in [(Kind::RustRounds, Step::RustEssaysOverdue), (Kind::Interview, Step::InterviewEssaysOverdue)] {
+			for (overdue, level) in [(Err(sqlx::Error::PoolClosed), 1.0), (Ok(true), 0.0), (Ok(false), 0.0)] {
+				metrics::with_local_recorder(&recorder, || {
+					failure::open(step, 9);
+					record_owed(kind, &overdue);
+				});
+				assert_eq!(held::open(&snapshotter, step), Some(level), "{overdue:?}");
+			}
+		}
 	}
 
 	/// HEARD1: a take home judged garbled, failed or nothing said may be a

@@ -116,8 +116,8 @@ pub fn record_renders_unknown(kind: Kind) {
 /// Whether an essay home is owed has passed its Monday unrendered.
 ///
 /// Not given to the worker by its Monday at home (`feeds::renders::overdue`,
-/// paulgsc/some-ui#3478): 1 or 0, set by each pass, and `NaN` when the pass
-/// could not read it (#1183). The render gauges above count only essays
+/// paulgsc/some-ui#3478): 1 or 0, set by each pass, and `NaN` when a pass's
+/// read of it failed (#1183). The render gauges above count only essays
 /// given, so a week whose essay never came read as quiet.
 pub fn record_overdue(kind: Kind, overdue: Option<bool>) {
 	gauge(kind, Gauge::OwedOverdue).set(overdue.map_or(f64::NAN, |overdue| if overdue { 1.0 } else { 0.0 }));
@@ -148,7 +148,7 @@ mod tests {
 	}
 
 	/// #1183 (OA6): what a tick or pass could not read is `NaN` on exactly
-	/// the gauges it sets when it can, never 0, which would clear an alert.
+	/// the gauges it sets when it can, never 0, which reads as nothing wrong.
 	#[test]
 	fn what_was_not_read_is_unknown_on_every_gauge_it_sets() {
 		let names = |set: &[(String, f64)]| set.iter().map(|(name, _)| name.clone()).collect::<Vec<_>>();
