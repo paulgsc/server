@@ -340,7 +340,7 @@ pub(crate) async fn file_for_prompt(conn: &mut sqlx::SqliteConnection, subject: 
 /// 401 without a session, 403 from an untrusted origin, 422 naming each
 /// refused field (a stamp that is no moment, a blank text, one the mailbox
 /// would refuse as audio or a Drive link; an ask's stamp more than 5 minutes
-/// ahead of home's clock, an ask that is neither `try` nor `focus`, a `due`
+/// ahead of home's clock, an ask that is not `try`, `focus` or `reading`, a `due`
 /// outside its 28 days, a `ref` of the wrong shape), 409 for anything else
 /// under a held stamp, and 500 for a storage failure.
 #[axum::debug_handler(state = crate::AppState)]
@@ -820,6 +820,29 @@ mod tests {
 		assert_eq!((pending[0].folder.as_str(), pending[0].name.clone()), ("prompt", stamp.clone() + ".prompt.json"));
 		let file: Value = serde_json::from_slice(&pending[0].body).unwrap();
 		assert_eq!(file, json!({ "schema": "some-ui.rust-ask/1", "prompt": stamp, "ask": "try", "due": due, "ref": paste }));
+	}
+
+	/// RR40 (paulgsc/some-ui#4156): an ask about a reflection is kept and
+	/// filed as the others are, naming it by its `ref` alone.
+	#[tokio::test]
+	async fn a_reading_ask_is_kept_and_filed_by_its_ref() {
+		let state = state().await;
+		let phone = session(&state, A).await;
+		let (stamp, due) = rust_now(60);
+		let of_ref = "2026-w51:RR-101:reading:2:2026-12-20T20:00:00.000Z";
+		let sent = json!({ "stamp": stamp, "ask": "reading", "due": due, "ref": of_ref });
+		assert_eq!(
+			put_prompt(state.clone(), Some(&phone), &stamp, &sent).await,
+			(StatusCode::OK, json!({ "change": "added", "prompt": sent }))
+		);
+		let mut conn = state.pool.acquire().await.unwrap();
+		let pending = mailbox_repo::pending_outgoing(&mut conn, A, "", 10).await.unwrap();
+		assert_eq!(pending.len(), 1, "the ask alone");
+		let file: Value = serde_json::from_slice(&pending[0].body).unwrap();
+		assert_eq!(
+			file,
+			json!({ "schema": "some-ui.rust-ask/1", "prompt": stamp, "ask": "reading", "due": due, "ref": of_ref })
+		);
 	}
 
 	#[tokio::test]

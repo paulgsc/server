@@ -41,6 +41,10 @@
 //!                                   focus: [{ at, take, recordedAt }],
 //!                                   reflections: [{ ticket, reading, at, take, recordedAt }] },
 //!                                   or a JSON 404
+//! GET /rust-weeks/:id/replies     → { week, replies: [{ ref, at, outcome, reply? }] }: what came of each
+//!                                   reflection said on a reading of the week and answered, in the
+//!                                   order asked (RR40): `replied` with its `reply`, by paragraph,
+//!                                   or `refused`; a JSON 404 for no week
 //! PUT /rust-round-log/sessions/:id → { change, id, revision }: the body is one session of the
 //!                                   card-era log; 201 added or extended, 200 the same again,
 //!                                   409 one that drops or changes what home holds, 422 why,
@@ -138,6 +142,7 @@ where
 		.put("/rust-weeks/:id/sent", record::put_sent)
 		.put("/rust-weeks/:id/pastes/:at", record::put_paste)
 		.get("/rust-weeks/:id/record", record::get_record)
+		.get("/rust-weeks/:id/replies", record::get_replies)
 		// One past the ceiling, as a round's: the 422 names it, longer is a 413.
 		.put("/rust-round-log/sessions/:id", record::put_session.layer(DefaultBodyLimit::max(SESSION_CEILING + 1)))
 		.get("/rust-round-log/sessions", record::list_sessions)

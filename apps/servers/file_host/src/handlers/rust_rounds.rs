@@ -605,7 +605,7 @@ mod tests {
 		let state = state().await;
 		let browser = session(&state, A, Carrier::Cookie).await;
 		let app = module().into_table_router().with_state(state);
-		assert_eq!(module().descriptors().count(), 14);
+		assert_eq!(module().descriptors().count(), 15);
 		let body = round("indexing-01", "fn main() {}\n");
 		for (method, path) in [
 			(Method::GET, "/rust-rounds"),
@@ -616,6 +616,7 @@ mod tests {
 			(Method::PUT, "/rust-weeks/2026-w46/sent"),
 			(Method::PUT, "/rust-weeks/2026-w46/pastes/2026-11-10T08:00:00.000Z"),
 			(Method::GET, "/rust-weeks/2026-w46/record"),
+			(Method::GET, "/rust-weeks/2026-w46/replies"),
 			(Method::PUT, "/rust-round-log/sessions/s1"),
 			(Method::GET, "/rust-round-log/sessions"),
 			(Method::GET, "/rust-round-log/sessions/s1"),
@@ -1588,6 +1589,49 @@ mod tests {
 			"focus said after the deadline is listed; B's is not"
 		);
 		assert_eq!(record["unanswered"], json!(["QM-1", "QM-2", "QM-3"]), "friction, focus and reflections answer nothing");
+	}
+
+	/// RR40 (paulgsc/some-ui#4156): a held ask about a reflection and the
+	/// routine's answer to it, held in `brief`, are read back as the week's
+	/// replies: the caller's own only, none
+	/// before an answer, and a `404` for a week home doesn't hold.
+	#[tokio::test]
+	async fn a_weeks_replies_are_what_the_routine_answered_its_reflections() {
+		const REPLIES: &str = "/rust-weeks/2026-w40/replies";
+		let state = state().await;
+		let pool = state.pool.clone();
+		let phone = session(&state, A, Carrier::Bearer).await;
+		let other = session(&state, B, Carrier::Bearer).await;
+		let app = module().into_table_router().with_state(state);
+		hold_dated_week(&pool, A, 1, "2026-w40", "2026-09-28T00:00:00-07:00", "2026-10-04T23:59:00-07:00").await;
+		hold_dated_week(&pool, B, 1, "2026-w40", "2026-09-28T00:00:00-07:00", "2026-10-04T23:59:00-07:00").await;
+		let of_ref = "2026-w40:QM-1:reading:2:2026-10-01T09:00:00.000Z";
+		let ask = json!({ "stamp": "rust-20261001T090100000Z", "ask": "reading", "due": "2026-10-02T13:00:00.000Z", "ref": of_ref });
+		let now = "2026-10-01T09:02:00.000Z".parse().unwrap();
+		drama_prompt_repo::put_prompt(&mut pool.acquire().await.unwrap(), A, "rust-20261001T090100000Z", ask.to_string().as_bytes(), now)
+			.await
+			.unwrap();
+		let none = json!({ "week": "2026-w40", "replies": [] });
+		let (status, _, replies) = call(&app, Method::GET, REPLIES, Some(&phone), None, b"").await;
+		assert_eq!((status, &replies), (StatusCode::OK, &none), "asked, not answered yet");
+		let answer = json!({
+			"schema": "some-ui.rust-answer/1", "prompt": "rust-20261001T090100000Z", "at": "2026-10-02T13:04:00.000Z",
+			"outcome": "replied", "reply": ["You had the drop order right.", "The borrow ends at its last use."],
+		});
+		hold_file(&pool, A, 2, "rust-answer-20261001T090100000Z.json", &answer.to_string()).await;
+		let (status, _, replies) = call(&app, Method::GET, REPLIES, Some(&phone), None, b"").await;
+		assert_eq!(status, StatusCode::OK);
+		assert_eq!(
+			replies,
+			json!({ "week": "2026-w40", "replies": [
+				{ "ref": of_ref, "at": "2026-10-02T13:04:00.000Z", "outcome": "replied", "reply": ["You had the drop order right.", "The borrow ends at its last use."] },
+			] })
+		);
+		assert_eq!(call(&app, Method::GET, REPLIES, Some(&other), None, b"").await.2, none, "another subject's are not B's");
+		assert_eq!(call(&app, Method::GET, REPLIES, None, None, b"").await.0, StatusCode::UNAUTHORIZED);
+		for missing in ["/rust-weeks/2026-w41/replies", "/rust-weeks/nope/replies"] {
+			assert_eq!(call(&app, Method::GET, missing, Some(&phone), None, b"").await.0, StatusCode::NOT_FOUND, "{missing}");
+		}
 	}
 
 	/// Before the deadline every send is a draft: a later one replaces it, an
