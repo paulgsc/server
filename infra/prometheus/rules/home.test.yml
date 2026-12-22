@@ -90,15 +90,39 @@ tests:
       - series: 'mailbox_poll_alive_timestamp_seconds{job="file_host"}'
         values: '0x20'
     alert_rule_test:
-      - eval_time: 3m
+      - eval_time: 6m
         alertname: MailboxPollerStale
         exp_alerts: []
-      - eval_time: 5m
+      - eval_time: 8m
         alertname: MailboxPollerStale
         exp_alerts:
           - exp_labels:
               objective: MI3
               says: "The Jobs mailbox poller has not started a pass within its interval, its budget and a minute."
+
+  - name: a Snips pickup that runs out its whole 300 s is not a stale poller (#1234)
+    interval: 1m
+    input_series:
+      - series: 'mailbox_poll_enabled{job="file_host"}'
+        values: '1x20'
+      - series: 'mailbox_poll_interval_seconds{job="file_host"}'
+        values: '3600x20'
+      - series: 'mailbox_poll_last_attempt_timestamp_seconds{job="file_host"}'
+        values: '0x20'
+      # Stamped as the pickup starts (60), then not until the pass ends 300 s
+      # later: 5 minutes old at 6m, past the 240 s it was once told at.
+      - series: 'mailbox_poll_alive_timestamp_seconds{job="file_host"}'
+        values: '0 60 60 60 60 60 60 360 420 480 540 600 660 720 780 840 900 960 1020 1080 1140'
+    alert_rule_test:
+      - eval_time: 6m
+        alertname: MailboxPollerStale
+        exp_alerts: []
+      - eval_time: 6m45s
+        alertname: MailboxPollerStale
+        exp_alerts: []
+      - eval_time: 12m
+        alertname: MailboxPollerStale
+        exp_alerts: []
 
   - name: a bell home has not held for 30 minutes is said, and a held or switched-off one is not (#500)
     interval: 1m

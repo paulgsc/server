@@ -127,6 +127,17 @@ pub const SETTLE: Duration = Duration::from_secs(900);
 /// in minutes, not after an hour-long interval (MI3).
 pub const HEARTBEAT: Duration = Duration::from_secs(60);
 
+/// How long the loop may go without saying it is alive before
+/// `MailboxPollerStale` tells (`infra/prometheus/rules/home.yml`, which names
+/// the same number): a heartbeat, the longest thing it does between two
+/// stamps, and a minute. That is the Snips pickup, which stamps as it starts;
+/// the mailbox's own work before it ends sooner (120 s, AS4). It was 240 s,
+/// shorter than the pickup's own deadline, so a slow GitHub read as a dead
+/// poller (the owner, 2026-12-22, on paulgsc/server#1234).
+const STALE_AFTER: Duration = Duration::from_secs(420);
+
+const _: () = assert!(HEARTBEAT.as_secs() + crate::snips::PASS_DEADLINE.as_secs() + 60 <= STALE_AFTER.as_secs());
+
 /// How often the idle pass loop stamps the routine watch.
 ///
 /// [`crate::routine_watch::stamp`] runs between passes. Each pass stamps it too,
@@ -399,8 +410,9 @@ fn spawn(state: &AppState, context: MailboxContext) {
 /// longer than `unheld` and a pass (MI4).
 /// `mailbox_poll_interval_seconds` says which applies while the loop waits.
 /// While idle the loop stamps that it is alive every [`HEARTBEAT`], and runs
-/// `watch` every [`WATCH`]; during a pass it does neither, so a hung pass
-/// reads as stale, and `watch` never races a pass's own stamp.
+/// `watch` every [`WATCH`]; during a pass it does neither, but for the one
+/// stamp as the Snips pickup starts ([`STALE_AFTER`]), so a hung pass reads
+/// as stale, and `watch` never races a pass's own stamp.
 async fn run_passes<F, Fut, W, WFut>(wake: &bell::Wake, held: Duration, unheld: Duration, cancel: &tokio_util::sync::CancellationToken, mut pass: F, mut watch: W)
 where
 	F: FnMut(bell::Cause) -> Fut,
@@ -573,6 +585,9 @@ pub(crate) async fn put_lists<T: mailbox_kit::MailboxTransport>(mailbox: &Mailbo
 /// pass failed (`snips_pickup_pass_failing`), so `tick` does not count the
 /// pass as settled and the next one comes `UNHELD` later, not the held hour.
 async fn pick_up_snips(db: &SqlitePool, capture: &crate::snips::GitHub, mailbox: &Mailbox<ReqwestTransport>, listed: &tokio::sync::Mutex<Lists>) -> bool {
+	// The mailbox's own work is done, and what follows has its own deadline,
+	// so the stale alert's clock starts again here (#1234).
+	crate::metrics::mailbox::record_alive();
 	let (essays, folders) = (std::path::Path::new(crate::cards_essays::ESSAYS_FOLDER), crate::snips::Folders::server());
 	// The one pass loop is the only caller, so this never waits.
 	let mut listed = listed.lock().await;

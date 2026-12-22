@@ -51,12 +51,17 @@ groups:
         # C64): 900 s while home doesn't hold it, so 1,080 s as before the
         # bell; 3,600 s while it does (owner, 2026-11-10), when every put
         # rings and an hour without a pass is normal. So the loop also stamps
-        # that it is alive every minute while idle and after each pass, never
-        # during one: stale past the heartbeat, the budget and 60 s (240 s)
-        # means the task died or a pass hangs, in either mode.
+        # that it is alive every minute while idle, as a pass turns to its
+        # Snips pickup, and after each pass, never otherwise during one: stale
+        # past the heartbeat, the pickup's deadline (300 s,
+        # snips::PASS_DEADLINE, longer than the budget) and 60 s (420 s,
+        # mailbox::STALE_AFTER) means the task died or a pass hangs, in either
+        # mode. It was 240 s, which a pickup inside its deadline could pass
+        # (#1234; the owner, 2026-12-22, so a real hang is told 3 minutes
+        # later).
         expr: |
           (
-            (time() - max(mailbox_poll_alive_timestamp_seconds)) > 60 + 120 + 60
+            (time() - max(mailbox_poll_alive_timestamp_seconds)) > 60 + 300 + 60
             or
             (time() - max(mailbox_poll_last_attempt_timestamp_seconds))
               > max(mailbox_poll_interval_seconds) + 120 + 60
