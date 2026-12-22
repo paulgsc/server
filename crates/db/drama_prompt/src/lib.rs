@@ -34,9 +34,9 @@
 //!   `git grep -n drama_prompt -- '*.rs'` shows no other writer.
 
 use chrono::{DateTime, Duration, SecondsFormat, Utc};
-use rust_round_repo::week::is_week_id;
 use serde::{Deserialize, Serialize};
 use sqlx::SqliteConnection;
+use voice_repo::RustRef;
 
 /// A refused field and why, as `file_host` answers it in a `422`.
 pub type Problem = (&'static str, &'static str);
@@ -145,14 +145,6 @@ impl AskKind {
 	#[must_use]
 	pub fn named(name: &str) -> Option<Self> {
 		[Self::Try, Self::Focus].into_iter().find(|kind| kind.as_str() == name)
-	}
-
-	/// The middle part of the `ref` this kind names: `PASTE` or `FOCUS`.
-	const fn names(self) -> &'static str {
-		match self {
-			Self::Try => "PASTE",
-			Self::Focus => "FOCUS",
-		}
 	}
 }
 
@@ -314,11 +306,12 @@ fn instant(at: &str) -> Option<DateTime<Utc>> {
 /// [`canonical`] form. Shape only: nothing here reads the take or paste.
 #[must_use]
 pub fn is_ask_ref(kind: AskKind, of_ref: &str) -> bool {
-	let mut parts = of_ref.splitn(3, ':');
-	let (Some(week), Some(names), Some(at)) = (parts.next(), parts.next(), parts.next()) else {
-		return false;
+	let at = match (kind, RustRef::parse(of_ref)) {
+		(AskKind::Try, Some(RustRef::Paste { at, .. })) | (AskKind::Focus, Some(RustRef::Focus { at, .. })) => at,
+		(AskKind::Try | AskKind::Focus, _) => return false,
 	};
-	is_week_id(week) && names == kind.names() && instant(at).is_some()
+	// Read again for the leap second the mailbox does not take.
+	instant(at).is_some()
 }
 
 /// Why the Jobs mailbox would refuse a prompt whose text this is.
@@ -528,8 +521,7 @@ pub async fn put_prompt(conn: &mut SqliteConnection, subject: &str, stamp: &str,
 
 /// The week and the instant a paste's ref names, `<week>:PASTE:<at>`.
 fn paste_named(of_ref: &str) -> Option<(&str, DateTime<Utc>)> {
-	let mut parts = of_ref.splitn(3, ':');
-	let (Some(week), Some("PASTE"), Some(at)) = (parts.next(), parts.next(), parts.next()) else {
+	let Some(RustRef::Paste { week, at }) = RustRef::parse(of_ref) else {
 		return None;
 	};
 	Some((week, instant(at)?))

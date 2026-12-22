@@ -2,9 +2,10 @@
 //!
 //! [`RustRef`] is the one reading of an [`Of::RustRound`](crate::Of::RustRound)
 //! note's `ref`: the store takes a note only when it parses, and every
-//! reader (a week's record, the take library, an ask that names a take)
-//! matches on it, so a form added here does not compile until each says what
-//! it is there.
+//! reader reads it as this. A week's record ([`week_takes`](crate::week_takes))
+//! and the take library ([`about`](crate::about)) match every form, so one
+//! added here does not compile until both say what it is there; an ask
+//! (`drama_prompt_repo::is_ask_ref`) names only the form its kind takes.
 
 use crate::{instant, is_note_id};
 use rust_round_repo::{
