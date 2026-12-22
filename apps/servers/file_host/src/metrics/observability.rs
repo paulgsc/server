@@ -9,7 +9,7 @@ use std::time::Duration;
 use thiserror::Error;
 use tracing::{Event, Level, Subscriber};
 use tracing_subscriber::{
-	filter::{filter_fn, FilterExt, LevelFilter},
+	filter::{dynamic_filter_fn, FilterExt, LevelFilter},
 	layer::{Context, Layer, SubscriberExt},
 	registry::{LookupSpan, Registry},
 	util::SubscriberInitExt,
@@ -62,11 +62,14 @@ where
 /// before they were counted, so no alert heard them (#1186). So the filter is
 /// `said`'s alone.
 ///
-/// The count is a plain layer, never a filtered one, and both sides hint at
-/// the most verbose level they read. Without a hint every level is on, and a
-/// caller that only asks whether a level is enabled (`sqlx` does, after each
-/// statement) leaves a filtered layer's answer behind for the next event on
-/// that thread: an `ERROR`, which would then be neither counted nor said.
+/// A caller that only asks whether a level is on (`enabled!`, or `sqlx` after
+/// each statement) and then says nothing leaves a filtered layer's "no" behind
+/// for the next event on that thread. An `ERROR` whose callsite is known to be
+/// on is not asked about again, so it would take that "no" and be lost. So
+/// the count is a plain layer, which no filter answers for, and `loggable` is
+/// a dynamic filter, asked at every event that may be said, which overwrites
+/// it. The level hints save the work: with none, every level is on, and each
+/// such caller is told yes.
 ///
 /// Whatever `rust_log` says, `auth::loggable` holds back what no log line may
 /// carry: the `WebAuthn` library's own debug spans record whole credentials.
@@ -76,7 +79,7 @@ where
 	L: Layer<Registry> + Send + Sync,
 {
 	// `TRACE` is no limit: `rust_log`'s own hint is the lower.
-	let loggable = filter_fn(crate::auth::loggable).with_max_level_hint(LevelFilter::TRACE);
+	let loggable = dynamic_filter_fn(|metadata, _| crate::auth::loggable(metadata)).with_max_level_hint(LevelFilter::TRACE);
 	tracing_subscriber::registry().with(said.with_filter(rust_log.and(loggable))).with(ErrorEventMetricsLayer)
 }
 
