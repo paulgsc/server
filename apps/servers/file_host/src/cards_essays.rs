@@ -312,17 +312,35 @@ async fn tidy_tick(db: &SqlitePool, configured: Option<&str>, fetching: bool, de
 		Ok(given) => pass::tidy(db, &given, &chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true)).await,
 		Err(err) => Err(err),
 	};
+	hold_tidy(&tidied);
 	match tidied {
 		Ok(done) if done == pass::Tidied::default() => {}
-		Ok(done) => info!(
+		Ok(done) if done.failed > 0 => warn!(
 			takes_removed = done.takes_removed,
 			taken_back = done.taken_back,
 			withdrawn = done.withdrawn,
 			removed = done.removed,
 			failed = done.failed,
+			"cards essays: files that could not be removed are tried again next minute"
+		),
+		Ok(done) => info!(
+			takes_removed = done.takes_removed,
+			taken_back = done.taken_back,
+			withdrawn = done.withdrawn,
+			removed = done.removed,
 			"cards essays tidied"
 		),
 		Err(_) => error!(error = "storage", "cards essays tidy failed"),
+	}
+}
+
+/// What a tidy left on the drive, or could not look for, held open until one
+/// leaves nothing (#1183): a copy of a take may be among it. A tidy that
+/// ended on a storage failure looked at nothing whole, and leaves it as it
+/// stands; its caller says that at error.
+fn hold_tidy(tidied: &Result<pass::Tidied, sqlx::Error>) {
+	if let Ok(tidied) = tidied {
+		crate::failure::open(crate::failure::Step::CardsEssaysTidy, tidied.failed);
 	}
 }
 
@@ -370,12 +388,13 @@ pub async fn disk() -> crate::call_weeks::render::Disk {
 }
 
 /// What the render worker has made, as metrics. A failing read makes them
-/// unknown (`NaN`, never the last values, #1227) and logs, and is held open
-/// until a tick reads it.
+/// unknown (`NaN`, never the last values, #1227) and logs, and it and an
+/// unreadable worker `last-pass` are held open until a tick reads them.
 async fn observe_renders(db: &SqlitePool) {
 	if let Ok(seen) = observe(db, Path::new(RENDERS_FOLDER), Path::new(STATUS_FOLDER)).await {
 		crate::metrics::cards_essays::record_renders(&seen);
-		crate::failure::open(crate::failure::Step::CardsEssaysObserve, 0);
+		let unread = seen.worker_last_pass == crate::call_weeks::render::Reading::Unreadable;
+		crate::failure::open(crate::failure::Step::CardsEssaysObserve, usize::from(unread));
 	} else {
 		warn!(error = "storage", "cards essay render observation failed");
 		crate::metrics::cards_essays::record_renders_unknown();
