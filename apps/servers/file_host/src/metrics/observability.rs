@@ -11,7 +11,7 @@ use tracing::{Event, Level, Subscriber};
 use tracing_subscriber::{
 	filter::{filter_fn, FilterExt, LevelFilter},
 	layer::{Context, Layer, SubscriberExt},
-	registry::LookupSpan,
+	registry::{LookupSpan, Registry},
 	util::SubscriberInitExt,
 	EnvFilter,
 };
@@ -40,6 +40,12 @@ impl<S> Layer<S> for ErrorEventMetricsLayer
 where
 	S: Subscriber + for<'lookup> LookupSpan<'lookup>,
 {
+	/// Only `ERROR` is read, so a module `RUST_LOG` turns off costs nothing
+	/// below it.
+	fn max_level_hint(&self) -> Option<LevelFilter> {
+		Some(LevelFilter::ERROR)
+	}
+
 	fn on_event(&self, event: &Event<'_>, _ctx: Context<'_, S>) {
 		let metadata = event.metadata();
 		if metadata.level() == &Level::ERROR {
@@ -53,19 +59,25 @@ where
 ///
 /// `RUST_LOG` is what a person wants to read, never what counts: as a filter
 /// over both, a directive that quiets a module (`foo=off`) dropped its errors
-/// before they were counted, so no alert heard them (#1186). So each has its
-/// own filter.
+/// before they were counted, so no alert heard them (#1186). So the filter is
+/// `said`'s alone.
+///
+/// The count is a plain layer, never a filtered one, and both sides hint at
+/// the most verbose level they read. Without a hint every level is on, and a
+/// caller that only asks whether a level is enabled (`sqlx` does, after each
+/// statement) leaves a filtered layer's answer behind for the next event on
+/// that thread: an `ERROR`, which would then be neither counted nor said.
 ///
 /// Whatever `rust_log` says, `auth::loggable` holds back what no log line may
 /// carry: the `WebAuthn` library's own debug spans record whole credentials.
 /// Every `ERROR` passes it, and the count takes only an event's target.
-fn counted_and_said<S, L>(said: L, rust_log: EnvFilter) -> impl Layer<S>
+fn counted_and_said<L>(said: L, rust_log: EnvFilter) -> impl Subscriber + Send + Sync
 where
-	S: Subscriber + for<'lookup> LookupSpan<'lookup>,
-	L: Layer<S>,
+	L: Layer<Registry> + Send + Sync,
 {
-	let said = said.with_filter(rust_log.and(filter_fn(crate::auth::loggable)));
-	ErrorEventMetricsLayer.with_filter(LevelFilter::ERROR).and_then(said)
+	// `TRACE` is no limit: `rust_log`'s own hint is the lower.
+	let loggable = filter_fn(crate::auth::loggable).with_max_level_hint(LevelFilter::TRACE);
+	tracing_subscriber::registry().with(said.with_filter(rust_log.and(loggable))).with(ErrorEventMetricsLayer)
 }
 
 #[derive(Error, Debug)]
@@ -134,7 +146,7 @@ impl OtelGuard {
 		let env_filter = EnvFilter::try_new(rust_log)?;
 
 		let said = telemetry_layer.and_then(tracing_subscriber::fmt::layer().with_target(true));
-		tracing_subscriber::registry().with(counted_and_said(said, env_filter)).init();
+		counted_and_said(said, env_filter).init();
 
 		tracing::info!(
 			service_name = SERVICE_NAME,
@@ -177,25 +189,29 @@ const fn sampler() -> Sampler {
 
 #[cfg(test)]
 mod tests {
-	use super::{counted_and_said, EnvFilter};
+	use super::{counted_and_said, EnvFilter, LevelFilter, Subscriber as _};
 	use crate::privacy::Captured;
 	use metrics_util::debugging::{DebugValue, DebuggingRecorder};
-	use tracing_subscriber::layer::SubscriberExt;
 
-	/// The lines said, and the errors counted, of an error, a warning and a
-	/// credential library's debug event under `rust_log`.
+	/// The lines said, and the errors counted, of an error, a warning, a
+	/// credential library's debug event, and an error after a caller asked
+	/// whether debug is on, under `rust_log`.
 	fn under(rust_log: &str) -> (Vec<String>, u64) {
 		let captured = Captured::default();
-		let layers = || counted_and_said(captured.clone(), EnvFilter::try_new(rust_log).unwrap());
+		let subscriber = || counted_and_said(captured.clone(), EnvFilter::try_new(rust_log).unwrap());
 		// A second live dispatcher, as `privacy::CaptureGuard` says why.
-		let _second = tracing::Dispatch::new(tracing_subscriber::registry().with(layers()));
-		let _default = tracing::subscriber::set_default(tracing_subscriber::registry().with(layers()));
+		let _second = tracing::Dispatch::new(subscriber());
+		let _default = tracing::subscriber::set_default(subscriber());
 		let recorder = DebuggingRecorder::new();
 		let snapshotter = recorder.snapshotter();
 		metrics::with_local_recorder(&recorder, || {
 			tracing::error!("broke");
 			tracing::warn!("odd");
 			tracing::debug!(target: "webauthn_rs::core", "a credential");
+			for _ in 0..2 {
+				let _asked = tracing::enabled!(tracing::Level::DEBUG);
+				tracing::error!("broke again");
+			}
 		});
 		let counted = snapshotter
 			.snapshot()
@@ -215,9 +231,26 @@ mod tests {
 	#[test]
 	fn an_error_is_counted_whatever_rust_log_says() {
 		let said = |lines: &[&str]| lines.iter().map(|line| String::from("message=") + line).collect::<Vec<_>>();
-		assert_eq!(under("off"), (said(&[]), 1));
-		assert_eq!(under("info,file_host=off"), (said(&[]), 1), "the module's own directive");
-		assert_eq!(under("error"), (said(&["broke"]), 1));
-		assert_eq!(under("trace"), (said(&["broke", "odd"]), 1), "a credential is never said");
+		assert_eq!(under("off"), (said(&[]), 3));
+		assert_eq!(under("info,file_host=off"), (said(&[]), 3), "the module's own directive");
+		assert_eq!(under("error"), (said(&["broke", "broke again", "broke again"]), 3));
+		assert_eq!(under("info,async_nats=warn"), (said(&["broke", "odd", "broke again", "broke again"]), 3), "home's");
+		assert_eq!(under("info,sqlx=debug"), (said(&["broke", "odd", "broke again", "broke again"]), 3), "a library turned up");
+		assert_eq!(under("trace"), (said(&["broke", "odd", "broke again", "broke again"]), 3), "a credential is never said");
+	}
+
+	/// The most verbose level the process reads is `RUST_LOG`'s, and `ERROR`
+	/// at least: with none, a caller that asks whether debug is on would be
+	/// told yes, and do the work.
+	#[test]
+	fn the_most_verbose_level_read_is_rust_logs_or_error() {
+		for (rust_log, level) in [
+			("off", LevelFilter::ERROR),
+			("info,async_nats=warn", LevelFilter::INFO),
+			("info,sqlx=debug", LevelFilter::DEBUG),
+		] {
+			let subscriber = counted_and_said(Captured::default(), EnvFilter::try_new(rust_log).unwrap());
+			assert_eq!(subscriber.max_level_hint(), Some(level), "{rust_log}");
+		}
 	}
 }
