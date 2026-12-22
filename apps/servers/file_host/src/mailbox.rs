@@ -568,8 +568,8 @@ pub(crate) async fn put_lists<T: mailbox_kit::MailboxTransport>(mailbox: &Mailbo
 }
 
 /// The snips, pages and walks pickup's pass (`crate::snips`), after the mailbox's
-/// own work, then each capture list it made put in the mailbox: counts and
-/// kinds, never a token, URL or record. True when the
+/// own work, then each capture list it made put in the mailbox: counts, kinds
+/// and each bundle's key, never a token, URL or record. True when the
 /// pass failed (`snips_pickup_pass_failing`), so `tick` does not count the
 /// pass as settled and the next one comes `UNHELD` later, not the held hour.
 async fn pick_up_snips(db: &SqlitePool, capture: &crate::snips::GitHub, mailbox: &Mailbox<ReqwestTransport>, listed: &tokio::sync::Mutex<Lists>) -> bool {
@@ -615,13 +615,28 @@ async fn pick_up_snips(db: &SqlitePool, capture: &crate::snips::GitHub, mailbox:
 			warn!(put = put.put, settled = ?put.settled, failed = ?put.failed, "Snips lists not all put in the mailbox; asked again next pass");
 		}
 	}
+	log_pickup(&done);
+	failing
+}
+
+/// The pickup's log line, when it did something or something went wrong:
+/// counts, and each bundle by family and key (`snips::Picked::took`), so what
+/// a pass fetched is read off the log, not worked out from the queue's order
+/// (#1191).
+fn log_pickup(done: &Result<crate::snips::Picked, sqlx::Error>) {
 	match done {
 		Ok(picked) if picked.fetched == 0 && picked.gone == 0 && picked.dropped == 0 && picked.failures.is_empty() => {}
-		Ok(picked) if picked.failures.is_empty() => info!(fetched = picked.fetched, gone = picked.gone, dropped = picked.dropped, "Snips pickup pass"),
-		Ok(picked) => warn!(fetched = picked.fetched, gone = picked.gone, failures = ?picked.failures, "Snips pickup pass did not finish; asked again next pass"),
+		Ok(picked) if picked.failures.is_empty() => info!(fetched = picked.fetched, gone = picked.gone, dropped = picked.dropped, took = ?picked.took, "Snips pickup pass"),
+		Ok(picked) => warn!(
+			fetched = picked.fetched,
+			gone = picked.gone,
+			dropped = picked.dropped,
+			took = ?picked.took,
+			failures = ?picked.failures,
+			"Snips pickup pass did not finish; asked again next pass"
+		),
 		Err(err) => error!(error = %err, "Snips pickup pass failed"),
 	}
-	failing
 }
 
 /// One pass of the poller: find whose copy to keep, run a pass for it, then
@@ -745,6 +760,33 @@ mod tests {
 	use std::sync::Mutex;
 
 	const BASE: &str = "https://mailbox.example";
+
+	/// #1191: the pickup's line names each bundle by family and key, on a
+	/// pass that finished and on one that did not; an idle pass says nothing.
+	#[test]
+	fn the_pickups_log_line_names_each_bundle() {
+		let took = |what: &str| vec![String::from(what)];
+		let fetched = crate::snips::Picked {
+			fetched: 1,
+			took: took("fetched walks 45394592311"),
+			..crate::snips::Picked::default()
+		};
+		let retried = crate::snips::Picked {
+			failures: vec!["timeout"],
+			took: took("retry pages 45394592312"),
+			..crate::snips::Picked::default()
+		};
+		for (picked, line) in [
+			(fetched, Some("took=[\"fetched walks 45394592311\"]")),
+			(retried, Some("took=[\"retry pages 45394592312\"]")),
+			(crate::snips::Picked::default(), None),
+		] {
+			let (captured, _guard) = crate::privacy::capture();
+			log_pickup(&Ok(picked));
+			let lines = captured.lines();
+			assert_eq!(lines.iter().find(|line| line.starts_with("took=")).map(String::as_str), line, "{lines:#?}");
+		}
+	}
 
 	/// Answers each put by its name's first word after `snips-`.
 	#[derive(Default)]

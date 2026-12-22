@@ -244,6 +244,16 @@ impl Family {
 		}
 	}
 
+	/// Its name in a log line.
+	#[must_use]
+	pub const fn as_str(self) -> &'static str {
+		match self {
+			Self::Snips => "snips",
+			Self::Pages => "pages",
+			Self::Walks => "walks",
+		}
+	}
+
 	/// The essay media kind whose items name its bundles.
 	#[must_use]
 	pub const fn kind(self) -> crate::essay_media::Kind {
@@ -561,6 +571,10 @@ pub struct Picked {
 	pub gone: usize,
 	/// Cached bundles and marks no waiting essay names, removed.
 	pub dropped: usize,
+	/// Each bundle an essay names that the pass fetched, marked gone, dropped
+	/// or will ask for again, for the log line: what became of it, its family
+	/// and its key, a commit or a run of a public repository (#1191).
+	pub took: Vec<String>,
 	/// Each failure, by kind (`timeout`, `connect`, `transport`, `refused`,
 	/// `unreadable`, `drive`, or `unfinished`, a run not concluded
 	/// yet): asked again next pass.
@@ -576,6 +590,19 @@ pub struct Picked {
 	/// The run whose list the pass fetched and could not get, by mark: tried
 	/// again behind the other runs, and the pass is failing.
 	pub list_failed: Option<String>,
+}
+
+impl Picked {
+	/// Names a bundle in [`Picked::took`].
+	fn took(&mut self, what: &str, family: Family, key: &str) {
+		self.took.push(String::from(what) + " " + family.as_str() + " " + key);
+	}
+
+	/// A bundle whose fetch may clear, asked for again next pass, and why.
+	fn retry(&mut self, family: Family, key: &str, kind: &'static str) {
+		self.failures.push(kind);
+		self.took("retry", family, key);
+	}
 }
 
 /// A capture's list of snips for the mailbox's `snips` folder (C2540).
@@ -891,6 +918,10 @@ async fn drop_unwanted(folder: &Path, family: Family, wanted: &BTreeSet<(Family,
 		};
 		if removed.is_ok() && !name.starts_with('.') {
 			picked.dropped += 1;
+			// Only a key is named: anything else here is nothing the pass made.
+			if family.is_key(key) {
+				picked.took("dropped", family, key);
+			}
 		}
 	}
 }
@@ -927,7 +958,7 @@ pub async fn run_once<C: Capture>(db: &SqlitePool, capture: &C, essays: &Path, f
 	for (_, _, _, family, key) in missing.into_iter().take(COMMITS_LOOKED) {
 		let folder = folders.of(family);
 		if tokio::fs::create_dir_all(folder).await.is_err() {
-			picked.failures.push("drive");
+			picked.retry(family, key, "drive");
 			continue;
 		}
 		// Marked before it is tried, and cleared once it comes to an outcome:
@@ -942,7 +973,7 @@ pub async fn run_once<C: Capture>(db: &SqlitePool, capture: &C, essays: &Path, f
 					// is no longer so. Said again if this one fails too.
 					let _ = tokio::fs::remove_file(gone_of(folder, key)).await;
 				}
-				picked.failures.push(kind);
+				picked.retry(family, key, kind);
 				continue;
 			}
 		};
@@ -951,8 +982,9 @@ pub async fn run_once<C: Capture>(db: &SqlitePool, capture: &C, essays: &Path, f
 		let Some(run) = newest else {
 			if mark.is_none() {
 				picked.gone += 1;
+				picked.took("gone", family, key);
 				if mark_gone_counted(folder, key, None, "no-run").await.is_err() {
-					picked.failures.push("drive");
+					picked.retry(family, key, "drive");
 					continue;
 				}
 			}
@@ -994,21 +1026,23 @@ pub async fn run_once<C: Capture>(db: &SqlitePool, capture: &C, essays: &Path, f
 				let _ = tokio::fs::remove_file(gone_of(folder, key)).await;
 				let _ = tokio::fs::remove_file(retry_of(folder, key)).await;
 				picked.fetched += 1;
+				picked.took("fetched", family, key);
 				if family == Family::Snips {
 					list_cached(folder, &run, &mut picked).await;
 				}
 			}
 			Ok(Some(reason)) => {
 				picked.gone += 1;
+				picked.took("gone", family, key);
 				if mark_gone_counted(folder, key, Some(&run), reason).await.is_err() {
-					picked.failures.push("drive");
+					picked.retry(family, key, "drive");
 				} else {
 					let _ = tokio::fs::remove_file(retry_of(folder, key)).await;
 				}
 			}
 			// Its retry mark stays: to the back of the queue, so it holds no
 			// other key back.
-			Err(kind) => picked.failures.push(kind),
+			Err(kind) => picked.retry(family, key, kind),
 		}
 		// One bundle a pass, of either family.
 		break;
