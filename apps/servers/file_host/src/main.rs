@@ -238,8 +238,6 @@ async fn main() -> Result<()> {
 	let shutdown_token = CancellationToken::new();
 
 	let app_state = AppState::build(config.clone(), pool, shutdown_token.clone()).await?;
-	// The log is up now, as the count is: the last run's crash, if it was one.
-	file_host::crash_note::tell(&crash_note);
 
 	// Every route module comes from `inventory::modules`, the same list
 	// `dump-routes` reads, so what is served here and what the client's
@@ -340,6 +338,9 @@ async fn main() -> Result<()> {
 	// `_port_file` is held to the end of `main`: dropping it removes the file,
 	// so a reader never finds the port of a server that has stopped.
 	let (listener, _port_file) = file_host::listen::from_config(&config).await?;
+	// The last run's panic, if it ended in one: told only now, since a start
+	// that ends before it serves would take the count with it.
+	file_host::crash_note::tell(&crash_note);
 
 	let shutdown_signal = some_shutdown::shutdown_signal();
 	let signal_shutdown_token = shutdown_token.clone();

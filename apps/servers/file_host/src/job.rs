@@ -125,7 +125,6 @@ pub async fn run(job: Job, config: &Config, metrics: MetricsHandle, crash_note: 
 		.await
 		.map_err(|refused| anyhow::Error::msg([job.name(), ": ", &refused.to_string()].concat()))?;
 	let _otel = crate::metrics::OtelGuard::new(&config.otel, &config.log.rust_log)?;
-	crate::crash_note::tell(crash_note);
 	let db = sqlx::sqlite::SqlitePoolOptions::new()
 		.max_connections(JOB_POOL_CONNECTIONS)
 		.connect_with(crate::db::connect_options(&config.database_url)?)
@@ -146,6 +145,8 @@ pub async fn run(job: Job, config: &Config, metrics: MetricsHandle, crash_note: 
 		}
 	});
 	let listener = tokio::net::TcpListener::bind((crate::listen::BIND, crate::listen::PORT)).await?;
+	// Told once it can be scraped, as `main` does.
+	crate::crash_note::tell(crash_note);
 	let stop = cancel.clone();
 	let watched = Arc::clone(&workers);
 	// The process ends when the container is stopped, or when a worker ends

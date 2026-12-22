@@ -294,7 +294,9 @@ steps! {
 	HomeDeployReadMarker => HomeDeploy, "read_marker", open;
 	/// The last run of this process (`file_host`, or a job that runs alone)
 	/// ended in a panic: told once by the next start, from the note it left
-	/// (`crate::crash_note`, #1186). A restart that was no crash is not one.
+	/// (`crate::crash_note`, #1186). The cause names which process; its own
+	/// container's log has the panic's message. A restart with no panic is not
+	/// one, nor is an end that is no panic (a kill, a C library's abort).
 	HomeServerPanicked => HomeServer, "panicked";
 	/// Open: Jobs run records no phone took this pass because every phone
 	/// met a final refusal (a key or JWT home must fix, a token FCM calls

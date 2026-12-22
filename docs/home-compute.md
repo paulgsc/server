@@ -121,8 +121,9 @@ says what holds it, or **Planned** with its issue where nothing does yet.
    (invariant 7), and a yield is not a failure (invariant 3), so nothing
    converts one into a `Failure`. A count made as the process dies would die
    with it, so a panic leaves a note beside the database and the next start
-   counts it once (`home-server`'s `panicked`, #1186); a restart that was no
-   crash says nothing. One outcome stored falsely was corrected
+   counts it once (`home-server`'s `panicked`, #1186); a restart with no
+   panic says nothing, and an end that is no panic (a kill, a C library's
+   abort) leaves no note. One outcome stored falsely was corrected
    with it: a file the mailbox can never take is now `unfit`, final, not
    `refused` and handed again (the coordinator's call on #1192's review).
    The labels are closed sets (`Process`, the ledger's process ids, and
