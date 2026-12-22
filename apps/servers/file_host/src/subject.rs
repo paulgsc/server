@@ -281,7 +281,7 @@ pub const SUBJECT_SCOPED_TABLES: &[(&str, &str)] = &[
 	),
 	(
 		"drama_prompt",
-		"each next scene's prompt the owner's phone asked for and sent home (paulgsc/some-ui#2179): the prompt's markdown as written, which holds the scene asked for and the last drama's review in the owner's words, its stamp, and when it reached home; and each Rust Rounds ask for the on-call routine (paulgsc/server#1584): its stamp, whether to try a paste or fold in a focus take, when it is due, and the id of the paste or take; see docs/identity.md invariant 31",
+		"each next scene's prompt the owner's phone asked for and sent home (paulgsc/some-ui#2179): the prompt's markdown as written, which holds the scene asked for and the last drama's review in the owner's words, its stamp, and when it reached home; and each Rust Rounds ask for the on-call routine (paulgsc/server#1584): its stamp, whether to try a paste, fold in a focus take or answer a reflection said on a reading, when it is due, and the id of the paste, take or reflection; see docs/identity.md invariant 31",
 	),
 	(
 		"phrase_hunch",
