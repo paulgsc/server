@@ -2,7 +2,8 @@
 //! (`infra/prometheus/rules/home.yml`).
 //!
 //! What a pass could not do is counted or held open where it happens
-//! (`crate::failure`); only a worker that stopped has no other sign.
+//! (`crate::failure`), and one that ends on storage is an error in the log,
+//! which has its own alert; a worker that stopped has no other sign.
 
 use std::time::{SystemTime, UNIX_EPOCH};
 
