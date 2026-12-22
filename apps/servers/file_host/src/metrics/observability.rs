@@ -309,6 +309,21 @@ mod tests {
 		assert_eq!(under("trace"), (said(&["broke", "odd", "broke again", "broke again"]), 3), "a credential is never said");
 	}
 
+	/// Asking whether an `ERROR` is on in a quieted module, which it is, for the
+	/// count, does not keep the next one elsewhere out of the log.
+	#[test]
+	fn an_error_asked_about_where_it_is_quiet_leaves_the_next_one_said() {
+		let captured = Captured::default();
+		let subscriber = || counted_and_said(captured.clone(), "info,quiet=off,other=debug").unwrap();
+		let _second = tracing::Dispatch::new(subscriber());
+		let _default = tracing::subscriber::set_default(subscriber());
+		for _ in 0..2 {
+			assert!(tracing::enabled!(target: "quiet", tracing::Level::ERROR));
+			tracing::error!("broke");
+		}
+		assert_eq!(captured.lines(), ["message=broke", "message=broke"]);
+	}
+
 	/// #1645: code that asks whether debug is on for it is told yes only where
 	/// `RUST_LOG` says so, never because another module's is, and never where
 	/// no log line may carry what it would say.
@@ -332,8 +347,7 @@ mod tests {
 	}
 
 	/// The most verbose level the process reads is `RUST_LOG`'s, and `ERROR`
-	/// at least: with none, a caller that asks whether debug is on would be
-	/// told yes, and do the work.
+	/// at least, so what is below it is off without a filter being asked.
 	#[test]
 	fn the_most_verbose_level_read_is_rust_logs_or_error() {
 		for (rust_log, level) in [
