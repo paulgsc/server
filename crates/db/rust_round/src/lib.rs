@@ -629,6 +629,18 @@ mod tests {
 		assert!(plan.contains("SEARCH rust_round_source USING INTEGER PRIMARY KEY"), "{plan}");
 		assert!(plan.contains("SEARCH rust_round_run USING"), "{plan}");
 
+		// Whether any waits at all: one entry of the runs' index, its last.
+		let rows: Vec<(i64, i64, i64, String)> = sqlx::query_as(
+			"EXPLAIN QUERY PLAN SELECT EXISTS (SELECT 1 FROM rust_round_source
+			 WHERE seq > COALESCE((SELECT source_seq FROM rust_round_run ORDER BY source_seq DESC LIMIT 1), 0))",
+		)
+		.fetch_all(&pool)
+		.await
+		.unwrap();
+		let plan = rows.into_iter().map(|row| row.3).collect::<Vec<_>>().join("\n");
+		assert!(plan.contains("SEARCH rust_round_source USING INTEGER PRIMARY KEY"), "{plan}");
+		assert!(plan.contains("rust_round_run USING COVERING INDEX rust_round_run_by_source"), "{plan}");
+
 		// A round's runs, per program, on every GET.
 		let rows: Vec<(i64, i64, i64, String)> = sqlx::query_as(
 			"EXPLAIN QUERY PLAN SELECT run.toolchain, run.ended, run.refusal, run.rustc

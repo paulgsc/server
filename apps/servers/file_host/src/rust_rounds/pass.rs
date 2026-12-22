@@ -95,7 +95,7 @@ pub(crate) enum Stop {
 	/// No runner on this machine: nothing is at the socket's path when the
 	/// pass asks its toolchain. A deployment fact, not an outage: reported
 	/// when it starts and when it ends (`rust_rounds`), never as an error
-	/// each pass. The runner removes an old socket only as it binds its new
+	/// each pass, and held open while a program waits (#1182). The runner removes an old socket only as it binds its new
 	/// one and leaves it behind when it exits (`rust_runner`'s `serve`), so
 	/// a runner that is deployed but down is [`Stop::Unreachable`].
 	NoRunner,
@@ -829,8 +829,13 @@ mod tests {
 		round(&pool, "r-01", &["one"]).await;
 		assert_eq!(level(Ok(absent().await)).await, Some(1.0));
 		assert_eq!(level(Err(sqlx::Error::PoolClosed)).await, Some(9.0), "a pass that failed leaves it");
+		let down = pass(&pool, &Fake::new(|_| Act::Down)).await;
+		assert_eq!(level(Ok(down)).await, Some(0.0), "a runner is here and down: an outage, said at error every pass");
 		assert_eq!(level(Ok(pass(&pool, &Fake::new(|_| Act::Record)).await)).await, Some(0.0), "a runner is there");
 		assert_eq!(level(Ok(absent().await)).await, Some(0.0), "recorded: none waits, with the runner gone again");
+		let gone = absent().await;
+		pool.close().await;
+		assert_eq!(level(Ok(gone)).await, Some(9.0), "what waits could not be read");
 	}
 
 	/// No runner on this machine (no socket at the toolchain ask) keeps
