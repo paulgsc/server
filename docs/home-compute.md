@@ -157,9 +157,7 @@ says what holds it, or **Planned** with its issue where nothing does yet.
    `observe`, #1227; the report's also when its worker's last pass does
    not read), the
    call's next-week answer, what a clips pass could not take and asks
-   again (`clips`' `take`), a walk whose last render failed (`walk_failed`,
-   #809), a prune of previews that could not finish (`template-preview`'s
-   `prune`, #1187), the Jobs run records waiting on a phone (`jobs-notice`'s
+   again, the Jobs run records waiting on a phone (`jobs-notice`'s
    `refused` and `unanswered`, #1176) and the Snips keys waiting on a fetch
    that may clear (`snips-pickup`'s `retry`, #1177). Nothing is
    stored for it and it adds no clock: the
@@ -168,6 +166,9 @@ says what holds it, or **Planned** with its issue where nothing does yet.
    for about 2 hours (1h45m and the 15 minutes its window holds a cleared
    level). One that clears sooner with nothing lost (an ask the routine
    withdrew, an index a newer one replaced) never tells; that is the bound.
+   Two more are open the same way: a walk whose last render failed (`clips`'
+   `walk_failed`, #809) and a prune of previews that could not finish
+   (`template-preview`'s `prune`, #1187).
    A condition nothing can fix is not a level, since it would page for good
    with no action behind it: a held Rust Rounds week that does not read
    stays held (nothing rewrites `mailbox_item`), so it is counted once, as
