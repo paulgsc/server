@@ -74,6 +74,7 @@
 //!   that goes within a minute, as each minute's tidy removes whatever of a
 //!   gone essay it finds. The take's own receipt stays in My data.
 
+use crate::call_weeks::render::entries;
 use crate::essay_media;
 use crate::game_feed::pass::{fetch_capped, Answer, Fetch, NoAnswer};
 use cards_essay_repo::{Essay, Kept};
@@ -324,7 +325,8 @@ pub struct Tidied {
 	/// Essays withdrawn already whose files were found and removed again: a
 	/// render under way when its essay was withdrawn may still finish.
 	pub removed: usize,
-	/// Files that could not be removed; tried again next minute.
+	/// Files that could not be removed, and folders that could not be read
+	/// for them; tried again next minute.
 	pub failed: usize,
 }
 
@@ -366,29 +368,23 @@ pub async fn tidy(db: &SqlitePool, given: &Given, now: &str) -> Result<Tidied, s
 		cards_essay_repo::superseded_keys(&mut conn).await?.into_iter().collect()
 	};
 	let mut keys = std::collections::BTreeSet::new();
-	if let Ok(mut entries) = tokio::fs::read_dir(&given.essays).await {
-		while let Ok(Some(entry)) = entries.next_entry().await {
-			let name = entry.file_name().to_string_lossy().into_owned();
-			if let Some((key, _)) = essay_media::parse_folder(&name).filter(|(key, _)| is_key(key)) {
-				keys.insert(key.to_owned());
-			} else if let Some(key) = name.strip_suffix(".json").filter(|key| is_key(key)) {
-				keys.insert(key.to_owned());
-			} else if let Some(key) = name.strip_prefix('.').and_then(|name| name.strip_suffix(".json.partial")).filter(|key| is_key(key)) {
-				keys.insert(key.to_owned());
-			} else if essay_media::is_partial(&name) {
-				// What a stopped pass left: the export and this run in one task,
-				// one after the other, so none is being written now.
-				done.failed += usize::from(essay_media::remove_dir(&entry.path()).await.is_err());
-			}
+	for (name, path) in entries(&given.essays, &mut done.failed).await {
+		if let Some((key, _)) = essay_media::parse_folder(&name).filter(|(key, _)| is_key(key)) {
+			keys.insert(key.to_owned());
+		} else if let Some(key) = name.strip_suffix(".json").filter(|key| is_key(key)) {
+			keys.insert(key.to_owned());
+		} else if let Some(key) = name.strip_prefix('.').and_then(|name| name.strip_suffix(".json.partial")).filter(|key| is_key(key)) {
+			keys.insert(key.to_owned());
+		} else if essay_media::is_partial(&name) {
+			// What a stopped pass left: the export and this run in one task,
+			// one after the other, so none is being written now.
+			done.failed += usize::from(essay_media::remove_dir(&path).await.is_err());
 		}
 	}
 	for folder in [&given.renders, &given.work] {
-		if let Ok(mut entries) = tokio::fs::read_dir(folder).await {
-			while let Ok(Some(entry)) = entries.next_entry().await {
-				let name = entry.file_name().to_string_lossy().into_owned();
-				if is_key(&name) {
-					keys.insert(name);
-				}
+		for (name, _) in entries(folder, &mut done.failed).await {
+			if is_key(&name) {
+				keys.insert(name);
 			}
 		}
 	}
@@ -1832,6 +1828,35 @@ mod tests {
 		assert!(unmade(&mut |_: &Path| Ok(false), work, video), "never rendered");
 		let unreadable = |_: &Path| Err(std::io::Error::other("EIO"));
 		assert!(!unmade(&mut { unreadable }, work, video), "unreadable is not absent");
+	}
+
+	/// #1183: a tidy that can't read a folder has not found it clean, and
+	/// what it left is held open until one leaves nothing.
+	#[tokio::test]
+	async fn a_tidy_that_cannot_read_a_folder_is_held_open_until_one_leaves_nothing() {
+		let (pool, dir) = (pool().await, tempfile::tempdir().unwrap());
+		let mut mine = given(dir.path());
+		let clean = tidy(&pool, &mine, NOW).await;
+		assert_eq!(clean.as_ref().unwrap(), &Tidied::default(), "folders not made yet hold nothing");
+		// A file where a folder should be does not read as one.
+		mine.work = dir.path().join("a-file");
+		std::fs::write(&mine.work, b"").unwrap();
+		let left = tidy(&pool, &mine, NOW).await;
+		assert_eq!(left.as_ref().unwrap().failed, 1);
+
+		let recorder = metrics_util::debugging::DebuggingRecorder::new();
+		let snapshotter = recorder.snapshotter();
+		let level = |tidied| {
+			// A snapshot drains the gauge, so each level is set over a sentinel.
+			metrics::with_local_recorder(&recorder, || {
+				crate::failure::open(crate::failure::Step::CardsEssaysTidy, 9);
+				crate::cards_essays::hold_tidy(tidied);
+			});
+			crate::failure::held::open(&snapshotter, crate::failure::Step::CardsEssaysTidy)
+		};
+		assert_eq!(level(&left), Some(1.0));
+		assert_eq!(level(&Err(sqlx::Error::PoolClosed)), Some(9.0), "a storage failure leaves it");
+		assert_eq!(level(&clean), Some(0.0));
 	}
 
 	/// Superseding lets go of what was never made: a video a superseded
