@@ -123,6 +123,25 @@ fn answer_before_config() -> std::io::Result<()> {
 	Ok(())
 }
 
+/// The HTTP rate limiter, its capacity and series recorded.
+///
+/// #215 (A1/A2): capacity is `config.rate_limit` — documented as requests
+/// per minute — never `max_request_size`, which is megabytes of payload
+/// and was only ever the rate limiter's capacity by coincidence of both
+/// living on the same `Config` struct. Partitioned per client (keyed like
+/// `ConnectionGuard`'s WS admission) so one client's burst can't deny
+/// every other client; see `some_services::rate_limiter` for both fixes.
+/// GCRA per client since the rewrite: see `some_services::rate_limiter` for
+/// why the token bucket it replaces refused clients under their limit. A
+/// limit of 0 would refuse everything, which is no configuration anyone
+/// means, so it stops the start instead of serving 429s.
+fn http_limiter(config: &Config) -> Result<Arc<HttpLimiter>> {
+	let quota = file_host::rate_limiter::quota(config.rate_limit).ok_or_else(|| anyhow::anyhow!("RATE_LIMIT must be at least 1 request a minute"))?;
+	file_host::metrics::rate_limit::record_capacity(config.rate_limit);
+	file_host::metrics::rate_limit::register_all();
+	Ok(Arc::new(HttpLimiter::new(quota, MonotonicClock::new())))
+}
+
 /// The versioned and unversioned halves of what `main` serves.
 fn served_routes(config: &Config, rate_limiter: &Arc<HttpLimiter>) -> (Router<file_host::AppState>, Router<file_host::AppState>) {
 	// Every route module comes from `inventory::modules`, the same list
@@ -242,20 +261,7 @@ async fn main() -> Result<()> {
 	// Every route module comes from `inventory::modules`, the same list
 	// `dump-routes` reads, so what is served here and what the client's
 	// snapshot says is served cannot differ. See `routes::table`.
-	// #215 (A1/A2): capacity is `config.rate_limit` — documented as requests
-	// per minute — never `max_request_size`, which is megabytes of payload
-	// and was only ever the rate limiter's capacity by coincidence of both
-	// living on the same `Config` struct. Partitioned per client (keyed like
-	// `ConnectionGuard`'s WS admission) so one client's burst can't deny
-	// every other client; see `some_services::rate_limiter` for both fixes.
-	// GCRA per client since the rewrite: see `some_services::rate_limiter` for
-	// why the token bucket it replaces refused clients under their limit. A
-	// limit of 0 would refuse everything, which is no configuration anyone
-	// means, so it stops the start instead of serving 429s.
-	let quota = file_host::rate_limiter::quota(config.rate_limit).ok_or_else(|| anyhow::anyhow!("RATE_LIMIT must be at least 1 request a minute"))?;
-	let rate_limiter = Arc::new(HttpLimiter::new(quota, MonotonicClock::new()));
-	file_host::metrics::rate_limit::record_capacity(config.rate_limit);
-	file_host::metrics::rate_limit::register_all();
+	let rate_limiter = http_limiter(&config)?;
 
 	let (versioned_routes, unversioned_routes) = served_routes(&config, &rate_limiter);
 
