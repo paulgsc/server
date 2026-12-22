@@ -51,12 +51,18 @@ groups:
         # C64): 900 s while home doesn't hold it, so 1,080 s as before the
         # bell; 3,600 s while it does (owner, 2026-11-10), when every put
         # rings and an hour without a pass is normal. So the loop also stamps
-        # that it is alive every minute while idle and after each pass, never
-        # during one: stale past the heartbeat, the budget and 60 s (240 s)
-        # means the task died or a pass hangs, in either mode.
+        # that it is alive every minute while idle, as a pass turns to its
+        # Snips pickup, and after each pass, never otherwise during one: stale
+        # past the heartbeat, the pickup's deadline (300 s,
+        # snips::PASS_DEADLINE) and 60 s (420 s, mailbox::STALE_AFTER) means
+        # the task died or a pass hangs, in either mode, or a pass of many
+        # slow requests: the work before the pickup has no whole-pass bound
+        # yet (#524). It was 240 s, which a pickup inside its deadline could pass
+        # (#1234; the owner, 2026-12-22, so a real hang is told 3 minutes
+        # later).
         expr: |
           (
-            (time() - max(mailbox_poll_alive_timestamp_seconds)) > 60 + 120 + 60
+            (time() - max(mailbox_poll_alive_timestamp_seconds)) > 60 + 300 + 60
             or
             (time() - max(mailbox_poll_last_attempt_timestamp_seconds))
               > max(mailbox_poll_interval_seconds) + 120 + 60
@@ -232,6 +238,22 @@ groups:
         labels:
           objective: GA4
           says: "The game feed has failed every pass on home's storage for 15 seconds; the GAME FEED dashboard's FAILING panel shows it."
+
+      - alert: RustRoundsStale
+        # RC1 (#1182; the owner, 2026-12-22): the Rust Rounds recorder wakes
+        # every minute (rust_rounds::INTERVAL) and stamps it, paused by the
+        # operator or not; a pass may take ten (rust_rounds::PASS_DEADLINE). An
+        # interval, the longest pass and a minute without a wake is a recorder
+        # that stopped. As CallWeeksStale, in its own worker's times. The
+        # runner's faults are told elsewhere: lost while holding a program, it
+        # is counted (rust-rounds-runs' run_lost); down or not answering, it is
+        # an error every pass (file-host-errors.yml); not on this machine, it is
+        # held open while a program waits (no_runner).
+        expr: |
+          (time() - max(rust_rounds_last_attempt_timestamp_seconds)) > 720
+        labels:
+          objective: RC1
+          says: "Home's Rust Rounds recorder has not woken for 12 minutes (it wakes every minute), so no program is recorded."
 
       - alert: RoutineRunOverdue
         # RR2: 30 minutes after a routine was due, home holds no run that
@@ -496,13 +518,14 @@ groups:
         # CE1: every pass for 3 hours failed, on storage or on an essay it
         # could not read or write; retried as CallWeeksFailing's are. An
         # essay the index lists that is not a cut list of its key's day is
-        # one it could not read, so it fails every pass until it is fixed.
+        # one it could not read, so it fails every pass until it is fixed, and
+        # so does an index that is gone once home holds an essay (#864).
         expr: |
           max(cards_essays_pass_failing) == 1
         for: 3h
         labels:
           objective: CE1
-          says: "Every pass reading paulgsc/testing's cards essays has failed for 3 hours; file-host-server's log names what failed by kind (an unreadable essay is one cards-check should have refused)."
+          says: "Every pass reading paulgsc/testing's cards essays has failed for 3 hours; file-host-server's log names what failed by kind (an unreadable essay is one cards-check should have refused; `refused` is a status other than 200, for the index or an essay it lists: the index may be gone, or closed to home)."
 
       - alert: CardsEssayRenderFailed
         # CE1: an essay home holds has no video and the render worker's last
@@ -783,20 +806,39 @@ groups:
           says: "The Rust Rounds on-call routine was rate limited (429) in the last hour, so a due ask waits: check what else fires it at claude.ai/code/routines."
       - alert: RoutineAskUnfired
         # Every alert above needs a fire tried. This one sees a ringer that
-        # does not fire at all (its units stopped or never enabled, its token
-        # file missing, a crash before it keeps anything): file_host reads its
-        # own marker against the fires the ringer kept, and an ask due 5
-        # minutes with no fire kept for it, while the ringer kept no fire at
-        # all for 90 minutes, is one, once the ringer has ever ticked (its
-        # `ringer/alive.json`): a ringer never enabled is quiet, not a page per
-        # ask, until the owner sets its token. A ringer that fired lately is running,
-        # and a new ask it holds behind a failure (an hour at most) is the
-        # other alerts' to say. A gap (either file unreadable) is no alert;
-        # file_host's warn says it.
-        expr: max(home_routine_ask_unfired_seconds) > 300
+        # does not fire at all (its units stopped, its token file missing, a
+        # crash before it keeps anything): file_host reads its own marker
+        # against the fires the ringer kept, and an ask due 5 minutes that no
+        # session was started for is one, once the ringer has ever ticked (its
+        # `ringer/alive.json`): a ringer never enabled is quiet, not a page
+        # per ask, until the owner sets its token. A fire that timed out or met
+        # a 5xx is no start either: a session may have begun, or the routine
+        # is down. After a fire that failed, or may have, a ringer that still
+        # ticks waits before the next (5 to 60 minutes), and an ask counts from
+        # the end of that wait, not from its due. An ask
+        # held by the ringer's cap of 12 fires an hour does count. A gap (a
+        # file that can't be read) is RoutineRingUnreadable's.
+        #
+        # 2 minutes and then 3 more, not 5 at once: an ask put already
+        # overdue, or due while home was off, reads old at its first sample,
+        # and the ringer needs a tick (2 minutes after a boot) to fire it.
+        expr: max(home_routine_ask_unfired_seconds) > 120
+        for: 3m
         labels:
           objective: RA1
-          says: "A Rust Rounds ask has been due for 5 minutes and home's ringer has not tried to fire the on-call routine for it: `systemctl status home-ringer.path home-ringer.timer home-ringer` says why."
+          says: "A Rust Rounds ask has been due for 5 minutes and home's ringer has not started the on-call routine for it, or can't tell that it did (a timeout or a 5xx): `journalctl -u home-ringer` says which, unless it has stopped (`systemctl status home-ringer.timer`) or already fired 12 times this hour, its limit."
+      - alert: RoutineRingUnreadable
+        # What RoutineAskUnfired reads (`read_ring`: the ring marker, the
+        # ringer's tick and its fires) or what the alerts on failed fires read
+        # (`read_totals`) can't be read, so that alert is blind. HomeFailuresOpen
+        # says it too, after about 2 hours, too late for an ask due in 2
+        # minutes. Each file is written whole and renamed, and file_host
+        # writes the marker as it starts, so 5 minutes is neither.
+        expr: max(failures_open{process="rust-asks-ringer",step=~"read_ring|read_totals"}) > 0
+        for: 5m
+        labels:
+          objective: RA1
+          says: "Home can't read the due Rust Rounds asks or its ringer's own record, so a due ask may start nothing, or a failed start go unsaid: file-host-server's log names what can't be read."
       - alert: RoutineAskUnheard
         # An ask fired three times, each starting a session, and still
         # unanswered 30 minutes after the last: the routine runs and does
