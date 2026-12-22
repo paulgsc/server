@@ -336,8 +336,8 @@ records unless the operator has paused it from the web app (the
 `rust-rounds` admin setting, `settings::RustRounds`, on by default;
 `RUST_ROUNDS_ENABLED` is gone, paulgsc/some-ui#2357). A machine with no
 runner, where nothing is at the socket, is a deployment fact the pass says
-once, not an outage (`rust_rounds`, "No runner on this machine"), and holds
-open as `no_runner` while a program waits for one (#1182).
+once, not an outage (`rust_rounds`, "No runner on this machine"), and is
+held open as `no_runner` while a program waits for one (#1182).
 
 ### Why a socket and no network, not "an internal network"
 
