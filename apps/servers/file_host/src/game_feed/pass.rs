@@ -398,7 +398,9 @@ impl Schedule {
 	}
 
 	/// How many of the things the feed still fetches answered, newest, a `200`
-	/// it can't read (#1185): the scoreboard, each game's summary and each
+	/// it can't read (#1185).
+	///
+	/// Counted over the scoreboard, each game's summary and each
 	/// team's season. Each is asked again, backing off, so it is a level; a
 	/// refusal or no answer in between says nothing of the shape, and leaves
 	/// it.
@@ -408,7 +410,9 @@ impl Schedule {
 	}
 
 	/// How many games the feed still fetches whose newest summary said live
-	/// and held no play (#1185). Every game is one for its first minutes.
+	/// and held no play (#1185).
+	///
+	/// Every game is one for its first minutes.
 	#[must_use]
 	pub fn without_plays(&self, now: DateTime<Utc>, teams: &Teams) -> usize {
 		self.games.values().filter(|track| track.no_plays && track.fetched(now, teams)).count()
