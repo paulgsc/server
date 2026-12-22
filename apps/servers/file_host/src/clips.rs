@@ -50,7 +50,8 @@
 //! **What it says.** Each pass's counts and failures, by kind, in its one log
 //! line; a walk that couldn't render is on the phone's Renders page, and its
 //! log on home (`<status>/<key>.failed.log`). No URL, body or label reaches a
-//! log.
+//! log. A worker that has started no pass for two hours is told on Slack
+//! (`ClipsStale`, #809).
 
 pub(crate) mod pass;
 
@@ -132,6 +133,7 @@ pub(crate) fn start(intake: &crate::job::Intake) -> tokio::task::JoinHandle<()> 
 					if !schedule.due(now) {
 						continue;
 					}
+					crate::metrics::clips::record_pass_started();
 					let result = pass::run_once(&db, &fetch, &folders, &chrono::Utc::now).await;
 					if result.as_ref().is_ok_and(|done| done.failures.is_empty()) {
 						schedule.succeeded(now, INTERVAL);

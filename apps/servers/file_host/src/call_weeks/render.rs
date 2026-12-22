@@ -35,7 +35,7 @@
 
 use chrono::DateTime;
 use sqlx::SqlitePool;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 /// The video's file in a week's folder.
 pub const VIDEO: &str = "call.mp4";
@@ -344,6 +344,33 @@ pub(crate) async fn tally(held: &[Held], let_go: &[String], renders: &Path, stat
 /// Whether `path` is there; one that can't be read counts as missing.
 pub(crate) async fn exists(path: &Path) -> bool {
 	tokio::fs::try_exists(path).await.unwrap_or(false)
+}
+
+/// Every entry of `dir`, by name and path. A folder that is not there has
+/// none; one that does not read, or stops reading part way, counts one
+/// failure in `failed`, so a tidy that could not see an essay's files is a
+/// failing tidy, never a quiet one, and an observation that could not see
+/// them is unknown, never none.
+pub(crate) async fn entries(dir: &Path, failed: &mut usize) -> Vec<(String, PathBuf)> {
+	let mut found = Vec::new();
+	let mut read = match tokio::fs::read_dir(dir).await {
+		Ok(read) => read,
+		Err(error) if error.kind() == std::io::ErrorKind::NotFound => return found,
+		Err(_) => {
+			*failed += 1;
+			return found;
+		}
+	};
+	loop {
+		match read.next_entry().await {
+			Ok(Some(entry)) => found.push((entry.file_name().to_string_lossy().into_owned(), entry.path())),
+			Ok(None) => return found,
+			Err(_) => {
+				*failed += 1;
+				return found;
+			}
+		}
+	}
 }
 
 /// The worker's `last-pass`: Unix seconds on one line. Absent when the
