@@ -233,6 +233,7 @@ async fn a_waiting_essays_bundle_is_fetched_checked_and_handed_then_dropped_once
 	);
 	let picked = run_once(&pool, &fake, &dirs.essays, &dirs.folders()).await.unwrap();
 	assert_eq!((picked.fetched, picked.gone), (1, 0), "{picked:?}");
+	assert_eq!(picked.took, [String::from("fetched snips ") + &commit(0)]);
 	let names: Vec<_> = std::fs::read_dir(&dirs.cache).unwrap().map(|entry| entry.unwrap().file_name()).collect();
 	assert_eq!(names, [commit(0).as_str()], "no partial is left");
 
@@ -258,6 +259,7 @@ async fn a_waiting_essays_bundle_is_fetched_checked_and_handed_then_dropped_once
 	std::fs::write(dirs.essays.join("shown-2026-11-20.json"), b"{}").unwrap();
 	let picked = run_once(&pool, &fake, &dirs.essays, &dirs.folders()).await.unwrap();
 	assert_eq!(picked.dropped, 1, "once the essay is given, no copy is kept");
+	assert_eq!(picked.took, [String::from("dropped snips ") + &commit(0)]);
 	assert!(!bundle_of(&dirs.cache, &commit(0)).exists());
 }
 
@@ -720,7 +722,8 @@ async fn a_page_run_gone_is_said_never_retried_until_a_newer_attempt_and_a_failu
 
 	// Its artifact expired: gone as that attempt, and never asked again.
 	fake.page_run(page_run(101), Ok(None));
-	assert_eq!(run_once(&pool, &fake, &dirs.essays, &dirs.folders()).await.unwrap().gone, 1);
+	let picked = run_once(&pool, &fake, &dirs.essays, &dirs.folders()).await.unwrap();
+	assert_eq!((picked.gone, picked.took), (1, vec![String::from("gone pages 101")]));
 	assert_eq!(std::fs::read_to_string(gone_of(&dirs.pages, "101")).unwrap(), "reason=gone\nrun=101.1\n");
 	assert_eq!(run_once(&pool, &fake, &dirs.essays, &dirs.folders()).await.unwrap(), Picked::default());
 	assert_eq!(*fake.asked.lock().unwrap(), [101]);
@@ -731,6 +734,7 @@ async fn a_page_run_gone_is_said_never_retried_until_a_newer_attempt_and_a_failu
 	fake.bundles.lock().unwrap().insert(101, Err("timeout"));
 	let picked = run_once(&pool, &fake, &dirs.essays, &dirs.folders()).await.unwrap();
 	assert_eq!((picked.gone, picked.failures.as_slice()), (0, &["timeout"][..]));
+	assert_eq!(picked.took, ["retry pages 101"]);
 	assert!(retry_of(&dirs.pages, "101").exists());
 	fake.bundles.lock().unwrap().insert(101, Ok(Some(pages_bundle(&[(b"actions-png", record)], |_| {}))));
 	assert_eq!(
