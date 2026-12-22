@@ -9,6 +9,7 @@ use std::time::Duration;
 use thiserror::Error;
 use tracing::{Event, Level, Subscriber};
 use tracing_subscriber::{
+	filter::{filter_fn, FilterExt, LevelFilter},
 	layer::{Context, Layer, SubscriberExt},
 	registry::LookupSpan,
 	util::SubscriberInitExt,
@@ -45,6 +46,26 @@ where
 			metrics::counter!("tracing_events_total", "level" => "error", "target" => metadata.target()).increment(1);
 		}
 	}
+}
+
+/// Every `ERROR` counted ([`ErrorEventMetricsLayer`]), and `said` (the log and
+/// the traces) given what `rust_log` lets through.
+///
+/// `RUST_LOG` is what a person wants to read, never what counts: as a filter
+/// over both, a directive that quiets a module (`foo=off`) dropped its errors
+/// before they were counted, so no alert heard them (#1186). So each has its
+/// own filter.
+///
+/// Whatever `rust_log` says, `auth::loggable` holds back what no log line may
+/// carry: the `WebAuthn` library's own debug spans record whole credentials.
+/// Every `ERROR` passes it, and the count takes only an event's target.
+fn counted_and_said<S, L>(said: L, rust_log: EnvFilter) -> impl Layer<S>
+where
+	S: Subscriber + for<'lookup> LookupSpan<'lookup>,
+	L: Layer<S>,
+{
+	let said = said.with_filter(rust_log.and(filter_fn(crate::auth::loggable)));
+	ErrorEventMetricsLayer.with_filter(LevelFilter::ERROR).and_then(said)
 }
 
 #[derive(Error, Debug)]
@@ -112,15 +133,8 @@ impl OtelGuard {
 		let telemetry_layer = tracing_opentelemetry::layer().with_tracer(tracer);
 		let env_filter = EnvFilter::try_new(rust_log)?;
 
-		tracing_subscriber::registry()
-			.with(env_filter)
-			// Whatever RUST_LOG says: the WebAuthn library's own debug spans
-			// record whole credentials. See `auth::loggable`.
-			.with(tracing_subscriber::filter::filter_fn(crate::auth::loggable))
-			.with(ErrorEventMetricsLayer)
-			.with(telemetry_layer)
-			.with(tracing_subscriber::fmt::layer().with_target(true))
-			.init();
+		let said = telemetry_layer.and_then(tracing_subscriber::fmt::layer().with_target(true));
+		tracing_subscriber::registry().with(counted_and_said(said, env_filter)).init();
 
 		tracing::info!(
 			service_name = SERVICE_NAME,
@@ -159,4 +173,51 @@ const TRACE_RATIO: f64 = 1.0;
 /// Every trace, by trace id at [`TRACE_RATIO`].
 const fn sampler() -> Sampler {
 	Sampler::TraceIdRatioBased(TRACE_RATIO)
+}
+
+#[cfg(test)]
+mod tests {
+	use super::{counted_and_said, EnvFilter};
+	use crate::privacy::Captured;
+	use metrics_util::debugging::{DebugValue, DebuggingRecorder};
+	use tracing_subscriber::layer::SubscriberExt;
+
+	/// The lines said, and the errors counted, of an error, a warning and a
+	/// credential library's debug event under `rust_log`.
+	fn under(rust_log: &str) -> (Vec<String>, u64) {
+		let captured = Captured::default();
+		let layers = || counted_and_said(captured.clone(), EnvFilter::try_new(rust_log).unwrap());
+		// A second live dispatcher, as `privacy::CaptureGuard` says why.
+		let _second = tracing::Dispatch::new(tracing_subscriber::registry().with(layers()));
+		let _default = tracing::subscriber::set_default(tracing_subscriber::registry().with(layers()));
+		let recorder = DebuggingRecorder::new();
+		let snapshotter = recorder.snapshotter();
+		metrics::with_local_recorder(&recorder, || {
+			tracing::error!("broke");
+			tracing::warn!("odd");
+			tracing::debug!(target: "webauthn_rs::core", "a credential");
+		});
+		let counted = snapshotter
+			.snapshot()
+			.into_vec()
+			.into_iter()
+			.filter(|(key, ..)| key.key().name() == "tracing_events_total")
+			.map(|(.., value)| match value {
+				DebugValue::Counter(n) => n,
+				_ => 0,
+			})
+			.sum();
+		(captured.lines(), counted)
+	}
+
+	/// #1186: an error is counted whatever `RUST_LOG` quiets, and the log
+	/// still says only what it lets through, never a credential's.
+	#[test]
+	fn an_error_is_counted_whatever_rust_log_says() {
+		let said = |lines: &[&str]| lines.iter().map(|line| String::from("message=") + line).collect::<Vec<_>>();
+		assert_eq!(under("off"), (said(&[]), 1));
+		assert_eq!(under("info,file_host=off"), (said(&[]), 1), "the module's own directive");
+		assert_eq!(under("error"), (said(&["broke"]), 1));
+		assert_eq!(under("trace"), (said(&["broke", "odd"]), 1), "a credential is never said");
+	}
 }
