@@ -11,7 +11,8 @@
 //! the deadline, the final after it), the takes of the week's opening it
 //! plays (paulgsc/some-ui#3269, C736: for each question, the newest kept
 //! take of its answer from that week or an earlier one), the errors pasted
-//! in it, the friction and focus said in it (RR33, RR34, from the voice notes), each
+//! in it, the friction, focus and reflections said in it (RR33, RR34,
+//! RR40, from the voice notes), each
 //! ticket's hand-offs as the send kept them (RR35: when it was handed off to
 //! work it through with a model, and when and with which it came back; no
 //! words), and how often each ticket was opened, read from the phone's
@@ -120,6 +121,28 @@ pub struct WeekRecord {
 	/// (`<week>:FOCUS:<at>`), in the order they were recorded. Read from the
 	/// voice notes as friction is, and never an answer.
 	pub focus: Vec<FocusRecord>,
+	/// What the owner said while reading (RR40, paulgsc/some-ui#4156;
+	/// contract epoch 44): every reflection the subject holds said on a
+	/// reading of this week (`<week>:<ticket>:reading:<n>:<at>`), in the
+	/// order they were recorded. Read from the voice notes as friction is,
+	/// and never an answer.
+	pub reflections: Vec<ReflectionRecord>,
+}
+
+/// One reflection said on a reading of a week ([`WeekRecord::reflections`]).
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ReflectionRecord {
+	pub ticket: String,
+	/// The reading's place in its ticket, from 1.
+	pub reading: u8,
+	/// The moment its `ref` names, when the take was started: an instant in
+	/// UTC to the millisecond.
+	pub at: String,
+	/// The take's voice-note id.
+	pub take: String,
+	/// When it was recorded, as home keeps it.
+	pub recorded_at: String,
 }
 
 /// One focus take of a week ([`WeekRecord::focus`]).
@@ -575,7 +598,7 @@ pub(crate) async fn week_record(conn: &mut SqliteConnection, subject: &str, week
 		});
 	}
 	let opening = opening(&mut *conn, subject, &week).await?;
-	let (friction, focus) = unscored(&mut *conn, subject, &week.id).await?;
+	let Unscored { friction, focus, reflections } = unscored(&mut *conn, subject, &week.id).await?;
 	Ok(Some(WeekRecord {
 		week: week.id,
 		opens: window.opens,
@@ -592,15 +615,24 @@ pub(crate) async fn week_record(conn: &mut SqliteConnection, subject: &str, week
 		pastes,
 		friction,
 		focus,
+		reflections,
 	}))
 }
 
-/// The friction (RR33) and focus (RR34) takes `subject` said in `week`, as
-/// the record lists them: read from the voice notes, never the send.
+/// The takes of a week that answer nothing, as its record lists them.
+struct Unscored {
+	friction: Vec<FrictionRecord>,
+	focus: Vec<FocusRecord>,
+	reflections: Vec<ReflectionRecord>,
+}
+
+/// The friction (RR33) and focus (RR34) takes and reflections (RR40)
+/// `subject` said in `week`, as the record lists them: read from the voice
+/// notes, never the send.
 ///
 /// # Errors
 /// Any `sqlx` failure.
-async fn unscored(conn: &mut SqliteConnection, subject: &str, week: &str) -> Result<(Vec<FrictionRecord>, Vec<FocusRecord>), sqlx::Error> {
+async fn unscored(conn: &mut SqliteConnection, subject: &str, week: &str) -> Result<Unscored, sqlx::Error> {
 	let takes = voice_repo::week_takes(&mut *conn, subject, week).await?;
 	let focus = takes
 		.focus
@@ -621,7 +653,18 @@ async fn unscored(conn: &mut SqliteConnection, subject: &str, week: &str) -> Res
 			recorded_at: each.recorded_at,
 		})
 		.collect();
-	Ok((friction, focus))
+	let reflections = takes
+		.reflections
+		.into_iter()
+		.map(|each| ReflectionRecord {
+			ticket: each.ticket,
+			reading: each.reading,
+			at: each.at,
+			take: each.take,
+			recorded_at: each.recorded_at,
+		})
+		.collect();
+	Ok(Unscored { friction, focus, reflections })
 }
 
 /// The takes of `week`'s opening it plays for `subject`
