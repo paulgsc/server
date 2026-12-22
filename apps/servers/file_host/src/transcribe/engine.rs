@@ -586,12 +586,9 @@ impl Hear for Whisper {
 	}
 
 	fn hear(&self, audio: &[u8], decoding: Decode, language: Option<&str>, deadline: Instant, cancel: &CancellationToken) -> Result<Heard, Cancelled> {
-		let pcm = match decode(audio, deadline, cancel)? {
-			Decoded::Pcm(pcm) => pcm,
-			Decoded::Unreadable => return Ok(Heard::without_audio(Outcome::Unreadable)),
-			Decoded::TooLong => return Ok(Heard::without_audio(Outcome::TooLong)),
-			Decoded::Deadline => return Ok(Heard::without_audio(Outcome::Deadline)),
-			Decoded::Host => return Ok(Heard::without_audio(Outcome::Failed)),
+		let pcm = match decode(audio, deadline, cancel)?.pcm() {
+			Ok(pcm) => pcm,
+			Err(outcome) => return Ok(Heard::without_audio(outcome)),
 		};
 		let duration_ms = i64::try_from(pcm.len() * 1000 / SAMPLE_RATE).ok();
 		let heard = |outcome| Heard {
@@ -1038,6 +1035,19 @@ enum Decoded {
 	Host,
 }
 
+impl Decoded {
+	/// The samples, or what the attempt is kept as without them.
+	fn pcm(self) -> Result<Vec<f32>, Outcome> {
+		match self {
+			Self::Pcm(pcm) => Ok(pcm),
+			Self::Unreadable => Err(Outcome::Unreadable),
+			Self::TooLong => Err(Outcome::TooLong),
+			Self::Deadline => Err(Outcome::Deadline),
+			Self::Host => Err(Outcome::Failed),
+		}
+	}
+}
+
 /// [`Decoded::Host`], counted: the box failed this decode at `step`, a
 /// fixed phrase (#1184), and the kind of OS error, never its text or a path.
 fn host_failed(step: &'static str, why: Option<std::io::ErrorKind>) -> Decoded {
@@ -1120,8 +1130,9 @@ enum Finished {
 	Succeeded,
 	/// It exited saying it failed.
 	Failed,
-	/// It ended without saying anything: a signal (the kernel's OOM kill), or
-	/// it could not be waited for.
+	/// It ended without saying anything: a signal, or it could not be waited
+	/// for. The kernel's OOM kill most likely; a note that crashes ffmpeg looks
+	/// the same, and is taken for the box's.
 	Lost,
 	Deadline,
 }
@@ -1131,11 +1142,15 @@ fn finish(mut child: Child, deadline: Instant, cancel: &CancellationToken) -> Re
 	loop {
 		match child.try_wait() {
 			Ok(Some(status)) => {
+				// Killed as the server stops: neither's failure.
+				if status.code().is_none() && cancel.is_cancelled() {
+					return Err(Cancelled);
+				}
 				return Ok(match status.code() {
 					Some(0) => Finished::Succeeded,
 					Some(_) => Finished::Failed,
 					None => Finished::Lost,
-				})
+				});
 			}
 			Ok(None) => {}
 			Err(_) => {
@@ -1162,8 +1177,8 @@ mod tests {
 	//! what `Whisper::load` refuses, short of a real model, is tested here.
 
 	use super::{
-		decode, decode_in, engine_failed, finish, main_language, plan_runs, sample_at, words, Cut, Decode, Decoded, Finished, Hear as _, Heard, Planned, Run, Spoken, Token,
-		Whisper, DECODE_SECONDS, MAX_SECONDS, SAMPLE_RATE,
+		decode, decode_in, engine_failed, finish, main_language, plan_runs, sample_at, words, Cancelled, Cut, Decode, Decoded, Finished, Hear as _, Heard, Planned, Run, Spoken,
+		Token, Whisper, DECODE_SECONDS, MAX_SECONDS, SAMPLE_RATE,
 	};
 	use crate::failure::{counted::failures, Step};
 	use metrics_util::debugging::DebuggingRecorder;
@@ -1317,6 +1332,8 @@ mod tests {
 		let far = Instant::now() + Duration::from_secs(60);
 		let decoded = metrics::with_local_recorder(&recorder, || decode_in(no_scratch(), b"any", far, &CancellationToken::new()));
 		assert_eq!(decoded, Ok(Decoded::Host));
+		assert_eq!(Decoded::Host.pcm(), Err(Outcome::Failed), "kept as failed, never as unreadable");
+		assert_eq!(Decoded::Unreadable.pcm(), Err(Outcome::Unreadable));
 		assert_eq!(failures(&snapshotter, Step::TranscribeDecodeHost), Some(1));
 
 		// A note that is not audio, and a deadline passed, are neither's failure.
@@ -1333,6 +1350,12 @@ mod tests {
 		let ended = |script: &str| finish(Command::new("sh").args(["-c", script]).spawn().unwrap(), far, &CancellationToken::new());
 		assert!(matches!(ended("kill -9 $$"), Ok(Finished::Lost)));
 		assert!(matches!(ended("exit 1"), Ok(Finished::Failed)));
+		let stopping = CancellationToken::new();
+		stopping.cancel();
+		assert!(matches!(
+			finish(Command::new("sh").args(["-c", "kill -9 $$"]).spawn().unwrap(), far, &stopping),
+			Err(Cancelled)
+		));
 		assert!(matches!(ended("exit 0"), Ok(Finished::Succeeded)));
 	}
 
