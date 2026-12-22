@@ -7,9 +7,12 @@
 //! - **Only what is missing.** A pass is one request for the index, plus one
 //!   per listed essay home holds no essay of that key of. An essay home holds
 //!   is never fetched again.
-//! - **No index yet is no essays.** Until the first essay merges,
-//!   `paulgsc/testing` has no `cards/index.json`: a `404` for it is a pass
-//!   with nothing to take, not a failure, so a fresh home does not alert.
+//! - **No index yet is no essays, until home holds one.** Until the first
+//!   essay merges, `paulgsc/testing` has no `cards/index.json`: a `404` for
+//!   it is a pass with nothing to take, not a failure, so a fresh home does
+//!   not alert. Once home holds an essay, a `404` means the index was moved
+//!   or deleted, or the repo went private: `refused`, as any other status,
+//!   so `CardsEssaysFailing` hears of it (#864).
 //! - **Checked before kept.** The index must read as
 //!   `some-ui.cards-index/1`, each essay `{"key": …}` with a key
 //!   [`is_key`] takes, `<slug>-<YYYY-MM-DD>`. An entry that isn't one (a day
@@ -530,10 +533,15 @@ async fn still_held(db: &SqlitePool, sources: &essay_media::Sources, key: &str) 
 /// holds none of, oldest day first. An essay that fails is left for the next
 /// pass; the others are still taken.
 async fn take_new<F: Fetch>(db: &SqlitePool, fetch: &F, clock: &(dyn Fn() -> DateTime<Utc> + Sync), pass: &mut Pass) -> Result<(), sqlx::Error> {
+	let held: HashSet<String> = {
+		let mut conn = db.acquire().await?;
+		cards_essay_repo::held(&mut conn).await?.into_iter().map(|essay| essay.key).collect()
+	};
 	let body = match fetch.get_at_most(&(String::from(SOURCE) + "index.json"), MAX_BODY).await {
 		Ok(Answer { status: 200, body }) => body,
-		// No essay has merged yet: nothing to take.
-		Ok(Answer { status: 404, .. }) => return Ok(()),
+		// No essay has merged yet: nothing to take. Home holding one, the
+		// index was there and is lost (#864).
+		Ok(Answer { status: 404, .. }) if held.is_empty() => return Ok(()),
 		Ok(_) => {
 			pass.failures.push("refused");
 			return Ok(());
@@ -548,10 +556,6 @@ async fn take_new<F: Fetch>(db: &SqlitePool, fetch: &F, clock: &(dyn Fn() -> Dat
 		return Ok(());
 	};
 	pass.failures.extend(std::iter::repeat_n("unreadable", bad));
-	let held: HashSet<String> = {
-		let mut conn = db.acquire().await?;
-		cards_essay_repo::held(&mut conn).await?.into_iter().map(|essay| essay.key).collect()
-	};
 	// By day, not by name: a slug-first key's name order isn't its day's.
 	keys.sort_by(|a, b| (day_of(a), a).cmp(&(day_of(b), b)));
 	keys.dedup();
@@ -1048,6 +1052,16 @@ mod tests {
 			1,
 			"the good essay was taken beside the bad entries"
 		);
+		// Home holds an essay now, so the index was there: gone, it is lost,
+		// not one that never was (#864).
+		fake.answer(
+			"index.json",
+			Ok(Answer {
+				status: 404,
+				body: b"404: Not Found".to_vec(),
+			}),
+		);
+		assert_eq!(run_once(&pool, &fake, &given(dir.path()), &clock).await.unwrap().failures, ["refused"], "a lost index is a failure");
 		fake.asked();
 
 		fake.ok("index.json", &index(&["d-2026-11-14", "c-2026-11-13", "b-2026-11-12", "a-2026-11-11", "e-2026-11-15"]));
