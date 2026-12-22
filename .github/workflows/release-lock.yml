@@ -19,9 +19,9 @@
 #
 # It runs after server's images are pushed (publish-image-changesets.yml's
 # `release` job), when some-ui's render, www and resume-render publishes
-# dispatch it (U1, #791, `gh workflow run release-lock.yml` with a token of
-# the GitHub App routes.yml's sync uses), and by hand. A dispatch is only a
-# reason to look: render joins SOURCES with R4 (#793), once file-host is pinned by
+# dispatch it (U1, #791, `gh workflow run release-lock.yml` with a token
+# some-ui holds), and by hand. A dispatch is only a reason to
+# look: render joins SOURCES with R4 (#793), once file-host is pinned by
 # digest, and www and resume-render join with #853's server half.
 #
 # Third-party images (R7, #796; C120, C347) refresh in the same one pull
