@@ -71,6 +71,7 @@ pub enum Process {
 	ConversationRenders,
 	GameFeed,
 	HomeDeploy,
+	HomeServer,
 	HomeTranscription,
 	JobsNotice,
 	MailboxPasses,
@@ -86,7 +87,7 @@ pub enum Process {
 
 impl Process {
 	/// Every process, for tests and for anything that lists them.
-	pub const ALL: [Self; 18] = [
+	pub const ALL: [Self; 19] = [
 		Self::BiteMatched,
 		Self::CallWeeks,
 		Self::CardsEssays,
@@ -94,6 +95,7 @@ impl Process {
 		Self::ConversationRenders,
 		Self::GameFeed,
 		Self::HomeDeploy,
+		Self::HomeServer,
 		Self::HomeTranscription,
 		Self::JobsNotice,
 		Self::MailboxPasses,
@@ -118,6 +120,7 @@ impl Process {
 			Self::ConversationRenders => "conversation-renders",
 			Self::GameFeed => "game-feed",
 			Self::HomeDeploy => "home-deploy",
+			Self::HomeServer => "home-server",
 			Self::HomeTranscription => "home-transcription",
 			Self::JobsNotice => "jobs-notice",
 			Self::MailboxPasses => "mailbox-passes",
@@ -289,6 +292,10 @@ steps! {
 	/// Open: home's deploy marker is there and its time can't be read, so
 	/// how long a deploy has waited is unknown (HD3, #1208).
 	HomeDeployReadMarker => HomeDeploy, "read_marker", open;
+	/// The last run of this process (`file_host`, or a job that runs alone)
+	/// ended in a panic: told once by the next start, from the note it left
+	/// (`crate::crash_note`, #1186). A restart that was no crash is not one.
+	HomeServerPanicked => HomeServer, "panicked";
 	/// Open: Jobs run records no phone took this pass because every phone
 	/// met a final refusal (a key or JWT home must fix, a token FCM calls
 	/// invalid). Each is tried again every pass until a phone takes it or

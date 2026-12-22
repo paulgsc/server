@@ -18,6 +18,7 @@ pub(crate) mod contention;
 pub mod contract;
 pub mod conversation_renders;
 pub(crate) mod conversations;
+pub mod crash_note;
 pub mod db;
 pub(crate) mod deploy;
 pub(crate) mod error;

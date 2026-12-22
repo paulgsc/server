@@ -196,10 +196,15 @@ async fn main() -> Result<()> {
 	// Before a job hands off too: its failures page from their first count.
 	register_zero_series();
 
+	// A panic from here on leaves a note, which this process's next start
+	// tells once (#1186): the job's own, or serving's.
+	let crash_note = file_host::crash_note::path(&config.database_url, config.job.map_or("serving", file_host::job::Job::name))?;
+	file_host::crash_note::on_panic(crash_note.clone());
+
 	// A job that runs alone (`file_host::job`, S15 #1280) is its own
 	// process: none of what follows, which is serving's, is built for it.
 	if let Some(job) = config.job {
-		return file_host::job::run(job, &config, metrics_handle).await;
+		return file_host::job::run(job, &config, metrics_handle, &crash_note).await;
 	}
 	file_host::metrics::stage::record_started();
 
@@ -233,6 +238,8 @@ async fn main() -> Result<()> {
 	let shutdown_token = CancellationToken::new();
 
 	let app_state = AppState::build(config.clone(), pool, shutdown_token.clone()).await?;
+	// The log is up now, as the count is: the last run's crash, if it was one.
+	file_host::crash_note::tell(&crash_note);
 
 	// Every route module comes from `inventory::modules`, the same list
 	// `dump-routes` reads, so what is served here and what the client's

@@ -120,11 +120,12 @@ fn ready(workers: &[Worker]) -> impl IntoResponse {
 /// # Errors
 /// A database behind this build, one that does not open, a worker's context
 /// that does not build, or a port that does not bind.
-pub async fn run(job: Job, config: &Config, metrics: MetricsHandle) -> anyhow::Result<()> {
+pub async fn run(job: Job, config: &Config, metrics: MetricsHandle, crash_note: &std::path::Path) -> anyhow::Result<()> {
 	crate::migrate::require_current(&config.database_url, &crate::schema::MIGRATOR)
 		.await
 		.map_err(|refused| anyhow::Error::msg([job.name(), ": ", &refused.to_string()].concat()))?;
 	let _otel = crate::metrics::OtelGuard::new(&config.otel, &config.log.rust_log)?;
+	crate::crash_note::tell(crash_note);
 	let db = sqlx::sqlite::SqlitePoolOptions::new()
 		.max_connections(JOB_POOL_CONNECTIONS)
 		.connect_with(crate::db::connect_options(&config.database_url)?)
