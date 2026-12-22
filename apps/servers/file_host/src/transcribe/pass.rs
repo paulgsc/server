@@ -202,7 +202,9 @@ pub(crate) async fn run_once_telling<H: Hear>(
 				pass.cancelled = true;
 				break;
 			}
-			// The engine panicked: a failure of this note, kept as one.
+			// The engine panicked: a failure of this note, kept as one. Only a
+			// build that unwinds gets here: release aborts on a panic, so on
+			// home the process ends and hears the note again (#1186).
 			Err(_) => Heard {
 				outcome: super::engine::engine_failed("the engine panicked"),
 				duration_ms: None,
@@ -424,8 +426,8 @@ mod tests {
 	const SAID: &str = "the particle 은 again, said out loud";
 
 	/// Hears the audio's own bytes: `silence` is silent, `noise` does not
-	/// decode, `slow` runs to its deadline, `stop` shuts the server down
-	/// midway, and anything else is heard as [`SAID`].
+	/// decode, `slow` runs to its deadline, `broken engine` panics, `stop` shuts
+	/// the server down midway, and anything else is heard as [`SAID`].
 	struct Fake {
 		heard: Mutex<Vec<Vec<u8>>>,
 		/// How each note heard was decoded, in the order heard.
@@ -462,7 +464,7 @@ mod tests {
 			let outcome = match audio {
 				b"silence" => Outcome::Silent,
 				b"noise" => Outcome::Unreadable,
-				b"broken engine" => None::<Outcome>.unwrap(),
+				b"broken engine" => panic!("the engine broke"),
 				b"slow" => {
 					while Instant::now() < deadline {
 						std::thread::sleep(Duration::from_millis(5));
