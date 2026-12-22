@@ -118,7 +118,9 @@ pub(crate) struct Pass {
 	pub rejected: usize,
 	/// Walks given to the render worker, not made, whose last attempt failed
 	/// (its `failed.log`, which the worker removes once one is made); `None`
-	/// when the pass got no index to look by, or could not look.
+	/// when the pass got no index to look by, or could not look. A side the
+	/// index names in no shape home takes adds nothing: it is one of
+	/// `failures`, and would else keep every other walk's count unknown.
 	pub walks_failed: Option<usize>,
 }
 
@@ -328,19 +330,20 @@ async fn walk<F: Fetch>(fetch: &F, at: &Taking<'_>, side: &Side, pass: &mut Pass
 	match tokio::fs::read(made.join(crate::clips::WALK_FILE)).await {
 		Ok(body) => take_walk(at, side, &made, &body, pass).await,
 		Err(error) => {
+			let absent = error.kind() == std::io::ErrorKind::NotFound;
 			// Looked for whatever kept `walk.json` from reading: the worker
-			// removes it once the walk is made.
-			if let Ok(failed) = tokio::fs::try_exists(at.folders.walk_status.join(String::from(&key) + ".failed.log")).await {
-				pass.walks_failed = pass.walks_failed.map(|n| n + usize::from(failed));
-			} else {
-				// Not looked at, so not known: the level is left as it stands.
-				pass.walks_failed = None;
+			// removes the log once the walk is made.
+			let log = tokio::fs::try_exists(at.folders.walk_status.join(String::from(&key) + ".failed.log")).await;
+			if log.is_err() || !absent {
 				pass.failures.push("drive");
 			}
-			if error.kind() == std::io::ErrorKind::NotFound {
+			// A log not looked at says nothing: the level is left as it stands.
+			pass.walks_failed = match (pass.walks_failed, log) {
+				(Some(n), Ok(failed)) => Some(n + usize::from(failed)),
+				_ => None,
+			};
+			if absent {
 				queue_walk(fetch, at.folders, at.clip, &key, side, pass).await;
-			} else {
-				pass.failures.push("drive");
 			}
 			Ok(())
 		}
