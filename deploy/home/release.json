@@ -1,6 +1,6 @@
 {
-  "serial": 378,
-  "server_commit": "f9d997fef694bb8380734dc61fa4154033819cc1",
+  "serial": 379,
+  "server_commit": "8c04564be8cd865a7585fe143cf0f6b2e2c9c7f8",
   "services": {
     "blackbox-exporter": {"image": "prom/blackbox-exporter:v0@sha256:ea1c7aa3ef3f307cd03e85f34abb604478ccb90b567fc690da0cd9776da76b13"},
     "cadvisor": {"image": "gcr.io/cadvisor/cadvisor:v0.55.1@sha256:3de2bd5203120b866d74a9b283b2ffb8ec382fbf9dc321814700c6ea6f44ec57"},
@@ -21,7 +21,7 @@
     "redis": {"image": "redis:8.10@sha256:1f88291b4c57bdf249f02eb085a8669889b2d2954e91d4de5118a5da6b78dd53"},
     "redis-exporter": {"image": "oliver006/redis_exporter:v1.97.0@sha256:f5f903fbe77571d455ede0453b084d6840bc62fc105efac001034421cab83b99"},
     "redisinsight": {"image": "redislabs/redisinsight:3.8@sha256:b5e19ee240abef6edb435871b90ff8a210995422e8e018ab61c0339d318a1f84"},
-    "render": {"image": "pgathondu/render:a803766455bc0d51a182780494b8f123ecd083ce@sha256:9e8167a1982162a10cdc2f163031d3896a979492772bf964dc5a8d0f276dd670"},
+    "render": {"image": "pgathondu/render:07ec7c2765434bb046e327edb23d49e383c2ad00@sha256:2b65bce42e1b47f3ea3b2cd7992015211b689d84e7e9f0264790355573ad3d6c"},
     "resume-render": {"image": "pgathondu/resume-render:214f96ff9e8e3f352255bae07093a03cf038a15a@sha256:7c87123472e7e9f4b76b39d0b43062671463be0fe136e1283b09e999f1df227e"},
     "rust-runner": {"image": "pgathondu/rust-runner:aa1897c46a1d5e7c6cdcccedf5917000e8cdb510@sha256:86a9b9cb067a584f7b03436852904d6097a42ce67720223b4bd16b38f8b1a9e4"},
     "www": {"image": "pgathondu/www:0.1.89@sha256:87a20878805cb7fdb7324244b82656b6e8d22982971c42aac9ee00a7a4830f41"}
