@@ -503,7 +503,7 @@ groups:
         for: 3h
         labels:
           objective: CE1
-          says: "Every pass reading paulgsc/testing's cards essays has failed for 3 hours; file-host-server's log names what failed by kind (an unreadable essay is one cards-check should have refused; `refused` with nothing else, the index itself is gone or closed to home)."
+          says: "Every pass reading paulgsc/testing's cards essays has failed for 3 hours; file-host-server's log names what failed by kind (an unreadable essay is one cards-check should have refused; `refused` is a status other than 200, for the index or an essay it lists: the index may be gone, or closed to home)."
 
       - alert: CardsEssayRenderFailed
         # CE1: an essay home holds has no video and the render worker's last

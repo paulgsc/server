@@ -1061,7 +1061,11 @@ mod tests {
 				body: b"404: Not Found".to_vec(),
 			}),
 		);
-		assert_eq!(run_once(&pool, &fake, &given(dir.path()), &clock).await.unwrap().failures, ["refused"], "a lost index is a failure");
+		assert_eq!(
+			run_once(&pool, &fake, &given(dir.path()), &clock).await.unwrap().failures,
+			["refused"],
+			"a lost index is a failure"
+		);
 		fake.asked();
 
 		fake.ok("index.json", &index(&["d-2026-11-14", "c-2026-11-13", "b-2026-11-12", "a-2026-11-11", "e-2026-11-15"]));
