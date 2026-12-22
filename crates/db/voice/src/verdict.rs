@@ -113,7 +113,8 @@ pub struct Verdict {
 	pub kind: Kind,
 	/// Why: for [`Kind::Garbled`] any of `low_confidence`, `repetitive`,
 	/// `no_speech`, `off_language`, `sparse`; for [`Kind::Failed`] one of
-	/// `unreadable`, `too_long`, `deadline`, `engine`; empty otherwise.
+	/// `unreadable`, `too_long`, `deadline`, `engine` (or the box, before the
+	/// engine heard it); empty otherwise.
 	pub reasons: Vec<String>,
 	/// Which thresholds judged it (`heard-1`).
 	pub rule: String,

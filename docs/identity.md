@@ -2138,7 +2138,9 @@ nowhere is marked as such and belongs to review.
     output is discarded, and the worker logs only each attempt's kind, whether
     it was heard verbatim (so of an interview take), how long it took, how
     long its audio and speech are, and how many detections and runs it made,
-    as it ends, and how many attempts of each kind a pass kept (TR3). The text leaves home in six ways only. One is a transcript
+    as it ends, how many attempts of each kind a pass kept (TR3), and, of an
+    attempt the engine or the box failed, which step failed, a fixed phrase
+    with at most the kind of OS error (#1184). The text leaves home in six ways only. One is a transcript
     filed for the Jobs mailbox (invariant 19), for the routines to read, and since
     paulgsc/server#577 that file carries that model's words too, each with
     its time, how sure the model was and its language (`words`). Another,

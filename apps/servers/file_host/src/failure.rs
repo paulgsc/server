@@ -346,7 +346,8 @@ steps! {
 	/// The box failed an attempt before the engine heard it: no scratch
 	/// directory, a file not written or read, or ffmpeg not started or
 	/// killed. Counted once per attempt, kept as `failed`, never as the
-	/// note's own `unreadable` (#1184).
+	/// note's own `unreadable` (#1184). An attempt storage would not keep is
+	/// made again next pass, and counted again.
 	TranscribeDecodeHost => HomeTranscription, "decode_host";
 	/// Open: the phrase shelf's intents did not read or embed at start
 	/// (`meaning::MeaningContext::from_config`, paulgsc/server#1261), so the

@@ -81,7 +81,7 @@ pub enum Outcome {
 	TooLong,
 	/// The attempt ran past its deadline.
 	Deadline,
-	/// The engine failed.
+	/// The engine failed, or the box did before it heard the note.
 	Failed,
 }
 

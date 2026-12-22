@@ -1037,41 +1037,47 @@ enum Decoded {
 }
 
 /// [`Decoded::Host`], counted: the box failed this decode at `step`, a
-/// fixed phrase (#1184).
-fn host_failed(step: &'static str) -> Decoded {
-	Failure::alone(Step::TranscribeDecodeHost, &step);
+/// fixed phrase (#1184), and the kind of OS error, never its text or a path.
+fn host_failed(step: &'static str, why: Option<std::io::ErrorKind>) -> Decoded {
+	match why {
+		Some(why) => Failure::alone(Step::TranscribeDecodeHost, &format_args!("{step} ({why:?})")),
+		None => Failure::alone(Step::TranscribeDecodeHost, &step),
+	}
 	Decoded::Host
 }
 
 /// `audio` as 16 kHz mono samples, decoded by ffmpeg in a private temporary
 /// directory that is removed on return.
 ///
-/// Bound: ffmpeg that cannot write its output (a full drive) exits as it does
-/// on a note it can't read, so that reads as [`Decoded::Unreadable`].
+/// Bound: ffmpeg that cannot write its output (a full drive) exits nonzero, as
+/// it does on a note it can't read, so that reads as [`Decoded::Unreadable`].
 fn decode(audio: &[u8], deadline: Instant, cancel: &CancellationToken) -> Result<Decoded, Cancelled> {
 	decode_in(scratch(), audio, deadline, cancel)
 }
 
 /// [`decode`] in `scratch`, as it was made or not.
 fn decode_in(scratch: std::io::Result<tempfile::TempDir>, audio: &[u8], deadline: Instant, cancel: &CancellationToken) -> Result<Decoded, Cancelled> {
-	let Ok(scratch) = scratch else {
-		return Ok(host_failed("no scratch directory"));
+	let scratch = match scratch {
+		Ok(scratch) => scratch,
+		Err(err) => return Ok(host_failed("no scratch directory", Some(err.kind()))),
 	};
 	let (note, pcm) = (scratch.path().join("note"), scratch.path().join("pcm"));
-	if std::fs::write(&note, audio).is_err() {
-		return Ok(host_failed("the note was not written to scratch"));
+	if let Err(err) = std::fs::write(&note, audio) {
+		return Ok(host_failed("the note was not written to scratch", Some(err.kind())));
 	}
-	let Ok(child) = ffmpeg(&note, &pcm).spawn() else {
-		return Ok(host_failed("ffmpeg did not start"));
+	let child = match ffmpeg(&note, &pcm).spawn() {
+		Ok(child) => child,
+		Err(err) => return Ok(host_failed("ffmpeg did not start", Some(err.kind()))),
 	};
 	match finish(child, deadline, cancel)? {
 		Finished::Succeeded => {}
 		Finished::Failed => return Ok(Decoded::Unreadable),
-		Finished::Lost => return Ok(host_failed("ffmpeg was killed or could not be waited for")),
+		Finished::Lost => return Ok(host_failed("ffmpeg was killed or could not be waited for", None)),
 		Finished::Deadline => return Ok(Decoded::Deadline),
 	}
-	let Ok(bytes) = std::fs::read(&pcm) else {
-		return Ok(host_failed("the decoded samples were not read"));
+	let bytes = match std::fs::read(&pcm) {
+		Ok(bytes) => bytes,
+		Err(err) => return Ok(host_failed("the decoded samples were not read", Some(err.kind()))),
 	};
 	let samples: Vec<f32> = bytes.chunks_exact(4).map(|b| f32::from_le_bytes([b[0], b[1], b[2], b[3]])).collect();
 	Ok(if samples.is_empty() {
@@ -1310,6 +1316,16 @@ mod tests {
 		let decoded = metrics::with_local_recorder(&recorder, || decode_in(no_scratch(), b"any", far, &CancellationToken::new()));
 		assert_eq!(decoded, Ok(Decoded::Host));
 		assert_eq!(failures(&snapshotter, Step::TranscribeDecodeHost), Some(1));
+
+		// A note that is not audio, and a deadline passed, are neither's failure.
+		if have_ffmpeg() {
+			let take = encoded(3, "webm", "libopus");
+			metrics::with_local_recorder(&recorder, || {
+				assert_eq!(decode(b"not audio at all", far, &CancellationToken::new()), Ok(Decoded::Unreadable));
+				assert_eq!(decode(&take, Instant::now(), &CancellationToken::new()), Ok(Decoded::Deadline));
+			});
+			assert_eq!(failures(&snapshotter, Step::TranscribeDecodeHost), Some(0), "drained above, and not counted since");
+		}
 
 		// Killed, it said nothing of the note; exiting 1, it did.
 		let ended = |script: &str| finish(Command::new("sh").args(["-c", script]).spawn().unwrap(), far, &CancellationToken::new());

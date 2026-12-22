@@ -94,7 +94,7 @@ local series(title, description, targets, unit) = {
 
   notHeardToday: stat(
     'NOT HEARD, 24H',
-    'Attempts in the last 24 hours that did not hear a note: unreadable, too long, past the deadline, or an engine failure. Healthy is 0; a note is tried at most three times per model.',
+    'Attempts in the last 24 hours that did not hear a note: unreadable, too long, past the deadline, or the engine or the box failed. Healthy is 0; a note is tried at most three times per model.',
     { expr: 'sum(increase(transcribe_attempts_total{outcome!~"heard|silent"}[24h]))' },
     'none',
     [{ color: 'green', value: null }, { color: 'red', value: 1 }],

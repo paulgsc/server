@@ -122,6 +122,8 @@ says what holds it, or **Planned** with its issue where nothing does yet.
    converts one into a `Failure`. One outcome stored falsely was corrected
    with it: a file the mailbox can never take is now `unfit`, final, not
    `refused` and handed again (the coordinator's call on #1192's review).
+   So was a voice note the box failed to decode, now `failed`, not
+   `unreadable`, which blames the note (#1184).
    The labels are closed sets (`Process`, the ledger's process ids, and
    `Step`), started at 0 at boot. The cause is logged, so keeping what
    docs/identity.md keeps out of logs out of it is the caller's duty. Held

@@ -462,6 +462,7 @@ mod tests {
 			let outcome = match audio {
 				b"silence" => Outcome::Silent,
 				b"noise" => Outcome::Unreadable,
+				b"broken engine" => None::<Outcome>.unwrap(),
 				b"slow" => {
 					while Instant::now() < deadline {
 						std::thread::sleep(Duration::from_millis(5));
@@ -952,6 +953,23 @@ mod tests {
 		.unwrap();
 		assert_eq!(done.kept, ["unreadable", "silent", "heard"]);
 		assert_eq!(*told.lock().unwrap(), [3], "told once, for the one heard, after it was heard");
+	}
+
+	/// #1184: an engine that panics is one failure counted, kept as one failed
+	/// attempt; a note that does not decode counts nothing.
+	#[tokio::test]
+	async fn an_engine_that_panics_is_counted_once_and_kept_as_failed() {
+		let pool = pool().await;
+		let recorder = metrics_util::debugging::DebuggingRecorder::new();
+		let snapshotter = recorder.snapshotter();
+		let _recording = metrics::set_default_local_recorder(&recorder);
+		note(&pool, A, "breaks", "2026-10-25T01:00:00.000Z", b"broken engine").await;
+		note(&pool, A, "noise", "2026-10-25T02:00:00.000Z", b"noise").await;
+		let cancel = CancellationToken::new();
+		let done = pass(&pool, &Fake::new(&cancel), Duration::from_secs(60), &cancel).await;
+		assert_eq!(done.kept, ["failed", "unreadable"]);
+		let step = crate::failure::Step::TranscribeEngine;
+		assert_eq!(crate::failure::counted::failures(&snapshotter, step), Some(1));
 	}
 
 	/// Every stored note gets a transcript or a failure, oldest first; a
