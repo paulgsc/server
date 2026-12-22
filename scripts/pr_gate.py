@@ -96,7 +96,7 @@ is missing keeps the gate pending while anything else is unfinished, and
 fails it once nothing is (when waiting in the job: after GRACE), naming the
 filter that expected it. GitHub's list of a commit's runs can come back short
 for a moment (#1623), so before failing one as missing the gate reads that list
-again, three times over half a minute (LIST_AGAIN_SECONDS). One that GitHub
+again, up to three times in half a minute (LIST_AGAIN_SECONDS). One that GitHub
 started though step 1 did not expect it is awaited and warned about, since then
 this reading of the filter is wrong. GitHub evaluates a path filter on at most
 the first 300 changed files, so on a larger pull request a missing
