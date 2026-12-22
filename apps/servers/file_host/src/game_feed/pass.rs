@@ -259,13 +259,19 @@ struct Track {
 	/// The newest summary said final but held too few plays (#1350): fetched
 	/// again, backing off, and held open as `game-feed/short_final`.
 	short_final: bool,
-	/// The newest `200` for it did not read as a summary: held open as
-	/// `game-feed/unreadable` (#1185).
-	unreadable: bool,
-	/// The newest summary said live and held no play: held open as
-	/// `game-feed/no_plays` (#1185).
-	no_plays: bool,
+	answered: Answered,
 	target: Target,
+}
+
+/// What is wrong with the answers a game's summary got (#1185).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+struct Answered {
+	/// The newest `200` for it did not read as a summary: held open as
+	/// `game-feed/unreadable`.
+	unreadable: bool,
+	/// The game was live at the newest summary, which held no play: held open
+	/// as `game-feed/no_plays`.
+	no_plays: bool,
 }
 
 impl Track {
@@ -406,16 +412,16 @@ impl Schedule {
 	/// it.
 	#[must_use]
 	pub fn unreadable(&self, now: DateTime<Utc>, teams: &Teams) -> usize {
-		usize::from(self.board_unreadable) + self.seasons_unreadable.len() + self.games.values().filter(|track| track.unreadable && track.fetched(now, teams)).count()
+		usize::from(self.board_unreadable) + self.seasons_unreadable.len() + self.games.values().filter(|track| track.answered.unreadable && track.fetched(now, teams)).count()
 	}
 
-	/// How many games the feed still fetches whose newest summary said live
-	/// and held no play (#1185).
+	/// How many games the feed still fetches that were live at their newest
+	/// summary, which held no play (#1185).
 	///
 	/// Every game is one for its first minutes.
 	#[must_use]
 	pub fn without_plays(&self, now: DateTime<Utc>, teams: &Teams) -> usize {
-		self.games.values().filter(|track| track.no_plays && track.fetched(now, teams)).count()
+		self.games.values().filter(|track| track.answered.no_plays && track.fetched(now, teams)).count()
 	}
 
 	fn chosen<'a>(&'a self, teams: &'a Teams) -> impl Iterator<Item = &'a Track> + 'a {
@@ -465,8 +471,7 @@ impl Schedule {
 				completed: false,
 				done: done.contains(&game.id),
 				short_final: false,
-				unreadable: false,
-				no_plays: false,
+				answered: Answered::default(),
 				target: Target::now(now),
 			});
 			track.kickoff = game.kickoff.or(track.kickoff);
@@ -558,13 +563,13 @@ pub async fn run_once<F: Fetch>(
 			track.target.failed(now, cadence.live, cadence.backoff_cap);
 		}
 		let read = read?;
-		track.unreadable = still_unreadable(track.unreadable, read.as_ref());
+		track.answered.unreadable = still_unreadable(track.answered.unreadable, read.as_ref());
 		match read {
 			Some(Read::Summary(summary)) => {
 				track.state = later(track.state, summary.status.state);
 				// Live by either page's word: a summary whose header moved
 				// says no state, and has no play to show for it.
-				track.no_plays = track.state == Some(GameState::In) && summary.plays.is_empty();
+				track.answered.no_plays = track.state == Some(GameState::In) && summary.plays.is_empty();
 				// The summary's own word, not the scoreboard's: the
 				// scoreboard can say `post` before the summary has the
 				// last plays.
@@ -1574,8 +1579,7 @@ mod tests {
 			completed: false,
 			done: false,
 			short_final: false,
-			unreadable: false,
-			no_plays: false,
+			answered: Answered::default(),
 			target: Target::now(at(KICKOFF)),
 		};
 		let days_ahead = at(KICKOFF) - Span::days(3);
@@ -1656,8 +1660,7 @@ mod tests {
 			completed: false,
 			done: false,
 			short_final: false,
-			unreadable: false,
-			no_plays: false,
+			answered: Answered::default(),
 			target: Target::now(at(KICKOFF)),
 		};
 		assert!(!track.overrunning(at(KICKOFF) + PRE_GRACE - Span::seconds(1)));
@@ -1695,8 +1698,7 @@ mod tests {
 			completed: false,
 			done: false,
 			short_final: false,
-			unreadable: false,
-			no_plays: false,
+			answered: Answered::default(),
 			teams: [None, None],
 			target: Target::now(at(KICKOFF)),
 		};
@@ -1712,8 +1714,7 @@ mod tests {
 			completed: false,
 			done: false,
 			short_final: false,
-			unreadable: false,
-			no_plays: false,
+			answered: Answered::default(),
 			teams: [None, None],
 			target: Target::now(at(KICKOFF)),
 		};
