@@ -327,7 +327,9 @@ async fn walk<F: Fetch>(fetch: &F, at: &Taking<'_>, side: &Side, pass: &mut Pass
 	let made = at.folders.walk_renders.join(&key);
 	match tokio::fs::read(made.join(crate::clips::WALK_FILE)).await {
 		Ok(body) => take_walk(at, side, &made, &body, pass).await,
-		Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+		Err(error) => {
+			// Looked for whatever kept `walk.json` from reading: the worker
+			// removes it once the walk is made.
 			if let Ok(failed) = tokio::fs::try_exists(at.folders.walk_status.join(String::from(&key) + ".failed.log")).await {
 				pass.walks_failed = pass.walks_failed.map(|n| n + usize::from(failed));
 			} else {
@@ -335,11 +337,11 @@ async fn walk<F: Fetch>(fetch: &F, at: &Taking<'_>, side: &Side, pass: &mut Pass
 				pass.walks_failed = None;
 				pass.failures.push("drive");
 			}
-			queue_walk(fetch, at.folders, at.clip, &key, side, pass).await;
-			Ok(())
-		}
-		Err(_) => {
-			pass.failures.push("drive");
+			if error.kind() == std::io::ErrorKind::NotFound {
+				queue_walk(fetch, at.folders, at.clip, &key, side, pass).await;
+			} else {
+				pass.failures.push("drive");
+			}
 			Ok(())
 		}
 	}
@@ -709,6 +711,15 @@ mod tests {
 		for _ in 0..2 {
 			assert_eq!(run_once(&pool, &fake, &folders, &clock).await.unwrap().walks_failed, Some(1), "a level, not a sum");
 		}
+		let unread = folders.walk_renders.join("ledger-wake-after").join(crate::clips::WALK_FILE);
+		std::fs::create_dir_all(&unread).unwrap();
+		let drive = run_once(&pool, &fake, &folders, &clock).await.unwrap();
+		assert_eq!(
+			(drive.walks_failed, drive.failures),
+			(Some(1), vec!["drive"]),
+			"a walk.json that does not read is no walk made"
+		);
+		std::fs::remove_dir(&unread).unwrap();
 		let mut blind = folders.clone();
 		blind.walk_status = log;
 		let unseen = run_once(&pool, &fake, &blind, &clock).await.unwrap();
