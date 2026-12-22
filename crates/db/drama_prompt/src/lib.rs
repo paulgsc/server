@@ -770,6 +770,7 @@ mod tests {
 		assert_eq!(fields(RUST, &ask(RUST, "focus", due, PASTE)), ["ref"], "a focus names a focus take");
 		for bad in [
 			"2026-w44:PASTE:2026-11-01T08:58:00Z",
+			"2026-w44:PASTE:2026-11-01T23:59:60.000Z",
 			"2026-w44:PASTE:2026-11-01T09:58:00.000+01:00",
 			"2026-w54:PASTE:2026-11-01T08:58:00.000Z",
 			"2026-w44:PASTE",
