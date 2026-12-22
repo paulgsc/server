@@ -233,6 +233,21 @@ groups:
           objective: GA4
           says: "The game feed has failed every pass on home's storage for 15 seconds; the GAME FEED dashboard's FAILING panel shows it."
 
+      - alert: RustRoundsStale
+        # RC1 (#1182; the owner, 2026-12-22): the Rust Rounds recorder wakes
+        # every minute (rust_rounds::INTERVAL) and stamps it, paused by the
+        # operator or not; a pass may take ten (rust_rounds::PASS_DEADLINE). An
+        # interval, the longest pass and a minute without a wake is a recorder
+        # that stopped. As CallWeeksStale, in its own worker's times. A runner
+        # that hangs is not this: its programs are counted lost
+        # (rust-rounds-runs' run_lost), and one that is not there is held open
+        # (no_runner).
+        expr: |
+          (time() - max(rust_rounds_last_attempt_timestamp_seconds)) > 720
+        labels:
+          objective: RC1
+          says: "Home's Rust Rounds recorder has not woken for 12 minutes (it wakes every minute), so no program is recorded."
+
       - alert: RoutineRunOverdue
         # RR2: 30 minutes after a routine was due, home holds no run that
         # started for it. A run counts for a due time if it started no more

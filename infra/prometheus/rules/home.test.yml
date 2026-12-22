@@ -982,6 +982,36 @@ tests:
               objective: RA1
               says: "A Rust Rounds ask was put to the on-call routine three times and is still unanswered: the routine's last session says why."
 
+  - name: a Rust Rounds recorder that stopped waking is stale past 12 minutes (#1182)
+    interval: 1m
+    input_series:
+      - series: 'rust_rounds_last_attempt_timestamp_seconds{job="file_host"}'
+        values: '0x20'
+    alert_rule_test:
+      - eval_time: 12m
+        alertname: RustRoundsStale
+        exp_alerts: []
+      - eval_time: 13m
+        alertname: RustRoundsStale
+        exp_alerts:
+          - exp_labels:
+              objective: RC1
+              says: "Home's Rust Rounds recorder has not woken for 12 minutes (it wakes every minute), so no program is recorded."
+
+  - name: a Rust Rounds recorder in its longest pass is not stale (#1182)
+    interval: 1m
+    input_series:
+      # Woke at 0, took the whole ten minutes, and woke again a minute later.
+      - series: 'rust_rounds_last_attempt_timestamp_seconds{job="file_host"}'
+        values: '0x10 660+60x20'
+    alert_rule_test:
+      - eval_time: 10m45s
+        alertname: RustRoundsStale
+        exp_alerts: []
+      - eval_time: 25m
+        alertname: RustRoundsStale
+        exp_alerts: []
+
   - name: the call weeks worker that stopped stamping is stale past 2 hours (CW2)
     interval: 1m
     input_series:
