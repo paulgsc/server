@@ -1015,7 +1015,9 @@ fn sample_at(centiseconds: f32, len: usize) -> usize {
 }
 
 /// [`Outcome::Failed`], counted: the engine failed this attempt at `step`,
-/// a fixed phrase and never what was said (#1184). Each attempt is its own
+/// a fixed phrase and never what was said (#1184).
+///
+/// Each attempt is its own
 /// event, whether or not another follows it.
 pub(super) fn engine_failed(step: &'static str) -> Outcome {
 	Failure::alone(Step::TranscribeEngine, &step);
