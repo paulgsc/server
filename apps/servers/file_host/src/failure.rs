@@ -339,6 +339,15 @@ steps! {
 	/// tick could not read (its status folder); the `conversation_render_*`
 	/// gauges are unknown (`NaN`) while it is open.
 	ConversationRendersObserve => ConversationRenders, "observe", open;
+	/// The transcriber's engine failed an attempt at a note (the VAD, its
+	/// state, a language, a decode or its tokens; the cause names which).
+	/// Counted once per attempt (#1184). A deadline or a shutdown is neither.
+	TranscribeEngine => HomeTranscription, "engine";
+	/// The box failed an attempt before the engine heard it: no scratch
+	/// directory, a file not written or read, or ffmpeg not started or
+	/// killed. Counted once per attempt, kept as `failed`, never as the
+	/// note's own `unreadable` (#1184).
+	TranscribeDecodeHost => HomeTranscription, "decode_host";
 	/// Open: the phrase shelf's intents did not read or embed at start
 	/// (`meaning::MeaningContext::from_config`, paulgsc/server#1261), so the
 	/// phrase lookup answers `503` while the take library's meaning index runs

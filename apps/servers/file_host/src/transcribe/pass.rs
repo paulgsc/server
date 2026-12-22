@@ -204,7 +204,7 @@ pub(crate) async fn run_once_telling<H: Hear>(
 			}
 			// The engine panicked: a failure of this note, kept as one.
 			Err(_) => Heard {
-				outcome: Outcome::Failed,
+				outcome: super::engine::engine_failed("the engine panicked"),
 				duration_ms: None,
 				measures: None,
 				work: Work::none(),

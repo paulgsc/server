@@ -89,8 +89,12 @@
 //!
 //! **Nothing heard is logged.** whisper.cpp's own log goes nowhere
 //! (`whisper_rs::install_logging_hooks` with no log backend), ffmpeg's output
-//! is discarded, and this module returns an outcome, never a message.
+//! is discarded, and this module returns an outcome, never a message. An
+//! attempt the engine or the box failed is counted where it fails, once an
+//! attempt, and says which step ([`engine_failed`], [`Decoded::Host`];
+//! paulgsc/server#1184), never what was said.
 
+use crate::failure::{Failure, Step};
 use std::ffi::{c_void, OsStr};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
@@ -457,16 +461,16 @@ impl Whisper {
 		detected: &mut Option<(String, f64)>,
 		work: &mut Work,
 	) -> Result<Outcome, Cancelled> {
-		let failed = |cancel: &CancellationToken| stopped(deadline, cancel).unwrap_or(Ok(Outcome::Failed));
+		let failed = |cancel: &CancellationToken, step| stopped(deadline, cancel).unwrap_or_else(|| Ok(engine_failed(step)));
 		let Ok(threads) = i32::try_from(self.threads) else {
-			return Ok(Outcome::Failed);
+			return Ok(engine_failed("the thread count does not fit"));
 		};
 		let Ok(mut state) = self.context.create_state() else {
-			return failed(cancel);
+			return failed(cancel, "whisper.cpp made no state");
 		};
 		let runs = match self.plan(&mut state, speech, cuts, deadline, cancel, work) {
 			Planned::Runs(runs) => runs,
-			Planned::Undetected => return failed(cancel),
+			Planned::Undetected => return failed(cancel, "the first cut's language was not detected"),
 			Planned::Stopped(stopped) => return stopped,
 		};
 		*detected = Some(main_language(&runs));
@@ -490,7 +494,7 @@ impl Whisper {
 				return stopped;
 			}
 			let Some(samples) = run.samples(speech) else {
-				return Ok(Outcome::Failed);
+				return Ok(engine_failed("a run is outside the speech"));
 			};
 			let mut params = FullParams::new(SamplingStrategy::BeamSearch { beam_size: 5, patience: -1.0 });
 			params.set_n_threads(threads);
@@ -521,11 +525,11 @@ impl Whisper {
 				params.set_abort_callback_user_data(std::ptr::from_ref(&watch).cast_mut().cast());
 			}
 			if state.full(params, samples).is_err() {
-				return failed(cancel);
+				return failed(cancel, "a run did not decode");
 			}
 			for segment in state.as_iter() {
 				let Ok(said) = segment.to_str_lossy() else {
-					return Ok(Outcome::Failed);
+					return Ok(engine_failed("a segment's text does not read"));
 				};
 				let said = said.trim();
 				if !said.is_empty() {
@@ -535,7 +539,7 @@ impl Whisper {
 					text.push_str(said);
 				}
 				let Some(tokens) = tokens_of(&segment, special) else {
-					return Ok(Outcome::Failed);
+					return Ok(engine_failed("a segment's tokens do not read"));
 				};
 				segments.push(Segment {
 					ms: segment.end_timestamp().saturating_sub(segment.start_timestamp()).saturating_mul(10),
@@ -587,6 +591,7 @@ impl Hear for Whisper {
 			Decoded::Unreadable => return Ok(Heard::without_audio(Outcome::Unreadable)),
 			Decoded::TooLong => return Ok(Heard::without_audio(Outcome::TooLong)),
 			Decoded::Deadline => return Ok(Heard::without_audio(Outcome::Deadline)),
+			Decoded::Host => return Ok(Heard::without_audio(Outcome::Failed)),
 		};
 		let duration_ms = i64::try_from(pcm.len() * 1000 / SAMPLE_RATE).ok();
 		let heard = |outcome| Heard {
@@ -596,7 +601,7 @@ impl Hear for Whisper {
 			work: Work::none(),
 		};
 		let Some((speech, cuts)) = self.speech(&pcm) else {
-			return Ok(heard(Outcome::Failed));
+			return Ok(heard(engine_failed("the VAD failed")));
 		};
 		if speech.is_empty() {
 			return Ok(heard(Outcome::Silent));
@@ -1009,35 +1014,64 @@ fn sample_at(centiseconds: f32, len: usize) -> usize {
 	sample.min(len)
 }
 
+/// [`Outcome::Failed`], counted: the engine failed this attempt at `step`,
+/// a fixed phrase and never what was said (#1184). Each attempt is its own
+/// event, whether or not another follows it.
+pub(super) fn engine_failed(step: &'static str) -> Outcome {
+	Failure::alone(Step::TranscribeEngine, &step);
+	Outcome::Failed
+}
+
 /// A note decoded, or why not.
 #[derive(Debug, PartialEq)]
 enum Decoded {
 	Pcm(Vec<f32>),
+	/// ffmpeg ran and could not decode it: the note's own.
 	Unreadable,
 	TooLong,
 	Deadline,
+	/// The box failed it, not the note: no scratch directory, a file not
+	/// written or read, or ffmpeg not started, not watched, or killed.
+	/// Counted when made ([`host_failed`]).
+	Host,
+}
+
+/// [`Decoded::Host`], counted: the box failed this decode at `step`, a
+/// fixed phrase (#1184).
+fn host_failed(step: &'static str) -> Decoded {
+	Failure::alone(Step::TranscribeDecodeHost, &step);
+	Decoded::Host
 }
 
 /// `audio` as 16 kHz mono samples, decoded by ffmpeg in a private temporary
 /// directory that is removed on return.
+///
+/// Bound: ffmpeg that cannot write its output (a full drive) exits as it does
+/// on a note it can't read, so that reads as [`Decoded::Unreadable`].
 fn decode(audio: &[u8], deadline: Instant, cancel: &CancellationToken) -> Result<Decoded, Cancelled> {
-	let Ok(scratch) = scratch() else {
-		return Ok(Decoded::Unreadable);
+	decode_in(scratch(), audio, deadline, cancel)
+}
+
+/// [`decode`] in `scratch`, as it was made or not.
+fn decode_in(scratch: std::io::Result<tempfile::TempDir>, audio: &[u8], deadline: Instant, cancel: &CancellationToken) -> Result<Decoded, Cancelled> {
+	let Ok(scratch) = scratch else {
+		return Ok(host_failed("no scratch directory"));
 	};
 	let (note, pcm) = (scratch.path().join("note"), scratch.path().join("pcm"));
 	if std::fs::write(&note, audio).is_err() {
-		return Ok(Decoded::Unreadable);
+		return Ok(host_failed("the note was not written to scratch"));
 	}
 	let Ok(child) = ffmpeg(&note, &pcm).spawn() else {
-		return Ok(Decoded::Unreadable);
+		return Ok(host_failed("ffmpeg did not start"));
 	};
 	match finish(child, deadline, cancel)? {
 		Finished::Succeeded => {}
 		Finished::Failed => return Ok(Decoded::Unreadable),
+		Finished::Lost => return Ok(host_failed("ffmpeg was killed or could not be waited for")),
 		Finished::Deadline => return Ok(Decoded::Deadline),
 	}
 	let Ok(bytes) = std::fs::read(&pcm) else {
-		return Ok(Decoded::Unreadable);
+		return Ok(host_failed("the decoded samples were not read"));
 	};
 	let samples: Vec<f32> = bytes.chunks_exact(4).map(|b| f32::from_le_bytes([b[0], b[1], b[2], b[3]])).collect();
 	Ok(if samples.is_empty() {
@@ -1076,7 +1110,11 @@ fn ffmpeg(note: &PathBuf, pcm: &PathBuf) -> Command {
 
 enum Finished {
 	Succeeded,
+	/// It exited saying it failed.
 	Failed,
+	/// It ended without saying anything: a signal (the kernel's OOM kill), or
+	/// it could not be waited for.
+	Lost,
 	Deadline,
 }
 
@@ -1084,12 +1122,18 @@ enum Finished {
 fn finish(mut child: Child, deadline: Instant, cancel: &CancellationToken) -> Result<Finished, Cancelled> {
 	loop {
 		match child.try_wait() {
-			Ok(Some(status)) => return Ok(if status.success() { Finished::Succeeded } else { Finished::Failed }),
+			Ok(Some(status)) => {
+				return Ok(match status.code() {
+					Some(0) => Finished::Succeeded,
+					Some(_) => Finished::Failed,
+					None => Finished::Lost,
+				})
+			}
 			Ok(None) => {}
 			Err(_) => {
 				let _ = child.kill();
 				let _ = child.wait();
-				return Ok(Finished::Failed);
+				return Ok(Finished::Lost);
 			}
 		}
 		let cancelled = cancel.is_cancelled();
@@ -1110,8 +1154,11 @@ mod tests {
 	//! what `Whisper::load` refuses, short of a real model, is tested here.
 
 	use super::{
-		decode, main_language, plan_runs, sample_at, words, Cut, Decode, Decoded, Hear as _, Heard, Planned, Run, Spoken, Token, Whisper, DECODE_SECONDS, MAX_SECONDS, SAMPLE_RATE,
+		decode, decode_in, engine_failed, finish, main_language, plan_runs, sample_at, words, Cut, Decode, Decoded, Finished, Hear as _, Heard, Planned, Run, Spoken, Token,
+		Whisper, DECODE_SECONDS, MAX_SECONDS, SAMPLE_RATE,
 	};
+	use crate::failure::{counted::failures, Step};
+	use metrics_util::debugging::DebuggingRecorder;
 	use std::path::{Path, PathBuf};
 	use std::process::{Command, Stdio};
 	use std::time::{Duration, Instant};
@@ -1250,6 +1297,34 @@ mod tests {
 			let seconds = pcm.len() / SAMPLE_RATE;
 			assert!((2..=3).contains(&seconds), "{format}: {seconds} s");
 		}
+	}
+
+	/// #1184: a decode the box failed is the box's, counted, never a note
+	/// that does not decode, which counts nothing.
+	#[test]
+	fn a_decode_the_box_failed_is_counted_and_never_the_notes() {
+		let recorder = DebuggingRecorder::new();
+		let snapshotter = recorder.snapshotter();
+		let no_scratch = || Err(std::io::Error::from(std::io::ErrorKind::StorageFull));
+		let far = Instant::now() + Duration::from_secs(60);
+		let decoded = metrics::with_local_recorder(&recorder, || decode_in(no_scratch(), b"any", far, &CancellationToken::new()));
+		assert_eq!(decoded, Ok(Decoded::Host));
+		assert_eq!(failures(&snapshotter, Step::TranscribeDecodeHost), Some(1));
+
+		// Killed, it said nothing of the note; exiting 1, it did.
+		let ended = |script: &str| finish(Command::new("sh").args(["-c", script]).spawn().unwrap(), far, &CancellationToken::new());
+		assert!(matches!(ended("kill -9 $$"), Ok(Finished::Lost)));
+		assert!(matches!(ended("exit 1"), Ok(Finished::Failed)));
+		assert!(matches!(ended("exit 0"), Ok(Finished::Succeeded)));
+	}
+
+	/// #1184: each attempt the engine failed is one count.
+	#[test]
+	fn an_attempt_the_engine_failed_is_counted_once() {
+		let recorder = DebuggingRecorder::new();
+		let snapshotter = recorder.snapshotter();
+		assert_eq!(metrics::with_local_recorder(&recorder, || engine_failed("a step")), Outcome::Failed);
+		assert_eq!(failures(&snapshotter, Step::TranscribeEngine), Some(1));
 	}
 
 	#[test]
