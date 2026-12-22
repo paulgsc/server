@@ -1547,7 +1547,7 @@ nowhere is marked as such and belongs to review.
     paulgsc/some-ui#4156), `<week>:<ticket>:reading:<n>:<at>`, the reading's
     place in its ticket and when the take was started, likewise never an
     answer and listed from the notes
-    (`voice_repo::is_rust_round_ref`; any other `ref` is a `422`). It
+    (`voice_repo::RustRef`; any other `ref` is a `422`). It
     carries nothing beside it (`20261102000100_add_rust_round_to_voice_note`),
     is heard by the transcriber like every note, and has its transcript
     filed for the mailbox like a Studio take's (invariant 19). **An

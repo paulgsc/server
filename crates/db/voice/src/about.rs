@@ -19,13 +19,10 @@
 
 use crate::{
 	bite_match::{Method, Reason},
-	day_of, is_interview_ref, is_opening_question, is_point, is_rust_round_ref, How, Mode, Of, VoiceError, FOCUS, OPENING,
+	day_of, is_interview_ref, How, Mode, Of, RustRef, VoiceError,
 };
 use game_scenarios::{Half, Phase, Scenario};
-use rust_round_repo::{
-	interview::{Rung, Sent},
-	week::{is_ticket_key, is_week_id},
-};
+use rust_round_repo::interview::{Rung, Sent};
 use serde::Serialize;
 use sqlx::SqliteConnection;
 use std::collections::BTreeMap;
@@ -232,8 +229,6 @@ pub struct Play {
 	pub text: Option<String>,
 }
 
-/// The second part of a pasted error's Rust Rounds `ref`.
-const PASTE: &str = "PASTE";
 /// The second part of a teleprompter read's interview `ref`.
 const READ: &str = "read";
 /// What an idea's spoken answer's `ref` starts with.
@@ -357,34 +352,33 @@ fn studio(of_ref: &str, idea: Option<(String, String)>) -> About {
 	}
 }
 
-/// A Rust Rounds note: a week's ticket (`<week>:<ticket>`) or one of its
-/// points (`<week>:<ticket>:<n>`), a pasted error (`<week>:PASTE:<at>`), an
-/// answer to the week's opening question n (`<week>:opening:<n>`,
-/// paulgsc/some-ui#3269: the week's, with no ticket), a focus take (`<week>:FOCUS:<at>`, RR34: the week's), friction at a step of
-/// a ticket (`<week>:<ticket>:<step>:friction`, RR33: its ticket, no point), a reflection on a
-/// reading (`<week>:<ticket>:reading:<n>:<at>`, RR40: its ticket, no point), or a card (`<round>:<card>[:<note>]`), as [`crate::is_rust_round_ref`] reads
-/// them. Keyed by the week, or by the round for a card.
+/// A Rust Rounds note, by what its `ref` names ([`RustRef`]), keyed by the
+/// week, or by the round for a card.
+///
+/// An opening's answer and a focus take are the week's, with no ticket;
+/// friction and a reflection name their ticket and no point, since they
+/// answer none. A `ref` that reads as nothing (home refuses one) keeps its
+/// first two parts as a round and its card.
 fn rust_round(of_ref: &str) -> About {
-	let mut parts = of_ref.splitn(3, ':');
-	let first = parts.next().unwrap_or_default();
-	let second = parts.next();
-	let rest = parts.next();
 	let owned = |part: &str| Some(part.to_owned());
-	let (week, ticket, point, round, card, pasted_at) = match (is_week_id(first), second, rest) {
-		(true, Some(PASTE), Some(at)) => (owned(first), None, None, None, None, owned(at)),
-		// RR34: a focus take is the week's, with no ticket and no paste.
-		(true, Some(FOCUS), Some(_)) => (owned(first), None, None, None, None, None),
-		(true, Some(OPENING), Some(n)) if is_opening_question(n) => (owned(first), None, None, None, None, None),
-		(true, Some(ticket), None) if is_ticket_key(ticket) => (owned(first), owned(ticket), None, None, None, None),
-		(true, Some(ticket), Some(n)) if is_ticket_key(ticket) && is_point(n) => (owned(first), owned(ticket), n.parse().ok(), None, None, None),
-		// RR33, RR40: friction at a step and a reflection on a reading name
-		// their ticket and no point: they answer none.
-		(true, Some(ticket), Some(_)) if is_ticket_key(ticket) && is_rust_round_ref(of_ref) => (owned(first), owned(ticket), None, None, None, None),
-		(_, Some(card), _) => (None, None, None, owned(first), owned(card), None),
-		(_, None, _) => (None, None, None, None, None, None),
+	let (week, ticket, point, round, card, pasted_at) = match RustRef::parse(of_ref) {
+		Some(RustRef::Card { round, card, note: _ }) => (None, None, None, owned(round), owned(card), None),
+		Some(RustRef::Ticket { week, ticket } | RustRef::Friction { week, ticket, step: _ } | RustRef::Reflection { week, ticket, reading: _, at: _ }) => {
+			(owned(week), owned(ticket), None, None, None, None)
+		}
+		Some(RustRef::Point { week, ticket, point }) => (owned(week), owned(ticket), Some(point), None, None, None),
+		Some(RustRef::Opening { week, question: _ } | RustRef::Focus { week, at: _ }) => (owned(week), None, None, None, None, None),
+		Some(RustRef::Paste { week, at }) => (owned(week), None, None, None, None, owned(at)),
+		None => {
+			let mut parts = of_ref.splitn(3, ':');
+			let round = parts.next();
+			parts
+				.next()
+				.map_or((None, None, None, None, None, None), |card| (None, None, None, round.and_then(owned), owned(card), None))
+		}
 	};
 	About {
-		key: key(Of::RustRound.as_str(), first),
+		key: key(Of::RustRound.as_str(), of_ref.split(':').next().unwrap_or_default()),
 		detail: Detail::RustRound {
 			week,
 			ticket,

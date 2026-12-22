@@ -212,10 +212,11 @@ pub(in crate::mailbox) async fn put_rust_index<T: MailboxTransport>(
 #[cfg(test)]
 mod tests {
 	use super::{fitted, rust_index};
-	use crate::handlers::rust_week_record::{FocusRecord, FrictionRecord, OpeningRecord, PointRecord, ReflectionRecord, SentAt, TicketRecord, WeekRecord};
+	use crate::handlers::rust_week_record::{OpeningRecord, PointRecord, SentAt, TicketRecord, WeekRecord};
 	use crate::mailbox::pass::MAILBOX_BODY_CEILING;
 	use rust_round_repo::sent::StoredPaste;
 	use serde_json::{json, Value};
+	use voice_repo::{Focus, Friction, Reflection, WeekTakes};
 
 	fn week(id: &str, due: &str, paste: Option<&str>) -> WeekRecord {
 		WeekRecord {
@@ -272,24 +273,26 @@ mod tests {
 				})
 				.into_iter()
 				.collect(),
-			friction: vec![FrictionRecord {
-				ticket: String::from("QM-2"),
-				step: "academy",
-				take: String::from("f1"),
-				recorded_at: String::from("2026-11-16T08:00:00.000Z"),
-			}],
-			focus: vec![FocusRecord {
-				at: String::from("2026-11-16T09:00:00.000Z"),
-				take: String::from("z1"),
-				recorded_at: String::from("2026-11-16T09:00:00.000Z"),
-			}],
-			reflections: vec![ReflectionRecord {
-				ticket: String::from("QM-2"),
-				reading: 2,
-				at: String::from("2026-11-16T10:00:00.000Z"),
-				take: String::from("r1"),
-				recorded_at: String::from("2026-11-16T10:00:00.000Z"),
-			}],
+			takes: WeekTakes {
+				friction: vec![Friction {
+					ticket: String::from("QM-2"),
+					step: "academy",
+					take: String::from("f1"),
+					recorded_at: String::from("2026-11-16T08:00:00.000Z"),
+				}],
+				focus: vec![Focus {
+					at: String::from("2026-11-16T09:00:00.000Z"),
+					take: String::from("z1"),
+					recorded_at: String::from("2026-11-16T09:00:00.000Z"),
+				}],
+				reflections: vec![Reflection {
+					ticket: String::from("QM-2"),
+					reading: 2,
+					at: String::from("2026-11-16T10:00:00.000Z"),
+					take: String::from("r1"),
+					recorded_at: String::from("2026-11-16T10:00:00.000Z"),
+				}],
+			},
 		}
 	}
 
