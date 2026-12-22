@@ -361,7 +361,8 @@ fn studio(of_ref: &str, idea: Option<(String, String)>) -> About {
 /// points (`<week>:<ticket>:<n>`), a pasted error (`<week>:PASTE:<at>`), an
 /// answer to the week's opening question n (`<week>:opening:<n>`,
 /// paulgsc/some-ui#3269: the week's, with no ticket), a focus take (`<week>:FOCUS:<at>`, RR34: the week's), friction at a step of
-/// a ticket (`<week>:<ticket>:<step>:friction`, RR33: its ticket, no point), or a card (`<round>:<card>[:<note>]`), as [`crate::is_rust_round_ref`] reads
+/// a ticket (`<week>:<ticket>:<step>:friction`, RR33: its ticket, no point), a reflection on a
+/// reading (`<week>:<ticket>:reading:<n>:<at>`, RR40: its ticket, no point), or a card (`<round>:<card>[:<note>]`), as [`crate::is_rust_round_ref`] reads
 /// them. Keyed by the week, or by the round for a card.
 fn rust_round(of_ref: &str) -> About {
 	let mut parts = of_ref.splitn(3, ':');
@@ -376,7 +377,8 @@ fn rust_round(of_ref: &str) -> About {
 		(true, Some(OPENING), Some(n)) if is_opening_question(n) => (owned(first), None, None, None, None, None),
 		(true, Some(ticket), None) if is_ticket_key(ticket) => (owned(first), owned(ticket), None, None, None, None),
 		(true, Some(ticket), Some(n)) if is_ticket_key(ticket) && is_point(n) => (owned(first), owned(ticket), n.parse().ok(), None, None, None),
-		// RR33: friction at a step names its ticket and no point: it answers none.
+		// RR33, RR40: friction at a step and a reflection on a reading name
+		// their ticket and no point: they answer none.
 		(true, Some(ticket), Some(_)) if is_ticket_key(ticket) && is_rust_round_ref(of_ref) => (owned(first), owned(ticket), None, None, None, None),
 		(_, Some(card), _) => (None, None, None, owned(first), owned(card), None),
 		(_, None, _) => (None, None, None, None, None, None),
@@ -678,8 +680,14 @@ mod tests {
 		);
 		// RR24: a take of one point names its ticket and point, read from the
 		// `ref`; a take of the whole ticket names no point.
-		// RR33: a friction take names its ticket and no point.
-		for (of_ref, point) in [("2026-w47:QM-312:2", Some(2)), ("2026-w47:QM-312", None), ("2026-w47:QM-312:academy:friction", None)] {
+		// RR33: a friction take names its ticket and no point; RR40: so does a
+		// reflection, whose reading is no point.
+		for (of_ref, point) in [
+			("2026-w47:QM-312:2", Some(2)),
+			("2026-w47:QM-312", None),
+			("2026-w47:QM-312:academy:friction", None),
+			("2026-w47:QM-312:reading:2:2026-11-17T10:00:00.000Z", None),
+		] {
 			assert_eq!(
 				about(Of::RustRound, of_ref, None).detail,
 				Detail::RustRound {
