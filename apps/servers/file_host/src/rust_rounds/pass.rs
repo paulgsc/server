@@ -95,7 +95,7 @@ pub(crate) enum Stop {
 	/// No runner on this machine: nothing is at the socket's path when the
 	/// pass asks its toolchain. A deployment fact, not an outage: reported
 	/// when it starts and when it ends (`rust_rounds`), never as an error
-	/// each pass. The runner removes an old socket only as it binds its new
+	/// each pass, and held open while a program waits (#1182). The runner removes an old socket only as it binds its new
 	/// one and leaves it behind when it exits (`rust_runner`'s `serve`), so
 	/// a runner that is deployed but down is [`Stop::Unreachable`].
 	NoRunner,
@@ -807,6 +807,35 @@ mod tests {
 
 		assert_eq!(pass(&pool, &Fake::new(|_| Act::Record)).await.recorded, 1);
 		assert!(runs(&pool).await.iter().all(|run| run.1 == "recorded"));
+	}
+
+	/// #1182: with no runner on this machine, a program that waits for one is
+	/// held open until one records it; no program waiting owes nothing, and a
+	/// pass that could not look leaves the level as it stands.
+	#[tokio::test]
+	async fn a_program_waiting_with_no_runner_is_held_open_until_one_records_it() {
+		let pool = pool().await;
+		let recorder = DebuggingRecorder::new();
+		let snapshotter = recorder.snapshotter();
+		let _recording = metrics::set_default_local_recorder(&recorder);
+		// A snapshot drains the gauge, so each level is set over a sentinel.
+		let level = async |done: Result<Pass, sqlx::Error>| {
+			crate::failure::open(Step::RustRoundsNoRunner, 9);
+			super::super::hold_no_runner(&pool, &done).await;
+			crate::failure::held::open(&snapshotter, Step::RustRoundsNoRunner)
+		};
+		let absent = async || pass(&pool, &Fake::new(|_| Act::Absent)).await;
+		assert_eq!(level(Ok(absent().await)).await, Some(0.0), "nothing waits");
+		round(&pool, "r-01", &["one"]).await;
+		assert_eq!(level(Ok(absent().await)).await, Some(1.0));
+		assert_eq!(level(Err(sqlx::Error::PoolClosed)).await, Some(9.0), "a pass that failed leaves it");
+		let down = pass(&pool, &Fake::new(|_| Act::Down)).await;
+		assert_eq!(level(Ok(down)).await, Some(0.0), "a runner is here and down: an outage, said at error every pass");
+		assert_eq!(level(Ok(pass(&pool, &Fake::new(|_| Act::Record)).await)).await, Some(0.0), "a runner is there");
+		assert_eq!(level(Ok(absent().await)).await, Some(0.0), "recorded: none waits, with the runner gone again");
+		let gone = absent().await;
+		pool.close().await;
+		assert_eq!(level(Ok(gone)).await, Some(9.0), "what waits could not be read");
 	}
 
 	/// No runner on this machine (no socket at the toolchain ask) keeps
