@@ -358,7 +358,8 @@ steps! {
 	/// a team's season) whose newest `200` did not read as what was asked:
 	/// kept raw, and asked again, backing off. ESPN's shape has most likely
 	/// changed, so the plays of a live game are missed meanwhile (#1185). A season
-	/// with no game in it is not one. Held until the next read of it, which
+	/// answered `not_asked` (no game in it, or no team's or another's) is not
+	/// one: out of season that is ordinary, so it is the dashboard's alone. Held until the next read of it, which
 	/// for a season waits out a game followed and its backoff, a day at most.
 	GameFeedUnreadable => GameFeed, "unreadable", open;
 	/// Open: games whose newest summary said live and held no play: its drives

@@ -27,8 +27,8 @@
 
 use crate::settings::Teams;
 use chrono::{DateTime, Duration as Span, SecondsFormat, Utc};
-use game_feed_repo::{FeedError, Fetched, Read, Response};
-use nfl_feed::{scoreboard::Scoreboard, GameState};
+use game_feed_repo::{Fetched, Read, Response};
+use nfl_feed::{scoreboard::Scoreboard, FeedError, GameState};
 use sqlx::SqlitePool;
 use std::{
 	collections::{BTreeMap, BTreeSet},
@@ -658,9 +658,10 @@ async fn seasons<F: Fetch>(
 }
 
 /// Whether a target's newest `200` did not read (#1185), after `read`: a
-/// refusal, or no answer, leaves it as it `was`. A season ESPN answers with
-/// no game (`not_asked`) did read: a team has none for months a year, and
-/// nothing on home could clear it.
+/// refusal, or no answer, leaves it as it `was`. `not_asked` did read: it is
+/// a season with no game, as a team may have for months a year, which nothing
+/// on home could clear. It is also a season naming another team or none, so a
+/// change of only those fields is seen on the dashboard alone.
 const fn still_unreadable(was: bool, read: Option<&Read>) -> bool {
 	match read {
 		Some(Read::Unreadable(FeedError::NotJson(_) | FeedError::NotAnObject)) => true,
@@ -1067,6 +1068,7 @@ mod tests {
 			now += Span::days(2);
 		}
 		fetch.answer(&board_url, 200, &board(&[]));
+		fetch.answer(&nfl_feed::schedule_url("KC"), 200, empty);
 		season_for(&db, &fetch, &mut schedule, now, &teams(&["KC"])).await;
 		assert_eq!(schedule.unreadable(now, &teams(&["KC"])), 0, "SF is no longer chosen");
 	}
