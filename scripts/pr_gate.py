@@ -94,11 +94,13 @@ those runs are the latest per workflow, so they are the ones judged.
 event when it handles the event, before any job starts. An expected run that
 is missing keeps the gate pending while anything else is unfinished, and
 fails it once nothing is (when waiting in the job: after GRACE), naming the
-filter that expected it. One that GitHub started though step 1 did not
-expect it is awaited and warned about, since then this reading of the filter
-is wrong. GitHub evaluates a path filter on at most the first 300 changed
-files, so on a larger pull request a missing path-filtered run is a warning,
-not a failure.
+filter that expected it. GitHub's list of a commit's runs can come back short
+for a moment (#1623), so before failing one as missing the gate reads that list
+again, three times over half a minute (LIST_AGAIN_SECONDS). One that GitHub
+started though step 1 did not expect it is awaited and warned about, since then
+this reading of the filter is wrong. GitHub evaluates a path filter on at most
+the first 300 changed files, so on a larger pull request a missing
+path-filtered run is a warning, not a failure.
 
 **Not itself.** Runs of `gate.yml` are never awaited, and that workflow must
 hold only the gate: any other job in it would be awaited by nothing, so the
@@ -163,6 +165,8 @@ TELL_IF = (
 # How long a dispatched verdict waits for runs whose only unfinished job is TELL_NAME (seconds, normally).
 SETTLE_SECONDS = 3 * 60
 SETTLE_POLL_SECONDS = 5
+# How long to wait before each further reading of a head's runs when one expected of it is missing (look).
+LIST_AGAIN_SECONDS = (5, 10, 15)
 # Every pull-request job but this gate skips on a draft, so a draft's runs would all pass (#2823 in some-ui).
 DRAFT = "draft pull request: its checks skip until it is marked ready for review, so the gate fails it (docs/assurance.md, \"Drafts\")"
 
@@ -505,6 +509,8 @@ class Verdict:
 	warnings: list[str] = field(default_factory=list)
 	pending: list[str] = field(default_factory=list)
 	passed: list[str] = field(default_factory=list)
+	# The expected workflows failed for having no run, each named in `errors` too.
+	missing: list[str] = field(default_factory=list)
 
 
 def for_this_pr(run: dict[str, Any], pr: int) -> bool:
@@ -589,6 +595,7 @@ def judge(
 		elif event:
 			missing.append(path)
 		elif elapsed >= GRACE_SECONDS:
+			v.missing.append(path)
 			v.errors.append(f"{path} should have run ({why}), and GitHub started no run of it for this commit")
 		else:
 			v.done = False
@@ -633,6 +640,7 @@ def judge(
 		v.done = False
 		v.pending += [f"{path}: no run yet ({expected[path]})" for path in missing]
 	else:
+		v.missing += missing
 		v.errors += [f"{path} should have run ({expected[path]}), and GitHub started no run of it for this commit" for path in missing]
 	return v
 
@@ -718,19 +726,27 @@ def look(
 	elapsed: float,
 	event: bool,
 	files: list[str],
+	sleep: Any = time.sleep,
 ) -> Look:
+	"""Read where the head stands. A reading that would fail a run as missing is taken again after each of
+	LIST_AGAIN_SECONDS, and the last one stands (#1623)."""
 	head_sha, base_ref, pr = pull["head"]["sha"], pull["base"]["ref"], pull["number"]
 	expected, not_expected = expected_workflows(texts, base_ref, files)
-	listed = api.pages(f"actions/runs?head_sha={head_sha}", "workflow_runs", limit=5)
-	runs = latest_runs(listed, head_sha, self_run_id, pr)
-	for run in runs.values():
-		key = (run["id"], run.get("run_attempt", 1))
-		if run.get("status") == "completed" and key not in jobs:
-			jobs[key] = api.pages(f"actions/runs/{run['id']}/attempts/{key[1]}/jobs", "jobs", limit=5)
-	by_run = {run["id"]: jobs.get((run["id"], run.get("run_attempt", 1)), []) for run in runs.values()}
-	checks = api.pages(f"commits/{head_sha}/check-runs?filter=latest", "check_runs", limit=5)
-	others = [c for c in checks if ((c.get("app") or {}).get("slug")) != "github-actions"]
-	verdict = judge(expected, not_expected, runs, by_run, others, elapsed, len(files), event=event)
+	for nap in (*LIST_AGAIN_SECONDS, None):
+		listed = api.pages(f"actions/runs?head_sha={head_sha}", "workflow_runs", limit=5)
+		runs = latest_runs(listed, head_sha, self_run_id, pr)
+		for run in runs.values():
+			key = (run["id"], run.get("run_attempt", 1))
+			if run.get("status") == "completed" and key not in jobs:
+				jobs[key] = api.pages(f"actions/runs/{run['id']}/attempts/{key[1]}/jobs", "jobs", limit=5)
+		by_run = {run["id"]: jobs.get((run["id"], run.get("run_attempt", 1)), []) for run in runs.values()}
+		checks = api.pages(f"commits/{head_sha}/check-runs?filter=latest", "check_runs", limit=5)
+		others = [c for c in checks if ((c.get("app") or {}).get("slug")) != "github-actions"]
+		verdict = judge(expected, not_expected, runs, by_run, others, elapsed, len(files), event=event)
+		if nap is None or not verdict.missing:
+			break
+		print(f"no run listed of {', '.join(verdict.missing)}: reading the list again in {nap} s")
+		sleep(nap)
 	verdict.errors[:0] = draft_problem(pull)
 	verdict.errors += unheard(texts, expected)
 	verdict.errors += untold(texts, list(expected))
@@ -1240,6 +1256,39 @@ def self_test() -> int:
 	same("state pending", state_of(running), "pending")
 	same("state success", state_of(all_ok), "success")
 	same("state failure", state_of(failed), "failure")
+
+	# #1623: GitHub's list of the head's runs can come back empty or short for a moment. One reading of it
+	# never fails a run as missing; a run still missing at the last reading does.
+	class Listing:
+		"""The head's runs as each reading lists them, the last one repeated; no other app's checks."""
+
+		def __init__(self, *readings: list[dict[str, Any]]) -> None:
+			self.readings, self.reads = readings, 0
+
+		def pages(self, path: str, key: str | None, limit: int = 30) -> list[Any]:
+			if path.startswith("actions/runs?"):
+				self.reads += 1
+				return self.readings[min(self.reads, len(self.readings)) - 1]
+			return []
+
+	plain = {name: f"name: {name}\non: pull_request\n" for name in ("lint.yml", "test.yml")}
+	ready = {"number": 1, "head": {"sha": head}, "base": {"ref": "main"}}
+	both = [run(5, "lint.yml"), run(8, "test.yml")]
+
+	def listing(*readings: list[dict[str, Any]], event: bool = True) -> tuple[str, int, list[float]]:
+		fake = Listing(*readings)
+		naps: list[float] = []
+		seen = look(fake, ready, plain, 0, {}, GRACE_SECONDS + 1.0, event, ["a"], sleep=naps.append)  # type: ignore[arg-type]
+		absent = [line for line in seen.verdict.errors if "started no run" in line]
+		return ("failed" if absent else "not failed"), fake.reads, naps
+
+	again = list(LIST_AGAIN_SECONDS)
+	same("runs all listed: read once", listing(both), ("not failed", 1, []))
+	same("empty list, then the full one", listing([], both), ("not failed", 2, again[:1]))
+	same("short list, then the full one", listing(both[:1], both), ("not failed", 2, again[:1]))
+	same("empty list in the waiting job, then the full one", listing([], both, event=False), ("not failed", 2, again[:1]))
+	same("a run that never started still fails", listing(both[:1]), ("failed", len(again) + 1, again))
+	same("missing while another runs: read once", listing([run(5, "lint.yml", status="in_progress", conclusion=None)]), ("not failed", 1, []))
 
 	listens = "on:\n  workflow_run:\n    workflows:\n      - Lint\n      - \"Detect, Build & Stage\"  # quoted\n    types: [completed]\n  schedule:\n    - cron: '7 * * * *'\n"
 	same("verdict list, block", verdict_listens(listens), ("Lint", "Detect, Build & Stage"))
