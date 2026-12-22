@@ -258,9 +258,6 @@ async fn main() -> Result<()> {
 
 	let app_state = AppState::build(config.clone(), pool, shutdown_token.clone()).await?;
 
-	// Every route module comes from `inventory::modules`, the same list
-	// `dump-routes` reads, so what is served here and what the client's
-	// snapshot says is served cannot differ. See `routes::table`.
 	let rate_limiter = http_limiter(&config)?;
 
 	let (versioned_routes, unversioned_routes) = served_routes(&config, &rate_limiter);
