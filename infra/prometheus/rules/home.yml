@@ -38,7 +38,8 @@ groups:
       - alert: RendersIntakeDown
         # The renders intake runs alone (S15, #1280), so FileHostDown no longer
         # covers it: the call's weeks, Playoff Delta's fills and the clips are
-        # its scrape's, and without it only CallWeeksStale and ClipsStale would say.
+        # its scrape's, and without it nothing would say: CallWeeksStale and
+        # ClipsStale read series that go with the scrape.
         expr: (max(up{job="file_host_renders_intake"}) == 0) or absent(up{job="file_host_renders_intake"})
         for: 2m
         labels:
