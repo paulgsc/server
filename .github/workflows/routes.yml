@@ -24,11 +24,15 @@
 #             run and report, but no longer fail, and the matching some-ui
 #             change lands with the sync PR below.
 #   sync      (main) opens or updates one PR in some-ui carrying the snapshot.
-#             Needs the `SOME_UI_SYNC_TOKEN` secret: a fine-grained token on
-#             paulgsc/some-ui with Contents and Pull requests read/write. A PR
-#             opened with the default GITHUB_TOKEN cannot reach another repo,
-#             and one opened by it would not trigger some-ui's own CI. Without
-#             the secret the job warns and does nothing else.
+#             Needs a GitHub App installed on paulgsc/some-ui with Contents and
+#             Pull requests read/write: its client id in the repository variable
+#             `REPO_SYNC_APP_CLIENT_ID` and a private key in the secret
+#             `REPO_SYNC_APP_PRIVATE_KEY`. Each run asks it for a token on
+#             some-ui alone with those two permissions, which lasts an hour at
+#             most and is revoked when the job ends. The default GITHUB_TOKEN
+#             cannot reach another repo, and a PR opened by it would not trigger
+#             some-ui's own CI; one an app opens does. Without either name the
+#             job warns and does nothing else.
 #             It is the PR's only writer, and it closes the PR when some-ui's
 #             main already carries the snapshot. some-ui's
 #             `server-route-snapshot.yml` re-runs it (`workflow_dispatch`)
@@ -350,28 +354,41 @@ jobs:
     if: github.event_name != 'pull_request'
     runs-on: ubuntu-latest
     steps:
-      - name: Check for the sync token
-        id: token
+      # Only whether the key is set reaches the shell, never the key.
+      - name: Check for the sync app
+        id: app
         env:
-          SOME_UI_SYNC_TOKEN: ${{ secrets.SOME_UI_SYNC_TOKEN }}
+          CONFIGURED: ${{ vars.REPO_SYNC_APP_CLIENT_ID != '' && secrets.REPO_SYNC_APP_PRIVATE_KEY != '' }}
         run: |
-          if [ -z "$SOME_UI_SYNC_TOKEN" ]; then
-            echo "::warning title=Route snapshot not synced::SOME_UI_SYNC_TOKEN is not set, so no PR was opened in paulgsc/some-ui. See the header of .github/workflows/routes.yml."
+          if [ "$CONFIGURED" != "true" ]; then
+            echo "::warning title=Route snapshot not synced::The variable REPO_SYNC_APP_CLIENT_ID or the secret REPO_SYNC_APP_PRIVATE_KEY is not set, so no PR was opened in paulgsc/some-ui. See the header of .github/workflows/routes.yml."
             echo "present=false" >> "$GITHUB_OUTPUT"
           else
             echo "present=true" >> "$GITHUB_OUTPUT"
           fi
           echo "short_sha=${GITHUB_SHA::12}" >> "$GITHUB_OUTPUT"
 
+      # Pinned by commit: this action is handed the app's private key.
+      - uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
+        id: token
+        if: steps.app.outputs.present == 'true'
+        with:
+          client-id: ${{ vars.REPO_SYNC_APP_CLIENT_ID }}
+          private-key: ${{ secrets.REPO_SYNC_APP_PRIVATE_KEY }}
+          owner: paulgsc
+          repositories: some-ui
+          permission-contents: write
+          permission-pull-requests: write
+
       - uses: actions/checkout@v5
-        if: steps.token.outputs.present == 'true'
+        if: steps.app.outputs.present == 'true'
         with:
           repository: paulgsc/some-ui
           path: some-ui
-          token: ${{ secrets.SOME_UI_SYNC_TOKEN }}
+          token: ${{ steps.token.outputs.token }}
 
       - uses: actions/download-artifact@v4
-        if: steps.token.outputs.present == 'true'
+        if: steps.app.outputs.present == 'true'
         with:
           name: route-snapshot
           path: route-snapshot
@@ -379,7 +396,7 @@ jobs:
       # No --verify: the PR this opens runs some-ui's own CI, contract drift
       # included, and a red check there is the report.
       - name: Sync
-        if: steps.token.outputs.present == 'true'
+        if: steps.app.outputs.present == 'true'
         run: bash some-ui/scripts/sync-server-routes.sh route-snapshot/routes.server.json route-snapshot/routes.server.ts route-snapshot/types.server.ts
 
       # One standing branch: each merge here updates the same PR rather than
@@ -389,14 +406,14 @@ jobs:
       # this job touches it. Naming the files here would stop the sync with no
       # error the day some-ui moved one.
       - uses: peter-evans/create-pull-request@v7
-        if: steps.token.outputs.present == 'true'
+        if: steps.app.outputs.present == 'true'
         with:
           path: some-ui
-          token: ${{ secrets.SOME_UI_SYNC_TOKEN }}
+          token: ${{ steps.token.outputs.token }}
           branch: bot/server-route-snapshot
           delete-branch: true
-          commit-message: 'chore(server-routes): sync route snapshot from paulgsc/server@${{ steps.token.outputs.short_sha }}'
-          title: 'chore(server-routes): sync route snapshot from paulgsc/server@${{ steps.token.outputs.short_sha }}'
+          commit-message: 'chore(server-routes): sync route snapshot from paulgsc/server@${{ steps.app.outputs.short_sha }}'
+          title: 'chore(server-routes): sync route snapshot from paulgsc/server@${{ steps.app.outputs.short_sha }}'
           body: |
             The route snapshot as of paulgsc/server@${{ github.sha }}, written by `scripts/sync-server-routes.sh`.
 

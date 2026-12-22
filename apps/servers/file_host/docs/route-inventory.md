@@ -45,10 +45,10 @@ CI does it; nothing is copied by hand. `.github/workflows/routes.yml`:
   the client catches up through the sync PR.
 - **On every merge to `main`**, opens (or updates) one PR in `paulgsc/some-ui`
   on the `bot/server-route-snapshot` branch carrying both files. That PR runs
-  the client's own CI, contract drift included. This needs the
-  `SOME_UI_SYNC_TOKEN` secret (a fine-grained token on `paulgsc/some-ui` with
-  Contents and Pull requests read/write); without it the job warns and does
-  nothing.
+  the client's own CI, contract drift included. This needs a GitHub App
+  installed on `paulgsc/some-ui` with Contents and Pull requests read/write,
+  named by the variable `REPO_SYNC_APP_CLIENT_ID` and the secret
+  `REPO_SYNC_APP_PRIVATE_KEY`; without them the job warns and does nothing.
 
 The client owns where the files go (`scripts/sync-server-routes.sh`), so
 moving them there is a change to that repo alone.
