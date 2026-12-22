@@ -27,7 +27,7 @@ tests:
               repo: server
               part: code
               objective: BK1
-              says: "Last night's GitHub backup could not save server's code. What earlier nights saved is untouched. `journalctl -u github-backup` on home says why."
+              says: "Last night's GitHub backup could not save server's code, or it has no main any more. What earlier nights saved is untouched. `journalctl -u github-backup` on home says why."
       - eval_time: 40m
         alertname: GithubBackupFailed
         exp_alerts: []

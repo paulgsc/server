@@ -1060,7 +1060,7 @@ groups:
         for: 5m
         labels:
           objective: BK1
-          says: "Last night's GitHub backup could not save {{ $labels.repo }}'s {{ if eq $labels.part \"code\" }}code{{ else }}issues and pull requests{{ end }}. What earlier nights saved is untouched. `journalctl -u github-backup` on home says why."
+          says: "Last night's GitHub backup could not save {{ $labels.repo }}'s {{ if eq $labels.part \"code\" }}code, or it has no main any more{{ else }}issues and pull requests{{ end }}. What earlier nights saved is untouched. `journalctl -u github-backup` on home says why."
       - alert: GithubBackupStale
         # BK1: a run stamps its end however it went, so 36 hours without one
         # is a timer that stopped, or a run that hung or was killed. The hour
