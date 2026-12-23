@@ -530,6 +530,22 @@ pub async fn put_prompt(conn: &mut SqliteConnection, subject: &str, stamp: &str,
 	Ok((Change::Added, asked))
 }
 
+/// The stamp of `subject`'s newest ask for a next scene, or `None`.
+///
+/// Its stamp only, never its text (docs/identity.md invariant 31); a
+/// `rust-` ask is no scene's. One read of the key's end.
+///
+/// # Errors
+/// Any `sqlx` failure.
+pub async fn newest_scene_ask(conn: &mut SqliteConnection, subject: &str) -> Result<Option<String>, sqlx::Error> {
+	sqlx::query_scalar!(
+		"SELECT stamp FROM drama_prompt WHERE subject_id = ?1 AND stamp >= 'drama-' AND stamp < 'drama.' ORDER BY stamp DESC LIMIT 1",
+		subject
+	)
+	.fetch_optional(&mut *conn)
+	.await
+}
+
 /// The week and the instant a paste's ref names, `<week>:PASTE:<at>`.
 fn paste_named(of_ref: &str) -> Option<(&str, DateTime<Utc>)> {
 	let Some(RustRef::Paste { week, at }) = RustRef::parse(of_ref) else {

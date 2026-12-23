@@ -156,7 +156,7 @@ local bars(title, description, target, unit) = {
 
   failing: stat(
     'FAILING',
-    'Whether the last hourly check failed: 0 is healthy. A failed or timed-out pass writes nothing and the next hour tries again; the log says why.',
+    "Whether today's measuring failed: 0 is healthy. A failed pass writes nothing. One out of time waits for the next UTC day or a restart, any other for the next hour; the log says why.",
     { expr: 'storage_sample_failing' },
     'none',
     [{ color: 'green', value: null }, { color: 'red', value: 1 }],

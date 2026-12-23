@@ -37,8 +37,8 @@ pub fn record_pass_duration(elapsed: Duration) {
 	metrics::gauge!("storage_sample_last_pass_duration_seconds").set(elapsed.as_secs_f64());
 }
 
-/// Whether the last check failed: 1 until one succeeds. A check that finds
-/// the day already held succeeds.
+/// Whether the last check failed, or found that today's pass had run out of
+/// time: 1 until a check samples, or finds the day already held.
 pub fn record_failing(failing: bool) {
 	metrics::gauge!("storage_sample_failing").set(if failing { 1.0 } else { 0.0 });
 }

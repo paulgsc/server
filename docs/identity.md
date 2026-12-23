@@ -1103,8 +1103,15 @@ nowhere is marked as such and belongs to review.
       sending to home is the default (paulgsc/some-ui#2174). The routine
       route builds its file itself, as
       `opened-<stamp>.json`: `<folder>/<name>` of each lesson (`scene` or
-      `drama` and a mailbox name), at most 100, and home's time, nothing
+      `drama` and a mailbox name), at most 100 told by the phone, then those
+      of the last 30 days any earlier list of the subject's names, since the
+      routine reads the newest list alone and each phone tells only its own;
+      and home's time, nothing
       else (owner, 2026-10-24: the routine keeps three lessons not opened).
+      `GET /routine/files` answers which of the files it lists any of these
+      lists names, as `opened`, so each of the owner's phones marks what
+      either opened (HS5, paulgsc/some-ui#4050). Any session of the caller's
+      own reads it, a browser's too: `opened` is names only.
       The reflections route files each written reflection it keeps for the
       first time (invariant 29), in the transaction that keeps it, as
       `reflection-<id>.json` in `some-ui.reflection/1`: the reflection's id,
@@ -2592,9 +2599,14 @@ nowhere is marked as such and belongs to review.
     reflection under a held id is a `409`), and never deleted but with the
     account. It is written only by `PUT /routine/reflections/:id`, which
     refuses a spoken reflection (a voice note's, invariant 23) and the
-    one-tap answers by name, readable by no route (`GET /subjects/me/kept`
-    counts its rows and reads its earliest `at`, and nothing else of it,
-    invariant 33), and deleted with the
+    one-tap answers by name. It is read back only to its own subject's paired
+    phones, so each shows the same reflections (`GET /routine/reflections`; a
+    browser's session is a `403`)
+    (paulgsc/some-ui#4050, HS5; asked whether home may "let your own signed-in
+    phones read back your typed reflections and soundbite notes", the owner,
+    2026-12-23: "yes to both", this being one of two questions);
+    `GET /subjects/me/kept` counts its rows and reads its earliest `at`, and
+    nothing else of it (invariant 33). It is deleted with the
     account by both the sweep and the migration's trigger (invariant 12).
     Rolling back the migration that creates it fails once it holds a row,
     rather than dropping the record. The same route files what the
@@ -2608,15 +2620,17 @@ nowhere is marked as such and belongs to review.
     `a_reflection_is_stored_once_and_never_replaced` (an `UPDATE` is
     refused), `the_answer_is_the_reflection_as_the_phone_keeps_it`,
     `a_spoken_reflection_or_the_answers_are_refused_by_name`,
+    `reflections_read_back_newest_first_and_only_to_their_subject`,
     `the_migration_round_trips_and_refuses_to_drop_a_record` and
     `the_record_leaves_with_the_account`, and `handlers::routine`'s
-    `a_written_reflection_is_kept_once_and_filed_once_as_text` and
+    `a_written_reflection_is_kept_once_and_filed_once_as_text`,
+    `written_reflections_read_back_to_the_owners_phones_only` and
     `a_spoken_reflection_or_the_answers_are_refused_and_nothing_is_filed`.
     *Not enforced:* that nothing else writes the table, which
     `git grep -n written_reflection -- '*.rs'` shows today.
 
 30. **The owner's study notes are append-only, one per id, never parsed,
-    and never leave home.** `study_note` keeps the text the phone writes
+    and leave home only for the owner's own phones.** `study_note` keeps the text the phone writes
     beside a soundbite or a LeetType spoken answer, once the phone is paired
     (paulgsc/some-ui#2180, HF5; owner's decision D1 on
     paulgsc/some-ui#2174, and #1934's "never home" lane folded in): one kind
@@ -2640,8 +2654,16 @@ nowhere is marked as such and belongs to review.
     but with the account. It is written only by `PUT /study-notes/:kind/:id`,
     whose span skips its arguments and whose refusals name fields in fixed
     words, so nothing a note says (an answer can carry what the owner typed)
-    reaches a log line; it is readable by no route yet, and no file the
-    poller files reads it, so it never leaves home; and it is deleted with
+    reaches a log line; a soundbite's is read back only to its own subject's
+    paired phones (`GET /study-notes/soundbite`; a browser's session is a
+    `403`)
+    (paulgsc/some-ui#4050, HS5; asked whether home may "let your own signed-in
+    phones read back your typed reflections and soundbite notes", the owner,
+    2026-12-23: "yes to both", this being one of two questions);
+    a note stays when its recording is deleted for good (invariant 23), so
+    what shows one asks what became of the recording too;
+    a LeetType answer's is readable by no route, since no screen shows one;
+    no file the poller files reads either; and it is deleted with
     the account by both the sweep and the migration's trigger (invariant
     12). Rolling back the migration that creates it fails once it holds a
     row, rather than dropping the record.
@@ -2652,7 +2674,9 @@ nowhere is marked as such and belongs to review.
     `the_migration_round_trips_and_refuses_to_drop_a_record` and
     `the_record_leaves_with_the_account`, and `handlers::study_note`'s
     `refusals_name_their_fields_and_notes_stay_apart` (a refusal never quotes
-    the note) and `a_paired_phone_sends_a_note_home_once`.
+    the note), `a_paired_phone_sends_a_note_home_once` and
+    `soundbite_notes_read_back_to_the_owners_phones_only`, with
+    `study_note_repo`'s `soundbite_notes_read_back_verbatim_and_only_to_their_subject`.
     *Not enforced:* that nothing else writes or reads the table, which
     `git grep -n study_note -- '*.rs'` shows today and review keeps.
 
@@ -2678,7 +2702,11 @@ nowhere is marked as such and belongs to review.
     its text is readable by no route (`GET /subjects/me/kept` counts its
     rows and reads its earliest stamp, invariant 33; `GET
     /rust-weeks/:id/replies` answers the `ref` of the caller's own `reading`
-    asks of one week, below, and no `GET` answers anything else of a row:
+    asks of one week, below; `GET /routine/files` answers the stamp of the
+    caller's newest `drama-` prompt as `asked`, so either phone says when the
+    next scene was asked for (HS5, paulgsc/some-ui#4050; any session of the
+    caller's own reads it, a browser's too: a moment, no words); and no `GET`
+    answers anything else of a row:
     Claude's decision, 2026-12-22, paulgsc/some-ui#4156; before it no `GET`
     answered a row's contents), and
     deleted with the account by both the sweep and the migration's trigger
@@ -2749,6 +2777,8 @@ nowhere is marked as such and belongs to review.
     `an_answer_reads_as_its_name_says`, `a_weeks_replies_are_its_reading_asks_answered` and
     `the_ask_migration_round_trips_and_refuses_to_drop_an_ask`, `handlers::routine`'s
     `a_drama_prompt_is_kept_once_and_filed_once_as_text`,
+    `files_say_what_either_phone_opened_and_last_asked` (the stamp, never the
+    text),
     `a_prompt_the_mailbox_would_refuse_is_refused_and_nothing_is_filed`,
     `a_rust_ask_is_kept_once_and_filed_once` and
     `an_ask_home_would_not_keep_is_refused_and_nothing_is_filed` and
