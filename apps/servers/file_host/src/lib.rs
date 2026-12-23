@@ -9,6 +9,7 @@ use ws_events::{tabsched::JobEnvelope, UnifiedEvent};
 
 pub mod admission;
 pub(crate) mod auth;
+pub mod backup_watch;
 pub(crate) mod cache;
 pub mod call_weeks;
 pub mod cards_essays;

@@ -487,7 +487,11 @@ rest of envctl; home has no python, and nothing home runs needs it):
    Litestream's replica at TXID …`). It copies nothing (C1620:
    on 2026-11-28 the 6.68 GB copy the server took as it started outlasted
    the healthcheck and rolled release 186 back). A replica not caught up
-   within 15 minutes is refused. Litestream's retention is a discard site:
+   within 15 minutes is refused. Between deploys `file-host-backup-watch`
+   asks Litestream every minute whether the replica is current: BACKUP AGE on
+   the STORAGE dashboard, and `DatabaseBackupStale` or
+   `DatabaseBackupUnknown` on Slack within an hour without a yes
+   (`apps/servers/file_host/src/backup_watch.rs`). Litestream's retention is a discard site:
    a deleted account's rows live in the replica's snapshots until they age
    out (`infra/litestream/litestream.yml`; `docs/identity.md`, invariant 9).
    The step refuses a missing or never-migrated database file, which is
@@ -639,7 +643,7 @@ relay, step 6). The deploy itself polls nothing (the owner's ask,
    2 hours). They reach the owner like home's other alerts (`infra/prometheus/rules/home.yml`). The STORAGE
    dashboard's Deploy row draws the pattern's footprint: asks by answer,
    runs by outcome, pulls per 6 hours against Docker Hub's limit and their
-   projection, bytes pulled, and the backups against the disk.
+   projection, and bytes pulled.
 6. **The relay** (RELAY, #787; docs/release.md, "The relay"). The owner
    (2026-12-05): "The coordinator knows a new release is out and writes it to
    the mailbox. Home, on a lazy cron, sees the ask and runs the deploy

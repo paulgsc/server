@@ -134,6 +134,12 @@ services:
     scrape:
       job: file_host_renders_intake
       target: file-host-renders-intake:3000
+  - service: file-host-backup-watch
+    container_name: file-host-backup-watch
+    hoist_set: false
+    scrape:
+      job: file_host_backup_watch
+      target: file-host-backup-watch:3000
   - service: file-host-migrate
     container_name: file-host-migrate
     hoist_set: false
@@ -143,7 +149,7 @@ services:
     container_name: litestream
     hoist_set: false
     scrape:
-      reason: its metrics listener (`addr:` in infra/litestream/litestream.yml) is not turned on; whether its replica is current is checked by every migrating run (C1621), not watched between them yet
+      reason: its own metrics cannot say its replica stopped (a replica on disk it cannot write leaves them all reading well, server#1664), so its listener stays off; file-host-backup-watch asks its control socket every minute and exports `database_backup_current_timestamp_seconds`, and every migrating run asks it too (C1621)
   - service: database-copy
     container_name: database-copy
     hoist_set: false

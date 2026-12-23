@@ -7,6 +7,7 @@
     "dashboard-builder": {"image": "pgathondu/dashboard-builder:aa1897c46a1d5e7c6cdcccedf5917000e8cdb510@sha256:2230b7468fec766b553bc37366200797cad149bf08da034b5d6c07b578f9d3cd"},
     "database-copy": {"image": "litestream/litestream:0.5@sha256:6b1f965e3f8d6bc6b8b6664f956526b340e10b5f7ae04dc2b51c9cbce097d1a1"},
     "file-host": {"image": "pgathondu/server:c630f7902f840c76394d16929da3f5280d1be3c9@sha256:2a2c8a47b7ce4c6a3db2a8f2ad5a99f87f55db6e905eaf54f07d858c24ee87a7"},
+    "file-host-backup-watch": {"image": "pgathondu/server:c630f7902f840c76394d16929da3f5280d1be3c9@sha256:2a2c8a47b7ce4c6a3db2a8f2ad5a99f87f55db6e905eaf54f07d858c24ee87a7"},
     "file-host-migrate": {"image": "pgathondu/server:c630f7902f840c76394d16929da3f5280d1be3c9@sha256:2a2c8a47b7ce4c6a3db2a8f2ad5a99f87f55db6e905eaf54f07d858c24ee87a7"},
     "file-host-renders-intake": {"image": "pgathondu/server:c630f7902f840c76394d16929da3f5280d1be3c9@sha256:2a2c8a47b7ce4c6a3db2a8f2ad5a99f87f55db6e905eaf54f07d858c24ee87a7"},
     "grafana": {"image": "grafana/grafana-oss:13.0.2@sha256:5dad0df181cb644a14e13617b913b261a54f7d4fd4510721dba420929f35bea2"},

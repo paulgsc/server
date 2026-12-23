@@ -5,11 +5,12 @@
 # (apps/servers/file_host/src/migrate.rs, step 3; C1620).
 #
 # The paths are the containers' own: ${STORAGE} is mounted at /app/dbs in
-# Litestream's container and in file-host-migrate's, so the database's path
-# here is the one file_host opens (DATABASE_URL), which is how the migrate
-# step names it when it asks.
+# Litestream's container, in file-host-migrate's and in
+# file-host-backup-watch's, so the database's path here is the one file_host
+# opens (DATABASE_URL), which is how those two name it when they ask.
 
-# The control socket the migrate step asks over (`POST /sync`, with `wait`).
+# The control socket the migrate step and file-host-backup-watch ask over
+# (`POST /sync`, with `wait`).
 # On the litestream_socket volume, a tmpfs only uid 10000 can enter; 0600, so
 # only that uid (file_host's, which Litestream runs as) can connect.
 socket:

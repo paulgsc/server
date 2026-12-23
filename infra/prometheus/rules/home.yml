@@ -1211,3 +1211,47 @@ groups:
         labels:
           objective: BK3
           says: "An older copy of home's database, {{ $labels.copy }}, holds something the database no longer has, or can't be read. An account was deleted, home began again, or an older backup was put back. It is kept on the other disk until you remove it. If you miss nothing, run on home: docker exec database-copy rm -r /copy/{{ $labels.copy }}. If this is a surprise, keep it: docs/database-copy.md says how to restore it."
+
+  # The backup of home's database: Litestream's replica, on the
+  # database's own disk (../../compose/litestream.yml). file-host-backup-watch asks
+  # Litestream every minute whether the replica holds the database's newest
+  # transaction, and only a yes moves
+  # database_backup_current_timestamp_seconds (backup_watch.rs, server#1664).
+  # Litestream's own metrics can't say it: a replica it can't write leaves
+  # them all reading well.
+  - name: database-backup
+    rules:
+      - alert: DatabaseBackupStale
+        # BK2: the replica has not held the newest transaction for 50
+        # minutes: Litestream stopped, hangs, can't write, or can't keep up.
+        # 50 and the 5 below, so Slack says it within the hour. Not less: a
+        # restart can start a whole new copy (#1302), and on home, at 6.68 GB,
+        # the longest part of one took about 30 minutes. A copy that outlasts
+        # this (the database was 16.8 GiB on 2026-12-23) is told too, and
+        # truly: until it ends, what was written since the last yes is in no
+        # backup. It clears by itself.
+        # The newest yes of the last 6 hours, so a release, which restarts
+        # the watcher and Litestream both, neither resets the time nor starts
+        # it. Past 6 hours with no yes, DatabaseBackupUnknown holds.
+        # Not in the first 50 minutes after home boots, when the last yes is from
+        # before it was off; with no boot time to read, it is told.
+        # The 5 minutes are for a pause with no boot (the services stopped and
+        # started, the machine suspended): the last yes is old until the next,
+        # a minute or two on. One that finds more to copy than 5 minutes hold
+        # is told, as above.
+        expr: |
+          (time() - max(max_over_time(database_backup_current_timestamp_seconds[6h])) > 3000)
+          unless on() (time() - max(node_boot_time_seconds) < 3000)
+        for: 5m
+        labels:
+          objective: BK2
+          says: "Nothing has confirmed the backup of home's database for over 50 minutes, so what was written since may have no second copy. `docker logs --tail 50 file-host-backup-watch`, then the same for litestream, on home says why."
+      - alert: DatabaseBackupUnknown
+        # BK2: nothing has said yes since the watcher started, or it is not
+        # there to ask: the rule above reads that as nothing wrong once its 6
+        # hours pass, or if there never was a yes. 50 minutes, as above.
+        expr: absent(database_backup_current_timestamp_seconds)
+        for: 50m
+        labels:
+          objective: BK2
+          says: "Nothing has confirmed the backup of home's database for 50 minutes, so it may have stopped. `docker logs --tail 50 file-host-backup-watch`, then the same for litestream, on home says which."
