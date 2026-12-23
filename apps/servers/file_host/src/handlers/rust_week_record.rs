@@ -115,6 +115,17 @@ pub struct WeekRecord {
 	pub takes: voice_repo::WeekTakes,
 }
 
+/// `GET /rust-weeks/:id/replies`: what came of the
+/// reflections said on the week's readings (RR40, paulgsc/some-ui#4156;
+/// contract epoch 45).
+#[derive(Debug, Serialize)]
+pub(crate) struct WeekReplies {
+	pub week: String,
+	/// Each reflection the routine replied to or refused, in the order asked;
+	/// empty when there is none.
+	pub replies: Vec<drama_prompt_repo::Reply>,
+}
+
 /// When a week was sent.
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -444,6 +455,22 @@ pub(crate) async fn get_record(paired: Paired, State(db): State<SqlitePool>, Pat
 	}
 	let record = week_record(&mut conn, subject, week, &now).await?;
 	record.map(Json).ok_or(FileHostError::NotFound)
+}
+
+/// `GET /rust-weeks/:id/replies`: each reflection the caller said on a
+/// reading of the week that the routine replied to, or refused
+/// (`drama_prompt_repo::replies`).
+///
+/// # Errors
+/// 401 without a session, 403 for a browser's, 404 for a week the caller's
+/// subject does not hold, 500 for a storage failure.
+#[axum::debug_handler(state = crate::AppState)]
+#[instrument(name = "rust_week_replies", skip_all, fields(otel.kind = "server"))]
+pub(crate) async fn get_replies(paired: Paired, State(db): State<SqlitePool>, Path(id): Path<String>) -> Result<Json<WeekReplies>, FileHostError> {
+	let mut conn = db.acquire().await?;
+	let week = held_week(&mut conn, paired.subject.as_str(), &id).await?;
+	let replies = drama_prompt_repo::replies(&mut conn, paired.subject.as_str(), &week.id).await?;
+	Ok(Json(WeekReplies { week: week.id, replies }))
 }
 
 /// Whether home's clock, at `now`, is past `week`'s deadline: nothing sent

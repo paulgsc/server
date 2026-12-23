@@ -27,7 +27,7 @@ const READING: &str = "reading";
 /// The steps of a ticket's flow friction may be said at (RR33): reading
 /// it, its academy, and speaking to it. The phone's routine reads `step` as
 /// this same closed set.
-pub const FRICTION_STEPS: [&str; 3] = ["read", "academy", "voice"];
+const FRICTION_STEPS: [&str; 3] = ["read", "academy", "voice"];
 
 /// What a Rust Rounds `ref` names: a card of a round, or a ticket, point,
 /// friction, reflection, paste, focus or opening question of a week.
@@ -62,7 +62,7 @@ pub enum RustRef<'a> {
 	Point { week: &'a str, ticket: &'a str, point: u8 },
 	/// `<week>:<ticket>:<step>:friction`, like
 	/// `2026-w46:QM-311:academy:friction`: what is in the way at that step of
-	/// the ticket's flow, one of [`FRICTION_STEPS`] (RR33,
+	/// the ticket's flow, `read`, `academy` or `voice` (RR33,
 	/// paulgsc/some-ui#4055, C2551). Several takes may share one, each its own
 	/// note.
 	Friction { week: &'a str, ticket: &'a str, step: &'static str },

@@ -1043,8 +1043,9 @@ nowhere is marked as such and belongs to review.
       one the phone last got, from the first without one), `GET /jobs/runs` (the jobs routine's
       `run-jobs-*` records in `run`), `GET /routine/files` (`scene`,
       `drama` and the other `run` records) and `GET /leetype/session-files`
-      and `GET /leetype/session-files/:name` (`leetype`, invariant 27), each
-      for its own subject, and by
+      and `GET /leetype/session-files/:name` (`leetype`, invariant 27), and
+      `GET /rust-weeks/:id/replies` (`brief`'s answers to the caller's
+      `reading` asks, invariant 31), each for its own subject, and by
       the arrival notice's pass (`jobs_notice`), which reads the same
       `run-jobs-*` records for the poller's subject (invariant 24), and by
       the poller's Jobs index (`mailbox::index`), which reads `brief`: its
@@ -2668,8 +2669,12 @@ nowhere is marked as such and belongs to review.
     on the calendar, a blank text or one over 256 KiB, and a text the Jobs
     mailbox would refuse (a `data:` URI, a run of 256 or more base64
     characters, a Drive link), so home keeps no prompt it could not hand on;
-    it is readable by no route (`GET /subjects/me/kept` counts its rows and
-    reads its earliest stamp, and nothing else of it, invariant 33), and
+    its text is readable by no route (`GET /subjects/me/kept` counts its
+    rows and reads its earliest stamp, invariant 33; `GET
+    /rust-weeks/:id/replies` answers the `ref` of the caller's own `reading`
+    asks of one week, below, and no `GET` answers anything else of a row:
+    Claude's decision, 2026-12-22, paulgsc/some-ui#4156; before it no `GET`
+    answered a row's contents), and
     deleted with the account by both the sweep and the migration's trigger
     (invariant 12). Rolling back the
     migration that creates it fails once it holds a row, rather than
@@ -2682,11 +2687,13 @@ nowhere is marked as such and belongs to review.
     (invariant 6).
     The same table and route keep the owner's Rust Rounds asks
     (paulgsc/server#1584, RR36; RR34): under a `rust-` stamp, the body
-    `{ stamp, ask, due, ref }`, where `ask` is `try` or `focus`, `due` an
+    `{ stamp, ask, due, ref }`, where `ask` is `try`, `focus` or `reading`, `due` an
     instant in UTC to the millisecond, from the stamp's moment to 28 days
     after it, and `ref` the id of what it is about, a paste
-    (`<week>:PASTE:<at>`) for `try` or a focus take (`<week>:FOCUS:<at>`)
-    for `focus`, checked for shape only (each reaches home on its own lane).
+    (`<week>:PASTE:<at>`) for `try`, a focus take (`<week>:FOCUS:<at>`)
+    for `focus` or a reflection said on a reading
+    (`<week>:<ticket>:reading:<n>:<at>`, RR40, paulgsc/some-ui#4156) for
+    `reading`, checked for shape only (each reaches home on its own lane).
     A stamp more than 5 minutes ahead of home's clock is refused. Three
     nullable columns hold them (`ask`, `due`, `ref`, added without a
     rebuild); a `drama-` row has its text and none of the three, a `rust-`
@@ -2714,7 +2721,14 @@ nowhere is marked as such and belongs to review.
     paste's text, never its note): with the ask when home holds the paste,
     else from `PUT /rust-weeks/:id/pastes/:at` when it arrives, matched to
     the millisecond whatever offset it was written with; the first paste
-    filed for an ask stands. The marker is written only when its asks change. My data does
+    filed for an ask stands. What the routine replies to a `reading` ask
+    speaks of how the owner understood what they read, so it is theirs
+    alone: it travels in the ask's answer (`outcome` `replied`, its words in
+    `reply`), is kept in `mailbox_item` like every routine file, and is read
+    back only by its own subject (`GET /rust-weeks/:id/replies`: the
+    reflection's `ref`, when it was answered, and the words or that it was
+    refused), never logged.
+    The marker is written only when its asks change. My data does
     not count an ask as a scene ask (invariant 33).
     *Enforced by* `drama_prompt_repo`'s `the_table_holds_exactly_its_described_columns`,
     `a_prompt_is_stored_once_and_never_replaced` (an `UPDATE` is refused),
@@ -2725,14 +2739,17 @@ nowhere is marked as such and belongs to review.
     `the_record_leaves_with_the_account`, `a_rust_ask_is_stored_once_and_never_replaced`,
     `the_type_holds_the_drama_and_rust_rule`, `an_asks_refusals_name_each_field`,
     `the_ring_reads_every_subjects_latest_asks`, `an_answered_ask_leaves_the_ring`,
-    `a_try_asks_paste_is_found_by_its_instant` and
+    `a_try_asks_paste_is_found_by_its_instant`, `a_reading_ask_names_a_reflection`,
+    `an_answer_reads_as_its_name_says`, `a_weeks_replies_are_its_reading_asks_answered` and
     `the_ask_migration_round_trips_and_refuses_to_drop_an_ask`, `handlers::routine`'s
     `a_drama_prompt_is_kept_once_and_filed_once_as_text`,
     `a_prompt_the_mailbox_would_refuse_is_refused_and_nothing_is_filed`,
     `a_rust_ask_is_kept_once_and_filed_once` and
     `an_ask_home_would_not_keep_is_refused_and_nothing_is_filed` and
-    `a_try_ask_files_the_paste_home_holds`, `handlers::rust_rounds`'s
-    `a_paste_a_held_ask_names_is_filed_for_it`, and
+    `a_try_ask_files_the_paste_home_holds` and
+    `a_reading_ask_is_kept_and_filed_by_its_ref`, `handlers::rust_rounds`'s
+    `a_paste_a_held_ask_names_is_filed_for_it` and
+    `a_weeks_replies_are_what_the_routine_answered_its_reflections`, and
     `routine_ring`'s `the_ring_marker_holds_the_asks_and_nothing_else`, and `lifecycle`'s
     `drama_prompt_has_one_production_writer_which_holds_its_rule`.
     *Not enforced:* that no SQL built at run time writes the table, which
