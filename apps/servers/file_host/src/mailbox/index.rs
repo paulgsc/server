@@ -1401,6 +1401,33 @@ mod tests {
 		assert_eq!(ids(&value["queue"]["open"]).len(), 5);
 	}
 
+	/// Everything `applications` is worked out from reaches it: the phone's
+	/// files, the backfill's, the digests and what the mail pass read.
+	#[test]
+	fn applications_count_the_backfill_and_what_was_read_from_mail() {
+		let (name, mut body) = sample();
+		for pick in body["picks"].as_array_mut().unwrap() {
+			pick["scores"] = json!({ "fit": 0.8, "odds": 0.35 });
+		}
+		let taken = |day: &str, id: &str| decisions(&(String::from(day) + "T22:00:00Z"), &[entry("2026-10-18", id, "taken", false)]);
+		let mut held_inputs = inputs(&[(name, body)], &[("decisions-2026-10-19.json", taken("2026-10-19", "sw-0002"))]);
+		held_inputs.backfill_decisions = vec![held("decisions-2026-10-18.json", &taken("2026-10-18", "sw-0001"))];
+		held_inputs.mail = vec![held(
+			"outcome-mail-1.json",
+			&json!({ "id": "mail-1", "fingerprint": "acme|sw-0001|remote", "outcome": "reply" }),
+		)];
+		let value = index(&held_inputs, "2026-10-19");
+		assert_eq!(ids(&value["applications"]["picks"]), ["sw-0001", "sw-0002"]);
+		assert_eq!(value["applications"]["picks"][0]["posting"]["title"], "Role sw-0001");
+		assert_eq!(
+			value["applications"]["calibration"],
+			json!([
+				{ "track": "software", "score": "fit", "tenth": 8, "sent": 1, "heard": { "reply": 1 } },
+				{ "track": "software", "score": "odds", "tenth": 3, "sent": 1, "heard": { "reply": 1 } }
+			])
+		);
+	}
+
 	#[test]
 	fn an_empty_home_has_an_empty_index() {
 		let value: Value = serde_json::from_slice(&jobs_index(&JobsInputs::default(), "2026-10-31", None)).unwrap();

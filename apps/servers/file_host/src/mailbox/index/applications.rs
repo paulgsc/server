@@ -13,6 +13,9 @@
 //!   a record up to 30 days older. (It spares a promotion from any company
 //!   ever applied to, whatever its age, by the index's own `picked` and the
 //!   mailbox's `applied-` files.)
+//!   A reply read from mail stays in the mailbox for longer than that, so a
+//!   reader leaves out one sent before `since`: what the owner said of it may
+//!   no longer be listed (some-ui's C2961).
 //! - **Every outcome read from mail that the owner took back**, by its id and
 //!   for good: the pass finishes trashing any kept outcome's message, however
 //!   old, unless it was taken back.
@@ -200,24 +203,24 @@ fn is_pick_id(text: &str) -> bool {
 	(3..=41).contains(&text.len()) && !text.starts_with('-') && text.bytes().all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-')
 }
 
+/// Whether `text` holds nothing the mailbox's scan of the whole body reads as
+/// audio or a Drive link: that refuses the index wherever it stands.
+fn passes_scan(text: &str) -> bool {
+	let plain = text.to_ascii_lowercase();
+	!["data:", "drive.google.com", "docs.google.com"].iter().any(|carried| plain.contains(carried)) && text.split_whitespace().all(|word| word.len() < 256)
+}
+
 /// A posting's three parts, none empty: some-ui's `FingerprintSchema`.
 fn is_fingerprint(text: &str) -> bool {
-	text.split('|').count() == 3 && text.split('|').all(|part| !part.is_empty())
+	text.split('|').count() == 3 && text.split('|').all(|part| !part.is_empty()) && passes_scan(text)
 }
 
 /// Most characters of a posting's company, title or place the mailbox takes.
 const POSTING_PART_MAX: usize = 300;
 
-/// A posting's part the mailbox takes: one line, trimmed, and nothing its
-/// scan of the whole body reads as audio or a Drive link.
+/// A posting's part the mailbox takes: one line, trimmed.
 fn is_posting_part(text: &str) -> bool {
-	let plain = text.to_ascii_lowercase();
-	!text.is_empty()
-		&& text.trim() == text
-		&& text.chars().count() <= POSTING_PART_MAX
-		&& !text.chars().any(char::is_control)
-		&& !["data:", "drive.google.com", "docs.google.com"].iter().any(|carried| plain.contains(carried))
-		&& text.split_whitespace().all(|word| word.len() < 256)
+	!text.is_empty() && text.trim() == text && text.chars().count() <= POSTING_PART_MAX && !text.chars().any(char::is_control) && passes_scan(text)
 }
 
 /// An instant as the mailbox reads one: RFC 3339 with a `T`, to at most
@@ -405,8 +408,10 @@ pub(super) fn applications_of(inputs: &JobsInputs, day: &str) -> Applications {
 	for file in &inputs.decisions {
 		let (shared, whole) = shared_of(file).map_or((None, false), |(shared, whole)| (Some(shared), whole));
 		files.extend(shared);
-		// One for an earlier day can say nothing of the days listed, and naming
-		// it would stop its readers for good.
+		// Naming one for an earlier day would stop its readers for good, for
+		// what the days listed have none of. The cost, taken (some-ui's C2933):
+		// what it says of the whole record is missed unsaid, a mail outcome it
+		// took back above all.
 		let within = file.name.strip_prefix("decisions-").and_then(|rest| rest.get(..10)).is_none_or(|day| day >= since.as_str());
 		if !whole && within {
 			unread.push(file.name.clone());
@@ -762,7 +767,7 @@ mod tests {
 		let counts = |value: &Value| ["picks", "outcomes", "takenBack", "answers"].map(|list| value[list].as_array().unwrap().len());
 		let good = of(&from(Vec::new(), &[("decisions-2026-12-01.json", whole())]));
 		assert_eq!((counts(&good), &good["unread"]), ([1, 1, 1, 1], &json!([])));
-		let breaks: [(&str, Value, [usize; 4]); 17] = [
+		let breaks: [(&str, Value, [usize; 4]); 18] = [
 			("/picks/0/day", json!("2026-02-30"), [0, 1, 1, 1]),
 			("/picks/0/day", json!("+2026-1-10"), [0, 1, 1, 1]),
 			("/picks/0/pickId", json!(""), [0, 1, 1, 1]),
@@ -774,6 +779,7 @@ mod tests {
 			("/picks/0/fingerprint", json!("Dana said"), [0, 1, 1, 1]),
 			("/outcomes/0/id", json!("Dana said"), [1, 0, 1, 1]),
 			("/outcomes/0/fingerprint", json!("a||b"), [1, 0, 1, 1]),
+			("/outcomes/0/fingerprint", json!("a|data:audio/webm;|c"), [1, 0, 1, 1]),
 			("/nextSteps/0/id", json!("Dana said"), [1, 1, 1, 0]),
 			("/nextSteps/0/answer", json!("maybe"), [1, 1, 1, 0]),
 			("/nextSteps/0/at", json!("2026-12-02 09:00:00Z"), [1, 1, 1, 0]),
