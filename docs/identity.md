@@ -1178,7 +1178,9 @@ nowhere is marked as such and belongs to review.
       audio.
       The poller puts the Jobs index as `index-jobs-<stamp>.json` in
       `some-ui.routine-index/1` (paulgsc/server#509, HF7), computed from this
-      invariant's own tables and nothing else: the digests in `mailbox_item`,
+      invariant's own tables and the ids of the Jobs notes the owner deleted
+      (`voice_note_deletion`), which it waits for no more unless a transcript
+      was filed first (#1702), and nothing else: the digests in `mailbox_item`,
       the decisions and scouts files and Jobs notes' transcripts in
       `mailbox_outgoing` that the mailbox took, and the decisions and scouts
       files only Drive held that the routine put back in `brief` once
@@ -1202,8 +1204,8 @@ nowhere is marked as such and belongs to review.
       name and hash, and the fingerprints already picked or named. No file's
       body beyond those fields, no note's words, and nothing that is or
       points at audio; the mailbox refuses a body that carries audio or a
-      Drive link. It is put only when something it counts has arrived or an
-      open pick has lapsed since the last one the mailbox answered, never
+      Drive link. It is put only when something it counts has arrived, the
+      owner has deleted a Jobs note or an open pick has lapsed since the last one the mailbox answered, never
       for the day turning alone, so an idle pass puts none.
       The poller puts the reflections index as
       `index-reflections-<stamp>.json` in the same schema, a view of the same
