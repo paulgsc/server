@@ -7,9 +7,9 @@ use opentelemetry_sdk::{
 };
 use std::time::Duration;
 use thiserror::Error;
-use tracing::{Event, Level, Subscriber};
+use tracing::{span, subscriber::Interest, Event, Level, Metadata, Subscriber};
 use tracing_subscriber::{
-	filter::{dynamic_filter_fn, FilterExt, LevelFilter},
+	filter::{dynamic_filter_fn, FilterExt, LevelFilter, ParseError},
 	layer::{Context, Layer, SubscriberExt},
 	registry::{LookupSpan, Registry},
 	util::SubscriberInitExt,
@@ -54,6 +54,68 @@ where
 	}
 }
 
+/// What anything here reads: an `ERROR`, which is counted, and what `RUST_LOG`
+/// lets through, which is said.
+///
+/// It answers for every layer at once, so code that asks whether a level is on
+/// for it (`enabled!`, or `sqlx` after each statement) is told what is true of
+/// its own target. Without it the count, a plain layer, says yes to all of
+/// them once some directive raises the overall level, and each does work the
+/// log then drops (#1645).
+struct OnlyWhatIsRead(EnvFilter);
+
+impl OnlyWhatIsRead {
+	/// An `ERROR`, or asking whether one is on, is read whatever the filter
+	/// says; anything else no log line may carry never is. `None` leaves it to
+	/// the filter.
+	fn settled(metadata: &Metadata<'_>) -> Option<bool> {
+		if !metadata.is_span() && metadata.level() == &Level::ERROR {
+			Some(true)
+		} else {
+			(!crate::auth::loggable(metadata)).then_some(false)
+		}
+	}
+}
+
+impl<S: Subscriber> Layer<S> for OnlyWhatIsRead {
+	fn register_callsite(&self, metadata: &'static Metadata<'static>) -> Interest {
+		match Self::settled(metadata) {
+			Some(true) => Interest::always(),
+			Some(false) => Interest::never(),
+			None => Layer::<S>::register_callsite(&self.0, metadata),
+		}
+	}
+
+	fn enabled(&self, metadata: &Metadata<'_>, ctx: Context<'_, S>) -> bool {
+		Self::settled(metadata).unwrap_or_else(|| Layer::<S>::enabled(&self.0, metadata, ctx))
+	}
+
+	fn max_level_hint(&self) -> Option<LevelFilter> {
+		Layer::<S>::max_level_hint(&self.0).map(|hint| hint.max(LevelFilter::ERROR))
+	}
+
+	// The rest is the filter's, which follows the spans a directive names.
+	fn on_new_span(&self, attrs: &span::Attributes<'_>, id: &span::Id, ctx: Context<'_, S>) {
+		Layer::<S>::on_new_span(&self.0, attrs, id, ctx);
+	}
+
+	fn on_record(&self, id: &span::Id, values: &span::Record<'_>, ctx: Context<'_, S>) {
+		Layer::<S>::on_record(&self.0, id, values, ctx);
+	}
+
+	fn on_enter(&self, id: &span::Id, ctx: Context<'_, S>) {
+		Layer::<S>::on_enter(&self.0, id, ctx);
+	}
+
+	fn on_exit(&self, id: &span::Id, ctx: Context<'_, S>) {
+		Layer::<S>::on_exit(&self.0, id, ctx);
+	}
+
+	fn on_close(&self, id: span::Id, ctx: Context<'_, S>) {
+		Layer::<S>::on_close(&self.0, id, ctx);
+	}
+}
+
 /// Every `ERROR` counted ([`ErrorEventMetricsLayer`]), and `said` (the log and
 /// the traces) given what `rust_log` lets through.
 ///
@@ -62,25 +124,33 @@ where
 /// before they were counted, so no alert heard them (#1186). So the filter is
 /// `said`'s alone.
 ///
-/// A caller that only asks whether a level is on (`enabled!`, or `sqlx` after
-/// each statement) and then says nothing leaves a filtered layer's "no" behind
-/// for the next event on that thread. An `ERROR` whose callsite is known to be
-/// on is not asked about again, so it would take that "no" and be lost. So
-/// the count is a plain layer, which no filter answers for, and `loggable` is
-/// a dynamic filter, asked at every event that may be said, which overwrites
-/// it. The level hints save the work: with none, every level is on, and each
-/// such caller is told yes.
+/// [`OnlyWhatIsRead`], over both, answers a caller that only asks whether a
+/// level is on (`enabled!`, or `sqlx` after each statement). It says yes to an
+/// `ERROR` anywhere, and then a filtered layer that is asked about one in a
+/// module `rust_log` quiets leaves its "no" behind for the next event on that
+/// thread. An `ERROR` whose callsite is known to be on is not asked about
+/// again, so it would take that "no" and be lost. So the count is a plain
+/// layer, which no filter answers for, and `loggable` is a dynamic filter,
+/// asked at every event that may be said, which overwrites it.
 ///
 /// Whatever `rust_log` says, `auth::loggable` holds back what no log line may
 /// carry: the `WebAuthn` library's own debug spans record whole credentials.
 /// Every `ERROR` passes it, and the count takes only an event's target.
-fn counted_and_said<L>(said: L, rust_log: EnvFilter) -> impl Subscriber + Send + Sync
+///
+/// # Errors
+/// When `rust_log` does not parse.
+fn counted_and_said<L>(said: L, rust_log: &str) -> Result<impl Subscriber + Send + Sync, ParseError>
 where
 	L: Layer<Registry> + Send + Sync,
 {
 	// `TRACE` is no limit: `rust_log`'s own hint is the lower.
 	let loggable = dynamic_filter_fn(|metadata, _| crate::auth::loggable(metadata)).with_max_level_hint(LevelFilter::TRACE);
-	tracing_subscriber::registry().with(said.with_filter(rust_log.and(loggable))).with(ErrorEventMetricsLayer)
+	Ok(
+		tracing_subscriber::registry()
+			.with(said.with_filter(EnvFilter::try_new(rust_log)?.and(loggable)))
+			.with(ErrorEventMetricsLayer)
+			.with(OnlyWhatIsRead(EnvFilter::try_new(rust_log)?)),
+	)
 }
 
 #[derive(Error, Debug)]
@@ -92,7 +162,7 @@ pub enum ObservabilityError {
 	OpenTelemetry(String),
 
 	#[error("RUST_LOG: {0}")]
-	Filter(#[from] tracing_subscriber::filter::ParseError),
+	Filter(#[from] ParseError),
 }
 
 /// Tracing-only. Per #139 (P1), application measurements go through the
@@ -146,10 +216,8 @@ impl OtelGuard {
 		global::set_tracer_provider(tracer_provider.clone());
 
 		let telemetry_layer = tracing_opentelemetry::layer().with_tracer(tracer);
-		let env_filter = EnvFilter::try_new(rust_log)?;
-
 		let said = telemetry_layer.and_then(tracing_subscriber::fmt::layer().with_target(true));
-		counted_and_said(said, env_filter).init();
+		counted_and_said(said, rust_log)?.init();
 
 		tracing::info!(
 			service_name = SERVICE_NAME,
@@ -192,7 +260,7 @@ const fn sampler() -> Sampler {
 
 #[cfg(test)]
 mod tests {
-	use super::{counted_and_said, EnvFilter, LevelFilter, Subscriber as _};
+	use super::{counted_and_said, LevelFilter, Subscriber as _};
 	use crate::privacy::Captured;
 	use metrics_util::debugging::{DebugValue, DebuggingRecorder};
 
@@ -201,7 +269,7 @@ mod tests {
 	/// whether debug is on, under `rust_log`.
 	fn under(rust_log: &str) -> (Vec<String>, u64) {
 		let captured = Captured::default();
-		let subscriber = || counted_and_said(captured.clone(), EnvFilter::try_new(rust_log).unwrap());
+		let subscriber = || counted_and_said(captured.clone(), rust_log).unwrap();
 		// A second live dispatcher, as `privacy::CaptureGuard` says why.
 		let _second = tracing::Dispatch::new(subscriber());
 		let _default = tracing::subscriber::set_default(subscriber());
@@ -242,9 +310,59 @@ mod tests {
 		assert_eq!(under("trace"), (said(&["broke", "odd", "broke again", "broke again"]), 3), "a credential is never said");
 	}
 
+	/// Asking whether an `ERROR` is on in a quieted module, which it is, for the
+	/// count, does not keep the next one elsewhere out of the log.
+	///
+	/// Another test's dispatcher, alive in this process, can hide the fault, so
+	/// this runs in a process of its own.
+	#[test]
+	fn an_error_asked_about_where_it_is_quiet_leaves_the_next_one_said() {
+		let alone = std::process::Command::new(std::env::current_exe().unwrap())
+			.args(["--exact", "metrics::observability::tests::asked_about_where_it_is_quiet", "--ignored"])
+			.output()
+			.unwrap();
+		let said = String::from_utf8_lossy(&alone.stdout);
+		assert!(alone.status.success() && said.contains("1 passed"), "{said}");
+	}
+
+	#[test]
+	#[ignore = "run by the test above, in a process of its own"]
+	fn asked_about_where_it_is_quiet() {
+		let captured = Captured::default();
+		let subscriber = || counted_and_said(captured.clone(), "info,quiet=off,other=debug").unwrap();
+		let _second = tracing::Dispatch::new(subscriber());
+		let _default = tracing::subscriber::set_default(subscriber());
+		for _ in 0..2 {
+			assert!(tracing::enabled!(target: "quiet", tracing::Level::ERROR));
+			tracing::error!("broke");
+		}
+		assert_eq!(captured.lines(), ["message=broke", "message=broke"]);
+	}
+
+	/// #1645: code that asks whether debug is on for it is told yes only where
+	/// `RUST_LOG` says so, never because another module's is, and never where
+	/// no log line may carry what it would say.
+	#[test]
+	fn a_debug_directive_is_on_for_its_own_module_alone() {
+		let asked = |rust_log: &str| {
+			let subscriber = || counted_and_said(Captured::default(), rust_log).unwrap();
+			let _second = tracing::Dispatch::new(subscriber());
+			let _default = tracing::subscriber::set_default(subscriber());
+			(
+				tracing::enabled!(target: "sqlx::query", tracing::Level::DEBUG),
+				tracing::enabled!(target: "async_nats", tracing::Level::DEBUG),
+				tracing::enabled!(target: "webauthn_rs::core", tracing::Level::DEBUG),
+				!tracing::debug_span!(target: "sqlx::query", "a span").is_disabled(),
+				tracing::enabled!(target: "sqlx::query", tracing::Level::ERROR),
+			)
+		};
+		assert_eq!(asked("info,async_nats=debug"), (false, true, false, false, true));
+		assert_eq!(asked("debug"), (true, true, false, true, true));
+		assert_eq!(asked("off"), (false, false, false, false, true), "an error is read all the same");
+	}
+
 	/// The most verbose level the process reads is `RUST_LOG`'s, and `ERROR`
-	/// at least: with none, a caller that asks whether debug is on would be
-	/// told yes, and do the work.
+	/// at least, so what is below it is off without a filter being asked.
 	#[test]
 	fn the_most_verbose_level_read_is_rust_logs_or_error() {
 		for (rust_log, level) in [
@@ -252,7 +370,7 @@ mod tests {
 			("info,async_nats=warn", LevelFilter::INFO),
 			("info,sqlx=debug", LevelFilter::DEBUG),
 		] {
-			let subscriber = counted_and_said(Captured::default(), EnvFilter::try_new(rust_log).unwrap());
+			let subscriber = counted_and_said(Captured::default(), rust_log).unwrap();
 			assert_eq!(subscriber.max_level_hint(), Some(level), "{rust_log}");
 		}
 	}
