@@ -2020,7 +2020,7 @@ resume_left() {
 # the restart is not one of the job's `restarts`.
 on_term() {
   [ -n "${RECORDER:-}" ] && kill_tree "$RECORDER"
-  [ -n "${LANE:-}" ] && [ -e "$LANE/job.state" ] && touch "$LANE/job.termed"
+  [ -n "${LANE:-}" ] && { [ -e "$LANE/job" ] || [ -e "$LANE/job.state" ]; } && touch "$LANE/job.termed"
   exit 143
 }
 

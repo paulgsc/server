@@ -1320,12 +1320,14 @@ check "with its id" in_the_job id=43
 check "and the stops it brought" test "$(cat "$lane/job.stops")" = 2
 kill -9 "$PASS"
 wait "$PASS" 2> /dev/null
-# A count a power cut left empty.
+# A count a power cut left empty, of a job still far from RESTARTS.
+killed_under 44 0
 : > "$lane/job.stops"
-rm "$lane/job.termed" 2> /dev/null
 render_one call 2026-10-30 > "$SCRATCH/pass.out" 2>&1 &
 PASS=$!
 check "a count left garbled is dropped, so the lane is not held by it" within test ! -e "$lane/job.stops"
+check "and the job waits still" within in_the_job restarts=1
+check "under its id" in_the_job id=44
 kill -9 "$PASS"
 wait "$PASS" 2> /dev/null
 end_job
@@ -1421,6 +1423,10 @@ mkdir -p "$ROOT/renders/call-worker"
 echo 44 > "$ROOT/renders/call-worker/job"
 ( use_job call; RECORDER=; on_term ) > /dev/null 2>&1
 check "a TERM marks the job's stop as asked for" test -e "$ROOT/renders/call-worker/job.termed"
+rm "$ROOT/renders/call-worker/job.termed"
+mv "$ROOT/renders/call-worker/job" "$ROOT/renders/call-worker/job.state"
+( use_job call; RECORDER=; on_term ) > /dev/null 2>&1
+check "and one taken away for a moment" test -e "$ROOT/renders/call-worker/job.termed"
 rm -rf "$ROOT/renders/call-worker"
 mkdir -p "$ROOT/renders/call-worker"
 ( use_job call; RECORDER=; on_term ) > /dev/null 2>&1
