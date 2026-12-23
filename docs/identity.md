@@ -1103,7 +1103,10 @@ nowhere is marked as such and belongs to review.
       sending to home is the default (paulgsc/some-ui#2174). The routine
       route builds its file itself, as
       `opened-<stamp>.json`: `<folder>/<name>` of each lesson (`scene` or
-      `drama` and a mailbox name), at most 100, and home's time, nothing
+      `drama` and a mailbox name), at most 100 told by the phone, then those
+      of the last 30 days any earlier list of the subject's names, since the
+      routine reads the newest list alone and each phone tells only its own;
+      and home's time, nothing
       else (owner, 2026-10-24: the routine keeps three lessons not opened).
       The reflections route files each written reflection it keeps for the
       first time (invariant 29), in the transaction that keeps it, as

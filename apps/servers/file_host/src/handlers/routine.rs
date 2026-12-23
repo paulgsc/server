@@ -24,6 +24,7 @@
 //! folder (`mailbox::pass::prompt_file`): its stamp and its markdown.
 //! Nothing typed reaches a log: each handler here records only `otel.kind`.
 
+use crate::mailbox::index::reflections::UNOPENED_DAYS;
 use crate::subject::SubjectId;
 use crate::FileHostError;
 use axum::{
@@ -118,7 +119,8 @@ fn readable(held: Vec<mailbox_repo::RoutineFile>) -> Vec<HeldFile> {
 		.collect()
 }
 
-/// The most names one filing holds: every file one answer lists, and more.
+/// The most names a phone tells at once: every file one answer lists, and
+/// more. The list filed may hold more, those of earlier lists after them.
 pub(crate) const OPENED_PER_FILING: usize = 100;
 
 /// `PUT /routine/opened`: the routine's lessons the phone has opened.
@@ -152,7 +154,10 @@ fn names_a_lesson(key: &str) -> bool {
 /// `PUT /routine/opened`: which of the routine's lessons the phone opened.
 ///
 /// Filed with home's outbox as one `opened-<stamp>.json`, for the poller to
-/// hand to the mailbox. Names only: nothing of the lessons, and no time but
+/// hand to the mailbox. The routine and its index read the newest list alone,
+/// so each names what this phone opened and, after it, every lesson the index
+/// still counts that an earlier list names, whichever phone filed it. No
+/// earlier list is changed. Names only: nothing of the lessons, and no time but
 /// home's own when it filed them.
 ///
 /// # Errors
@@ -173,16 +178,25 @@ pub(crate) async fn put_opened(
 	if !body.opened.iter().all(|key| names_a_lesson(key)) {
 		return Err(FileHostError::unprocessable_entity([("opened", "a name that is not one of the routine's lessons")]));
 	}
+	let mut tx = db.begin_with("BEGIN IMMEDIATE").await?;
+	// Read once the write lock is held, so of two phones telling at once the
+	// later list is the later named, and it has read the earlier.
 	let at = Utc::now();
+	let since = (at - chrono::Duration::days(UNOPENED_DAYS)).to_rfc3339_opts(SecondsFormat::Millis, true);
+	let mut opened = body.opened;
+	for earlier in mailbox_repo::opened_since(&mut tx, subject.as_str(), &since).await? {
+		if !opened.contains(&earlier) {
+			opened.push(earlier);
+		}
+	}
 	let name = at.format("opened-%Y%m%dT%H%M%S%3fZ.json").to_string();
 	let file = serde_json::json!({
 		"schema": "some-ui.routine-opened/1",
-		"opened": body.opened,
+		"opened": opened,
 		"at": at.to_rfc3339_opts(SecondsFormat::Millis, true),
 	});
 	let bytes = file.to_string().into_bytes();
 	let sha256 = hex::encode(Sha256::digest(&bytes));
-	let mut tx = db.begin_with("BEGIN IMMEDIATE").await?;
 	let change = mailbox_repo::file_outgoing(
 		&mut tx,
 		subject.as_str(),
@@ -617,6 +631,103 @@ mod tests {
 		let file: Value = serde_json::from_slice(&pending[0].body).unwrap();
 		assert_eq!(file["schema"], "some-ui.routine-opened/1");
 		assert_eq!(file["opened"], names["opened"]);
+	}
+
+	/// The newest list names what either phone opened, whichever filed last
+	/// and however often, so the routine, which reads it alone, never counts a
+	/// lesson the other phone opened as waiting. Earlier lists stay as filed,
+	/// and a lesson the index no longer counts is not carried on.
+	#[tokio::test]
+	async fn the_newest_opened_list_names_what_either_phone_opened() {
+		const ONE: &str = "scene/scene-1.json";
+		const TWO: &str = "drama/drama-2.json";
+		for first_is_one in [true, false] {
+			let state = state().await;
+			let (one, two, theirs) = (session(&state, A).await, session(&state, A).await, session(&state, B).await);
+			let held = |days: i64| (chrono::Utc::now() - chrono::Duration::days(days)).to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+			for (folder, name, seq, at) in [
+				("scene", "scene-1.json", 1, held(2)),
+				("drama", "drama-2.json", 2, held(1)),
+				("scene", "scene-old.json", 3, held(40)),
+			] {
+				sqlx::query("INSERT INTO mailbox_item (subject_id, folder, name, seq, sha256, size, body, pulled_at) VALUES (?1, ?2, ?3, ?4, 's', 0, x'7b7d', ?5)")
+					.bind(A)
+					.bind(folder)
+					.bind(name)
+					.bind(seq)
+					.bind(at)
+					.execute(&state.pool)
+					.await
+					.unwrap();
+			}
+			let (first, then) = if first_is_one { ((&one, ONE), (&two, TWO)) } else { ((&two, TWO), (&one, ONE)) };
+			let filings = [
+				(first.0, json!([first.1, "scene/scene-old.json"])),
+				(&theirs, json!(["scene/theirs.json"])),
+				(then.0, json!([then.1])),
+				(then.0, json!([then.1])),
+				(first.0, json!([first.1])),
+			];
+			for (phone, opened) in filings {
+				assert_eq!(put(state.clone(), Some(phone), &json!({ "opened": opened })).await.0, StatusCode::OK);
+				// A list is named for its millisecond.
+				tokio::time::sleep(std::time::Duration::from_millis(2)).await;
+			}
+			let bodies: Vec<Vec<u8>> = sqlx::query_scalar("SELECT body FROM mailbox_outgoing WHERE subject_id = ?1 AND folder = 'opened' ORDER BY name")
+				.bind(A)
+				.fetch_all(&state.pool)
+				.await
+				.unwrap();
+			let lists: Vec<Value> = bodies.iter().map(|body| serde_json::from_slice::<Value>(body).unwrap()["opened"].clone()).collect();
+			assert_eq!(
+				lists,
+				[
+					json!([first.1, "scene/scene-old.json"]),
+					json!([then.1, first.1]),
+					json!([then.1, first.1]),
+					json!([first.1, then.1]),
+				],
+				"first is one: {first_is_one}"
+			);
+		}
+	}
+
+	/// Every list of the thirty days is read, not the newest alone: those
+	/// phones filed before lists were joined each name only their own. A
+	/// lesson nobody opened is never named, nor one only another subject's
+	/// phone says it opened.
+	#[tokio::test]
+	async fn a_filing_joins_every_earlier_list_of_its_own_subject() {
+		let state = state().await;
+		let phone = session(&state, A).await;
+		let ago = |days: i64| chrono::Utc::now() - chrono::Duration::days(days);
+		for seq in 1..=4 {
+			sqlx::query("INSERT INTO mailbox_item (subject_id, folder, name, seq, sha256, size, body, pulled_at) VALUES (?1, 'scene', ?2, ?3, 's', 0, x'7b7d', ?4)")
+				.bind(A)
+				.bind(String::from("scene-") + &seq.to_string() + ".json")
+				.bind(seq)
+				.bind(ago(9).to_rfc3339_opts(chrono::SecondsFormat::Millis, true))
+				.execute(&state.pool)
+				.await
+				.unwrap();
+		}
+		for (subject, days, opened) in [(A, 8, "scene/scene-1.json"), (A, 7, "scene/scene-2.json"), (B, 6, "scene/scene-4.json")] {
+			sqlx::query("INSERT INTO mailbox_outgoing (subject_id, folder, name, sha256, body, filed_at) VALUES (?1, 'opened', ?2, 's', ?3, 'then')")
+				.bind(subject)
+				.bind(ago(days).format("opened-%Y%m%dT%H%M%S%3fZ.json").to_string())
+				.bind(json!({ "schema": "some-ui.routine-opened/1", "opened": [opened] }).to_string().into_bytes())
+				.execute(&state.pool)
+				.await
+				.unwrap();
+		}
+		assert_eq!(put(state.clone(), Some(&phone), &json!({ "opened": ["scene/scene-3.json"] })).await.0, StatusCode::OK);
+		let newest: Vec<u8> = sqlx::query_scalar("SELECT body FROM mailbox_outgoing WHERE subject_id = ?1 AND folder = 'opened' ORDER BY name DESC LIMIT 1")
+			.bind(A)
+			.fetch_one(&state.pool)
+			.await
+			.unwrap();
+		let newest: Value = serde_json::from_slice(&newest).unwrap();
+		assert_eq!(newest["opened"], json!(["scene/scene-3.json", "scene/scene-1.json", "scene/scene-2.json"]));
 	}
 
 	#[tokio::test]
