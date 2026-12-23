@@ -250,6 +250,8 @@ services:
       # upgrade_* series: the nightly NixOS upgrade's verdict, written by
       # paulgsc/dotfiles nixos/auto-upgrade/report.sh after every run and
       # read here through the host root mounted below. UPGRADES dashboard.
+      # github_backup_* too: its nixos/github-backup writes to the same folder
+      # (alerts: home-backup in ../prometheus/rules/home.yml).
       - '--collector.textfile.directory=/host/var/lib/upgrade-report/metrics'
     volumes:
       - '/:/host:ro,rslave'
