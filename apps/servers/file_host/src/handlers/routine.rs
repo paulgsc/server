@@ -92,7 +92,9 @@ pub(crate) struct HeldFile {
 #[axum::debug_handler(state = crate::AppState)]
 #[instrument(name = "routine_files", skip_all, fields(otel.kind = "server"))]
 pub(crate) async fn get_files(subject: SubjectId, State(db): State<SqlitePool>) -> Result<Json<RoutineFiles>, FileHostError> {
-	let mut conn = db.acquire().await?;
+	// One snapshot, so a lesson the poller keeps meanwhile can't move the
+	// twenty between the reads.
+	let mut conn = db.begin().await?;
 	let files = mailbox_repo::routine_files(&mut conn, subject.as_str(), FILES_PER_ANSWER).await?;
 	let runs = mailbox_repo::routine_runs(&mut conn, subject.as_str(), RUNS_PER_ANSWER).await?;
 	// What any phone opened of the lessons since the oldest one listed came,
@@ -687,6 +689,45 @@ mod tests {
 		assert!(!answer.to_string().contains("Write the next scene."), "never its text");
 		let (_, answer) = get(state, Some(&theirs)).await;
 		assert_eq!((&answer["opened"], &answer["asked"]), (&json!([]), &Value::Null), "another subject's are theirs");
+	}
+
+	/// What was opened is read back as far as the oldest file listed, from a
+	/// list filed before phones' lists were joined, and names no file past the
+	/// twenty listed.
+	#[tokio::test]
+	async fn opened_reaches_the_oldest_file_listed_and_no_further() {
+		let state = state().await;
+		let phone = session(&state, A).await;
+		// Scenes 0 and 1 are past the twenty, 1 taken in at the same moment as
+		// the oldest listed, scene 2.
+		for seq in 0..=21_i64 {
+			let day = if seq == 1 { 2 } else { seq.max(1) };
+			sqlx::query("INSERT INTO mailbox_item (subject_id, folder, name, seq, sha256, size, body, pulled_at) VALUES (?1, 'scene', ?2, ?3, 's', 0, x'7b7d', ?4)")
+				.bind(A)
+				.bind(String::from("scene-") + &seq.to_string() + ".json")
+				.bind(seq)
+				.bind(String::from("2026-12-") + if day < 10 { "0" } else { "" } + &day.to_string() + "T08:00:00.000Z")
+				.execute(&state.pool)
+				.await
+				.unwrap();
+		}
+		for (name, opened) in [
+			// Before scene 2 came: not read.
+			("opened-20261201T090000000Z.json", json!(["scene/scene-3.json"])),
+			("opened-20261202T090000000Z.json", json!(["scene/scene-1.json", "scene/scene-2.json"])),
+			("opened-20261221T090000000Z.json", json!(["scene/scene-21.json", "scene/scene-1.json"])),
+		] {
+			sqlx::query("INSERT INTO mailbox_outgoing (subject_id, folder, name, sha256, body, filed_at) VALUES (?1, 'opened', ?2, 's', ?3, 'then')")
+				.bind(A)
+				.bind(name)
+				.bind(json!({ "opened": opened }).to_string().into_bytes())
+				.execute(&state.pool)
+				.await
+				.unwrap();
+		}
+		let (_, answer) = get(state, Some(&phone)).await;
+		assert_eq!(answer["files"].as_array().unwrap().len(), 20);
+		assert_eq!(answer["opened"], json!(["scene/scene-2.json", "scene/scene-21.json"]));
 	}
 
 	/// docs/identity.md invariant 29: a written reflection reads back whole

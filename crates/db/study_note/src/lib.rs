@@ -240,8 +240,10 @@ pub async fn put(conn: &mut SqliteConnection, subject: &str, kind: &str, id: &st
 /// `subject`'s soundbite notes, the newest [`NOTES_LISTED`] to reach home,
 /// newest first.
 ///
-/// A note stays when its recording is deleted for good, and nothing here says
-/// so: that is `voice_repo`'s to answer, by the same id. Only a soundbite's: no screen of the phone shows a `LeetType` answer's
+/// A note stays when its recording is deleted for good, and nothing here
+/// says so: that is `voice_repo`'s to answer, by the same id.
+///
+/// Only a soundbite's: no screen of the phone shows a `LeetType` answer's
 /// note, so nothing reads one back.
 ///
 /// # Errors
