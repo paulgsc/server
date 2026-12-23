@@ -177,6 +177,11 @@ A new table needs all of these in the PR that creates it. Each fails a check unt
 A rebuild of an existing table (to widen a `CHECK`, say) recreates every trigger it dropped,
 both `<t>_is_append_only` and `<t>_leaves_with_account`. Each rule above fails one it forgets.
 
+Every migration takes a version no other has, in this tree or in an open pull request
+(`scripts/check_migration_versions.py`, `lint.yml`'s `Migration versions`). Of two open ones that
+clash, the one with the higher number renames its files. When GitHub doesn't answer, the check
+across open ones is skipped with a warning: re-run `Migration versions`.
+
 ## Baselines (re-measured at `3d3739d`, 2026-11-22)
 
 | Measure | At the recon (`4acfe90`, 10-26) | Now |
