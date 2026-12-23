@@ -395,6 +395,43 @@ async fn a_lastseq_no_home_could_have_sent_closes_the_socket_and_moves_no_seq() 
 	assert!(offer["seq"].as_u64().unwrap() < 1u64 << 42, "the shared seq stayed near the clock: {offer}");
 }
 
+/// GB3 (`voice_repo`'s `MAX_OFFER_SEQ`, paulgsc/some-ui#4250): home takes a
+/// bite naming an offer by the very number this socket gave it, whether that
+/// comes from the home's own start or from a phone's floor.
+#[tokio::test]
+async fn gb3_home_takes_a_bite_by_the_number_this_socket_gave_its_offer() {
+	let started = at("2026-12-13T23:50:00Z");
+	let home = Home::new(started).await;
+	let start = u64::try_from(started.timestamp_millis()).unwrap();
+	for last_seen in [None, Some(start + SEQ_AHEAD)] {
+		let mut phone = Phone::open(&home.live, &home.db, &home.session);
+		phone.say(&hello(last_seen));
+		let seq = phone.hear_json().await["seq"].as_u64().unwrap();
+		assert!(seq > last_seen.unwrap_or(start), "{seq}");
+		let seq = seq.to_string();
+		let said = voice_repo::Said {
+			of: Some("game"),
+			of_ref: Some(GAME),
+			at: Some("2026-12-13T23:53:00Z"),
+			content_type: Some("audio/webm"),
+			bite: voice_repo::SaidBite {
+				scenario: Some("in.third-long"),
+				how: Some("offered"),
+				seq: Some(&seq),
+				strip: Some("Q3 4:12"),
+				watching: Some("1"),
+				started: Some("2026-12-13T23:52:50Z"),
+				mode: Some("standard"),
+				catalog: Some("2"),
+				..Default::default()
+			},
+		};
+		let bite = voice_repo::describe("b1", said, b"take").unwrap().bite.unwrap();
+		assert_eq!(bite.seq, Some(seq.parse().unwrap()));
+	}
+	assert_eq!(u64::try_from(voice_repo::MAX_OFFER_SEQ).unwrap(), wire::MAX_SAFE_INTEGER, "one bound");
+}
+
 #[tokio::test]
 async fn a_frame_home_cannot_read_closes_the_socket_saying_why() {
 	let home = Home::new(at("2026-10-23T00:20:00Z")).await;

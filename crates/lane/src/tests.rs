@@ -24,6 +24,7 @@ const fn roomy(now_ms: u64) -> Signals {
 		memory_pressure_pct: Some(0.0),
 		interactive_waiting: false,
 		batch_job: Some(1),
+		batch_stops: 0,
 		batch_peak_bytes: Some(4 * GB),
 	}
 }
@@ -500,4 +501,34 @@ fn la4_a_new_jobs_first_stop_is_counted() {
 		last = Some(decision);
 	}
 	assert_eq!(last.map(|d| (d.verb, d.why, d.stops, d.stuck)), Some((Verb::Stop, Why::Memory, 1, true)));
+}
+
+#[test]
+fn la4_a_job_named_again_is_stuck_by_the_stops_it_brings() {
+	let brings = |now_ms, stops| Signals {
+		batch_job: Some(2),
+		batch_stops: stops,
+		..roomy(now_ms)
+	};
+	let short = Signals {
+		mem_available_bytes: Some(GB),
+		..brings(61_000, 2)
+	};
+	let decisions = run(&[brings(0, 2), brings(60_000, 2), short]);
+	assert_eq!(
+		decisions.iter().map(|d| (d.stops, d.stuck)).collect::<Vec<_>>(),
+		[(2, false), (2, false), (3, true)],
+		"two stops under its last id and one under this are three, each brought once"
+	);
+	assert!(run(&[brings(0, 3)])[0].stuck, "stuck before, it is stuck as soon as it is named again");
+}
+
+#[test]
+fn la4_stops_brought_by_no_job_are_nobodys() {
+	let idle = Signals {
+		batch_job: None,
+		batch_stops: 3,
+		..roomy(0)
+	};
+	assert_eq!(run(&[idle]).last().map(|d| (d.stops, d.stuck)), Some((0, false)));
 }

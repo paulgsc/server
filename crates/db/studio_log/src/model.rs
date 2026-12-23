@@ -26,7 +26,11 @@ pub const MAX_CAUSE_CHARS: usize = 200;
 const MAX_ID_CHARS: usize = 64;
 const MAX_NAME_CHARS: usize = 200;
 
-/// The kind of sitting: what the owner sat down to do to the video.
+/// What the owner is doing to the video.
+///
+/// For an event, by the screen showing (the phone logs any other screen, such
+/// as Start or Done, as `record`); for a report, as the phone sends it (always
+/// `record` today).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Kind {

@@ -333,7 +333,7 @@ groups:
           max(call_render_weeks_failed) > 0
         labels:
           objective: CW5
-          says: "A week of the call failed to render: renders/call-worker/<week>.failed.log on home's database drive has the whole attempt. It is tried again hourly, or, refused as too long, too large or past the frame, once what it was refused for changes (its input, its cap, the render or speaker image, or the brand files)."
+          says: "A week of the call failed to render: renders/call-worker/<week>.failed.log on home's database drive has the whole attempt. It is tried again hourly, or, refused as too long, too large, past the frame or no input its recorder takes, once what it was refused for changes (its input, its cap, the render or speaker image, or the brand files)."
 
       - alert: CallRenderOverdue
         # CW5: a week has waited 3 hours since home took it, with no failed
@@ -361,7 +361,7 @@ groups:
           max(rust_essay_render_failed) > 0
         labels:
           objective: RR16
-          says: "A week's Rust Rounds essay failed to render: renders/rust-essay-worker/<week>.failed.log on home's database drive has the whole attempt. It is tried again hourly, or, refused as too long, too large or past the frame, once what it was refused for changes (its input, its cap, the render or speaker image, or the brand files)."
+          says: "A week's Rust Rounds essay failed to render: renders/rust-essay-worker/<week>.failed.log on home's database drive has the whole attempt. It is tried again hourly, or, refused as too long, too large, past the frame or no input its recorder takes, once what it was refused for changes (its input, its cap, the render or speaker image, or the brand files)."
 
       - alert: RustEssayRenderOverdue
         # RR16: an essay has waited 3 hours since home gave it, with no
@@ -423,7 +423,7 @@ groups:
           max(interview_essay_render_failed) > 0
         labels:
           objective: IW6
-          says: "A week of mock interview's essay failed to render: renders/interview-essay-worker/<week>.failed.log on home's database drive has the whole attempt. It is tried again hourly, or, refused as too long, too large or past the frame, once what it was refused for changes (its input, its cap, the render or speaker image, or the brand files)."
+          says: "A week of mock interview's essay failed to render: renders/interview-essay-worker/<week>.failed.log on home's database drive has the whole attempt. It is tried again hourly, or, refused as too long, too large, past the frame or no input its recorder takes, once what it was refused for changes (its input, its cap, the render or speaker image, or the brand files)."
 
       - alert: InterviewEssayRenderOverdue
         # IW6, as RustEssay*: an essay has waited 3 hours since home gave it, with no
@@ -480,7 +480,7 @@ groups:
           max(report_render_weeks_failed) > 0
         labels:
           objective: RW1
-          says: "A week's engagement report failed to render: renders/report-worker/<week>.failed.log on home's database drive has the whole attempt. It is tried again hourly, or, refused as too long, too large or past the frame, once what it was refused for changes (its input, its cap, the render or speaker image, or the brand files)."
+          says: "A week's engagement report failed to render: renders/report-worker/<week>.failed.log on home's database drive has the whole attempt. It is tried again hourly, or, refused as too long, too large, past the frame or no input its recorder takes, once what it was refused for changes (its input, its cap, the render or speaker image, or the brand files)."
 
       - alert: ReportRenderOverdue
         # RW1: a week's report has waited 3 hours since home gave it, with no
@@ -551,7 +551,7 @@ groups:
           max(cards_essay_render_failed) > 0
         labels:
           objective: CE1
-          says: "A cards essay failed to render: renders/cards-essay-worker/<key>.failed.log on home's database drive has the whole attempt (record:cards names what it refused). It is tried again hourly, or, refused as too long, too large or past the frame, once what it was refused for changes (its input, its cap, the render or speaker image, or the brand files)."
+          says: "A cards essay failed to render: renders/cards-essay-worker/<key>.failed.log on home's database drive has the whole attempt (record:cards names what it refused). It is tried again hourly, or, refused as too long, too large, past the frame or no input its recorder takes, once what it was refused for changes (its input, its cap, the render or speaker image, or the brand files)."
 
       - alert: CardsEssayRenderOverdue
         # CE1: an essay has waited 3 hours since home took it, with no
@@ -596,7 +596,7 @@ groups:
           max(conversation_render_failed) > 0
         labels:
           objective: CR1
-          says: "A conversation essay's podcast or video failed to render: renders/conversation-essay-worker/<subject>.<conversation>.v<n>.<stage>.failed.log on home's database drive has the whole attempt (a voice home runs no speaker for is named there). It is tried again hourly."
+          says: "A conversation essay's podcast or video failed to render: renders/conversation-essay-worker/<subject>.<conversation>.v<n>.<stage>.failed.log on home's database drive has the whole attempt (a voice home runs no speaker for is named there). It is tried again hourly, or, refused as no input its recorder takes, once that changes."
 
       - alert: CallRenderWorkerStale
         # CW5: the worker stamps each pass it starts, a minute apart, and
@@ -922,16 +922,43 @@ groups:
         # LA4: the render in progress was stopped for memory or pressure
         # three times in a row (call_weeks::lane::POLICY.stuck_after). The
         # lane decides this, so no wait is added: a job stays stuck until
-        # the worker finishes or gives it up, and a new job starts at zero.
+        # the worker finishes or gives it up. One that gives its turn brings
+        # its stops back with it (LA6); any other new job starts at zero.
         expr: |
           max(lane_stuck) == 1
         labels:
           objective: LN3
           says: "A render on home was stopped three times in a row for memory or pressure: it may never fit. The CALL dashboard's LANE row shows free memory against its peak and the floor."
 
+      - alert: LaneNoRoom
+        # LA8 (#1661): a job has been named for 3 hours and the lane has let
+        # nothing run, nine ticks in ten for want of memory. LaneStuck counts the stops
+        # of a job that ran, so one that never starts was never said by it,
+        # only by its kind's `*RenderOverdue`, which can't say why. Three
+        # hours is what those wait. `lane_ticks_total` has no `run` or `pause`
+        # series until the first such tick after file_host starts, so theirs
+        # is an `unless`, never `== 0`. A job is absent for a moment as one
+        # ends and the next is named, so it is named for nearly all of it: 162
+        # of the 180 minutes, counted, never averaged, so a home just back
+        # up is not read as 3 hours of waiting. `says` is a label, so words
+        # that move are a new alert: the need moves only as a render ends or
+        # another kind waits, free memory is left out, and the need is read
+        # over 15 minutes, since a scrape missed as file_host restarts would
+        # leave it out of the words.
+        expr: |
+          sum_over_time(max(lane_batch_job_present)[3h:1m]) > 162
+          and on() (
+            sum(increase(lane_ticks_total{verb="stop",why="memory"}[3h]))
+            > 0.9 * sum(increase(lane_ticks_total[3h]))
+          )
+          unless on() (sum(increase(lane_ticks_total{verb=~"run|pause"}[3h])) > 0)
+        labels:
+          objective: LN3
+          says: "Home has had no room to start a render for 3 hours, so every video waits: the next needs {{ with query \"max(last_over_time(lane_batch_peak_bytes[15m])) + max(last_over_time(lane_floor_bytes[15m]))\" }}{{ . | first | value | humanize1024 }}B{{ end }} free, 2GiB of it to stay free, and that was not free for 30 seconds together. WHO DUNNIT's Memory row says what holds the rest, the desktop included."
+
       - alert: LaneSignalsUnreadable
         # A signal the lane decides from could not be read (no PSI in the
-        # kernel, /proc/meminfo, or a garbled job or peak file from the
+        # kernel, /proc/meminfo, or a garbled job, job.stops or peak file from the
         # render worker). Under LA2 that is never room, so batch work never
         # starts; every `unknown` decision comes from one of these. Held 5
         # minutes: a reading that comes back within that is said by the

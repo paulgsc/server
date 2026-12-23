@@ -56,7 +56,9 @@ says what holds it, or **Planned** with its issue where nothing does yet.
    `transcribe::turn`'s and `transcribe::pass`'s tests.
 3. **A yield is never a failure, and resumed work never pays twice for a
    step it kept.** A pause or a stop leaves no `failed.log`, and the job
-   resumes from its step cache under the same id. Held by
+   resumes from its step cache under the same id. One that then gives its
+   turn (LA6) resumes from it too, as a new job under a new id that goes on
+   from its counts (LA6). Held by
    `render-calls.test.sh`'s pause and stop cases (L4c, #708). Seeing the
    steps that were paid twice is L7 (#712, **Planned**).
 4. **A collision never becomes a recorded result, within a bound.** A
@@ -104,11 +106,16 @@ says what holds it, or **Planned** with its issue where nothing does yet.
    there), the same folder giving the same answer (`reason=recorder`), held
    until what the hold sums changes (the render and speaker images, the
    worker, the recorders' flags, the brand files, the episode's own files); any other failure of it
-   (a crash, which exits 1 too) keeps the hour. Only the last attempt's own refusal
+   (a crash, which exits 1 too) keeps the hour. So is an input its recorder
+   does not take (RF2, #1661: `isn't a cards essay:`, `can't make a call:` and
+   the like, a pure reading of the file, `REFUSED_INPUT`): retried hourly, one
+   such essay stood at the head of the line for days and held every kind
+   behind it. What home hands beside an input and the recorder can't use (a
+   take, a snip) is not this, and keeps the hour. Only the last attempt's own refusal
    counts: an earlier attempt of the same job refused is not what a later
    one failed of. Every other
    failure may clear on its own and is tried again an hour after it.
-   Held by `render-calls.test.sh`'s refusal cases (RF1, #928; #975).
+   Held by `render-calls.test.sh`'s refusal cases (RF1, #928; #975; RF2).
 8. **Every failure is counted, once, where it happens, and reaches the
    owner.** However deep the step, a failure is one increase of
    `failures_total{process,step}` and one `error!` line, made together by
@@ -250,6 +257,9 @@ code. What it promises, each held by a test in `crates/lane/src/tests.rs`:
   seen before (or none yet) keeps that permission only while that room
   holds: a run is a permission to start one job, not every job after it. A
   signal that could not be read, or no peak at all, is never room.
+- **LA5.** What a job is taken to need is memory it really holds, never page
+  cache, and never another kind's. Held by `render-calls.test.sh`'s LA5 cases
+  ("What the render worker does", below), since the worker measures it.
 - **LA3.** Batch work running or paused stops and lets go of its memory
   once free memory falls under the floor, memory pressure passes its limit,
   or a signal can no longer be read. Free memory read under the floor is a
@@ -260,8 +270,10 @@ code. What it promises, each held by a test in `crates/lane/src/tests.rs`:
   keeps through pauses and evacuations until the job finishes or is given
   up. From the policy's `stuck_after` (at least one) in a row the decision
   says the job is stuck, so one that never fits is reported, not retried
-  silently. A tick with another id, or none, starts the count again, so one
-  job's stops are never another's and an idle lane is never stuck.
+  silently. A tick with another id starts the count at the stops that job
+  brings from a turn it gave (LA6), else at zero, and a tick with none at
+  zero, so one job's stops are never another's and an idle lane is never
+  stuck.
 
 A kernel without PSI (`/proc/pressure` missing) leaves the pressure signal
 unreadable, and under LA2 batch work then never runs: home's kernel must have
@@ -292,7 +304,7 @@ tick it reads:
   counts at the next one.
 - The render worker's status folder, `${STORAGE}/renders/call-worker/`:
   `job`, the id of the job in progress (a decimal number), and `peak`, the
-  bytes its last finished run measured. Both are written by the worker
+  bytes its kind was measured to need (LA5). Both are written by the worker
   (below); with none written there is no job, and the peak is the declared
   ceiling below. A file there that is not a number is an unreadable signal,
   and an unreadable `job` is never room: the lane says stop, `unknown`.
@@ -306,10 +318,19 @@ why=settling
 stops=0
 stuck=false
 at=1731000000
+room=6442450944
 ```
 
-`at` is Unix seconds. A decision older than **30 s**, or none, means stop:
-the worker never runs on a lane that has stopped deciding.
+`room` is `MemAvailable` above the floor in bytes, absent when it could not
+be read (LA6).
+
+`at` is Unix seconds. A decision older than **30 s**, or none read yet, means stop:
+the worker never runs on a lane that has stopped deciding. A look that finds
+no whole decision takes the last one read, its room with it, until that one is 30 s old
+(**LA7**, #1661): on home's NTFS drive the file is at moments not there while
+the next is renamed over it, and each such moment used to kill the render in
+progress. The bound is the same as for a file left unchanged. Held by
+`render-calls.test.sh`'s LA7 cases.
 
 **Tolerance:** a pause lands within one lane tick (5 s) of interactive work
 starting, plus the worker's own read interval (2 s): within 7 s. Interactive work
@@ -322,15 +343,18 @@ that, and that wait is not interactive work.
 | Value | Home's | Why |
 |---|---|---|
 | Floor | 2 GiB | Interactive work must fit beside a render that holds its memory while paused: the rust-runner's whole 1 GiB cap, and as much again for the transcriber's working memory (its model's 500 MB stays loaded, so is already counted), file_host's requests and the error in `MemAvailable`'s estimate. |
-| Declared peak | 5.84 GiB | Until the worker measures one: the render's 4 GiB cap and the speaker's room above the 1.25 GB it keeps between renders (its 3 GiB cap less that, #691). The stage is served inside the render's container, so its cap holds it (#718; 6.09 GiB while it was a container of its own). What the speaker keeps is already out of `MemAvailable`, so it is not counted twice. Inside the render's cap, ffmpeg's joins peak under 1 GB since VR1 (some-ui#2657; 4.17 GB before it, #694). |
+| Declared peak | 5.84 GiB | For a kind never measured: the render's 4 GiB cap and the speaker's room above the 1.25 GB it keeps between renders (its 3 GiB cap less that, #691). The stage is served inside the render's container, so its cap holds it (#718; 6.09 GiB while it was a container of its own). What the speaker keeps is already out of `MemAvailable`, so it is not counted twice. Inside the render's cap, ffmpeg's joins peak under 1 GB since VR1 (some-ui#2657; 4.17 GB before it, #694). |
 | Pressure limit | 10% `some avg10` | Some task stalled on memory for a tenth of the last ten seconds. Home has no measurement of memory PSI under a render yet: the CALL dashboard's LANE row draws it against this limit, which is where it is tuned. |
 | Hold-down | 30 s | Three of `avg10`'s windows, so room that comes back is not a lull inside one. |
 | Stuck after | 3 stops | A job stopped three times in a row for memory or pressure is reported (LA4). |
 
-Free memory needed to start a render is the floor plus the peak, 8.09 GiB
+Free memory needed to start a render is the floor plus the peak, 7.84 GiB
 with the declared one. A box that never has that free never starts a
 render, and says so: the lane's reason stays `memory`, the LANE row shows
-how long, and `CallRenderOverdue` fires on the week left waiting.
+how long, `LaneNoRoom` says it by name after 3 hours, and the waiting kind's
+`*RenderOverdue` fires where it has one (a preview, a clip's walk, a
+conversation and an asset have none, so for them `LaneNoRoom` is the only
+one).
 
 ### What it says
 
@@ -349,6 +373,10 @@ how long, and `CallRenderOverdue` fires on the week left waiting.
   - `LaneStale`: no decision written for over a minute, held a minute (one
     never written included).
   - `LaneStuck`: the job in progress is stuck (LA4).
+  - `LaneNoRoom` (**LA8**, #1661): a job named for 3 hours in which the lane
+    let nothing run, nine ticks in ten for `memory`. It says what a start needs.
+    `LaneStuck` counts stops of a job that ran, so one that never starts was
+    said only by its kind's `*RenderOverdue`, which can't say why.
   - `LaneSignalsUnreadable`: a signal unreadable for 5 minutes, named. Every
     `unknown` decision comes from one, so a kernel without PSI is heard
     here.
@@ -386,7 +414,7 @@ point below with a fake lane and a recorder slow enough to be caught half
 way; CI runs it on every PR.
 
 - **A job** is one episode's attempt, from its first try until it renders,
-  fails or is let go. A week of the call that is a series of parts
+  fails, is let go or gives its turn (LA6). A week of the call that is a series of parts
   (some-ui#2918) is one job a part, keyed `<from>` for part 1 and
   `<from>-p<k>` after, so a part is admitted, paused, stopped and resumed
   from its own step cache on its own, never a whole week at once; the week's
@@ -408,8 +436,34 @@ way; CI runs it on every PR.
   `scenes`, how many, once the recorder says; `since`), a count and never a
   scene's name, gone with the job and counted afresh by each run (C138).
 - **It starts** only on a `run` written after its id was, so the lane has
-  seen it and found room for its peak (LA2). A decision missing, unreadable,
-  or more than 30 s from now either way is stop.
+  seen it and found room for its peak (LA2). None read yet, or the last
+  one read more than 30 s from now either way, is stop (LA7).
+- **It gives its turn when it has no room and another does** (LA6, #1661). A
+  job the lane refuses for `memory` looks, at once and then each minute,
+  whether an episode waits whose own measured need (its kind's, a
+  conversation's by step) fits in the lane's `room`. If one does, it and those
+  of its need go back in line: its work is
+  kept, it is no failure, and the next pass asks it again. If none does, it keeps its place. One kind that
+  can't start so never holds up one that can. It is not starved by them: it is
+  asked in its old order on every pass, each turn it gives makes or fails one
+  episode, a made one is never made again and a failed one waits its hour, so
+  what can go before it is the episodes already waiting and the few a week
+  that arrive. A kind never measured is never given a turn this way, since
+  only the lane knows what it takes it for, but it does give its own. It is
+  asked again as a new job, under a new id. Its counts of stops (LA4), of
+  restarts it was left by (#740) and of attempts that failed soon after a
+  pause go on: they are kept beside its work, in
+  `.<key>.gave` in its kind's work folder, until it is asked again or its
+  input changes, and its new job names its stops to the lane in `job.stops`,
+  written before `job`. So a render that never fits is still called stuck,
+  and one that kills its container, or keeps failing after a pause, still
+  fails. One that can't write them
+  keeps its place. While that file is there its work is not removed for
+  `WORK_MAX_MB`, across a restart too. Its `yields` and its `ran` start
+  again, and if it had made some of its steps, it is no measure of a kind
+  never measured (LA5). A stuck job that gives its turn is named only for
+  moments, so `LaneStuck` may first speak of it when it next runs or keeps
+  its place.
 - **It reads the decision every 2 s** while a job waits or runs.
   - `pause` freezes the recorder and every process under it (SIGSTOP; SIGCONT
     on `run`). The tree is read from `/proc`, not the process group:
@@ -423,28 +477,49 @@ way; CI runs it on every PR.
     had finished is a cache hit.
   - An attempt that fails within 5 minutes of a pause or a resume, or dies
     while frozen, is run again the same way, not failed: a page's timeout runs on while the
-    recorder is frozen. At most 3 times a job; past that, or later, it
+    recorder is frozen. At most 3 times a job, the turns it gives included (a restart of the
+    worker starts the count again; those it was not asked for have their own cap); past that, or later, it
     failed, so a real failure never loops.
   - **A job that let go of its memory without the lane's stop** (a restart
     killed it, it failed of a pause, or its decision went stale) is taken
     away (`job` removed) until the lane writes a decision without it, then
     named again under the same id. The lane checks room only for a job it
     has not seen running (LA2), so this is what makes it check before the
-    job takes its memory again. Its count of stops starts again (LA4); a
+    job takes its memory again. Its count of stops starts again, at what it
+    brought from a turn it gave (LA4); a
     stop the lane decided never goes this way, so a job that never fits is
     still counted to stuck. A restart in the moment the job is taken away
-    loses its id: it comes back as a new job, its count, `yields` and `ran`
-    started again (the phone's bar too), its work kept.
+    leaves it as any other restart does: its id, its restarts, the stops it brought and its
+    work stay, as `job.state` still names it.
   - **A yield is never a failure:** no `failed.log`, no `CallRenderFailed`.
-- **Its peak**, once it renders: the render container's `memory.peak` (its
-  most since the container started, so never less than this render's) plus
-  the speaker's room, as the declared peak counts it.
-  An unreadable `memory.peak` writes none, and the lane keeps the declared
-  one.
-- **A failure is tried again an hour later; a refusal by the policy once
+- **Its need** (LA5, #1661): what the render container holds less its page
+  cache (both file lists) and reclaimable slab, looked at every 2 s while a
+  run is on; the most of it is kept for the job's kind, in `need` in its
+  status folder. `MemAvailable` counts page cache as free, so a need that
+  counted it would ask for the same bytes twice: `memory.peak`, used until
+  2026-12-23, sat at the container's 4 GiB cap while the render itself never
+  held more than 1.5 GiB, and home, with 6.1 GiB available, refused every
+  start. A kind's need is its own (a conversation's is its step's) and only
+  grows. More than it ever needed is kept the moment it is seen, so a run the
+  lane stopped, or whose container died, is not let in again on less; a run
+  over kept steps, which takes less, does not lower it. A kind's first need is
+  kept only from a job that rendered and made every step itself: one that
+  ended sooner says less than the kind takes. To start one again from nothing, remove
+  its `need`. Each job is named beside its kind's need plus the speaker's
+  room, as the declared peak counts it (`peak`, written before `job`, which
+  the lane reads first). A kind this worker has not measured starts from
+  `FIRST_NEED`, home's own 30-day measurement; one that never rendered in
+  those days (a preview, a clip's walk, a conversation) has no `peak`, and the
+  lane takes the declared one. With the floor that asks for 7.84 GiB, more
+  than home had free on 2026-12-23, so until that much is free once, such a
+  kind does not start (#1671). A need that can't be read writes none. A spike
+  shorter than 2 s can be missed: the floor is what it lands in, and past it
+  LA3 stops the job.
+- **A failure is tried again an hour later; a refusal by the policy or the recorder once
   what it was refused for changes** (invariant 7). A refusal keeps
   `<key>.refused` beside its `failed.log`: its reason (`too-long` with the
-  minutes and the cap, `too-large` with the MB and the cap, or `overflow`
+  minutes and the cap, `too-large` with the MB and the cap, `recorder` for
+  an input its recorder does not take (RF2), or `overflow`
   with the scenes past the frame, at most twelve by id, and how many; the
   recorder's numbers and ids, never its words) and `held`, one sum, taken before
   each attempt, of every flag the recorder is handed (the job's caps among

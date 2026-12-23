@@ -423,6 +423,27 @@ pub async fn routine_files(conn: &mut SqliteConnection, subject: &str, limit: i6
 	Ok(files)
 }
 
+/// When home took in the oldest of the files [`routine_files`] answers for
+/// `limit`, or `None` while it holds none.
+///
+/// # Errors
+/// Any `sqlx` failure.
+pub async fn oldest_listed(conn: &mut SqliteConnection, subject: &str, limit: i64) -> Result<Option<String>, MailboxError> {
+	let oldest = sqlx::query_scalar!(
+		r#"SELECT MIN(pulled_at) AS "at?: String" FROM (
+		     SELECT pulled_at FROM mailbox_item
+		     WHERE subject_id = ?1 AND folder IN ('scene', 'drama')
+		     ORDER BY seq DESC
+		     LIMIT ?2
+		   )"#,
+		subject,
+		limit
+	)
+	.fetch_one(&mut *conn)
+	.await?;
+	Ok(oldest)
+}
+
 /// Which of the routine's lessons home took in since `since` any of
 /// `subject`'s phones has opened, as `<folder>/<name>`, sorted.
 ///

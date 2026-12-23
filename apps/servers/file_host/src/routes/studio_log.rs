@@ -6,7 +6,7 @@
 //!
 //! ```text
 //! GET /studio/sittings                       → { sittings: [{ sitting, kind, firstAt, lastAt, events }] }: newest first, at most 1,000
-//! GET /studio/sittings/:sitting/events       → { sitting, events }: the sitting, in the order recorded
+//! GET /studio/sittings/:sitting/events       → { sitting, events }: the sitting, by `at`, then as they reached home
 //! PUT /studio/sittings/:sitting/events/:id   → { change, event }: the body is the event itself
 //! GET /studio/friction                       → { reports }: newest first, at most 1,000
 //! PUT /studio/friction/:id                   → { change, report }: the body is the report itself

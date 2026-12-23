@@ -6,7 +6,7 @@ services:
   # infra/compose/file_host.yml; apps/servers/file_host/src/migrate.rs, step
   # 3). The server never copies its database (C1620, the owner: "the backup
   # is its own process"). Its configuration is infra/litestream/litestream.yml,
-  # whose retention is a discard site.
+  # whose retention is a discard site, as is start.sh.
   litestream:
     image: ${IMAGE_LITESTREAM:?deploy/<role>/release.json sets it, so run compose through make up or make compose}
     container_name: litestream
@@ -14,6 +14,9 @@ services:
     # (docs/home-compute.md, "Who is killed first"): the replica is home's
     # state's backup, and a migrating deploy waits on it.
     oom_score_adj: -500
+    # Through start.sh, which first removes the copies a stopped Litestream
+    # left unfinished in the replica it is given (a discard site, #1675).
+    entrypoint: ['sh', '/usr/local/bin/start.sh', '/run/litestream', '/app/dbs/litestream/hopium']
     command: ['replicate', '-config', '/etc/litestream.yml']
     # file_host's own uid and group (infra/docker/Dockerfile.server), so what
     # Litestream makes beside the database (its -wal and -shm, if it opens it
@@ -25,6 +28,7 @@ services:
       # litestream/, on the same disk.
       - ${STORAGE:?set STORAGE in deploy/<role>/compose.sops.env}:/app/dbs
       - ${REPO_ROOT:?make sets REPO_ROOT, so run compose through make up or make compose}/infra/litestream/litestream.yml:/etc/litestream.yml:ro
+      - ${REPO_ROOT:?make sets REPO_ROOT, so run compose through make up or make compose}/infra/litestream/start.sh:/usr/local/bin/start.sh:ro
       # Its control socket, which file-host-migrate asks.
       - litestream_socket:/run/litestream
     restart: unless-stopped

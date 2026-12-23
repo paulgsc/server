@@ -2560,6 +2560,12 @@ mod tests {
 			.to_owned();
 		assert!(step.contains(&["DATABASE_URL=sqlite://", &database].concat()), "{database}");
 		assert!(step.contains(&["'--replica-dir', '", &replica, "'"].concat()), "{replica}");
+		// And its start clears the same replica, of what a stop left unfinished.
+		let litestream = std::fs::read_to_string(repo.join("infra/compose/litestream.yml")).unwrap();
+		assert!(
+			litestream.contains(&["entrypoint: ['sh', '/usr/local/bin/start.sh', '/run/litestream', '", &replica, "']"].concat()),
+			"{replica}"
+		);
 		assert!(compose.contains("'--replica-socket', '/run/litestream/control.sock'") && config.contains("path: /run/litestream/control.sock"));
 	}
 
