@@ -33,7 +33,9 @@
 //!                                   201 added, 200 the same again, 409 another, 422 why, 404
 //! GET /rust-weeks/:id/record      → { week, opens, due, closed,
 //!                                   sent: { at, receivedAt, draft } | null,
-//!                                   tickets: [{ ticket, answered, take, recordedAt, opens }],
+//!                                   tickets: [{ ticket, answered, take, recordedAt, points, decisions,
+//!                                               opens, handOffs? }],
+//!                                   opening: [{ n, take, recordedAt, week, version, ms? }],
 //!                                   unanswered, pastes,
 //!                                   friction: [{ ticket, step, take, recordedAt }],
 //!                                   focus: [{ at, take, recordedAt }],
