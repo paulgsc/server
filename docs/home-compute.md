@@ -330,7 +330,7 @@ that, and that wait is not interactive work.
 | Hold-down | 30 s | Three of `avg10`'s windows, so room that comes back is not a lull inside one. |
 | Stuck after | 3 stops | A job stopped three times in a row for memory or pressure is reported (LA4). |
 
-Free memory needed to start a render is the floor plus the peak, 8.09 GiB
+Free memory needed to start a render is the floor plus the peak, 7.84 GiB
 with the declared one. A box that never has that free never starts a
 render, and says so: the lane's reason stays `memory`, the LANE row shows
 how long, and `CallRenderOverdue` fires on the week left waiting.
