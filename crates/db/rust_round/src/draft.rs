@@ -10,7 +10,13 @@
 //! - **A send is named by its `at`, compared as an instant** ([`put_draft`]):
 //!   a later one replaces the draft, an earlier one (a late retry) leaves it,
 //!   the same value again changes nothing, and another body at the draft's
-//!   moment is refused ([`RoundError::Rewritten`]).
+//!   moment is refused ([`DraftError::Rewritten`]).
+//! - **A send may say which draft it was joined over** ([`Over`],
+//!   paulgsc/server#1653): two phones send one week, and each send replaces
+//!   the draft whole, so one joined over a draft that no longer stands would
+//!   drop what the other phone sent since. It writes nothing and is answered
+//!   with the draft that stands ([`DraftError::Moved`]), for the phone to
+//!   join and send again. A send that says nothing is taken as before.
 //! - **Final at the deadline** ([`finalize`]): once home's clock is past
 //!   `due`, the draft standing is written as the week's final and dropped,
 //!   in the caller's transaction. Each kind's send check refuses a send once
@@ -23,7 +29,8 @@
 //! statement names differs between them, since `sqlx`'s checked queries take
 //! their SQL as a literal. Every query takes the subject and filters on it.
 
-use crate::{instant_order, RoundError};
+use crate::instant_order;
+use chrono::{DateTime, FixedOffset};
 use serde::de::DeserializeOwned;
 use serde::Serialize;
 use sqlx::SqliteConnection;
@@ -73,6 +80,58 @@ impl DraftChange {
 			Self::Unchanged => "unchanged",
 			Self::Superseded => "superseded",
 		}
+	}
+}
+
+/// The draft a send was joined over, as the phone last read it from home.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Over {
+	/// Home held no draft of the week.
+	None,
+	/// The draft whose send was pressed at this moment.
+	Draft(DateTime<FixedOffset>),
+}
+
+impl Over {
+	/// The word for [`Over::None`].
+	const NONE: &'static str = "none";
+
+	/// `none`, or a draft's `at`.
+	///
+	/// # Errors
+	/// Anything else: it is no instant.
+	pub fn named(text: &str) -> Result<Self, chrono::ParseError> {
+		if text == Self::NONE {
+			return Ok(Self::None);
+		}
+		DateTime::parse_from_rfc3339(text).map(Self::Draft)
+	}
+
+	/// Whether the draft it names is the one home holds, sent at `held`,
+	/// compared as an instant: a draft's `at` names it within its week.
+	fn is(self, held: Option<&str>) -> bool {
+		match (self, held) {
+			(Self::None, None) => true,
+			(Self::Draft(over), Some(held)) => DateTime::parse_from_rfc3339(held).is_ok_and(|held| held == over),
+			(Self::None, Some(_)) | (Self::Draft(_), None) => false,
+		}
+	}
+}
+
+/// Why [`put_draft`] took no send. Nothing was written.
+#[derive(Debug)]
+pub enum DraftError<S> {
+	/// Another body at the draft's moment.
+	Rewritten,
+	/// The send was joined over another draft than the one home holds: the
+	/// draft that stands, whole, or none when home holds none.
+	Moved(Option<Box<S>>),
+	Storage(sqlx::Error),
+}
+
+impl<S> From<sqlx::Error> for DraftError<S> {
+	fn from(err: sqlx::Error) -> Self {
+		Self::Storage(err)
 	}
 }
 
@@ -138,27 +197,39 @@ async fn draft_row(conn: &mut SqliteConnection, kind: Kind, subject: &str, week:
 /// draft's moment is the same send only if it is the same value (both read
 /// as `S`, so key order and spacing are no part of it).
 ///
+/// With `over`, that happens only when it names the draft home holds; else
+/// nothing is written and the draft that stands is answered. The draft being
+/// this very send already comes first: the phone's first answer was lost,
+/// and its send is what stands.
+///
 /// The caller refuses the send instead when [`is_final`] says the week is
 /// final, in the same transaction: a final is never written beside a draft.
 ///
 /// # Errors
-/// [`RoundError::Rewritten`] for another body at the draft's moment, which
-/// writes nothing; [`RoundError::Storage`] for any `sqlx` failure. Run it in
-/// a `BEGIN IMMEDIATE` transaction, with `now` read once its lock is held.
-pub async fn put_draft<S: WeekSend>(conn: &mut SqliteConnection, subject: &str, sent: &S, now: &str) -> Result<(DraftChange, S), RoundError> {
+/// [`DraftError::Moved`] when `over` names another draft than the one held,
+/// and [`DraftError::Rewritten`] for another body at the draft's moment,
+/// each writing nothing; [`DraftError::Storage`] for any `sqlx` failure. Run
+/// it in a `BEGIN IMMEDIATE` transaction, with `now` read once its lock is
+/// held.
+pub async fn put_draft<S: WeekSend>(conn: &mut SqliteConnection, subject: &str, sent: &S, over: Option<Over>, now: &str) -> Result<(DraftChange, S), DraftError<S>> {
 	// Re-serialising a checked value: its own field names and the phone's
 	// strings, nothing more.
 	#[allow(clippy::disallowed_methods)]
-	let text = serde_json::to_string(sent).map_err(|err| RoundError::Storage(sqlx::Error::Decode(Box::new(err))))?;
+	let text = serde_json::to_string(sent).map_err(|err| DraftError::Storage(sqlx::Error::Decode(Box::new(err))))?;
 	let held = match draft_row(conn, S::KIND, subject, sent.week()).await? {
 		Some(row) => Some(stored::<S>(row.body, row.received_at, true)?),
 		None => None,
 	};
+	if let Some(held) = held.as_ref().filter(|held| held.sent == *sent) {
+		return Ok((DraftChange::Unchanged, held.sent.clone()));
+	}
+	if over.is_some_and(|over| !over.is(held.as_ref().map(|held| held.sent.at()))) {
+		return Err(DraftError::Moved(held.map(|held| Box::new(held.sent))));
+	}
 	let change = match held {
 		None => DraftChange::Added,
 		Some(held) => match crate::time_order_key(sent.at()).cmp(&crate::time_order_key(held.sent.at())) {
-			Ordering::Equal if held.sent == *sent => return Ok((DraftChange::Unchanged, held.sent)),
-			Ordering::Equal => return Err(RoundError::Rewritten),
+			Ordering::Equal => return Err(DraftError::Rewritten),
 			Ordering::Less => return Ok((DraftChange::Superseded, held.sent)),
 			Ordering::Greater => DraftChange::Replaced,
 		},

@@ -16,8 +16,9 @@
 //!   before the week's `due`, each send replaces the last as the week's draft
 //!   ([`put_draft`]). A send is named by its `at`, compared as an instant: the
 //!   same value again changes nothing, another body at the draft's moment is
-//!   refused ([`RoundError::Rewritten`]), and an older one leaves the draft
-//!   as it is. Once home's clock is past `due` no send is taken
+//!   refused ([`DraftError::Rewritten`]), and an older one leaves the draft
+//!   as it is; one that says which draft it was joined over ([`Over`]) is
+//!   refused when another stands. Once home's clock is past `due` no send is taken
 //!   ([`read_sent`]), so the draft standing then is final whenever it is
 //!   written: [`finalize`] writes it to `rust_week_final` and drops the
 //!   draft, in one transaction. No final is ever updated or, while the
@@ -45,7 +46,7 @@ use serde_json::Value;
 use sqlx::SqliteConnection;
 use std::cmp::Ordering;
 
-pub use crate::draft::DraftChange;
+pub use crate::draft::{DraftChange, DraftError, Over};
 
 /// The most bytes a week sent may hold: four tickets' answers are well
 /// under a KiB.
@@ -63,8 +64,11 @@ pub const PASTE_CEILING: usize = PASTE_MAX_CHARS * 4 + 1024;
 /// a little fast, never a day.
 const SKEW_MINUTES: i64 = 5;
 
-/// [`RoundError::Rewritten`]'s words for a week sent, for the `409`.
+/// [`DraftError::Rewritten`]'s words, for the `409`.
 pub const SENT_TWICE: &str = "home holds another send of this week at this moment; a send is named by its moment, and the phone never reuses one";
+
+/// [`DraftError::Moved`]'s words, for the `412`.
+pub const SENT_OVER_ANOTHER: &str = "home holds another draft of this week than the one this send was joined over; join it with `sent`, what stands, and send again";
 
 /// [`RoundError::Rewritten`]'s words for a paste, for the `409`.
 pub const PASTED_TWICE: &str = "home holds another paste at this moment of this week; a paste is kept as it was";
@@ -609,8 +613,8 @@ pub async fn opening_takes(conn: &mut SqliteConnection, subject: &str, week: &st
 ///
 /// # Errors
 /// As [`draft::put_draft`].
-pub async fn put_draft(conn: &mut SqliteConnection, subject: &str, sent: &Sent, now: &str) -> Result<(DraftChange, Sent), RoundError> {
-	draft::put_draft(conn, subject, sent, now).await
+pub async fn put_draft(conn: &mut SqliteConnection, subject: &str, sent: &Sent, over: Option<Over>, now: &str) -> Result<(DraftChange, Sent), DraftError<Sent>> {
+	draft::put_draft(conn, subject, sent, over, now).await
 }
 
 /// Whether `week` is final for `subject` ([`draft::is_final`]).
@@ -738,7 +742,9 @@ pub async fn pastes(conn: &mut SqliteConnection, subject: &str, week: &str) -> R
 
 #[cfg(test)]
 mod tests {
-	use super::{finalize, is_final, opening_takes, pastes, put_draft, put_paste, read_paste, read_sent, standing, take_refs, verdict_of, Decision, DraftChange, Sent};
+	use super::{
+		finalize, is_final, opening_takes, pastes, put_draft, put_paste, read_paste, read_sent, standing, take_refs, verdict_of, Decision, DraftChange, DraftError, Over, Sent,
+	};
 	use crate::week::read;
 	use crate::{Change, RoundError};
 	use serde_json::{json, Value};
@@ -1300,37 +1306,98 @@ mod tests {
 		let read = |at: &str| -> Sent { read_sent(sent_body(at).to_string().as_bytes(), &week, OPEN).unwrap() };
 		let (first, later) = (read("2026-11-15T20:00:00.000Z"), read("2026-11-15T21:00:00.000Z"));
 		let mut conn = pool.acquire().await.unwrap();
-		assert_eq!(put_draft(&mut conn, A, &first, OPEN).await.unwrap(), (DraftChange::Added, first.clone()));
-		assert_eq!(put_draft(&mut conn, A, &first, OPEN).await.unwrap(), (DraftChange::Unchanged, first.clone()));
+		assert_eq!(put_draft(&mut conn, A, &first, None, OPEN).await.unwrap(), (DraftChange::Added, first.clone()));
+		assert_eq!(put_draft(&mut conn, A, &first, None, OPEN).await.unwrap(), (DraftChange::Unchanged, first.clone()));
 		let reordered = r#"{ "passed": ["QM-312"],
 			"answers": [ { "recordedAt": "2026-11-12T20:00:00.000Z", "take": "take-1", "ticket": "QM-311" },
 			             { "take": "take-3", "ticket": "QM-313", "recordedAt": "2026-11-12T20:05:00.000Z" } ],
 			"at": "2026-11-15T12:00:00.000-08:00", "week": "2026-w46" }"#;
 		let respelled = read_sent(reordered.as_bytes(), &week, OPEN).unwrap();
 		assert!(
-			matches!(put_draft(&mut conn, A, &respelled, OPEN).await, Err(RoundError::Rewritten)),
+			matches!(put_draft(&mut conn, A, &respelled, None, OPEN).await, Err(DraftError::Rewritten)),
 			"the same instant written otherwise is another body at the draft's moment"
 		);
 		let reordered = reordered.replace("2026-11-15T12:00:00.000-08:00", "2026-11-15T20:00:00.000Z");
 		let same = read_sent(reordered.as_bytes(), &week, OPEN).unwrap();
 		assert_eq!(
-			put_draft(&mut conn, A, &same, OPEN).await.unwrap().0,
+			put_draft(&mut conn, A, &same, None, OPEN).await.unwrap().0,
 			DraftChange::Unchanged,
 			"the same value, not the same bytes"
 		);
 		let mut changed = first.clone();
 		changed.answers[0].take = String::from("take-1-redo");
-		assert!(matches!(put_draft(&mut conn, A, &changed, OPEN).await, Err(RoundError::Rewritten)));
-		assert_eq!(put_draft(&mut conn, A, &later, OPEN).await.unwrap(), (DraftChange::Replaced, later.clone()));
+		assert!(matches!(put_draft(&mut conn, A, &changed, None, OPEN).await, Err(DraftError::Rewritten)));
+		assert_eq!(put_draft(&mut conn, A, &later, None, OPEN).await.unwrap(), (DraftChange::Replaced, later.clone()));
 		assert_eq!(
-			put_draft(&mut conn, A, &first, OPEN).await.unwrap(),
+			put_draft(&mut conn, A, &first, None, OPEN).await.unwrap(),
 			(DraftChange::Superseded, later.clone()),
 			"a late retry"
 		);
 		let held = standing(&mut conn, A, "2026-w46").await.unwrap().unwrap();
 		assert_eq!((held.sent, held.draft), (later.clone(), true));
 		assert!(standing(&mut conn, B, "2026-w46").await.unwrap().is_none(), "another subject's draft is not there");
-		assert_eq!(put_draft(&mut conn, B, &first, OPEN).await.unwrap().0, DraftChange::Added, "nor in the way");
+		assert_eq!(put_draft(&mut conn, B, &first, None, OPEN).await.unwrap().0, DraftChange::Added, "nor in the way");
+	}
+
+	/// A send that says which draft it was joined over replaces only that
+	/// one, compared as an instant: over any other, or over none beside a
+	/// draft, nothing is written and the draft that stands is answered whole
+	/// (paulgsc/server#1653). The draft being this very send already is
+	/// `unchanged` whatever it was joined over.
+	#[tokio::test]
+	async fn a_send_joined_over_another_draft_writes_nothing() {
+		let pool = pool().await;
+		let week = week();
+		let read = |at: &str| -> Sent { read_sent(sent_body(at).to_string().as_bytes(), &week, OPEN).unwrap() };
+		let over = |text: &str| -> Option<Over> { Some(Over::named(text).unwrap()) };
+		let (first, second, third) = (read("2026-11-15T20:00:00.000Z"), read("2026-11-15T21:00:00.000Z"), read("2026-11-15T22:00:00.000Z"));
+		let mut conn = pool.acquire().await.unwrap();
+		assert!(
+			matches!(put_draft(&mut conn, A, &first, over(&second.at), OPEN).await, Err(DraftError::Moved(None))),
+			"over a draft home does not hold"
+		);
+		assert!(standing(&mut conn, A, "2026-w46").await.unwrap().is_none(), "nothing was written");
+		assert_eq!(put_draft(&mut conn, A, &first, over("none"), OPEN).await.unwrap(), (DraftChange::Added, first.clone()));
+		assert_eq!(
+			put_draft(&mut conn, A, &first, over("none"), OPEN).await.unwrap(),
+			(DraftChange::Unchanged, first.clone()),
+			"its first answer was lost"
+		);
+		assert_eq!(
+			put_draft(&mut conn, A, &second, over("2026-11-15T12:00:00-08:00"), OPEN).await.unwrap(),
+			(DraftChange::Replaced, second.clone()),
+			"the first draft's moment, written otherwise"
+		);
+		let mut other = second.clone();
+		other.answers[0].take = String::from("take-1-redo");
+		let moved = [(&third, "none"), (&third, first.at.as_str()), (&first, first.at.as_str()), (&other, first.at.as_str())];
+		for (sent, joined) in moved {
+			let refused = put_draft(&mut conn, A, sent, over(joined), OPEN).await;
+			assert!(
+				matches!(&refused, Err(DraftError::Moved(Some(stands))) if **stands == second),
+				"{} over {joined}: {refused:?}",
+				sent.at
+			);
+			let held = standing(&mut conn, A, "2026-w46").await.unwrap().unwrap();
+			assert_eq!((held.sent, held.draft), (second.clone(), true), "nothing was written");
+		}
+		assert!(
+			matches!(put_draft(&mut conn, A, &other, over(&second.at), OPEN).await, Err(DraftError::Rewritten)),
+			"over the draft that stands, the rules are as without it"
+		);
+		assert_eq!(
+			put_draft(&mut conn, A, &first, over(&second.at), OPEN).await.unwrap(),
+			(DraftChange::Superseded, second.clone())
+		);
+		assert_eq!(put_draft(&mut conn, A, &third, over(&second.at), OPEN).await.unwrap().0, DraftChange::Replaced);
+		assert_eq!(
+			put_draft(&mut conn, B, &first, over("none"), OPEN).await.unwrap().0,
+			DraftChange::Added,
+			"B's drafts are B's"
+		);
+		for unread in ["", "None", "2026-11-15", "null"] {
+			assert!(Over::named(unread).is_err(), "{unread}");
+		}
 	}
 
 	/// The draft standing at the deadline is the final, written once and the
@@ -1342,7 +1409,7 @@ mod tests {
 		let week = week();
 		let mut conn = pool.acquire().await.unwrap();
 		let sent = read_sent(sent_body("2026-11-15T21:00:00.000Z").to_string().as_bytes(), &week, OPEN).unwrap();
-		put_draft(&mut conn, A, &sent, OPEN).await.unwrap();
+		put_draft(&mut conn, A, &sent, None, OPEN).await.unwrap();
 		assert!(!finalize(&mut conn, A, "2026-w46", DUE, OPEN).await.unwrap(), "not before the deadline");
 		assert!(!is_final(&mut conn, A, "2026-w46").await.unwrap());
 		assert!(standing(&mut conn, A, "2026-w46").await.unwrap().unwrap().draft);
@@ -1355,7 +1422,7 @@ mod tests {
 		assert_eq!(drafts, 0, "the draft went with the transaction that made it final");
 		// Were a draft ever beside the final, the final is what stands.
 		let other = read_sent(sent_body("2026-11-15T22:00:00.000Z").to_string().as_bytes(), &week, OPEN).unwrap();
-		put_draft(&mut conn, A, &other, OPEN).await.unwrap();
+		put_draft(&mut conn, A, &other, None, OPEN).await.unwrap();
 		assert_eq!(standing(&mut conn, A, "2026-w46").await.unwrap().unwrap(), held);
 		sqlx::query("DELETE FROM rust_week_draft").execute(&mut *conn).await.unwrap();
 		assert!(!finalize(&mut conn, A, "2026-w46", DUE, "2026-12-01T00:00:00Z").await.unwrap(), "once");
@@ -1398,9 +1465,13 @@ mod tests {
 		let draft = standing(&mut conn, A, "2026-w46").await.unwrap().unwrap();
 		assert_eq!((draft.text.as_str(), draft.draft, draft.received_at.as_str()), (held, true, "2026-11-15T20:00:01.000Z"));
 		let again = read_sent(serde_json::from_str::<Value>(held).unwrap().to_string().as_bytes(), &week, OPEN).unwrap();
-		assert_eq!(put_draft(&mut conn, A, &again, OPEN).await.unwrap().0, DraftChange::Unchanged, "the phone re-sending it");
+		assert_eq!(
+			put_draft(&mut conn, A, &again, None, OPEN).await.unwrap().0,
+			DraftChange::Unchanged,
+			"the phone re-sending it"
+		);
 		let later = read_sent(sent_body("2026-11-15T21:00:00.000Z").to_string().as_bytes(), &week, OPEN).unwrap();
-		assert_eq!(put_draft(&mut conn, A, &later, OPEN).await.unwrap().0, DraftChange::Replaced);
+		assert_eq!(put_draft(&mut conn, A, &later, None, OPEN).await.unwrap().0, DraftChange::Replaced);
 		let archive: (String, String) = sqlx::query_as("SELECT sent_at, body FROM rust_week_sent WHERE subject_id = ?1")
 			.bind(A)
 			.fetch_one(&mut *conn)
@@ -1460,12 +1531,12 @@ mod tests {
 		let week = week();
 		let mut conn = pool.acquire().await.unwrap();
 		let first = read_sent(sent_body("2026-11-15T20:00:00.000Z").to_string().as_bytes(), &week, OPEN).unwrap();
-		put_draft(&mut conn, A, &first, OPEN).await.unwrap();
+		put_draft(&mut conn, A, &first, None, OPEN).await.unwrap();
 		assert!(finalize(&mut conn, A, "2026-w46", DUE, NOW).await.unwrap());
 		let other = read_sent(sent_body("2026-11-15T20:00:00.000Z").to_string().as_bytes(), &week, OPEN).unwrap();
 		// A draft beside the final, as no send could make one: a row to see
 		// leave with the account.
-		put_draft(&mut conn, A, &other, OPEN).await.unwrap();
+		put_draft(&mut conn, A, &other, None, OPEN).await.unwrap();
 		sqlx::query("INSERT INTO rust_week_sent (subject_id, week_id, sent_at, body, received_at) VALUES (?1, '2026-w45', 'then', '{}', 'then')")
 			.bind(A)
 			.execute(&mut *conn)

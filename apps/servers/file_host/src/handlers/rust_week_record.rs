@@ -29,22 +29,23 @@
 //! spans skip every argument (invariant 6).
 
 use crate::handlers::rust_rounds::{current_week, mailbox_failure, now, tagged};
+use crate::handlers::rust_work_spans::RefusalBody;
 use crate::subject::Paired;
 use crate::FileHostError;
 use axum::{
 	body::Bytes,
-	extract::{Path, State},
+	extract::{Path, Query, State},
 	http::{HeaderMap, StatusCode},
 	response::{IntoResponse, Response},
 	Json,
 };
 use chrono::{DateTime, SecondsFormat, Utc};
 use rust_round_repo::log::{LogChange, SessionEntry, SESSION_REWRITTEN};
-use rust_round_repo::sent::DraftChange;
-use rust_round_repo::sent::{Answer, HandOff, Paste, Sent, StoredPaste, PASTED_TWICE, SENT_TWICE};
+use rust_round_repo::sent::{Answer, HandOff, Paste, Sent, StoredPaste, PASTED_TWICE, SENT_OVER_ANOTHER, SENT_TWICE};
+use rust_round_repo::sent::{DraftChange, DraftError, Over};
 use rust_round_repo::week::Week;
 use rust_round_repo::{instant_order, Change, RoundError};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use sqlx::{Connection, SqliteConnection, SqlitePool};
 use std::cmp::Ordering;
 use tracing::instrument;
@@ -69,6 +70,65 @@ pub(crate) struct SentWritten {
 	/// The week's draft as home keeps it after this send: this send, or for
 	/// `superseded` the later one that stands.
 	pub sent: Sent,
+}
+
+/// The query of a week's send, for both kinds of week: which draft it was
+/// joined over (paulgsc/server#1653).
+#[derive(Debug, Deserialize)]
+pub(crate) struct SentQuery {
+	/// The `at` of the draft the phone joined its send with, or `none` when
+	/// home held none; absent from a phone that does not say.
+	over: Option<String>,
+}
+
+impl SentQuery {
+	/// The draft it names, if it says.
+	///
+	/// # Errors
+	/// 422 naming `over` when it is neither `none` nor an instant.
+	pub(crate) fn over(&self) -> Result<Option<Over>, FileHostError> {
+		match self.over.as_deref().map(Over::named) {
+			None => Ok(None),
+			Some(Ok(over)) => Ok(Some(over)),
+			Some(Err(_)) => Err(FileHostError::unprocessable_entity([(
+				"over",
+				"must be the `at` of the draft the send was joined over, or `none`",
+			)])),
+		}
+	}
+}
+
+/// A send joined over another draft than the one home holds: the error
+/// envelope every refusal carries, and the draft that stands beside it.
+#[derive(Debug, Serialize)]
+struct MovedRefusal<S> {
+	error: RefusalBody,
+	/// The draft that stands, whole, or null when home holds none.
+	sent: Option<Box<S>>,
+}
+
+/// The answer to a send of either kind of week that [`DraftError`] refused:
+/// a `412` with the draft that stands, a `409` or a `500`.
+///
+/// # Errors
+/// As above, but for the `412`, which is an answer.
+pub(crate) fn draft_refused<S: Serialize>(err: DraftError<S>) -> Result<Response, FileHostError> {
+	match err {
+		DraftError::Moved(sent) => {
+			// Two phones sending one week, as they may: no fault of either.
+			tracing::info!(kind = "draft_moved", "a week's send joined over another draft than the one that stands");
+			let body = MovedRefusal {
+				error: RefusalBody {
+					code: "precondition_failed",
+					message: SENT_OVER_ANOTHER,
+				},
+				sent,
+			};
+			Ok((StatusCode::PRECONDITION_FAILED, Json(body)).into_response())
+		}
+		DraftError::Rewritten => Err(FileHostError::Conflict(SENT_TWICE)),
+		DraftError::Storage(err) => Err(FileHostError::Sqlite(err)),
+	}
 }
 
 /// `PUT /rust-weeks/:id/pastes/:at`.
@@ -287,7 +347,8 @@ fn stored_instant(at: &str) -> Option<String> {
 /// `PUT /rust-weeks/:id/sent`, the body being the phone's `WeekSent`.
 ///
 /// The week's draft until its deadline, in a `BEGIN IMMEDIATE` transaction.
-/// A send refused because the week is final makes it final first.
+/// A send refused because the week is final makes it final first. With
+/// `?over=`, it is kept only when that names the draft home holds.
 ///
 /// # Errors
 /// 401 without a session, 403 for a browser's or from an untrusted origin,
@@ -295,11 +356,19 @@ fn stored_instant(at: &str) -> Option<String> {
 /// refused field (`at` after the deadline, `week` once home's clock is
 /// past it, a take held as said for another ticket or point, and an opening
 /// take held as said for anything but its question of this week's opening,
-/// among them), 409 for another body at the draft's moment, 500 for
-/// a storage failure.
+/// among them, and an `over` that names no draft), 412 with the draft that
+/// stands when `over` names another, 409 for another body at the draft's
+/// moment, 500 for a storage failure.
 #[axum::debug_handler(state = crate::AppState)]
 #[instrument(name = "rust_week_sent_put", skip_all, fields(otel.kind = "server"))]
-pub(crate) async fn put_sent(paired: Paired, State(db): State<SqlitePool>, Path(id): Path<String>, body: Bytes) -> Result<Response, FileHostError> {
+pub(crate) async fn put_sent(
+	paired: Paired,
+	State(db): State<SqlitePool>,
+	Path(id): Path<String>,
+	Query(query): Query<SentQuery>,
+	body: Bytes,
+) -> Result<Response, FileHostError> {
+	let over = query.over()?;
 	let mut tx = db.begin_with("BEGIN IMMEDIATE").await?;
 	// Read once the write lock is held: a finalization that committed while
 	// this send waited for it did so after the deadline, so this `now` is too,
@@ -338,9 +407,10 @@ pub(crate) async fn put_sent(paired: Paired, State(db): State<SqlitePool>, Path(
 	if !elsewhere.is_empty() {
 		return Err(FileHostError::unprocessable_entity(elsewhere));
 	}
-	let (change, sent) = rust_round_repo::sent::put_draft(&mut tx, paired.subject.as_str(), &sent, &now)
-		.await
-		.map_err(|err| refused(err, SENT_TWICE))?;
+	let (change, sent) = match rust_round_repo::sent::put_draft(&mut tx, paired.subject.as_str(), &sent, over, &now).await {
+		Ok(kept) => kept,
+		Err(err) => return draft_refused(err),
+	};
 	tx.commit().await?;
 	let status = if change == DraftChange::Added { StatusCode::CREATED } else { StatusCode::OK };
 	Ok((status, Json(SentWritten { change: change.as_str(), sent })).into_response())

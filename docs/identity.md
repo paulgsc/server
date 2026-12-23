@@ -2448,7 +2448,10 @@ nowhere is marked as such and belongs to review.
     home). Until the week's
     deadline it is a draft (`rust_week_draft`, `PUT /rust-weeks/:id/sent`): a
     later send replaces it, an earlier one leaves it, and another body at its
-    moment is a `409`; it is not kept for good. Only what stands at the
+    moment is a `409`; it is not kept for good. A send may name the draft it
+    was joined over (`?over=`, paulgsc/server#1653): when another stands,
+    nothing is written, and the `412` carries that draft to its own subject,
+    whole. Only what stands at the
     deadline is final (RR22, paulgsc/some-ui#2832; owner, 2026-11-10):
     `rust_week_final` keeps it once per week, written in one transaction with
     the draft's deletion at the first read of the week after its deadline,
@@ -2517,6 +2520,7 @@ nowhere is marked as such and belongs to review.
     `KEPT_FOR_GOOD`.
     *Enforced by* `rust_round_repo`'s `each_subject_reads_only_its_own_rounds`,
     `a_later_send_replaces_the_draft`,
+    `a_send_joined_over_another_draft_writes_nothing`,
     `the_draft_standing_at_the_deadline_is_final`,
     `a_week_rr14_kept_is_its_first_draft_and_stays_as_it_was`,
     `a_week_is_sent_between_its_opening_and_its_deadline`,
@@ -2531,7 +2535,8 @@ nowhere is marked as such and belongs to review.
     `handlers::rust_work_spans`' `a_span_starts_then_closes_and_retries_are_idempotent`,
     `an_account_takes_its_rounds_and_leaves_the_runs` and
     `every_table_refuses_an_update_and_a_delete`, `handlers::rust_rounds`'s
-    `each_subject_sees_only_its_own_rounds_and_an_account_takes_its_own`
+    `each_subject_sees_only_its_own_rounds_and_an_account_takes_its_own`,
+    `a_send_joined_over_another_draft_is_answered_with_the_one_that_stands`
     and `a_round_reads_back_with_its_runs_under_an_etag` (a run's keys are
     exactly `toolchain`, `ended`, `refusal` and `rustc`), and
     the account-deletion and trigger tests above (invariants 12 and 22).
@@ -2568,7 +2573,8 @@ nowhere is marked as such and belongs to review.
     *Enforced by* `rust_round_repo::interview`'s
     `a_send_is_a_draft_until_the_deadline_then_final`,
     `handlers::interview_weeks`' `a_week_reads_back_as_the_routine_put_it_and_only_for_its_subject`,
-    `the_draft_standing_at_the_deadline_is_final_at_the_first_read` and
+    `the_draft_standing_at_the_deadline_is_final_at_the_first_read`,
+    `a_send_joined_over_another_draft_is_answered_with_the_one_that_stands` and
     `the_record_names_each_questions_first_take_sent_or_not`,
     `voice_repo::interview`'s `each_questions_first_is_its_earliest_note`,
     `mailbox::pass`'s `the_interview_index_puts_each_week_final_once_its_deadline_passes`,

@@ -12,14 +12,16 @@
 //! GET /interview-weeks          → { weeks: [{ id, sha256, receivedAt }] }: the caller's, newest week first
 //! GET /interview-weeks/:id      → { id, sha256, receivedAt, week }, with an ETag, `304` on
 //!                                 `If-None-Match`, or a JSON 404
-//! PUT /interview-weeks/:id/sent → { change, sent }: the body is the phone's send,
+//! PUT /interview-weeks/:id/sent?over= → { change, sent }: the body is the phone's send,
 //!                                 `{ week, at, answers: [{ question, take, recordedAt }],
 //!                                 reads: [{ card, take, recordedAt }], passed, passedReads }`,
 //!                                 the week's draft until its deadline; 201 added, 200 replaced
 //!                                 (a later `at`), unchanged (the same value) or superseded (an
 //!                                 earlier `at`; `sent` is the draft that stands), 409 another
 //!                                 body at the draft's `at`, 422 why (an `at` after the deadline,
-//!                                 or home's clock past it: the week is final), 404 no week
+//!                                 or home's clock past it: the week is final), 404 no week;
+//!                                 `over`, optional, as `routes::rust_rounds`' send takes it:
+//!                                 412 `{ error, sent }` when home holds another draft
 //! GET /interview-weeks/:id/record → { week, opens, due, closed,
 //!                                 sent: { at, receivedAt, draft } | null,
 //!                                 questions: [{ question, answered, take, recordedAt }],

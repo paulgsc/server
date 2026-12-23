@@ -5971,7 +5971,7 @@ mod tests {
 			"verdicts": [{ "ref": "2026-w46:QM-1:1:verdict", "decision": { "kind": "option", "option": "B" } }],
 		}))
 		.unwrap();
-		rust_round_repo::sent::put_draft(&mut pool.acquire().await.unwrap(), OWNER, &sent, "2026-11-12T18:00:01.000Z")
+		rust_round_repo::sent::put_draft(&mut pool.acquire().await.unwrap(), OWNER, &sent, None, "2026-11-12T18:00:01.000Z")
 			.await
 			.unwrap();
 		let open = pass_at(&pool, &fake, "2026-11-15T20:00:00.000Z").await.unwrap();
@@ -6084,7 +6084,7 @@ mod tests {
 			"passed": ["a-conflict"], "passedReads": [],
 		}))
 		.unwrap();
-		rust_round_repo::draft::put_draft(&mut conn, OWNER, &sent, "2026-11-18T18:00:01.000Z").await.unwrap();
+		rust_round_repo::draft::put_draft(&mut conn, OWNER, &sent, None, "2026-11-18T18:00:01.000Z").await.unwrap();
 		drop(conn);
 		pass_at(&pool, &fake, "2026-11-22T20:00:00.000Z").await.unwrap();
 		assert!(interview(&fake).is_empty(), "nothing before the deadline, and never a draft");
@@ -6172,7 +6172,7 @@ mod tests {
 			"reads": [], "passed": [], "passedReads": [],
 		}))
 		.unwrap();
-		rust_round_repo::draft::put_draft(&mut conn, OWNER, &sent, "2026-12-11T18:00:01.000Z").await.unwrap();
+		rust_round_repo::draft::put_draft(&mut conn, OWNER, &sent, None, "2026-12-11T18:00:01.000Z").await.unwrap();
 		drop(conn);
 		pass_at(&pool, &fake, "2026-12-16T09:00:00.000Z").await.unwrap();
 		let final_ = rust_round_repo::draft::is_final(&mut pool.acquire().await.unwrap(), rust_round_repo::draft::Kind::Interview, OWNER, "step-mail-18c2f")
