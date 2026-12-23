@@ -465,7 +465,8 @@ way; CI runs it on every PR.
     had finished is a cache hit.
   - An attempt that fails within 5 minutes of a pause or a resume, or dies
     while frozen, is run again the same way, not failed: a page's timeout runs on while the
-    recorder is frozen. At most 3 times a job, the turns it gives included; past that, or later, it
+    recorder is frozen. At most 3 times a job, the turns it gives included (a restart of the
+    worker starts the count again; those it was not asked for have their own cap); past that, or later, it
     failed, so a real failure never loops.
   - **A job that let go of its memory without the lane's stop** (a restart
     killed it, it failed of a pause, or its decision went stale) is taken
@@ -476,8 +477,8 @@ way; CI runs it on every PR.
     brought from a turn it gave (LA4); a
     stop the lane decided never goes this way, so a job that never fits is
     still counted to stuck. A restart in the moment the job is taken away
-    leaves it as any other restart does, with its id, its counts and its
-    work: `job.state` still names it.
+    leaves it as any other restart does: its id, its restarts, the stops it brought and its
+    work stay, as `job.state` still names it.
   - **A yield is never a failure:** no `failed.log`, no `CallRenderFailed`.
 - **Its need** (LA5, #1661): what the render container holds less its page
   cache (both file lists) and reclaimable slab, looked at every 2 s while a
