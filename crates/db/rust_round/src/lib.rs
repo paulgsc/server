@@ -382,6 +382,25 @@ pub async fn waiting(conn: &mut SqliteConnection, toolchain: &str, limit: i64) -
 	.await
 }
 
+/// Whether a program waits that no runner has recorded under any toolchain.
+///
+/// One after the last program with a run: what [`waiting`] cannot say while
+/// no runner is there to name its toolchain. Two indexed reads
+/// (`rust_round_run_by_source`'s last entry, and the range after it).
+///
+/// # Errors
+/// Any `sqlx` failure.
+pub async fn any_waits(conn: &mut SqliteConnection) -> Result<bool, sqlx::Error> {
+	sqlx::query_scalar!(
+		r#"SELECT EXISTS (
+		       SELECT 1 FROM rust_round_source
+		       WHERE seq > COALESCE((SELECT source_seq FROM rust_round_run ORDER BY source_seq DESC LIMIT 1), 0)
+		   ) AS "waits!: bool""#
+	)
+	.fetch_one(&mut *conn)
+	.await
+}
+
 /// Whether `seq` is the next program waiting under `toolchain`.
 async fn is_next(conn: &mut SqliteConnection, toolchain: &str, seq: i64) -> Result<bool, sqlx::Error> {
 	Ok(waiting(conn, toolchain, 1).await?.first().is_some_and(|next| next.seq == seq))
@@ -610,6 +629,18 @@ mod tests {
 		assert!(!plan.contains("SCAN"), "{plan}");
 		assert!(plan.contains("SEARCH rust_round_source USING INTEGER PRIMARY KEY"), "{plan}");
 		assert!(plan.contains("SEARCH rust_round_run USING"), "{plan}");
+
+		// Whether any waits at all: one entry of the runs' index, its last.
+		let rows: Vec<(i64, i64, i64, String)> = sqlx::query_as(
+			"EXPLAIN QUERY PLAN SELECT EXISTS (SELECT 1 FROM rust_round_source
+			 WHERE seq > COALESCE((SELECT source_seq FROM rust_round_run ORDER BY source_seq DESC LIMIT 1), 0))",
+		)
+		.fetch_all(&pool)
+		.await
+		.unwrap();
+		let plan = rows.into_iter().map(|row| row.3).collect::<Vec<_>>().join("\n");
+		assert!(plan.contains("SEARCH rust_round_source USING INTEGER PRIMARY KEY"), "{plan}");
+		assert!(plan.contains("rust_round_run USING COVERING INDEX rust_round_run_by_source"), "{plan}");
 
 		// A round's runs, per program, on every GET.
 		let rows: Vec<(i64, i64, i64, String)> = sqlx::query_as(

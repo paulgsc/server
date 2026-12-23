@@ -34,11 +34,17 @@
 //! is first seen and once at `INFO` when a socket is there again, never an
 //! error each pass. A runner that is deployed but down leaves its socket
 //! behind, so it is an outage ([`pass::Stop::Unreachable`]), reported at
-//! `ERROR` every pass it lasts, since the runner restarts on its own.
+//! `ERROR` every pass it lasts, since the runner restarts on its own. A
+//! machine with no runner owes nothing until a program waits for one; from
+//! then it is held open as `rust-rounds-runs`' `no_runner` (#1182).
+//!
+//! **A recorder that stops** (a pass that never returns) wakes no more, and
+//! `RustRoundsStale` says so (#1182; the owner, 2026-12-22).
 
 pub(crate) mod pass;
 
 use crate::call_weeks::lane::Held;
+use crate::failure::{self, Step};
 use crate::settings::{self, RustRounds};
 use crate::AppState;
 use pass::{Runner, Socket};
@@ -74,6 +80,13 @@ pub(crate) const MIN_DEADLINE: Duration = pass::Waits::SERVER.least_deadline();
 /// How long one pass may take, every ask included
 /// (`RUST_ROUNDS_PASS_DEADLINE_SECONDS`).
 pub(crate) const PASS_DEADLINE: Duration = Duration::from_secs(600);
+
+/// How long the recorder may go without waking before `RustRoundsStale` tells
+/// (`infra/prometheus/rules/home.yml`): an interval, the longest pass, and a
+/// minute.
+const STALE_AFTER: Duration = Duration::from_secs(720);
+
+const _: () = assert!(INTERVAL.as_secs() + PASS_DEADLINE.as_secs() + 60 <= STALE_AFTER.as_secs());
 
 const _: () = assert!(INTERVAL.as_secs() >= MIN_INTERVAL.as_secs() && PASS_DEADLINE.as_secs() >= MIN_DEADLINE.as_secs());
 
@@ -201,6 +214,7 @@ fn spawn(state: &AppState, context: &RustRoundsContext) {
 					return;
 				}
 				_ = ticker.tick() => {
+					crate::metrics::rust_rounds::record_wake();
 					// The lever, once a pass (`settings::RustRounds`).
 					let lever = match settings::read::<RustRounds>(&db).await {
 						Ok(standing) => standing.value,
@@ -214,17 +228,41 @@ fn spawn(state: &AppState, context: &RustRoundsContext) {
 						say(change);
 					}
 					if !lever.recording {
+						// The operator's own wait is no failure.
+						failure::open(Step::RustRoundsNoRunner, 0);
 						continue;
 					}
 					let result = pass::run_once(&db, &runner, deadline, pass::Waits::SERVER, &mut guard, &cancel, &crate::mailbox::pass::now).await;
 					if let Some(change) = result.as_ref().ok().and_then(|done| seen.runner(done.stopped)) {
 						say(change);
 					}
+					hold_no_runner(&db, &result).await;
 					log_pass(&result);
 				}
 			}
 		}
 	});
+}
+
+/// Holds open that programs wait and no runner is on this machine to record
+/// them (#1182): every pass meets it again until one is, so it is a level.
+/// A pass or a read that failed on storage could not look, and leaves it.
+async fn hold_no_runner(db: &sqlx::SqlitePool, result: &Result<pass::Pass, sqlx::Error>) {
+	let Ok(done) = result else { return };
+	let waits = if done.stopped == Some(pass::Stop::NoRunner) {
+		let read = async { rust_round_repo::any_waits(&mut *db.acquire().await?).await };
+		match read.await {
+			Ok(waits) => waits,
+			Err(err) => {
+				crate::metrics::instruments::record_error("rust_rounds", "storage");
+				error!(error = %err, "whether a Rust Rounds program waits for a runner was not read");
+				return;
+			}
+		}
+	} else {
+		false
+	};
+	failure::open(Step::RustRoundsNoRunner, usize::from(waits));
 }
 
 /// The pass's log line, when it did anything or stopped early: counts and
@@ -306,6 +344,15 @@ mod tests {
 			self.held.lock().unwrap().push(self.interactive.is_held());
 			Err(AskError::TimedOut)
 		}
+	}
+
+	/// #1182: the alert waits what [`super::STALE_AFTER`] says, so the longest
+	/// pass is never told as a recorder that stopped.
+	#[test]
+	fn the_stale_alert_waits_out_the_longest_pass() {
+		let rules = include_str!("../../../../infra/prometheus/rules/home.yml");
+		let (_, limit) = rules.split_once("(time() - max(rust_rounds_last_attempt_timestamp_seconds)) > ").unwrap();
+		assert_eq!(limit.lines().next().unwrap().trim().parse::<u64>().unwrap(), super::STALE_AFTER.as_secs());
 	}
 
 	#[test]
