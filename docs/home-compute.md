@@ -56,7 +56,8 @@ says what holds it, or **Planned** with its issue where nothing does yet.
    `transcribe::turn`'s and `transcribe::pass`'s tests.
 3. **A yield is never a failure, and resumed work never pays twice for a
    step it kept.** A pause or a stop leaves no `failed.log`, and the job
-   resumes from its step cache under the same id. Held by
+   resumes from its step cache under the same id. One that then gives its
+   turn (LA6) resumes from it too, as a new job under a new id. Held by
    `render-calls.test.sh`'s pause and stop cases (L4c, #708). Seeing the
    steps that were paid twice is L7 (#712, **Planned**).
 4. **A collision never becomes a recorded result, within a bound.** A
@@ -435,8 +436,10 @@ way; CI runs it on every PR.
   that arrive. A kind never measured is never given a turn this way, since
   only the lane knows what it takes it for, but it does give its own. It is
   asked again as a new job, under a new id: its counts of stops (LA4) and of
-  restarts it was left by (#740), its `yields` and its `ran` start again; its
-  work is not removed for `WORK_MAX_MB` meanwhile. Each
+  restarts it was left by (#740), its `yields` and its `ran` start again, and
+  a kind never measured is not measured by that job (LA5: it did not make
+  every step). Its work is not removed for `WORK_MAX_MB` until it is asked
+  again, unless the worker restarts meanwhile. Each
   turn it gives is another episode's, so neither count is put off for good.
 - **It reads the decision every 2 s** while a job waits or runs.
   - `pause` freezes the recorder and every process under it (SIGSTOP; SIGCONT

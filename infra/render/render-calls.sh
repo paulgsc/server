@@ -146,7 +146,7 @@
 # pause or stop; `at`, Unix seconds), and the worker obeys it, each job alike:
 #
 # - **A job** is one episode's attempt, from its first try until it is
-#   rendered, fails or is let go. It gets an id, written to <lane>/job and
+#   rendered, fails, is let go or gives its turn. It gets an id, written to <lane>/job and
 #   never reused, and keeps it through every pause and stop, so the lane
 #   counts its stops against it alone (LA4) and a resumed job is not
 #   admitted as new. Whichever job runs writes the one <lane>/job: the lane
@@ -334,9 +334,9 @@ max_minutes() {
   esac
 }
 
-# The episode that gave its turn last (LA6), until it is asked again, by
-# `<job> <need>` (`need_of`): of each need one gives in a pass, and the rest of
-# that need are not asked.
+# The episodes that gave their turn (LA6) and have not been asked again since,
+# by `<job> <key>`: their work is kept past WORK_MAX_MB (`prune_work`). In
+# memory only, so a restart of this container forgets them.
 declare -A GAVE=()
 
 JOBS=(call preview rust-essay clip-walk cards-essay interview-essay report conversation asset)
@@ -1573,10 +1573,10 @@ keep_cache_warnings() {
 # waiting episode's work goes too, each said as a cache warning in
 # work.cache.log (an episode's own warnings are rewritten after each attempt).
 # A job a restart left (job.state) keeps its work too: the lane holds it,
-# and it runs next. So does one that gave its turn (GAVE), asked again next
-# pass.
+# and it runs next. So does each that gave its turn (GAVE), until it is asked
+# again.
 prune_work() {
-  local job=$1 current=$2 dir key held= need
+  local job=$1 current=$2 dir key held= gave
   local -a keep=()
   if left_job && [ "$LEFT_KIND" = "$job" ]; then held=$LEFT_KEY; fi
   # A call's parts share their week's work folder, each in part-<k>.
@@ -1584,9 +1584,9 @@ prune_work() {
     current=$(week_of "$current")
     [ -z "$held" ] || held=$(week_of "$held")
   fi
-  for need in "${!GAVE[@]}"; do
-    [ "${need%% *}" = "$job" ] || continue
-    key=${GAVE[$need]}
+  for gave in "${!GAVE[@]}"; do
+    [ "${gave%% *}" = "$job" ] || continue
+    key=${gave#* }
     [ "$job" != call ] || key=$(week_of "$key")
     keep+=(-e "$key")
   done
@@ -1768,7 +1768,7 @@ failed_recently() {
 # `key` of `job`, unless it has its video or failed lately. False only when it
 # gave its turn (LA6).
 render_one() {
-  local job=$1 key=$2 outcome need
+  local job=$1 key=$2 outcome
   if made "$job" "$key"; then
     # Present means done: an ask for an asset already made is over, and so
     # is a Run again's log moved aside.
@@ -1812,14 +1812,13 @@ render_one() {
   # after its wait for room: an input that changes while one runs is then a
   # change, and the refusal is not held. None before any attempt.
   HELD= ATTEMPT_FROM=0 ATTEMPT= ATTEMPT_EXIT=0
-  need="$job $(need_of "$job" "$key")"
-  [ "${GAVE[$need]:-}" != "$key" ] || unset 'GAVE[$need]'
+  unset 'GAVE[$job $key]'
   render_episode "$job" "$key"
   outcome=$?
   # It gave its turn: it did not end, so its failed.log and a Run again's log
   # stay as they are. What an attempt the lane stopped warned of is kept.
   if [ "$outcome" -eq 3 ]; then
-    GAVE[$job $(need_of "$job" "$key")]=$key
+    GAVE[$job $key]=1
     [ -z "$ATTEMPT" ] || keep_cache_warnings "$key"
     rm -f "${STATUS:?}/.$key.log"
     return 1

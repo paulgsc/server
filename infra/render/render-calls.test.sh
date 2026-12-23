@@ -1183,6 +1183,41 @@ check "LA6: one of each need gave its turn, and no other was asked" \
 check "LA6: and the first's work is kept past the cap" test -e "$ROOT/renders/conversation-essay-work/a.talk.v1.video/bulk"
 use_job call
 
+# LA6: one that gave its turn keeps its work until it is asked again, though
+# an older one of the same need, back in line since, gave after it.
+fresh turns-twice
+mkdir -p "$ROOT/conversation-renders" "$ROOT/renders/conversation-essay-worker" "$ROOT/report-weeks" "$ROOT/renders/report-worker"
+gives() {
+  echo '{}' > "$ROOT/conversation-renders/$1.json"
+  echo kokoro > "$ROOT/conversation-renders/$1.voice"
+  touch -d "$2 hours ago" "$ROOT/conversation-renders/$1.json"
+}
+gives b.talk.v1.podcast 1
+mkdir -p "$ROOT/renders/conversation-essay-work/b.talk.v1.podcast"
+head -c 2097152 /dev/zero > "$ROOT/renders/conversation-essay-work/b.talk.v1.podcast/bulk"
+echo $(( 3 * GIB )) > "$ROOT/renders/conversation-essay-worker/need.podcast"
+echo '{}' > "$ROOT/report-weeks/2026-W46.json"
+echo "$GIB" > "$ROOT/renders/report-worker/need"
+lane_says "room $(( 2 * GIB + BESIDE_BYTES ))"
+use_job conversation
+WORK_MAX_MB=1
+GAVE=()
+{
+  run_job conversation
+  gives a.talk.v1.podcast 2
+  run_job conversation
+  prune_work conversation a.talk.v1.podcast
+} > "$SCRATCH/pass.out" 2>&1 &
+PASS=$!
+within bash -c '! kill -0 "$1" 2> /dev/null' _ "$PASS"
+kill "$PASS" 2> /dev/null
+wait "$PASS" 2> /dev/null
+WORK_MAX_MB=4096
+check "LA6: each of one need gave its turn, one a pass" \
+  test "$(grep -o '^the conversation of .* gives its turn' "$SCRATCH/pass.out" | sed 's/^the conversation of //; s/ gives.*//' | tr '\n' ' ')" = "b.talk.v1.podcast a.talk.v1.podcast "
+check "LA6: and the first to give still has its work" test -e "$ROOT/renders/conversation-essay-work/b.talk.v1.podcast/bulk"
+use_job call
+
 # A week let go while it waits for room.
 fresh let-go-waiting 2026-10-30
 lane_says stop
