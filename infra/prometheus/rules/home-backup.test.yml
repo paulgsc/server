@@ -1,0 +1,72 @@
+# promtool test rules home-backup.test.yml: home.yml's home-backup group. Its
+# own file because its alerts wait 36 hours: evaluated every 15 s, as
+# home.test.yml is, that takes minutes, and 5 minutes is close enough here.
+rule_files:
+  - home.yml
+evaluation_interval: 5m
+tests:
+  - name: a part of the GitHub backup that failed is named, and the parts saved are quiet (BK1)
+    interval: 1m
+    input_series:
+      - series: 'github_backup_ok{job="node_exporter",repo="some-ui",part="code"}'
+        values: '1x60'
+      - series: 'github_backup_ok{job="node_exporter",repo="some-ui",part="records"}'
+        values: '0x30 1x30'
+      - series: 'github_backup_ok{job="node_exporter",repo="server",part="code"}'
+        values: '0x30 1x30'
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: GithubBackupFailed
+        exp_alerts:
+          - exp_labels:
+              repo: some-ui
+              part: records
+              objective: BK1
+              says: "Last night's GitHub backup could not save some-ui's issues and pull requests. What earlier nights saved is untouched. `journalctl -u github-backup` on home says why."
+          - exp_labels:
+              repo: server
+              part: code
+              objective: BK1
+              says: "Last night's GitHub backup could not save server's code, or it has no main any more. What earlier nights saved is untouched. `journalctl -u github-backup` on home says why."
+      - eval_time: 40m
+        alertname: GithubBackupFailed
+        exp_alerts: []
+
+  - name: a GitHub backup that stopped running is stale after 36 hours and an hour to catch up (BK1)
+    interval: 4m
+    input_series:
+      # Finished at 0, and never again.
+      - series: 'github_backup_last_run_timestamp_seconds{job="node_exporter"}'
+        values: '0x600'
+    alert_rule_test:
+      - eval_time: 36h
+        alertname: GithubBackupStale
+        exp_alerts: []
+      - eval_time: 37h5m
+        alertname: GithubBackupStale
+        exp_alerts:
+          - exp_labels:
+              objective: BK1
+              says: "No GitHub backup has finished on home for 36 hours. `systemctl status github-backup.timer github-backup` on home says why."
+      - eval_time: 37h5m
+        alertname: GithubBackupMissing
+        exp_alerts: []
+
+  - name: a GitHub backup that never reported is told after 36 hours, not before (BK1)
+    interval: 4m
+    input_series:
+      - series: 'up{job="node_exporter"}'
+        values: '1x600'
+    alert_rule_test:
+      - eval_time: 35h
+        alertname: GithubBackupMissing
+        exp_alerts: []
+      - eval_time: 36h5m
+        alertname: GithubBackupMissing
+        exp_alerts:
+          - exp_labels:
+              objective: BK1
+              says: "Home has reported nothing about its GitHub backup for 36 hours, so it may not be running. `systemctl status github-backup.timer github-backup` on home says whether it is."
+      - eval_time: 36h5m
+        alertname: GithubBackupStale
+        exp_alerts: []

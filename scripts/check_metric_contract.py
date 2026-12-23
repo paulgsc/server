@@ -70,6 +70,7 @@ EXEMPT_QUERIED_PREFIXES: dict[str, str] = {
 	"gnatsd_": "prometheus-nats-exporter (infra/compose/monitoring.yml)",
 	"probe_": "blackbox-exporter (infra/compose/monitoring.yml)",
 	"upgrade_": "node_exporter's textfile collector, from a file paulgsc/dotfiles nixos/auto-upgrade/report.sh writes on the host (infra/compose/monitoring.yml)",
+	"github_backup_": "node_exporter's textfile collector, from a file paulgsc/dotfiles nixos/github-backup/backup.sh writes on the host (infra/compose/monitoring.yml)",
 }
 EXEMPT_QUERIED_EXACT: dict[str, str] = {
 	"up": "Prometheus's own per-target scrape-health series",
