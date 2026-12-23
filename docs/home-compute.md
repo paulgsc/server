@@ -457,7 +457,9 @@ way; CI runs it on every PR.
   the lane reads first). A kind this worker has not measured starts from
   `FIRST_NEED`, home's own 30-day measurement; one that never rendered in
   those days (a preview, a clip's walk, a conversation) has no `peak`, and the
-  lane takes the declared one. A need that can't be read writes none. A spike
+  lane takes the declared one. With the floor that asks for 7.84 GiB, more
+  than home had free on 2026-12-23, so until that much is free once, such a
+  kind does not start (#1671). A need that can't be read writes none. A spike
   shorter than 2 s can be missed: the floor is what it lands in, and past it
   LA3 stops the job.
 - **A failure is tried again an hour later; a refusal by the policy once
