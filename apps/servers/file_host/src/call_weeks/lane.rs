@@ -30,11 +30,13 @@
 //! - The batch job and its peak, from the render worker's status folder:
 //!   `job`, a decimal id the worker gives each job (never reused, kept
 //!   through pauses and evacuations), and `peak`, the most its kind was
-//!   measured to need, in bytes, page cache left out (LA5). Both are L4c's to write. Missing, there is no
-//!   job and the peak is [`DECLARED_PEAK_BYTES`]; present and not a number,
-//!   that signal is unreadable, which is never room (LA2).
+//!   measured to need, in bytes, page cache left out (LA5); and `job.stops`,
+//!   the stops a job that gave its turn brings to its new id (LA6). All are L4c's to write. Missing, there is no
+//!   job, the peak is [`DECLARED_PEAK_BYTES`] and the job brings no stops;
+//!   present and not a number, that signal (the job's, for its stops) is
+//!   unreadable, which is never room (LA2).
 //!
-//! **Cost:** two `/proc` reads, two small file reads, one directory listing
+//! **Cost:** two `/proc` reads, three small file reads, one directory listing
 //! of the status folder (a file or two a week) and one small write and
 //! rename, every five seconds. Nothing it reads or writes names a week or a
 //! person.
@@ -92,6 +94,10 @@ pub const DECISION: &str = "lane";
 
 /// The job in progress, as the render worker writes it (L4c).
 pub const JOB: &str = "job";
+
+/// The stops the job was counted before it gave its turn (LA6), which its
+/// new id goes on from (LA4).
+pub const STOPS: &str = "job.stops";
 
 /// The most the job's kind was measured to need, in bytes (LA5).
 pub const PEAK: &str = "peak";
@@ -254,6 +260,7 @@ impl Number {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct Batch {
 	job: Number,
+	stops: Number,
 	peak: Number,
 	/// An attempt of either of the render worker's jobs is in progress: the
 	/// worker keeps its log as `.<key>.log` in that job's status folder until
@@ -275,6 +282,7 @@ impl Batch {
 		}
 		Self {
 			job: Number::read(&status.join(JOB)).await,
+			stops: Number::read(&status.join(STOPS)).await,
 			peak: Number::read(&status.join(PEAK)).await,
 			attempting: attempting_any,
 			attempt_seen: seen_any,
@@ -338,9 +346,13 @@ pub struct Readable {
 fn signals(now_ms: u64, meminfo: Option<&str>, pressure: Option<&str>, interactive_waiting: bool, batch: &Batch) -> (Signals, Readable) {
 	let mem_available_bytes = meminfo.and_then(::lane::mem_available_bytes);
 	let memory_pressure_pct = pressure.and_then(::lane::pressure_some_avg10);
-	let batch_job = match batch.job {
-		Number::Value(id) => Some(id),
-		Number::Absent | Number::Unreadable => None,
+	// A job whose stops cannot be read is one whose count is not known: it is
+	// no more admitted than one whose id cannot be (LA4).
+	let (batch_job, batch_stops, job_readable) = match (batch.job, batch.stops) {
+		(Number::Unreadable, _) | (_, Number::Unreadable) => (None, 0, false),
+		(Number::Absent, _) => (None, 0, true),
+		(Number::Value(id), Number::Absent) => (Some(id), 0, true),
+		(Number::Value(id), Number::Value(stops)) => u32::try_from(stops).map_or((None, 0, false), |stops| (Some(id), stops, true)),
 	};
 	// A peak of nothing is no measurement.
 	let peak = match batch.peak {
@@ -348,7 +360,6 @@ fn signals(now_ms: u64, meminfo: Option<&str>, pressure: Option<&str>, interacti
 		Number::Value(peak) if peak > 0 => Some(peak),
 		Number::Value(_) | Number::Unreadable => None,
 	};
-	let job_readable = batch.job != Number::Unreadable;
 	// A job that cannot be read is no job the lane can admit: it is passed
 	// with no peak, which is never room, so the lane says stop, `unknown`,
 	// whatever it said before (LA2, LA3). The job's stop count starts again
@@ -367,6 +378,7 @@ fn signals(now_ms: u64, meminfo: Option<&str>, pressure: Option<&str>, interacti
 			memory_pressure_pct,
 			interactive_waiting,
 			batch_job,
+			batch_stops,
 			batch_peak_bytes,
 		},
 		readable,
@@ -653,6 +665,7 @@ mod tests {
 	fn the_peak_is_declared_until_measured_and_a_garbled_file_is_unreadable() {
 		let batch = |job, peak| Batch {
 			job,
+			stops: Number::Absent,
 			peak,
 			attempting: false,
 			attempt_seen: false,
@@ -679,6 +692,32 @@ mod tests {
 		let (signals, readable) = signals_of(&batch(Number::Absent, Number::Value(0)));
 		assert_eq!(signals.batch_peak_bytes, None, "a peak of nothing is no measurement");
 		assert!(!readable.peak);
+	}
+
+	/// LA4, LA6: the stops a job was counted before it gave its turn are read
+	/// with it, so the third is stuck though the first two were under
+	/// another id; and a count that cannot be read admits nothing.
+	#[tokio::test]
+	async fn a_job_brings_the_stops_it_had_before_it_gave_its_turn() {
+		let dir = tempfile::tempdir().unwrap();
+		let paths = paths(dir.path());
+		std::fs::write(paths.status.join(JOB), "7\n").unwrap();
+		std::fs::write(paths.status.join(STOPS), "3\n").unwrap();
+		let mut lane = Lane::new();
+		let ticked = lane.tick(&paths, &Interactive::default(), 1).await;
+		assert_eq!((ticked.decision.stops, ticked.decision.stuck), (3, true));
+		assert!(decision_file(&paths).contains("stops=3\nstuck=true\n"), "and the worker is told");
+		std::fs::write(paths.status.join(STOPS), "three\n").unwrap();
+		let ticked = lane.tick(&paths, &Interactive::default(), 2).await;
+		assert!(
+			!ticked.readable.job && ticked.signals.batch_peak_bytes.is_none(),
+			"a count that cannot be read is never room"
+		);
+		assert_eq!(ticked.decision.why, Why::Unknown);
+		std::fs::remove_file(paths.status.join(JOB)).unwrap();
+		std::fs::write(paths.status.join(STOPS), "3\n").unwrap();
+		let ticked = lane.tick(&paths, &Interactive::default(), 3).await;
+		assert_eq!((ticked.decision.stops, ticked.decision.stuck), (0, false), "with no job they are nobody's");
 	}
 
 	fn signals_of(batch: &Batch) -> (Signals, Readable) {
@@ -709,6 +748,7 @@ mod tests {
 	fn no_psi_or_no_meminfo_is_unreadable() {
 		let batch = Batch {
 			job: Number::Absent,
+			stops: Number::Absent,
 			peak: Number::Absent,
 			attempting: false,
 			attempt_seen: false,

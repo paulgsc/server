@@ -136,6 +136,9 @@ whole "$SCRATCH/verb" "0 run"
       if [ "$verb" != hold ]; then
         cat "$root/renders/call-worker/job" 2> /dev/null >> "$SCRATCH/saw" || echo none >> "$SCRATCH/saw"
         why=test room=
+        # As the real lane, a job's stops are counted on from what it brings
+        # (LA4, LA6); $SCRATCH/stopped is a count the case sets.
+        stops=$(cat "$SCRATCH/stopped" 2> /dev/null || cat "$root/renders/call-worker/job.stops" 2> /dev/null || echo 0)
         # `room <bytes>`: as the real lane, it runs a job whose need (its
         # peak) fits, and says memory for one that does not (LA2).
         if [ "$verb" = room ]; then
@@ -144,7 +147,7 @@ whole "$SCRATCH/verb" "0 run"
           if [ "$peak" -le "$room" ]; then verb=run why=clear; else verb=stop why=memory; fi
           room="room=$room"
         fi
-        printf 'verb=%s\nwhy=%s\nstops=0\nstuck=false\nat=%s\n%s\n' "$verb" "$why" "$at" "$room" > "$root/renders/call-worker/.lane" &&
+        printf 'verb=%s\nwhy=%s\nstops=%s\nstuck=false\nat=%s\n%s\n' "$verb" "$why" "$stops" "$at" "$room" > "$root/renders/call-worker/.lane" &&
           mv "$root/renders/call-worker/.lane" "$root/renders/call-worker/lane"
       fi
       whole "$SCRATCH/wrote" "$n"
@@ -1171,7 +1174,6 @@ echo "$GIB" > "$ROOT/renders/report-worker/need"
 lane_says "room $(( 2 * GIB + BESIDE_BYTES ))"
 use_job conversation
 WORK_MAX_MB=1
-GAVE=()
 { run_job conversation; prune_work conversation c.talk.v1.video; } > "$SCRATCH/pass.out" 2>&1 &
 PASS=$!
 within bash -c '! kill -0 "$1" 2> /dev/null' _ "$PASS"
@@ -1201,7 +1203,6 @@ echo "$GIB" > "$ROOT/renders/report-worker/need"
 lane_says "room $(( 2 * GIB + BESIDE_BYTES ))"
 use_job conversation
 WORK_MAX_MB=1
-GAVE=()
 {
   run_job conversation
   gives a.talk.v1.podcast 2
@@ -1217,6 +1218,84 @@ check "LA6: each of one need gave its turn, one a pass" \
   test "$(grep -o '^the conversation of .* gives its turn' "$SCRATCH/pass.out" | sed 's/^the conversation of //; s/ gives.*//' | tr '\n' ' ')" = "b.talk.v1.podcast a.talk.v1.podcast "
 check "LA6: and the first to give still has its work" test -e "$ROOT/renders/conversation-essay-work/b.talk.v1.podcast/bulk"
 use_job call
+
+# LA6: a job that gives its turn goes on from its counts of stops and of
+# restarts under its new id, though the worker itself restarted between, so
+# one that kills its container is failed at RESTARTS and one that never fits is
+# called stuck (LA4; the lane's half is file_host's own test).
+fresh turns-counts 2026-10-30
+mkdir -p "$ROOT/report-weeks" "$ROOT/renders/call-worker" "$ROOT/renders/report-worker" "$ROOT/renders/call-work/2026-10-30/steps"
+echo kept > "$ROOT/renders/call-work/2026-10-30/steps/said"
+echo '{}' > "$ROOT/report-weeks/2026-W46.json"
+echo $(( 3 * GIB )) > "$ROOT/renders/call-worker/need"
+echo "$GIB" > "$ROOT/renders/report-worker/need"
+lane=$ROOT/renders/call-worker
+killed_under() {
+  echo "$1" > "$lane/job"
+  printf 'id=%s\nkind=call\nkey=2026-10-30\nsince=1794000000\nstate=rendering\nstate_since=1794000000\nyields=0\nran=0\nrestarts=%s\n' "$1" "$2" > "$lane/job.state"
+}
+in_the_job() {
+  grep -qx "$1" "$lane/job.state" 2> /dev/null
+}
+# Its container dies under it for the first time; it is stopped twice, and
+# gives its turn.
+killed_under 42 0
+echo 2 > "$SCRATCH/stopped"
+lane_says "room $(( 2 * GIB + BESIDE_BYTES ))"
+resume_left > "$SCRATCH/pass.out" 2>&1 &
+PASS=$!
+within bash -c '! kill -0 "$1" 2> /dev/null' _ "$PASS"
+kill "$PASS" 2> /dev/null
+wait "$PASS" 2> /dev/null
+rm "$SCRATCH/stopped"
+check "LA6: the call gave its turn" grep -q "^the call of 2026-10-30 gives its turn" "$SCRATCH/pass.out"
+check "LA6: and left no job in the lane" test ! -e "$lane/job" -a ! -e "$lane/job.stops"
+# The worker is started again, and with nothing that fits it waits in place.
+rm "$ROOT/report-weeks/2026-W46.json"
+use_job call
+render_one call 2026-10-30 > "$SCRATCH/pass.out" 2>&1 &
+PASS=$!
+check "LA6: under its new id it was left by the one restart it had" within in_the_job restarts=1
+check "LA6: that id is new" bash -c '! grep -qx id=42 "$1"' _ "$lane/job.state"
+check "LA6: and it brings the lane its two stops" test "$(cat "$lane/job.stops" 2> /dev/null)" = 2
+within job_state_is waiting
+kill -9 "$PASS"
+wait "$PASS" 2> /dev/null
+# Killed under it again, it gives its turn a second time.
+echo '{}' > "$ROOT/report-weeks/2026-W46.json"
+resume_left > "$SCRATCH/pass.out" 2>&1 &
+PASS=$!
+within bash -c '! kill -0 "$1" 2> /dev/null' _ "$PASS"
+kill "$PASS" 2> /dev/null
+wait "$PASS" 2> /dev/null
+check "LA6: it gave its turn again" grep -q "^the call of 2026-10-30 gives its turn" "$SCRATCH/pass.out"
+rm "$ROOT/report-weeks/2026-W46.json"
+use_job call
+render_one call 2026-10-30 > "$SCRATCH/pass.out" 2>&1 &
+PASS=$!
+check "LA6: left by two now" within in_the_job restarts=2
+kill -9 "$PASS"
+wait "$PASS" 2> /dev/null
+resume_left > "$SCRATCH/pass.out" 2>&1 &
+PASS=$!
+within bash -c '! kill -0 "$1" 2> /dev/null' _ "$PASS"
+kill "$PASS" 2> /dev/null
+wait "$PASS" 2> /dev/null
+check "LA6: the third restart across two turns is a failure (#740)" \
+  grep -q "was left by 3 restarts the worker was not asked for" "$lane/2026-10-30.failed.log"
+use_job call
+# An input that changed since is another render: neither count is its.
+JOB_RESTARTS=2 LANE_STOPS=2
+mkdir -p "$WORK"
+keep_counts call 2026-10-30
+take_counts call 2026-10-30
+check "LA6: what a job left as it gave its turn is read back" test "$GAVE_STOPS/$GAVE_RESTARTS" = 2/2
+echo '{"changed":true}' > "$ROOT/weeks/2026-10-30.json"
+take_counts call 2026-10-30
+check "LA6: never for an input that changed since" test "$GAVE_STOPS/$GAVE_RESTARTS" = 0/0
+rm "$ROOT/weeks/2026-10-30.json"
+run_job call > "$SCRATCH/pass.out" 2>&1
+check "LA6: and it goes with an episode no longer held" test ! -e "$WORK/.2026-10-30.gave"
 
 # A week let go while it waits for room.
 fresh let-go-waiting 2026-10-30

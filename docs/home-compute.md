@@ -57,7 +57,8 @@ says what holds it, or **Planned** with its issue where nothing does yet.
 3. **A yield is never a failure, and resumed work never pays twice for a
    step it kept.** A pause or a stop leaves no `failed.log`, and the job
    resumes from its step cache under the same id. One that then gives its
-   turn (LA6) resumes from it too, as a new job under a new id. Held by
+   turn (LA6) resumes from it too, as a new job under a new id that goes on
+   from its counts of stops and restarts. Held by
    `render-calls.test.sh`'s pause and stop cases (L4c, #708). Seeing the
    steps that were paid twice is L7 (#712, **Planned**).
 4. **A collision never becomes a recorded result, within a bound.** A
@@ -264,8 +265,10 @@ code. What it promises, each held by a test in `crates/lane/src/tests.rs`:
   keeps through pauses and evacuations until the job finishes or is given
   up. From the policy's `stuck_after` (at least one) in a row the decision
   says the job is stuck, so one that never fits is reported, not retried
-  silently. A tick with another id, or none, starts the count again, so one
-  job's stops are never another's and an idle lane is never stuck.
+  silently. A tick with another id starts the count at the stops that job
+  brings from a turn it gave (LA6), else at zero, and a tick with none at
+  zero, so one job's stops are never another's and an idle lane is never
+  stuck.
 
 A kernel without PSI (`/proc/pressure` missing) leaves the pressure signal
 unreadable, and under LA2 batch work then never runs: home's kernel must have
@@ -435,12 +438,18 @@ way; CI runs it on every PR.
   what can go before it is the episodes already waiting and the few a week
   that arrive. A kind never measured is never given a turn this way, since
   only the lane knows what it takes it for, but it does give its own. It is
-  asked again as a new job, under a new id: its counts of stops (LA4) and of
-  restarts it was left by (#740), its `yields` and its `ran` start again, and
-  a kind never measured is not measured by that job (LA5: it did not make
-  every step). Its work is not removed for `WORK_MAX_MB` until it is asked
-  again, unless the worker restarts meanwhile. Each
-  turn it gives is another episode's, so neither count is put off for good.
+  asked again as a new job, under a new id. Its counts of stops (LA4) and of
+  restarts it was left by (#740) go on: they are kept beside its work, in
+  `.<key>.gave` in its kind's work folder, until it is asked again or its
+  input changes, and its new job names its stops to the lane in `job.stops`,
+  written before `job`. So a render that never fits is still called stuck,
+  and one that kills its container still fails. One that can't write them
+  keeps its place. While that file is there its work is not removed for
+  `WORK_MAX_MB`, across a restart too. Its `yields` and its `ran` start
+  again, and if it had made some of its steps, it is no measure of a kind
+  never measured (LA5). A stuck job that gives its turn is named only for
+  moments, so `LaneStuck` may first speak of it when it next runs or keeps
+  its place.
 - **It reads the decision every 2 s** while a job waits or runs.
   - `pause` freezes the recorder and every process under it (SIGSTOP; SIGCONT
     on `run`). The tree is read from `/proc`, not the process group:
@@ -461,7 +470,8 @@ way; CI runs it on every PR.
     away (`job` removed) until the lane writes a decision without it, then
     named again under the same id. The lane checks room only for a job it
     has not seen running (LA2), so this is what makes it check before the
-    job takes its memory again. Its count of stops starts again (LA4); a
+    job takes its memory again. Its count of stops starts again, at what it
+    brought from a turn it gave (LA4); a
     stop the lane decided never goes this way, so a job that never fits is
     still counted to stuck. A restart in the moment the job is taken away
     loses its id: it comes back as a new job, its count, `yields` and `ran`

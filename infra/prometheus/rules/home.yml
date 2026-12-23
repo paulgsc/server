@@ -922,7 +922,8 @@ groups:
         # LA4: the render in progress was stopped for memory or pressure
         # three times in a row (call_weeks::lane::POLICY.stuck_after). The
         # lane decides this, so no wait is added: a job stays stuck until
-        # the worker finishes or gives it up, and a new job starts at zero.
+        # the worker finishes or gives it up. One that gives its turn brings
+        # its stops back with it (LA6); any other new job starts at zero.
         expr: |
           max(lane_stuck) == 1
         labels:
