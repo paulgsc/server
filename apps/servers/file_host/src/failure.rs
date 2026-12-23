@@ -414,6 +414,19 @@ steps! {
 	/// restart after the scoreboard dropped it lets it go unread, and its
 	/// bites are then `bite-matched/no_final`'s past a day.
 	GameFeedShortFinal => GameFeed, "short_final", open;
+	/// Open: things the feed asks ESPN for (the scoreboard, a game's summary,
+	/// a team's season) whose newest `200` did not read as what was asked:
+	/// kept raw, and asked again, backing off. ESPN's shape has most likely
+	/// changed, so the plays of a live game are missed meanwhile (#1185). A season
+	/// answered `not_asked` (no game in it, or no team's or another's) is not
+	/// one: out of season that is ordinary, so it is the dashboard's alone. Held until the next read of it, which
+	/// for a season waits out a game followed and its backoff, a day at most.
+	GameFeedUnreadable => GameFeed, "unreadable", open;
+	/// Open: games live by the scoreboard or their own summary whose newest
+	/// summary held no play: its drives missing, or not where the feed reads
+	/// them. A game's first minutes are
+	/// one too, well inside the 2 hours `HomeFailuresOpen` waits (#1185).
+	GameFeedNoPlays => GameFeed, "no_plays", open;
 	/// Open: bites no pass has matched, said more than
 	/// `reconcile::OVERDUE` ago, of a game home fetched but holds no final
 	/// for, so the reconciler skips it every pass (paulgsc/server#1347). In

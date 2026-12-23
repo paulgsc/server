@@ -159,7 +159,9 @@ says what holds it, or **Planned** with its issue where nothing does yet.
    subject is tried again only at its next eligibility (`no_device_accepted`),
    and a walk render the clips pass rejected and removed (`walk_rejected`);
    a level for either would read 0 at the next pass while nothing was fixed
-   (Codex on #1221). The open steps beyond the mailbox's (#1179, #809): the
+   (Codex on #1221). The open steps beyond the mailbox's (#1179, #809): an
+   ESPN answer that does not read and a live game with no plays (`game-feed`'s
+   `unreadable` and `no_plays`, #1185), the
    call's, the report weeks' and the cards essays' render
    signals a tick could not read (`report-weeks` and `cards-essays`
    `observe`, #1227; each also when its worker's last pass does not
