@@ -202,9 +202,11 @@ pub(crate) async fn run_once_telling<H: Hear>(
 				pass.cancelled = true;
 				break;
 			}
-			// The engine panicked: a failure of this note, kept as one.
+			// The engine panicked: a failure of this note, kept as one. Only a
+			// build that unwinds gets here: release aborts on a panic, so on
+			// home the process ends and hears the note again (#1186).
 			Err(_) => Heard {
-				outcome: Outcome::Failed,
+				outcome: super::engine::engine_failed("the engine panicked"),
 				duration_ms: None,
 				measures: None,
 				work: Work::none(),
@@ -424,8 +426,8 @@ mod tests {
 	const SAID: &str = "the particle 은 again, said out loud";
 
 	/// Hears the audio's own bytes: `silence` is silent, `noise` does not
-	/// decode, `slow` runs to its deadline, `stop` shuts the server down
-	/// midway, and anything else is heard as [`SAID`].
+	/// decode, `slow` runs to its deadline, `broken engine` panics, `stop` shuts
+	/// the server down midway, and anything else is heard as [`SAID`].
 	struct Fake {
 		heard: Mutex<Vec<Vec<u8>>>,
 		/// How each note heard was decoded, in the order heard.
@@ -462,6 +464,7 @@ mod tests {
 			let outcome = match audio {
 				b"silence" => Outcome::Silent,
 				b"noise" => Outcome::Unreadable,
+				b"broken engine" => panic!("the engine broke"),
 				b"slow" => {
 					while Instant::now() < deadline {
 						std::thread::sleep(Duration::from_millis(5));
@@ -952,6 +955,23 @@ mod tests {
 		.unwrap();
 		assert_eq!(done.kept, ["unreadable", "silent", "heard"]);
 		assert_eq!(*told.lock().unwrap(), [3], "told once, for the one heard, after it was heard");
+	}
+
+	/// #1184: an engine that panics is one failure counted, kept as one failed
+	/// attempt; a note that does not decode counts nothing.
+	#[tokio::test]
+	async fn an_engine_that_panics_is_counted_once_and_kept_as_failed() {
+		let pool = pool().await;
+		let recorder = metrics_util::debugging::DebuggingRecorder::new();
+		let snapshotter = recorder.snapshotter();
+		let _recording = metrics::set_default_local_recorder(&recorder);
+		note(&pool, A, "breaks", "2026-10-25T01:00:00.000Z", b"broken engine").await;
+		note(&pool, A, "noise", "2026-10-25T02:00:00.000Z", b"noise").await;
+		let cancel = CancellationToken::new();
+		let done = pass(&pool, &Fake::new(&cancel), Duration::from_secs(60), &cancel).await;
+		assert_eq!(done.kept, ["failed", "unreadable"]);
+		let step = crate::failure::Step::TranscribeEngine;
+		assert_eq!(crate::failure::counted::failures(&snapshotter, step), Some(1));
 	}
 
 	/// Every stored note gets a transcript or a failure, oldest first; a
