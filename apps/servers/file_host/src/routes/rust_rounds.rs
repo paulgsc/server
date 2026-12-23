@@ -23,12 +23,16 @@
 //!                          201 added, 200 the same bytes again, 409 another body, 422 why,
 //!                          413 past `ROUND_CEILING` + 1 bytes, refused before it is read whole
 //!
-//! PUT /rust-weeks/:id/sent        → { change, sent }: the body is the phone's `WeekSent`, the
+//! PUT /rust-weeks/:id/sent?over=  → { change, sent }: the body is the phone's `WeekSent`, the
 //!                                   week's draft until its deadline; 201 added, 200 replaced (a
 //!                                   later `at`), unchanged (the same value) or superseded (an
 //!                                   earlier `at`; `sent` is the draft that stands), 409 another
 //!                                   body at the draft's `at`, 422 why (an `at` after the deadline,
-//!                                   or home's clock past it: the week is final), 404 no week
+//!                                   or home's clock past it: the week is final), 404 no week.
+//!                                   `over`, optional, is the `at` of the draft the send was
+//!                                   joined over, or `none`: when home holds another, 412
+//!                                   `{ error, sent: the draft that stands, whole | null }` and
+//!                                   nothing is written, unless the draft is this very send
 //! PUT /rust-weeks/:id/pastes/:at  → { change, paste: { at, text, note } }: the body is a paste, `{ at, text, note }`;
 //!                                   201 added, 200 the same again, 409 another, 422 why, 404
 //! GET /rust-weeks/:id/record      → { week, opens, due, closed,

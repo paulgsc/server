@@ -1352,7 +1352,7 @@ mod tests {
 			hand_offs: Vec::new(),
 		};
 		let mut conn = pool.acquire().await.unwrap();
-		rust_round_repo::sent::put_draft(&mut conn, ME, &sent, BEFORE).await.unwrap();
+		rust_round_repo::sent::put_draft(&mut conn, ME, &sent, None, BEFORE).await.unwrap();
 	}
 
 	/// The take, as the phone sends it home, with the words home heard in it.
@@ -2278,7 +2278,9 @@ mod tests {
 			passed: vec![String::from("a-conflict")],
 			passed_reads: Vec::new(),
 		};
-		rust_round_repo::draft::put_draft(&mut pool.acquire().await.unwrap(), ME, &sent, BEFORE).await.unwrap();
+		rust_round_repo::draft::put_draft(&mut pool.acquire().await.unwrap(), ME, &sent, None, BEFORE)
+			.await
+			.unwrap();
 		for (note, of_ref) in [("note-iw", "2026-w46:about-you"), ("note-read", "2026-w46:read:intro")] {
 			sqlx::query(
 				"INSERT INTO voice_note (subject_id, note_id, of_kind, of_ref, recorded_at, content_type, size, sha256, stored_at)

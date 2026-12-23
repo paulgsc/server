@@ -71,10 +71,12 @@ struct OpenRefusal {
 	open: Span,
 }
 
+/// The `error` of a refusal that carries what stands beside it, as
+/// `FileHostError`'s envelope words one.
 #[derive(Debug, Serialize)]
-struct RefusalBody {
-	code: &'static str,
-	message: &'static str,
+pub(crate) struct RefusalBody {
+	pub code: &'static str,
+	pub message: &'static str,
 }
 
 fn refused(err: SpanError) -> Result<Response, FileHostError> {

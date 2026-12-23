@@ -32,20 +32,19 @@
 //! (invariant 6).
 
 use crate::handlers::rust_rounds::{mailbox_failure, now, tagged, unreadable, WeekEntry, WeekList};
-use crate::handlers::rust_week_record::SentAt;
+use crate::handlers::rust_week_record::{draft_refused, SentAt, SentQuery};
 use crate::subject::Paired;
 use crate::FileHostError;
 use axum::{
 	body::Bytes,
-	extract::{Path, State},
+	extract::{Path, Query, State},
 	http::{HeaderMap, StatusCode},
 	response::{IntoResponse, Response},
 	Json,
 };
 use rust_round_repo::draft::{self, DraftChange, Kind};
 use rust_round_repo::interview::{self, Rung, Sent, Week};
-use rust_round_repo::sent::SENT_TWICE;
-use rust_round_repo::{instant_order, RoundError, LIST_LIMIT};
+use rust_round_repo::{instant_order, LIST_LIMIT};
 use serde::Serialize;
 use serde_json::value::RawValue;
 use sqlx::{Connection, SqliteConnection, SqlitePool};
@@ -275,17 +274,26 @@ pub(crate) async fn get_week(paired: Paired, State(db): State<SqlitePool>, heade
 ///
 /// The week's draft until its deadline, in a `BEGIN IMMEDIATE`
 /// transaction. A send refused because the week is final makes it final
-/// first.
+/// first. With `?over=`, it is kept only when that names the draft home
+/// holds.
 ///
 /// # Errors
 /// 401 without a session, 403 for a browser's or from an untrusted origin,
 /// 404 for a week the caller's subject does not hold, 422 naming each
 /// refused field (`at` after the deadline, and `week` once home's clock is
-/// past it, among them), 409 for another body at the draft's moment, 500 for
-/// a storage failure.
+/// past it, among them, and an `over` that names no draft), 412 with the
+/// draft that stands when `over` names another, 409 for another body at the
+/// draft's moment, 500 for a storage failure.
 #[axum::debug_handler(state = crate::AppState)]
 #[instrument(name = "interview_week_sent_put", skip_all, fields(otel.kind = "server"))]
-pub(crate) async fn put_sent(paired: Paired, State(db): State<SqlitePool>, Path(id): Path<String>, body: Bytes) -> Result<Response, FileHostError> {
+pub(crate) async fn put_sent(
+	paired: Paired,
+	State(db): State<SqlitePool>,
+	Path(id): Path<String>,
+	Query(query): Query<SentQuery>,
+	body: Bytes,
+) -> Result<Response, FileHostError> {
+	let over = query.over()?;
 	let subject = paired.subject.as_str();
 	let mut tx = db.begin_with("BEGIN IMMEDIATE").await?;
 	// Read once the write lock is held, as Rust Rounds' send does: a
@@ -307,10 +315,10 @@ pub(crate) async fn put_sent(paired: Paired, State(db): State<SqlitePool>, Path(
 			return Err(FileHostError::unprocessable_entity(problems));
 		}
 	};
-	let (change, sent) = draft::put_draft(&mut tx, subject, &sent, &now).await.map_err(|err| match err {
-		RoundError::Rewritten => FileHostError::Conflict(SENT_TWICE),
-		RoundError::Storage(err) => FileHostError::Sqlite(err),
-	})?;
+	let (change, sent) = match draft::put_draft(&mut tx, subject, &sent, over, &now).await {
+		Ok(kept) => kept,
+		Err(err) => return draft_refused(err),
+	};
 	tx.commit().await?;
 	let status = if change == DraftChange::Added { StatusCode::CREATED } else { StatusCode::OK };
 	Ok((status, Json(SentWritten { change: change.as_str(), sent })).into_response())
@@ -706,6 +714,48 @@ mod tests {
 		);
 	}
 
+	/// A send that names the draft it was joined over is kept only over that
+	/// one: over another, `412` with the draft that stands, whole, and nothing
+	/// written; `none` against a held draft is such a send; without `over`, as
+	/// before (paulgsc/server#1653).
+	#[tokio::test]
+	async fn a_send_joined_over_another_draft_is_answered_with_the_one_that_stands() {
+		const SENT: &str = "/interview-weeks/2026-w47/sent";
+		let state = state().await;
+		let phone = session(&state, A, Carrier::Bearer).await;
+		hold_week(&state.pool, A, 1, "2026-w47", (&days(-3), &days(5))).await;
+		let app = module().into_table_router().with_state(state);
+		let over = |at: &str| String::from(SENT) + "?over=" + at;
+		let at = [days(-2), days(-1), days(0)];
+		let [first, second, third] = [0, 1, 2].map(|n| sent("2026-w47", &at[n], &at[0]));
+		let value = |body: &[u8]| serde_json::from_slice::<Value>(body).unwrap();
+
+		let (status, _, answer) = call(&app, Method::PUT, &over(&at[0]), Some(&phone), None, &first).await;
+		assert_eq!((status, &answer["sent"]), (StatusCode::PRECONDITION_FAILED, &Value::Null), "home holds none");
+		let (status, _, answer) = call(&app, Method::PUT, &over("none"), Some(&phone), None, &first).await;
+		assert_eq!((status, &answer["change"]), (StatusCode::CREATED, &json!("added")));
+		let (status, _, answer) = call(&app, Method::PUT, &over(&at[0]), Some(&phone), None, &second).await;
+		assert_eq!((status, &answer["change"]), (StatusCode::OK, &json!("replaced")));
+		for joined in ["none", &at[0]] {
+			let (status, _, answer) = call(&app, Method::PUT, &over(joined), Some(&phone), None, &third).await;
+			assert_eq!(status, StatusCode::PRECONDITION_FAILED, "{answer}");
+			assert_eq!((&answer["error"]["code"], &answer["sent"]), (&json!("precondition_failed"), &value(&second)));
+			let (_, _, record) = call(&app, Method::GET, "/interview-weeks/2026-w47/record", Some(&phone), None, b"").await;
+			assert_eq!(record["sent"]["at"], json!(at[1]), "nothing was written");
+		}
+		let (status, _, answer) = call(&app, Method::PUT, &over("yesterday"), Some(&phone), None, &third).await;
+		assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+		assert!(answer["error"]["details"]["over"].is_array(), "{answer}");
+		let (status, _, answer) = call(&app, Method::PUT, SENT, Some(&phone), None, &third).await;
+		assert_eq!((status, &answer["change"]), (StatusCode::OK, &json!("replaced")), "a phone that does not say");
+		// Without `over`, both answers that write nothing carry the draft that
+		// stands, whole: the phone's way to read it (paulgsc/some-ui#4049).
+		for (body, change) in [(&first, "superseded"), (&third, "unchanged")] {
+			let (status, _, answer) = call(&app, Method::PUT, SENT, Some(&phone), None, body).await;
+			assert_eq!((status, &answer["change"], &answer["sent"]), (StatusCode::OK, &json!(change), &value(&third)));
+		}
+	}
+
 	/// A real job step's session (paulgsc/some-ui#3844) is got, sent and
 	/// recorded by its id as a week is, by a week's rules: a send before its
 	/// due is the draft, one after it is refused.
@@ -763,7 +813,9 @@ mod tests {
 		// Sent while the week was open, as home's clock read then.
 		let at = days(-3);
 		let held = rust_round_repo::interview::read_sent(&sent("2026-w46", &at, &days(-4)), &week, &at).unwrap();
-		rust_round_repo::draft::put_draft(&mut state.pool.acquire().await.unwrap(), A, &held, &at).await.unwrap();
+		rust_round_repo::draft::put_draft(&mut state.pool.acquire().await.unwrap(), A, &held, None, &at)
+			.await
+			.unwrap();
 		let pool = state.pool.clone();
 		let app = module().into_table_router().with_state(state);
 		// A send refused for the deadline makes the week final first.
@@ -861,7 +913,9 @@ mod tests {
 		let mut body: Value = serde_json::from_slice(&sent("2026-w46", &at, &days(-7))).unwrap();
 		body["answers"][0]["take"] = json!("t2");
 		let held = rust_round_repo::interview::read_sent(body.to_string().as_bytes(), &week, &at).unwrap();
-		rust_round_repo::draft::put_draft(&mut state.pool.acquire().await.unwrap(), A, &held, &at).await.unwrap();
+		rust_round_repo::draft::put_draft(&mut state.pool.acquire().await.unwrap(), A, &held, None, &at)
+			.await
+			.unwrap();
 		let pool = state.pool.clone();
 		let audio = |id: &'static str| {
 			let pool = pool.clone();

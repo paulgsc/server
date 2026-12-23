@@ -1696,6 +1696,63 @@ mod tests {
 		assert_eq!(record["sent"]["draft"], json!(false), "the final stands");
 	}
 
+	/// A send that names the draft it was joined over is kept only over that
+	/// one: over another, `412` with the draft that stands, whole, and nothing
+	/// written (paulgsc/server#1653). A send whose first answer was lost is
+	/// still `unchanged`, and a final week is refused as before.
+	#[tokio::test]
+	async fn a_send_joined_over_another_draft_is_answered_with_the_one_that_stands() {
+		const OPEN_SENT: &str = "/rust-weeks/2026-w53/sent";
+		let state = state().await;
+		let pool = state.pool.clone();
+		let phone = session(&state, A, Carrier::Bearer).await;
+		let app = module().into_table_router().with_state(state);
+		hold_dated_week(&pool, A, 1, "2026-w53", "2026-10-12T00:00:00-07:00", "2099-12-31T23:59:00-08:00").await;
+		let over = |at: &str| String::from(OPEN_SENT) + "?over=" + at;
+		let (first_at, second_at, third_at) = ("2026-10-20T09:00:00.000Z", "2026-10-21T09:00:00.000Z", "2026-10-22T09:00:00.000Z");
+		let [first, second, third] = [first_at, second_at, third_at].map(|at| sent_of("2026-w53", at));
+		let value = |body: &[u8]| serde_json::from_slice::<Value>(body).unwrap();
+
+		let (status, _, put) = call(&app, Method::PUT, &over(first_at), Some(&phone), None, &first).await;
+		assert_eq!((status, &put["sent"]), (StatusCode::PRECONDITION_FAILED, &Value::Null), "home holds none");
+		let (status, _, put) = call(&app, Method::PUT, &over("none"), Some(&phone), None, &first).await;
+		assert_eq!((status, &put["change"]), (StatusCode::CREATED, &json!("added")));
+		// The draft's moment at another offset, its `+` and `:` encoded.
+		let (status, _, put) = call(&app, Method::PUT, &over("2026-10-20T10%3A00%3A00%2B01%3A00"), Some(&phone), None, &second).await;
+		assert_eq!((status, &put["change"]), (StatusCode::OK, &json!("replaced")), "{put}");
+		let (status, _, put) = call(&app, Method::PUT, &over(first_at), Some(&phone), None, &second).await;
+		assert_eq!((status, &put["change"]), (StatusCode::OK, &json!("unchanged")), "its first answer was lost");
+		for joined in ["none", first_at] {
+			let (status, _, put) = call(&app, Method::PUT, &over(joined), Some(&phone), None, &third).await;
+			assert_eq!(status, StatusCode::PRECONDITION_FAILED, "{put}");
+			assert_eq!((&put["error"]["code"], &put["sent"]), (&json!("precondition_failed"), &value(&second)));
+			let (_, _, record) = call(&app, Method::GET, "/rust-weeks/2026-w53/record", Some(&phone), None, b"").await;
+			assert_eq!(record["sent"]["at"], json!(second_at), "nothing was written");
+		}
+		let (status, _, refused) = call(&app, Method::PUT, &over(""), Some(&phone), None, &third).await;
+		assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+		assert!(refused["error"]["details"]["over"].is_array(), "{refused}");
+		let (status, _, put) = call(&app, Method::PUT, OPEN_SENT, Some(&phone), None, &third).await;
+		assert_eq!((status, &put["change"]), (StatusCode::OK, &json!("replaced")), "a phone that does not say");
+		// Without `over`, both answers that write nothing carry the draft that
+		// stands, whole: the phone's way to read it (paulgsc/some-ui#4049).
+		for (body, change) in [(&first, "superseded"), (&third, "unchanged")] {
+			let (status, _, put) = call(&app, Method::PUT, OPEN_SENT, Some(&phone), None, body).await;
+			assert_eq!((status, &put["change"], &put["sent"]), (StatusCode::OK, &json!(change), &value(&third)));
+		}
+
+		sqlx::query("INSERT INTO rust_week_final (subject_id, week_id, sent_at, body, received_at) VALUES (?1, '2026-w53', ?2, ?3, 'then')")
+			.bind(A)
+			.bind(third_at)
+			.bind(value(&third).to_string())
+			.execute(&pool)
+			.await
+			.unwrap();
+		let (status, _, refused) = call(&app, Method::PUT, &over("none"), Some(&phone), None, &second).await;
+		assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{refused}");
+		assert!(refused["error"]["details"]["week"].is_array(), "{refused}");
+	}
+
 	/// RR35 (paulgsc/some-ui#4057): a send's hand-offs are kept with it and
 	/// read back on the week's record under their ticket, oldest first, each
 	/// with its return; a ticket never handed off has no `handOffs`, and a

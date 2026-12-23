@@ -564,9 +564,9 @@ mod tests {
 		let week = read(week_body().to_string().as_bytes()).unwrap();
 		let first = read_sent(sent_body(OPEN).to_string().as_bytes(), &week, OPEN).unwrap();
 		let later = read_sent(sent_body("2026-11-18T09:00:00.000Z").to_string().as_bytes(), &week, "2026-11-18T09:00:00.000Z").unwrap();
-		assert_eq!(put_draft(&mut conn, "a", &first, OPEN).await.unwrap().0, DraftChange::Added);
-		assert_eq!(put_draft(&mut conn, "a", &later, OPEN).await.unwrap().0, DraftChange::Replaced);
-		assert_eq!(put_draft(&mut conn, "a", &first, OPEN).await.unwrap(), (DraftChange::Superseded, later.clone()));
+		assert_eq!(put_draft(&mut conn, "a", &first, None, OPEN).await.unwrap().0, DraftChange::Added);
+		assert_eq!(put_draft(&mut conn, "a", &later, None, OPEN).await.unwrap().0, DraftChange::Replaced);
+		assert_eq!(put_draft(&mut conn, "a", &first, None, OPEN).await.unwrap(), (DraftChange::Superseded, later.clone()));
 		let rust: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM rust_week_draft").fetch_one(&mut *conn).await.unwrap();
 		assert_eq!(rust, 0, "an interview send is not a Rust Rounds draft");
 		assert!(!finalize(&mut conn, Kind::Interview, "a", "2026-w47", DUE, OPEN).await.unwrap());
