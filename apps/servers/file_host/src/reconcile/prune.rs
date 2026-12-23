@@ -6,24 +6,22 @@
 //! generated". A live game's summary is a new body at nearly every play, and
 //! after the game only a few are ever read again. [`plan`] works out which:
 //!
-//! - **Only summaries and scoreboards kept with a 200 may go.** A season is
-//!   about one a day and a refusal is small: all stay.
-//! - **Each UTC day's first and last scoreboard stay.** A bite said with no
-//!   game named is placed by the boards of its week ([`super::place`]), late
-//!   ones and those placed again after an engine bump included; the first of
-//!   a day is the last week's, on the day ESPN moves to the next.
+//! - **Only summaries kept with a 200 may go.** Every scoreboard stays, for
+//!   now: they are a fortieth of the bytes, and place a bite said with no game
+//!   named ([`super::place`]) however late it comes. A season is about one a
+//!   day and a refusal is small: all stay.
+//! - **A summary that did not read stays:** nothing it said is kept, and a later
+//!   reading may read it.
 //! - **Each game's newest summary stays:** a bite is matched only once it is
 //!   a whole final, and again after an engine bump.
-//! - **Around each bite of a game,** on home's clock, every summary of it and
-//!   every scoreboard fetched within [`AROUND`] of it stays, and the newest of
-//!   each before that: matching
-//!   reads the game as it was when the bite was said, which ESPN no longer
-//!   serves.
+//! - **Around each bite of a game,** on home's clock, every summary of it
+//!   fetched within [`AROUND`] of it stays, and the newest before that:
+//!   matching reads the game as it was when the bite was said, which ESPN no
+//!   longer serves.
 //! - **A game whose bites are not settled keeps every summary:** one with a
-//!   bite and no whole final, or a bite whose row does not read, which keeps
-//!   every scoreboard too.
+//!   bite and no whole final, or a bite whose row does not read.
 //! - **Everything within `POST_GRACE` of a bite no game holds stays,** in
-//!   every game, and the newest scoreboard before that: a bite said with no
+//!   every game: a bite said with no
 //!   game named, settled or not, since an engine bump decides it again under
 //!   the teams chosen then; a game recording with no bite row; a bite row with
 //!   no recording. By the phone's clock and, where measured, by home's.
@@ -31,21 +29,39 @@
 //!   moment log falls back to it (`handlers::games::moment_log`).
 //! - **The last [`RECENT`] stay,** since a phone may send a bite days late.
 //!
-//! **The check** is the reading itself, made twice: over every body, then with
-//! `game_feed_body` shadowed by a temporary view of only what would stay. The
-//! production reads name the table unqualified and `SQLite` looks a name up in
-//! `temp` first, so the second is the same code reading what the prune would
-//! leave. What each summary said (`game_feed_state`) is hidden with its body,
-//! though a prune would leave it: so what stays is shown to be enough alone,
-//! and those rows are a second protection. For every game, whether its whole final is held; for every bite a
+//! **The proof** is over every summary, before any list is made
+//! ([`game_feed_repo::prove`]): what each said is kept by this version of the
+//! reading, and is what the answer in hand says; and the play log told each of
+//! its plays as it does, by the time it was fetched. So a bite home does not
+//! have yet will be matched as fully once they are gone. One answer with nothing
+//! kept, or told otherwise, fails the run.
+//!
+//! **The check** is the reading of the bites home has, made twice: over
+//! everything kept, then with `game_feed_body` shadowed by a temporary view of
+//! only what
+//! would stay. The production reads name the table unqualified and `SQLite`
+//! looks a name up in `temp` first, so the second is the same code reading what
+//! the prune would leave. What each summary said (`game_feed_state`) is hidden
+//! with its body, though a prune would leave it: so what stays is shown to be
+//! enough alone, and is a second protection. For every game, whether its whole
+//! final is held; for every bite a
 //! game holds, its match; for every bite said with no game named, all that
 //! placing it reads ([`super::place::Placer`]) and its match in each game it
 //! could be placed in, whatever became of it. Any difference is counted
 //! ([`Plan::differ`]) and fails the run. A match that reads no body (no
 //! scenario yet, or one about no play) is compared and proves nothing of the
-//! bodies near it; those rest on the rule above ([`Plan::unread`]).
+//! bodies near it ([`Plan::unread`]).
 //!
-//! All of it reads one snapshot, so a game the feed is following cannot change
+//! **The code** names the exact list: a hash of every body that would go, the
+//! versions of the reading and of the engine, and the time the list is as of
+//! ([`Plan::code`]). A run that does not hold, or that finds no bite at all, has
+//! none. Whatever deletes takes
+//! that time and that code, makes this whole run again as of then, and refuses
+//! unless it holds ([`Plan::holds`]) and gives the same code: a bite, an answer
+//! or a version since may have made it another list, and a row gone since does
+//! not show in the code.
+//!
+//! The list and the check read one snapshot, so a game the feed is following cannot change
 //! between the two runs, nor an answer fetched meanwhile count as one to go.
 //! Whatever deletes by this rule must build it in the transaction it deletes
 //! in, for the same reason.
@@ -61,13 +77,14 @@ use super::{
 };
 use crate::game_feed::pass::POST_GRACE;
 use chrono::{DateTime, SecondsFormat, TimeDelta, Utc};
+use game_feed_repo::Proof;
 use scenario_engine::ENGINE_VERSION;
+use sha2::{Digest, Sha256};
 use sqlx::{sqlite::SqliteConnectOptions, ConnectOptions, Connection, Row, SqliteConnection};
 use std::{fmt, str::FromStr, time::Duration};
 use voice_repo::bite_match::{self, GameBite, Match, Method};
 
-/// How far either side of a bite its game's summaries, and the scoreboards,
-/// stay. Policy: past the
+/// How far either side of a bite its game's summaries stay. Policy: past the
 /// matching's own `WINDOW` (90 s) and a phone clock's likely error.
 const AROUND: TimeDelta = TimeDelta::minutes(5);
 
@@ -98,6 +115,11 @@ pub struct Weight {
 /// What would go and what would stay.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Plan {
+	/// What every summary said, against what is kept of it.
+	pub proof: Proof,
+	/// The time the list is as of, and its name: `<time> <hash>`. `None` when
+	/// the run did not hold ([`Plan::holds`]): then there is no list to act on.
+	pub code: Option<String>,
 	/// Every body that stays, scoreboards and seasons included.
 	pub stays: Weight,
 	pub goes: Weight,
@@ -118,8 +140,8 @@ pub struct Plan {
 	/// Bites still to be placed in a game, and those whose row does not read.
 	pub unplaced: usize,
 	pub unreadable: usize,
-	/// Bites and recordings whose time does not read. One is enough to keep
-	/// every scoreboard, and for one no game holds, everything.
+	/// Bites and recordings whose time does not read: one keeps every summary
+	/// of its game, and for one no game holds, of every game.
 	pub timeless: usize,
 	/// By kind of answer: what stays and what goes.
 	pub kinds: Vec<(String, Weight, Weight)>,
@@ -150,6 +172,16 @@ impl fmt::Display for Plan {
 		writeln!(f, "would stay: {}", self.stays)?;
 		writeln!(
 			f,
+			"summaries: {} kept, {} still held and checked; {} with nothing kept of what they said, {} kept otherwise, {} plays told otherwise in the log; {} did not read, and stay",
+			self.proof.summaries, self.proof.checked, self.proof.missing, self.proof.differ, self.proof.plays_differ, self.proof.unreadable
+		)?;
+		writeln!(f, "every scoreboard stays, for now")?;
+		writeln!(f, "bites the answers around are kept for: {}", self.records.bites)?;
+		if self.records.bites == 0 {
+			writeln!(f, "refused: home holds no bite, so they may not have reached it yet")?;
+		}
+		writeln!(
+			f,
 			"read with and without what would go: {} matches ({} of them need no saved answer), {} placings; differing: {}",
 			self.matches, self.unread, self.placings, self.differ
 		)?;
@@ -166,7 +198,10 @@ impl fmt::Display for Plan {
 		for game in &self.games {
 			writeln!(f, "{}, {}, {}, {}, {}, {}", game.game, game.first_day, game.bites, game.play_rows, game.stays, game.goes)?;
 		}
-		Ok(())
+		match &self.code {
+			Some(code) => writeln!(f, "this list's code: {code}"),
+			None => writeln!(f, "no code: nothing may be deleted by this list"),
+		}
 	}
 }
 
@@ -233,15 +268,22 @@ impl Reading {
 /// # Errors
 /// Any storage failure.
 pub(crate) async fn plan(conn: &mut SqliteConnection, now: DateTime<Utc>) -> Result<Plan, VoiceError> {
+	// Both tables only grow, so this holds for the snapshot after it, and
+	// reading every answer does not hold one.
+	let mut plan = Plan {
+		proof: game_feed_repo::prove(conn).await?,
+		..Plan::default()
+	};
 	let mut tx = conn.begin().await?;
-	let mut plan = Plan::default();
 	let games = keep(&mut tx, now, &mut plan).await?;
 	let before = read(&mut tx, &games, now).await?;
 	plan.records = records(&mut tx).await?;
 	weigh(&mut tx, &before, &mut plan).await?;
-	shadow(&mut tx).await?;
+	let goes = goes(&mut tx).await?;
+	shadow(&mut tx, Shadow::WithWhatTheySaid).await?;
 	let after = read(&mut tx, &games, now).await?;
 	plan.compare(&before, &after);
+	plan.code = plan.holds().then(|| code(now, game_feed_repo::READING, ENGINE_VERSION, &goes));
 	tx.rollback().await?;
 	Ok(plan)
 }
@@ -251,21 +293,16 @@ pub(crate) async fn plan(conn: &mut SqliteConnection, now: DateTime<Utc>) -> Res
 pub(super) async fn keep(conn: &mut SqliteConnection, now: DateTime<Utc>, plan: &mut Plan) -> Result<Vec<String>, VoiceError> {
 	let engine_version = i64::from(ENGINE_VERSION);
 	sqlx::raw_sql("CREATE TEMP TABLE prune_keep (sha256 TEXT NOT NULL PRIMARY KEY)").execute(&mut *conn).await?;
-	// What a prune never touches, what is recent, each game's newest summary
-	// (by id, as `newest_summary` reads), and each day's first and last board
-	// (by time, as `week` reads).
+	// What a prune never touches, what is recent, what did not read, and each
+	// game's newest summary (by id, as `newest_summary` reads).
 	sqlx::query(
 		"INSERT OR IGNORE INTO temp.prune_keep (sha256)
-		 SELECT sha256 FROM game_feed_response WHERE kind NOT IN ('summary', 'scoreboard') OR status <> 200 OR fetched_at >= ?1
+		 SELECT sha256 FROM game_feed_response WHERE kind <> 'summary' OR status <> 200 OR fetched_at >= ?1
+		 UNION
+		 SELECT r.sha256 FROM game_feed_response r JOIN game_feed_state s ON s.response_id = r.response_id WHERE s.readable = 0
 		 UNION
 		 SELECT sha256 FROM game_feed_response WHERE response_id IN
-		   (SELECT MAX(response_id) FROM game_feed_response WHERE kind = 'summary' AND status = 200 GROUP BY game_id)
-		 UNION
-		 SELECT sha256 FROM
-		   (SELECT sha256, ROW_NUMBER() OVER (PARTITION BY substr(fetched_at, 1, 10) ORDER BY fetched_at, response_id) AS from_first,
-		           ROW_NUMBER() OVER (PARTITION BY substr(fetched_at, 1, 10) ORDER BY fetched_at DESC, response_id DESC) AS from_last
-		    FROM game_feed_response WHERE kind = 'scoreboard' AND status = 200)
-		 WHERE from_first = 1 OR from_last = 1",
+		   (SELECT MAX(response_id) FROM game_feed_response WHERE kind = 'summary' AND status = 200 GROUP BY game_id)",
 	)
 	.bind(stamp(now - RECENT))
 	.execute(&mut *conn)
@@ -304,9 +341,7 @@ pub(super) async fn keep(conn: &mut SqliteConnection, now: DateTime<Utc>, plan: 
 				keep_newest_by(conn, game, &stamp(at - AROUND)).await?;
 			}
 		} else {
-			// A row that does not read says nothing of when: any board.
 			keep_game(conn, game).await?;
-			keep_boards(conn).await?;
 		}
 	}
 
@@ -321,14 +356,6 @@ pub(super) async fn keep(conn: &mut SqliteConnection, now: DateTime<Utc>, plan: 
 async fn keep_game(conn: &mut SqliteConnection, game: &str) -> Result<(), VoiceError> {
 	sqlx::query("INSERT OR IGNORE INTO temp.prune_keep (sha256) SELECT sha256 FROM game_feed_response WHERE game_id = ?1")
 		.bind(game)
-		.execute(&mut *conn)
-		.await?;
-	Ok(())
-}
-
-/// Keep every scoreboard.
-async fn keep_boards(conn: &mut SqliteConnection) -> Result<(), VoiceError> {
-	sqlx::query("INSERT OR IGNORE INTO temp.prune_keep (sha256) SELECT sha256 FROM game_feed_response WHERE kind = 'scoreboard'")
 		.execute(&mut *conn)
 		.await?;
 	Ok(())
@@ -361,7 +388,6 @@ async fn keep_near_gameless(conn: &mut SqliteConnection) -> Result<usize, VoiceE
 		};
 		for at in clocks {
 			keep_between(conn, None, at - POST_GRACE, at + POST_GRACE).await?;
-			keep_newest_board_by(conn, &stamp(at - POST_GRACE)).await?;
 		}
 	}
 	Ok(timeless)
@@ -405,28 +431,22 @@ async fn records(conn: &mut SqliteConnection) -> Result<Records, VoiceError> {
 	})
 }
 
-/// Keep every summary of `game`, or of every game, and every scoreboard,
-/// fetched in the span.
+/// Keep every summary of `game`, or of every game, fetched in the span.
 async fn keep_between(conn: &mut SqliteConnection, game: Option<&str>, from: DateTime<Utc>, upto: DateTime<Utc>) -> Result<(), VoiceError> {
-	let spans = [
-		// The first by `game_feed_response_by_game`; each names ?3, so the
-		// three bindings hold.
-		game.map_or("kind = 'summary' AND ?3 IS NULL", |_| "game_id = ?3 AND kind = 'summary'"),
-		"kind = 'scoreboard' AND status = 200 AND ?3 IS ?3",
-	];
-	for span in spans {
-		let insert = [
-			"INSERT OR IGNORE INTO temp.prune_keep (sha256) SELECT sha256 FROM game_feed_response WHERE fetched_at BETWEEN ?1 AND ?2 AND ",
-			span,
-		]
-		.concat();
-		sqlx::query(&insert).bind(stamp(from)).bind(stamp(upto)).bind(game).execute(&mut *conn).await?;
-	}
+	sqlx::query(
+		"INSERT OR IGNORE INTO temp.prune_keep (sha256)
+		 SELECT sha256 FROM game_feed_response WHERE kind = 'summary' AND fetched_at BETWEEN ?1 AND ?2 AND (?3 IS NULL OR game_id = ?3)",
+	)
+	.bind(stamp(from))
+	.bind(stamp(upto))
+	.bind(game)
+	.execute(&mut *conn)
+	.await?;
 	Ok(())
 }
 
-/// Keep the newest summary of `game` and the newest scoreboard fetched by
-/// `at`: what a read just after it finds when the feed had a gap.
+/// Keep the newest summary of `game` fetched by `at`: what a read just after
+/// it finds when the feed had a gap.
 async fn keep_newest_by(conn: &mut SqliteConnection, game: &str, at: &str) -> Result<(), VoiceError> {
 	sqlx::query(
 		"INSERT OR IGNORE INTO temp.prune_keep (sha256)
@@ -437,20 +457,30 @@ async fn keep_newest_by(conn: &mut SqliteConnection, game: &str, at: &str) -> Re
 	.bind(at)
 	.execute(&mut *conn)
 	.await?;
-	keep_newest_board_by(conn, at).await
+	Ok(())
 }
 
-/// Keep the newest scoreboard fetched by `at`, as `week` reads it.
-async fn keep_newest_board_by(conn: &mut SqliteConnection, at: &str) -> Result<(), VoiceError> {
-	sqlx::query(
-		"INSERT OR IGNORE INTO temp.prune_keep (sha256)
-		 SELECT sha256 FROM (SELECT sha256 FROM game_feed_response
-		   WHERE kind = 'scoreboard' AND status = 200 AND fetched_at <= ?1 ORDER BY fetched_at DESC, response_id DESC LIMIT 1)",
+/// Every body that would go, in order.
+async fn goes(conn: &mut SqliteConnection) -> Result<Vec<String>, VoiceError> {
+	Ok(
+		sqlx::query_scalar("SELECT sha256 FROM game_feed_body WHERE sha256 NOT IN (SELECT sha256 FROM temp.prune_keep) ORDER BY sha256")
+			.fetch_all(&mut *conn)
+			.await?,
 	)
-	.bind(at)
-	.execute(&mut *conn)
-	.await?;
-	Ok(())
+}
+
+/// The name of the list `goes` as of `now`, under the versions of the reading
+/// and of the engine that decided it.
+fn code(now: DateTime<Utc>, reading: i64, engine: u32, goes: &[String]) -> String {
+	let now = stamp(now);
+	let mut hash = Sha256::new();
+	hash.update(&now);
+	hash.update(reading.to_be_bytes());
+	hash.update(engine.to_be_bytes());
+	for body in goes {
+		hash.update(body);
+	}
+	[now.as_str(), " ", hex::encode(hash.finalize()).as_str()].concat()
 }
 
 /// Each bite's match in `game` as the reconciler makes it, recording nothing.
@@ -464,13 +494,13 @@ async fn matches(conn: &mut SqliteConnection, game: &str, bites: &[GameBite], no
 	Ok(matched)
 }
 
-/// The bodies and bytes either way, in all and by game. A body two games name
+/// The bodies held and their bytes either way, in all and by game. A body two games name
 /// (none is known to) counts once in the total and in each game.
 async fn weigh(conn: &mut SqliteConnection, reading: &Reading, plan: &mut Plan) -> Result<(), VoiceError> {
 	let row = sqlx::query(
 		"SELECT COUNT(*) AS bodies, COALESCE(SUM(size), 0) AS bytes,
 		        COALESCE(SUM(k.sha256 IS NOT NULL), 0) AS stay_bodies, COALESCE(SUM(CASE WHEN k.sha256 IS NOT NULL THEN size END), 0) AS stay_bytes
-		 FROM (SELECT sha256, MAX(size) AS size FROM game_feed_response GROUP BY sha256) r LEFT JOIN temp.prune_keep k ON k.sha256 = r.sha256",
+		 FROM (SELECT sha256, MAX(size) AS size FROM game_feed_response WHERE sha256 IN (SELECT sha256 FROM game_feed_body) GROUP BY sha256) r LEFT JOIN temp.prune_keep k ON k.sha256 = r.sha256",
 	)
 	.fetch_one(&mut *conn)
 	.await?;
@@ -481,7 +511,7 @@ async fn weigh(conn: &mut SqliteConnection, reading: &Reading, plan: &mut Plan) 
 	let rows = sqlx::query(
 		"SELECT r.kind, COUNT(*) AS bodies, SUM(r.size) AS bytes,
 		        SUM(k.sha256 IS NOT NULL) AS stay_bodies, COALESCE(SUM(CASE WHEN k.sha256 IS NOT NULL THEN r.size END), 0) AS stay_bytes
-		 FROM (SELECT kind, sha256, MAX(size) AS size FROM game_feed_response GROUP BY kind, sha256) r
+		 FROM (SELECT kind, sha256, MAX(size) AS size FROM game_feed_response WHERE sha256 IN (SELECT sha256 FROM game_feed_body) GROUP BY kind, sha256) r
 		 LEFT JOIN temp.prune_keep k ON k.sha256 = r.sha256 GROUP BY r.kind ORDER BY r.kind",
 	)
 	.fetch_all(&mut *conn)
@@ -495,7 +525,8 @@ async fn weigh(conn: &mut SqliteConnection, reading: &Reading, plan: &mut Plan) 
 		"SELECT r.game_id, substr(MIN(r.first), 1, 10) AS first_day, COUNT(*) AS bodies, SUM(r.size) AS bytes,
 		        SUM(k.sha256 IS NOT NULL) AS stay_bodies, COALESCE(SUM(CASE WHEN k.sha256 IS NOT NULL THEN r.size END), 0) AS stay_bytes,
 		        (SELECT COUNT(*) FROM game_feed_play p WHERE p.game_id = r.game_id) AS play_rows
-		 FROM (SELECT game_id, sha256, MAX(size) AS size, MIN(fetched_at) AS first FROM game_feed_response WHERE kind = 'summary' GROUP BY game_id, sha256) r
+		 FROM (SELECT game_id, sha256, MAX(size) AS size, MIN(fetched_at) AS first FROM game_feed_response
+		       WHERE kind = 'summary' AND sha256 IN (SELECT sha256 FROM game_feed_body) GROUP BY game_id, sha256) r
 		 LEFT JOIN temp.prune_keep k ON k.sha256 = r.sha256
 		 GROUP BY r.game_id ORDER BY bytes - stay_bytes DESC, r.game_id",
 	)
@@ -561,22 +592,47 @@ pub(super) async fn read(conn: &mut SqliteConnection, games: &[String], now: Dat
 	Ok(reading)
 }
 
-/// From here `conn` reads only the bodies in `temp.prune_keep`, and only their
-/// own rows of what each said.
-pub(super) async fn shadow(conn: &mut SqliteConnection) -> Result<(), VoiceError> {
+/// Which of what a prune would let go [`shadow`] hides.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Shadow {
+	/// The bodies alone, as a prune would.
+	#[cfg(test)]
+	Bodies,
+	/// And what each said: what stays must be enough alone.
+	WithWhatTheySaid,
+}
+
+/// From here `conn` reads only the bodies in `temp.prune_keep`, and, with
+/// [`Shadow::WithWhatTheySaid`], only their own rows of what each said.
+pub(super) async fn shadow(conn: &mut SqliteConnection, hides: Shadow) -> Result<(), VoiceError> {
 	sqlx::raw_sql(
 		"CREATE TEMP VIEW game_feed_body AS
-		 SELECT b.sha256, b.body FROM main.game_feed_body b WHERE b.sha256 IN (SELECT sha256 FROM temp.prune_keep);
-		 CREATE TEMP VIEW game_feed_state AS
-		 SELECT s.* FROM main.game_feed_state s JOIN main.game_feed_response r ON r.response_id = s.response_id
-		 WHERE r.sha256 IN (SELECT sha256 FROM temp.prune_keep)",
+		 SELECT b.sha256, b.body FROM main.game_feed_body b WHERE b.sha256 IN (SELECT sha256 FROM temp.prune_keep)",
 	)
 	.execute(&mut *conn)
 	.await?;
+	if hides == Shadow::WithWhatTheySaid {
+		sqlx::raw_sql(
+			"CREATE TEMP VIEW game_feed_state AS
+			 SELECT s.* FROM main.game_feed_state s JOIN main.game_feed_response r ON r.response_id = s.response_id
+			 WHERE r.sha256 IN (SELECT sha256 FROM temp.prune_keep)",
+		)
+		.execute(&mut *conn)
+		.await?;
+	}
 	Ok(())
 }
 
 impl Plan {
+	/// Whether every reading holds without what would go, and there is a bite
+	/// to have kept answers for: anything else means nothing may be deleted. A
+	/// home with none has not been sent them yet, as on 2026-12-23, when it had
+	/// refused 78.
+	#[must_use]
+	pub const fn holds(&self) -> bool {
+		self.records.bites > 0 && self.differ == 0 && self.proof.holds()
+	}
+
 	/// Count what `after`, read with only what stays, reads otherwise than
 	/// `before`.
 	pub(super) fn compare(&mut self, before: &Reading, after: &Reading) {
@@ -597,4 +653,26 @@ fn differing<T: PartialEq>(before: &[T], after: &[T]) -> usize {
 
 fn stamp(at: DateTime<Utc>) -> String {
 	at.to_rfc3339_opts(SecondsFormat::Millis, true)
+}
+
+#[cfg(test)]
+mod tests {
+	use super::code;
+	use chrono::DateTime;
+
+	#[test]
+	fn a_code_is_of_its_time_its_versions_and_its_list() {
+		let at = |second| DateTime::from_timestamp(second, 0).unwrap();
+		let [a, b] = ["a", "b"].map(String::from);
+		let first = code(at(1), 1, 1, &[a.clone(), b.clone()]);
+		assert_eq!(code(at(1), 1, 1, &[a.clone(), b.clone()]), first);
+		for other in [
+			code(at(2), 1, 1, &[a.clone(), b.clone()]),
+			code(at(1), 2, 1, &[a.clone(), b.clone()]),
+			code(at(1), 1, 2, &[a.clone(), b]),
+			code(at(1), 1, 1, &[a]),
+		] {
+			assert_ne!(other.split_once(' ').unwrap().1, first.split_once(' ').unwrap().1);
+		}
+	}
 }
