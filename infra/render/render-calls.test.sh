@@ -29,6 +29,7 @@
 #
 # - no render starts on a missing or stale decision, nor before the lane
 #   has seen the job; it starts once the lane says run;
+# - a decision missing for a moment kills no render (LA7, #1661);
 # - a pause freezes the recorder and what it started, and the render then
 #   finishes with the same bytes, no failed.log, its steps made once;
 # - a stop kills them, keeps the work and the job's id, and the render
@@ -829,6 +830,34 @@ lane_says run
 wait "$PASS"
 check "and it resumes with the same bytes" test "$(video_of)" = "$REFERENCE"
 check "after the lane saw it taken away and named again, so it checked room" taken_away_then "$id"
+
+# LA7 (#1661): the decision's file is not there for a moment, as on home's
+# NTFS drive while the next one is renamed over it. The last decision stands
+# until it is stale by its own time: no render is killed for the moment, and
+# one that lasts is still stop.
+fresh went-missing 2026-10-30
+echo 6 > "$FAKE/steps"
+echo 1 > "$FAKE/hold-at"
+# Long enough that a slow runner does not turn the moment into a stale one.
+STALE_AFTER=5
+pass_behind
+check "the recorder reaches its first step" within has_steps 1
+recorder=$(cat "$FAKE/pid")
+lane_says hold
+rm -f "$ROOT/renders/call-worker/lane"
+sleep 0.5
+# Not `kill -0`, which a killed process nobody has reaped yet still answers.
+still_runs() {
+  ! gone "$1"
+}
+check "LA7: a decision not there for a moment kills no render" still_runs "$recorder"
+check "LA7: one missing past STALE_AFTER does" within gone "$recorder"
+check "LA7: as stale" within grep -q "gave way (the lane: stop, stale)" "$SCRATCH/pass.out"
+rm "$FAKE/hold-at"
+lane_says run
+wait "$PASS"
+STALE_AFTER=2
+check "and it resumes with the same bytes" test "$(video_of)" = "$REFERENCE"
 
 # A pause: frozen, then finished with the same bytes.
 fresh paused 2026-10-30

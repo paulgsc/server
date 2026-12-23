@@ -316,8 +316,13 @@ stuck=false
 at=1731000000
 ```
 
-`at` is Unix seconds. A decision older than **30 s**, or none, means stop:
-the worker never runs on a lane that has stopped deciding.
+`at` is Unix seconds. A decision older than **30 s**, or none read yet, means stop:
+the worker never runs on a lane that has stopped deciding. A look that finds
+no whole decision takes the last one read, until that one is 30 s old
+(**LA7**, #1661): on home's NTFS drive the file is at moments not there while
+the next is renamed over it, and each such moment used to kill the render in
+progress. The bound is the same as for a file left unchanged. Held by
+`render-calls.test.sh`'s LA7 cases.
 
 **Tolerance:** a pause lands within one lane tick (5 s) of interactive work
 starting, plus the worker's own read interval (2 s): within 7 s. Interactive work
@@ -416,8 +421,8 @@ way; CI runs it on every PR.
   `scenes`, how many, once the recorder says; `since`), a count and never a
   scene's name, gone with the job and counted afresh by each run (C138).
 - **It starts** only on a `run` written after its id was, so the lane has
-  seen it and found room for its peak (LA2). A decision missing, unreadable,
-  or more than 30 s from now either way is stop.
+  seen it and found room for its peak (LA2). None read yet, or the last
+  one read more than 30 s from now either way, is stop (LA7).
 - **It reads the decision every 2 s** while a job waits or runs.
   - `pause` freezes the recorder and every process under it (SIGSTOP; SIGCONT
     on `run`). The tree is read from `/proc`, not the process group:
