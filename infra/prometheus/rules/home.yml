@@ -596,7 +596,7 @@ groups:
           max(conversation_render_failed) > 0
         labels:
           objective: CR1
-          says: "A conversation essay's podcast or video failed to render: renders/conversation-essay-worker/<subject>.<conversation>.v<n>.<stage>.failed.log on home's database drive has the whole attempt (a voice home runs no speaker for is named there). It is tried again hourly, or, no input its recorder takes, once that changes."
+          says: "A conversation essay's podcast or video failed to render: renders/conversation-essay-worker/<subject>.<conversation>.v<n>.<stage>.failed.log on home's database drive has the whole attempt (a voice home runs no speaker for is named there). It is tried again hourly, or, refused as no input its recorder takes, once that changes."
 
       - alert: CallRenderWorkerStale
         # CW5: the worker stamps each pass it starts, a minute apart, and

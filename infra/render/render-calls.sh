@@ -254,13 +254,15 @@ REFUSED_ASSET='^asset refused: '
 # line, then each problem on a line of its own, printed before anything is
 # drawn when the input does not read as what it says it is (some-ui
 # apps/www/tests/record/cards.ts, call-recording.ts, conversation.ts,
-# essay-recording.ts and report-recording.ts; packages/video-render/src/cli.ts, `call-parts`). The
+# essay-recording.ts and report-recording.ts; packages/video-render/src/cli.ts, `call-parts`;
+# packages/video-motion/src/cli.ts, `walk`). The
 # check is a pure reading of the file, so the same input is refused the same
 # way. A whole line, never part of one: a problem's words, which may quote the
 # input, are never read as it.
 # What home hands beside an input (a take that isn't there, a snip) is not
-# this: those keep the hourly retry.
-REFUSED_INPUT="^(/[^ ]+ (isn't (a cards essay|a week of the call|a Rust Rounds essay|an interview essay|home's weeks)|can't make a call|holds no conversation home keeps)|The report of [^ ]+ can't be drawn|The stage's (week|essay|report) can't make a (call|video)):\$|^/[^ ]+ is no essay: its schema is neither |^/[^ ]+ isn't a stage home handed the job\$|^/[^ ]+: the conversation has no topic\$|^the conversation has no version [0-9]+\$"
+# this, nor is what a recorder finds only once it has begun: those keep the
+# hourly retry.
+REFUSED_INPUT="^(/[^ ]+ (isn't (a cards essay|a week of the call|a Rust Rounds essay|an interview essay|home's weeks)|can't make a call|holds no conversation home keeps)|The report of [^ ]+ can't be drawn|The stage's (week|essay|report) can't make a (call|video)):\$|^/[^ ]+ is no essay: its schema is neither |^/[^ ]+ isn't a stage home handed the job\$|^/[^ ]+: the conversation has no topic\$|^the conversation has no version [0-9]+\$|^it is handed for [^ ]+, and its topic names |^the sample: |^there is no walk of [^ ]+; there are: "
 
 # The image the recorders are (deploy/home/release.json's render pin, which
 # call-render.yml hands in): a new image may say another length or size.
