@@ -88,21 +88,22 @@
 //! With the archive token (`MAILBOX_ARCHIVE_TOKEN`), a pass also keeps the
 //! mailbox small. It first puts back each archived file the routine asked
 //! for, from `mailbox_archive`. Then it archives the files live there for
-//! `MAILBOX_ARCHIVE_DAYS`, oldest first, at most [`ITEMS_PER_PASS`]: each is
+//! 30 days, for the owner's words, or `MAILBOX_ARCHIVE_DAYS`, for the rest
+//! ([`days_live`]), oldest first, at most [`ITEMS_PER_PASS`]: each is
 //! read, checked against its listing and stored in `mailbox_archive`, and
 //! only then does the mailbox drop its bytes, and only if they are still the
 //! ones home stored. A file home could not store stays live.
 //!
-//! A written reflection or a drama prompt is archived the same way, but its
-//! folder is listed only once one home filed there is due
+//! A written reflection, a drama prompt, an episode's note or a pickup is archived the same way, but its folder is listed only once one home filed there is due
 //! ([`mailbox_repo::filed_due`], which reads home's own tables), and no ask
-//! for one is ever listed: the routine cannot ask either back
-//! (paulgsc/some-ui `apps/mailbox`, `ASKED`). Home records the mailbox's
+//! for one is ever listed: the routine cannot ask any of them back
+//! (paulgsc/some-ui `apps/mailbox`, `ASKED`). A pickup's answer goes only
+//! once its pickup has gone. Home records the mailbox's
 //! answer to each ask to archive one (`mailbox_archive_answer`), and asks
 //! again, by name, for one it stored whose ask heard none
 //! ([`mailbox_repo::unanswered_archives`]): a stored file is due no more, so
 //! the listing would never find it again. So a pass with nothing to do
-//! makes no request for either folder.
+//! makes no request for any of these folders.
 
 use crate::auth::DeletionLock;
 use crate::failure::{self, Failure as Counted, Step};
@@ -120,20 +121,14 @@ use std::sync::atomic::Ordering;
 /// the next pass.
 pub const ITEMS_PER_PASS: u32 = 20;
 
-/// The folders archiving walks for files old enough to go home: every
-/// folder but `index`, `pickup`, `picked` and `outcome`. Its asks walk
-/// [`ASKS`].
+/// The folders archiving walks for files old enough to go home ([`days_live`]).
 ///
-/// An outcome read in mail (paulgsc/some-ui#3789) is not archived yet
-/// either, for the same reason as a pickup: a few hundred bytes each, one per
-/// reply an application gets, and archiving the folder would add two
-/// listings to every idle pass (paulgsc/server#850).
+/// Every folder but `index`, `outcome` and those `file_host` has no
+/// part in or never archives (`snips`, the deploy relay's two). Its asks walk [`ASKS`].
 ///
-/// A take's pickup and the routine's answer to it (CONVEYOR3,
-/// paulgsc/some-ui#2875) are not archived yet: a few hundred bytes each,
-/// one per take the owner sends, and archiving them would add two listings
-/// to every idle pass. They stay live in the mailbox until that is decided
-/// (paulgsc/server#850).
+/// An outcome read in mail (paulgsc/some-ui#3789) is not archived yet: a few
+/// hundred bytes each, one per reply an application gets, and the mail pass
+/// reads every one of them on every run.
 ///
 /// Home's index is a view it recomputes from records it keeps, not a record
 /// (owner, paulgsc/server#509): the mailbox holds only the latest per
@@ -141,12 +136,12 @@ pub const ITEMS_PER_PASS: u32 = 20;
 /// nothing to archive or put back, and listing it would add two requests to
 /// every idle pass (MI6, paulgsc/some-ui `packages/assurance`).
 ///
-/// A written reflection's folder, a drama prompt's and an episode note's is
-/// listed only once one home filed there is due (`mailbox_repo::filed_due`,
-/// from home's own tables), and one home stored is asked for again only
+/// A written reflection's folder, a drama prompt's, an episode note's and a pickup's is listed only once one home filed there is due
+/// (`mailbox_repo::filed_due`, from home's own tables), and the answers'
+/// (`picked`) only once one is due whose pickup has gone (`picked_due`), and one home stored is asked for again only
 /// while its ask has no answer (`mailbox_repo::unanswered_archives`), so none
 /// adds a request to an idle pass.
-pub const ARCHIVES: [Folder; 13] = [
+pub const ARCHIVES: [Folder; 15] = [
 	Folder::Brief,
 	Folder::Decisions,
 	Folder::Scout,
@@ -160,15 +155,41 @@ pub const ARCHIVES: [Folder; 13] = [
 	Folder::Reflection,
 	Folder::Prompt,
 	Folder::Feedback,
+	Folder::Pickup,
+	Folder::Picked,
 ];
 
+/// The days a file of the owner's words stays live in the mailbox: their
+/// yes of 2026-12-23 (paulgsc/server#850, some-ui's C2934). It is the
+/// mailbox's own floor, and policy, not configuration.
+const WORDS_DAYS: u64 = super::MIN_ARCHIVE_DAYS;
+
+/// What home adds to a wait before it archives a file: the mailbox refuses a
+/// file under 30 days old by its own clock, and that answer is final, so a
+/// home a few seconds fast would leave the file there for good.
+const CLOCK_SLACK: std::time::Duration = std::time::Duration::from_secs(60 * 60);
+
+/// How long a file of `folder` stays live before home archives it: what the
+/// owner said, wrote or asked for goes after [`WORDS_DAYS`], with the takes
+/// they made ready and the answers to those, and everything else after
+/// `MAILBOX_ARCHIVE_DAYS` (`after_days`). A note on an episode is the owner's
+/// words too, but keeps the longer wait: the routine files it as an issue and
+/// home is never told, so home can't warn that one is about to go unfiled
+/// (paulgsc/server#1713).
+const fn days_live(folder: Folder, after_days: u64) -> u64 {
+	match folder {
+		Folder::Transcript | Folder::Reflection | Folder::Prompt | Folder::Pickup | Folder::Picked => WORDS_DAYS,
+		_ => after_days,
+	}
+}
+
 /// The folders whose asks a pass answers: every one it archives but
-/// `reflection`, `prompt` and `feedback`.
+/// `reflection`, `prompt`, `feedback`, `pickup` and `picked`.
 ///
-/// The routine cannot ask a written reflection, a drama prompt or an
-/// episode's note back
-/// (paulgsc/some-ui `apps/mailbox`, `ASKED`), so listing their asks would
-/// only add requests to every pass (MI6).
+/// The routine cannot ask a written reflection, a drama prompt, an episode's
+/// note or a take made ready back (paulgsc/some-ui `apps/mailbox`,
+/// `ASKED`), and has no use for its own answer to a take, so listing their
+/// asks would only add requests to every pass (MI6).
 pub const ASKS: [Folder; 10] = [
 	Folder::Brief,
 	Folder::Decisions,
@@ -512,14 +533,6 @@ pub fn now() -> String {
 pub struct Archiving<'a, T> {
 	pub mailbox: &'a Mailbox<T>,
 	pub after_days: u64,
-}
-
-/// `days` before `now`, in the mailbox's own format, so the two compare as
-/// text; `None` when `now` does not read.
-fn days_before(now: &str, days: u64) -> Option<String> {
-	let now = DateTime::parse_from_rfc3339(now).ok()?.with_timezone(&Utc);
-	let back = chrono::Duration::try_days(i64::try_from(days).ok()?)?;
-	Some((now - back).to_rfc3339_opts(SecondsFormat::Millis, true))
 }
 
 /// `back` before `now`, in the mailbox's own format, so the two compare as
@@ -1207,7 +1220,7 @@ async fn answer_asks<T: MailboxTransport>(db: &SqlitePool, archiving: &Archiving
 	Ok(())
 }
 
-/// Archives the files live in the mailbox for `archiving.after_days`, oldest
+/// Archives the files live in the mailbox for their folder's [`days_live`], oldest
 /// first, at most [`ITEMS_PER_PASS`]. Each is stored in `mailbox_archive`
 /// before the mailbox is asked to drop it, and the ask names the bytes home
 /// stored, so the mailbox drops nothing home does not hold.
@@ -1219,14 +1232,14 @@ async fn archive_old<T: MailboxTransport>(
 	now: &(impl Fn() -> String + Sync),
 	outcome: &mut Outcome,
 ) -> Result<(), Failure> {
-	let Some(cutoff) = days_before(&now(), archiving.after_days) else {
-		return Ok(());
-	};
 	let mut budget = ITEMS_PER_PASS as usize;
 	for folder in ARCHIVES {
-		// Home knows which reflections, prompts and notes it filed and when the
-		// mailbox took them, so it lists each folder only once one is old
-		// enough. One it stored whose ask heard no answer is no longer due, so
+		let live = std::time::Duration::from_secs(days_live(folder, archiving.after_days).saturating_mul(24 * 60 * 60)).saturating_add(CLOCK_SLACK);
+		let Some(cutoff) = before(&now(), live) else {
+			return Ok(());
+		};
+		// Home knows which of these it filed or read, and when, so it lists
+		// each folder only once one is old enough. One it stored whose ask heard no answer is no longer due, so
 		// it is asked for again by name first.
 		if answers_recorded(folder) {
 			let owed = {
@@ -1251,7 +1264,12 @@ async fn archive_old<T: MailboxTransport>(
 				return Ok(());
 			}
 			let mut conn = db.acquire().await.map_err(Failure::Storage)?;
-			if !mailbox_repo::filed_due(&mut conn, subject, folder.as_str(), &cutoff).await.map_err(storage)? {
+			let due = if matches!(folder, Folder::Picked) {
+				mailbox_repo::picked_due(&mut conn, subject, &cutoff).await
+			} else {
+				mailbox_repo::filed_due(&mut conn, subject, folder.as_str(), &cutoff).await
+			};
+			if !due.map_err(storage)? {
 				continue;
 			}
 		}
@@ -1308,6 +1326,14 @@ async fn archive_one<T: MailboxTransport>(
 			Some(_) => {}
 		}
 	}
+	// An answer outlives the take it answers, so the routine never finds
+	// the take without it.
+	if matches!(folder, Folder::Picked) {
+		let mut conn = db.acquire().await.map_err(Failure::Storage)?;
+		if !mailbox_repo::pickup_gone(&mut conn, subject, &item.name).await.map_err(storage)? {
+			return Ok(Some("unread"));
+		}
+	}
 	let archived = {
 		let mut conn = db.acquire().await.map_err(Failure::Storage)?;
 		mailbox_repo::archived_sha256(&mut conn, subject, folder.as_str(), &item.name).await.map_err(storage)?
@@ -1338,16 +1364,15 @@ async fn archive_one<T: MailboxTransport>(
 }
 
 /// The folders whose archive answers home records (`mailbox_archive_answer`):
-/// a written reflection's, a drama prompt's and an episode note's, which home
-/// lists only while one is due, so a stored one whose ask heard no answer
+/// a written reflection's, a drama prompt's, an episode note's, a pickup's and its answer's, which home lists only while one is due, so a stored one whose ask heard no answer
 /// would never be listed again.
 const fn answers_recorded(folder: Folder) -> bool {
-	matches!(folder, Folder::Reflection | Folder::Prompt | Folder::Feedback)
+	matches!(folder, Folder::Reflection | Folder::Prompt | Folder::Feedback | Folder::Pickup | Folder::Picked)
 }
 
 /// Asks the mailbox to drop `item`, whose bytes home holds in
-/// `mailbox_archive`, naming their SHA-256: what it answered. For a written
-/// reflection or a drama prompt the answer is recorded
+/// `mailbox_archive`, naming their SHA-256: what it answered. For a folder
+/// of [`answers_recorded`] the answer is recorded
 /// (`mailbox_archive_answer`), so one whose ask never reached the mailbox is
 /// asked for again.
 async fn ask_archive<T: MailboxTransport>(
@@ -4581,6 +4606,8 @@ mod tests {
 
 	const OLD: &str = "2026-07-01T00:00:00.000Z";
 	const YOUNG: &str = "2026-10-01T00:00:00.000Z";
+	/// Over the 30 days the owner's words stay, and under the 90 the rest does.
+	const FORTY_DAYS: &str = "2026-09-13T00:00:00.000Z";
 
 	async fn archive_pass(pool: &SqlitePool, vault: &Vault) -> Outcome {
 		archive_pass_ending(pool, vault).await.unwrap()
@@ -5181,6 +5208,145 @@ mod tests {
 			assert_eq!(idle.len(), 27, "{idle:?}");
 			assert!(!idle.iter().any(|path| path.contains(" /v1/feedback/")), "answered, it is owed no more: {idle:?}");
 		}
+	}
+
+	/// The owner's yes of 2026-12-23 (paulgsc/server#850): their words leave
+	/// after 30 days, whatever `MAILBOX_ARCHIVE_DAYS` says, and no other folder
+	/// does. Notes on episodes keep the rest's wait (#1713).
+	#[test]
+	fn the_owners_words_leave_after_thirty_days_and_nothing_else_does() {
+		let thirty: Vec<&str> = ARCHIVES
+			.iter()
+			.filter(|folder| super::days_live(**folder, 90) == 30)
+			.map(|folder| folder.as_str())
+			.collect();
+		assert_eq!(thirty, ["transcript", "reflection", "prompt", "pickup", "picked"]);
+		assert!(ARCHIVES.iter().all(|folder| [30, 90].contains(&super::days_live(*folder, 90))));
+	}
+
+	/// 40 days before `archive_pass`'s moment is over 30 and under 90: a
+	/// transcript goes, a digest stays.
+	#[tokio::test]
+	async fn a_transcript_goes_after_thirty_days_while_a_digest_of_its_age_stays() {
+		let (pool, vault) = (pool().await, Vault::default());
+		vault.add("transcript", 1, "transcript-n1-1.json", "{}", FORTY_DAYS);
+		vault.add("transcript", 2, "transcript-n2-1.json", "{}", YOUNG);
+		vault.add("brief", 3, "digest-2026-11-13.json", "{}", FORTY_DAYS);
+		assert_eq!(archive_pass(&pool, &vault).await.archived, ["archived"]);
+		assert_eq!(
+			archived_home(&pool).await,
+			[(String::from("transcript"), String::from("transcript-n1-1.json"), b"{}".to_vec())]
+		);
+		assert_eq!(vault.names().len(), 2);
+	}
+
+	/// A take made ready goes to home's archive after 30 days, and its answer
+	/// only once it has gone: an answer that went first would have the routine
+	/// file the take again.
+	#[tokio::test]
+	async fn an_answer_is_archived_only_after_the_take_it_answers() {
+		let (pool, vault) = (pool().await, Vault::default());
+		let (pickup, picked) = ("pickup-n1-3.json", "picked-n1-3.json");
+		answer_kept(&pool, &vault, picked, 2, FORTY_DAYS).await;
+		assert!(archive_pass(&pool, &vault).await.archived.is_empty(), "home knows of no pickup due, so the answer stays");
+		let requests = vault.seen.lock().unwrap().clone();
+		assert_eq!(requests.len(), 27, "and neither folder is listed to archive it: {requests:?}");
+
+		pickup_handed(&pool, &vault, pickup, 1, FORTY_DAYS).await;
+		assert_eq!(archive_pass(&pool, &vault).await.archived, ["archived", "archived"]);
+		let deleted: Vec<String> = vault.seen.lock().unwrap().iter().filter(|path| path.starts_with("Delete ")).cloned().collect();
+		assert_eq!(deleted.len(), 2);
+		assert!(deleted[0].contains(pickup) && deleted[1].contains(picked), "{deleted:?}");
+		assert!(vault.names().is_empty());
+
+		vault.seen.lock().unwrap().clear();
+		assert!(archive_pass(&pool, &vault).await.archived.is_empty());
+		assert_eq!(vault.seen.lock().unwrap().len(), 27, "both answered, neither is listed again");
+	}
+
+	/// The mailbox refuses a file under 30 days old by its own clock, for
+	/// good: home waits an hour more than that, so a skew under an hour gets
+	/// none refused.
+	#[tokio::test]
+	async fn a_file_thirty_days_old_by_minutes_waits_for_the_clocks_to_agree() {
+		// `archive_pass` runs at 2026-10-23T15:00.
+		for (put, archived) in [("2026-09-23T14:30:00.000Z", 0), ("2026-09-23T13:59:00.000Z", 1)] {
+			let (pool, vault) = (pool().await, Vault::default());
+			pickup_handed(&pool, &vault, "pickup-n1-1.json", 1, put).await;
+			assert_eq!(archive_pass(&pool, &vault).await.archived.len(), archived, "{put}");
+		}
+	}
+
+	/// An answer home holds in `picked`, read at `at`.
+	async fn answer_kept(pool: &SqlitePool, vault: &Vault, name: &str, seq: i64, at: &'static str) {
+		vault.add("picked", seq, name, "{}", at);
+		sqlx::query("INSERT INTO mailbox_item (subject_id, folder, name, seq, sha256, size, body, pulled_at) VALUES (?1, 'picked', ?2, ?3, ?4, 2, x'7b7d', ?5)")
+			.bind(OWNER)
+			.bind(name)
+			.bind(seq)
+			.bind(hex::encode(Sha256::digest(b"{}")))
+			.bind(at)
+			.execute(pool)
+			.await
+			.unwrap();
+	}
+
+	/// A take made ready that home filed and the mailbox took at `at`.
+	async fn pickup_handed(pool: &SqlitePool, vault: &Vault, name: &str, seq: i64, at: &'static str) {
+		vault.add("pickup", seq, name, "{}", at);
+		let mut conn = pool.acquire().await.unwrap();
+		let sha = hex::encode(Sha256::digest(b"{}"));
+		mailbox_repo::file_outgoing(&mut conn, OWNER, "pickup", name, &sha, b"{}", at).await.unwrap();
+		mailbox_repo::record_handed(&mut conn, OWNER, "pickup", name, mailbox_repo::Answer::Added, at)
+			.await
+			.unwrap();
+	}
+
+	/// One answer free to go opens the folder; another as old, whose take is
+	/// still live, stays with it.
+	#[tokio::test]
+	async fn an_answer_whose_take_is_still_live_stays_beside_one_that_goes() {
+		let (pool, vault) = (pool().await, Vault::default());
+		pickup_handed(&pool, &vault, "pickup-gone-1.json", 1, FORTY_DAYS).await;
+		pickup_handed(&pool, &vault, "pickup-live-1.json", 2, YOUNG).await;
+		answer_kept(&pool, &vault, "picked-live-1.json", 3, FORTY_DAYS).await;
+		answer_kept(&pool, &vault, "picked-gone-1.json", 4, FORTY_DAYS).await;
+		assert_eq!(archive_pass(&pool, &vault).await.archived, ["archived", "unread", "archived"]);
+		let mut left = vault.names();
+		left.sort_unstable();
+		assert_eq!(left, ["picked-live-1.json", "pickup-live-1.json"]);
+	}
+
+	/// The same as a reflection's: a take or an answer home stored whose ask
+	/// heard no answer is asked for again by name, and an answer waits for its
+	/// take's.
+	#[tokio::test]
+	async fn a_take_and_its_answer_whose_archive_heard_no_answer_are_asked_for_again() {
+		let (db, vault) = (pool().await, Vault::default());
+		pickup_handed(&db, &vault, "pickup-n1-1.json", 1, FORTY_DAYS).await;
+		answer_kept(&db, &vault, "picked-n1-1.json", 2, FORTY_DAYS).await;
+		*vault.deletes_reach.lock().unwrap() = Some(Reach::Never);
+		assert!(archive_pass_ending(&db, &vault).await.is_err(), "the take's ask heard no answer");
+		assert_eq!(archived_home(&db).await.len(), 1, "its answer is not even stored yet");
+		*vault.deletes_reach.lock().unwrap() = None;
+		assert_eq!(archive_pass(&db, &vault).await.archived, ["archived", "archived"]);
+		assert!(vault.names().is_empty());
+
+		// The take has gone, and the answer's own ask is the one lost.
+		let (pool, vault) = (pool().await, Vault::default());
+		pickup_handed(&pool, &vault, "pickup-n1-1.json", 1, FORTY_DAYS).await;
+		assert_eq!(archive_pass(&pool, &vault).await.archived, ["archived"]);
+		answer_kept(&pool, &vault, "picked-n1-1.json", 2, FORTY_DAYS).await;
+		*vault.deletes_reach.lock().unwrap() = Some(Reach::AnswerLost);
+		assert!(archive_pass_ending(&pool, &vault).await.is_err(), "the answer's ask heard no answer");
+		*vault.deletes_reach.lock().unwrap() = None;
+		vault.seen.lock().unwrap().clear();
+		assert_eq!(archive_pass(&pool, &vault).await.archived, ["unchanged"], "asked for again by name");
+		let requests = vault.seen.lock().unwrap().clone();
+		assert!(
+			!requests.iter().any(|path| path.contains(" /v1/picked/items?after=0&limit=50")),
+			"with no listing: {requests:?}"
+		);
 	}
 
 	fn session_file(title: &str) -> String {
@@ -5830,16 +5996,13 @@ mod tests {
 		assert_eq!(held, ["2026-10-23", "2026-10-16"]);
 	}
 
-	/// The index is a view, never archived or asked for (owner, #509),
-	/// pickups and their answers are not archived yet (CONVEYOR3), a snip
+	/// The index is a view, never archived or asked for (owner, #509), a snip
 	/// list is never archived (C946), and the deploy relay's folders are
 	/// envctl's, not `file_host`'s (RELAY, #787).
 	#[test]
-	fn archiving_walks_every_folder_but_the_index_and_the_pickups() {
+	fn archiving_walks_every_folder_but_the_index_and_what_is_never_archived() {
 		let unwalked = [
 			mailbox_kit::Folder::Index,
-			mailbox_kit::Folder::Pickup,
-			mailbox_kit::Folder::Picked,
 			mailbox_kit::Folder::Snips,
 			mailbox_kit::Folder::Outcome,
 			mailbox_kit::Folder::Deploy,
@@ -5932,7 +6095,8 @@ mod tests {
 		}
 		let (missed, seen) = pass("2026-10-27T15:40:00.000Z").await;
 		assert_eq!((missed.indexed, reflections_put(&seen), seen.len()), (vec!["added"], 1, 28), "the wait ends: {seen:?}");
-		for now in ["2026-10-27T15:55:00.000Z", "2026-10-28T15:30:00.000Z", "2026-11-30T15:30:00.000Z"] {
+		// The last is the day before the reflection has been there for 30.
+		for now in ["2026-10-27T15:55:00.000Z", "2026-10-28T15:30:00.000Z", "2026-11-23T15:30:00.000Z"] {
 			let (idle, seen) = pass(now).await;
 			assert!(idle.indexed.is_empty(), "{now}");
 			assert_eq!(seen.len(), 27, "nothing moved on {now}: {seen:?}");

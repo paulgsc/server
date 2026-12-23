@@ -116,7 +116,7 @@
     MAILBOX_ARCHIVE_DAYS = lib.mkOption {
       type = lib.types.nullOr lib.types.ints.unsigned;
       default = null;
-      description = "Days a file stays live in the mailbox before home archives it. At least 30, the mailbox's own floor\n\nUnset (null), the binary's default: `90`.";
+      description = "Days a file stays live in the mailbox before home archives it. At least 30, the mailbox's own floor. What the owner said or wrote goes after 30 whatever this says, except a note on an episode\n\nUnset (null), the binary's default: `90`.";
     };
     FCM_SERVICE_ACCOUNT_FILE = lib.mkOption {
       type = lib.types.nullOr lib.types.str;

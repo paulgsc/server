@@ -1280,14 +1280,15 @@ nowhere is marked as such and belongs to review.
       mailbox held them (they must match the listing's SHA-256), its hash,
       size, sequence number, when it was first put and when home stored it.
       Read only by the poller, to put a file back when the routine asks, to
-      ask again for a written reflection or drama prompt whose ask heard no
+      ask again for a file of the five kinds below whose ask heard no
       answer, and, by name and when it was stored only, for the reflections
       index to leave out a reflection, prompt or list of opened lessons home
       archived.
     - `mailbox_archive_answer`, written only by the poller with the archive
       token (invariant 21): the mailbox's answer each time home asked it to
-      drop a written reflection or a drama prompt home holds in
-      `mailbox_archive` (`archived`,
+      drop a written reflection, a drama prompt, a note on an episode, a
+      pickup or its answer home
+      holds in `mailbox_archive` (`archived`,
       `unchanged`, `mismatch`, `refused` or `gone`), and when. Any answer is
       final, as a hand-off's is.
 
@@ -1376,11 +1377,16 @@ nowhere is marked as such and belongs to review.
     not the record (owner, 2026-10-23). With `MAILBOX_ARCHIVE_TOKEN` (the
     Worker's `archive` role, a token apart from `MAILBOX_TOKEN`), each pass
     of `file_host`'s `mailbox` poller takes the files live in any folder for
-    `MAILBOX_ARCHIVE_DAYS` (at least 30, the mailbox's own floor), at most
-    `ITEMS_PER_PASS` of them, in every folder but `index`, `pickup`,
-    `picked` and `outcome` (`mailbox::pass::ARCHIVES`; a pickup, its answer
-    and an outcome read in mail stay live in the mailbox until archiving
-    them is decided). For each it reads the bytes, checks them
+    long enough, at most `ITEMS_PER_PASS` of them, in every folder but
+    `index` and `outcome` (`mailbox::pass::ARCHIVES`; an outcome read in mail
+    stays live in the mailbox until archiving it is decided). Long
+    enough is 30 days, the mailbox's own floor, for what the owner said or
+    wrote (`transcript`, `reflection`, `prompt`, `pickup` and
+    its answer in `picked`; the owner, 2026-12-23, paulgsc/server#850), and
+    `MAILBOX_ARCHIVE_DAYS`, at least that, for the rest, a note on an episode
+    among them while home can't tell whether the routine filed it (paulgsc/server#1713)
+    (`mailbox::pass::days_live`), each with an hour more, so that a difference under
+    an hour between the two clocks has the mailbox refuse none for good. For each it reads the bytes, checks them
     against the listing's size and SHA-256, and stores them in
     `mailbox_archive`, committed, under the deletion hold. Only then does it
     ask the mailbox to archive the file, naming that SHA-256 in `If-Match`,
@@ -1388,18 +1394,22 @@ nowhere is marked as such and belongs to review.
     not store (other bytes already under its name, no account) is never asked
     for, and neither is a file from a folder home reads (`brief`, `scene`,
     `drama`, `run`, `leetype`) that `mailbox_item` does not hold, so the phone never loses one
-    to the archive. A written reflection, a drama prompt or a note on an
-    episode is archived the same way, with two differences that keep a pass
+    to the archive. A written reflection, a drama prompt, a note on
+    an episode or a pickup is archived the same way, with two differences that keep a pass
     with nothing to do from asking anything of its folder: the poller lists
-    `reflection`, `prompt` or `feedback` only once a file it filed there has been taken (or already held) by the
-    mailbox for `MAILBOX_ARCHIVE_DAYS` and is not in `mailbox_archive`
+    `reflection`, `prompt`, `feedback` or `pickup` only once a file it filed
+    there has been taken (or already held) by the mailbox for its folder's wait and is not in `mailbox_archive`
     (`mailbox_repo::filed_due`, which reads home's own tables), and it never
     lists the asks for one (`mailbox::pass::ASKS`), since the routine cannot
-    ask any of them back (paulgsc/some-ui `apps/mailbox`, `ASKED`); their
-    words are `written_reflection`'s, `drama_prompt`'s and `episode_note`'s
-    in any case (invariants 29, 31 and 38). Storing one makes it due no more, so a listing would never
-    find it again: the poller records the mailbox's answer to each ask to
-    archive one (`mailbox_archive_answer`), and one it stored whose ask
+    ask any of them back (paulgsc/some-ui `apps/mailbox`, `ASKED`); a
+    pickup's answer, in `picked`, goes only once the mailbox has let its
+    pickup go (`mailbox_repo::picked_due`, `pickup_gone`), so the routine
+    never finds a take without its answer; their words are
+    `written_reflection`'s, `drama_prompt`'s and `episode_note`'s in any case
+    (invariants 29, 31 and 38). Storing one makes it due no more, so a
+    listing would never find it again: the poller records the mailbox's
+    answer to each ask to archive one (`mailbox_archive_answer`), and one it
+    stored whose ask
     heard no answer (it never reached the mailbox, its answer was lost, or
     home restarted between the two) is asked for again by its name and the
     SHA-256 home holds, without listing the folder
@@ -1422,7 +1432,13 @@ nowhere is marked as such and belongs to review.
     this invariant's tables, and the next pass computes the same bytes from
     them.
     *Enforced by* `mailbox::pass`'s
-    `archiving_walks_every_folder_but_the_index_and_the_pickups`,
+    `archiving_walks_every_folder_but_the_index_and_what_is_never_archived`,
+    `the_owners_words_leave_after_thirty_days_and_nothing_else_does`,
+    `a_transcript_goes_after_thirty_days_while_a_digest_of_its_age_stays`,
+    `an_answer_is_archived_only_after_the_take_it_answers`,
+    `an_answer_whose_take_is_still_live_stays_beside_one_that_goes`,
+    `a_file_thirty_days_old_by_minutes_waits_for_the_clocks_to_agree`,
+    `a_take_and_its_answer_whose_archive_heard_no_answer_are_asked_for_again`,
     `an_idle_pass_makes_twenty_seven_requests_and_none_reaches_the_index`
     (whose fake fails any archive-token request to `index`),
     `an_old_file_is_stored_home_before_the_mailbox_drops_it_and_a_young_one_stays`,

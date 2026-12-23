@@ -674,7 +674,7 @@ pub const PROMPT: &str = "prompt";
 pub const FEEDBACK: &str = "feedback";
 
 /// Whether one of the files `subject`'s home filed itself in `folder` is due
-/// to be archived: the [`REFLECTION`], [`PROMPT`] and [`FEEDBACK`] folders,
+/// to be archived: the [`REFLECTION`], [`PROMPT`], [`FEEDBACK`] and `pickup` folders,
 /// whose files the routine cannot ask back.
 ///
 /// That is one home filed, which the mailbox took (or already held) at
@@ -710,6 +710,57 @@ pub async fn filed_due(conn: &mut SqliteConnection, subject: &str, folder: &str,
 	.fetch_one(&mut *conn)
 	.await?;
 	Ok(due)
+}
+
+/// Whether an answer to a take made ready is due to be archived.
+///
+/// That is a `picked-<note>-<seq>.json` home read at `cutoff` or before and
+/// has not archived, whose take the mailbox has let go ([`pickup_gone`]).
+///
+/// Home reads only its own tables here, as [`filed_due`] does.
+///
+/// # Errors
+/// Any `sqlx` failure.
+pub async fn picked_due(conn: &mut SqliteConnection, subject: &str, cutoff: &str) -> Result<bool, MailboxError> {
+	let due = sqlx::query_scalar!(
+		r#"SELECT EXISTS (
+		     SELECT 1 FROM mailbox_item AS answer
+		     JOIN mailbox_archive_answer AS gone
+		       ON gone.subject_id = answer.subject_id AND gone.folder = 'pickup'
+		      AND gone.name = 'pickup-' || substr(answer.name, length('picked-') + 1)
+		      AND gone.answer IN ('archived', 'unchanged', 'gone')
+		     WHERE answer.subject_id = ?1 AND answer.folder = 'picked' AND answer.pulled_at <= ?2
+		       AND NOT EXISTS (
+		         SELECT 1 FROM mailbox_archive AS archived
+		         WHERE archived.subject_id = answer.subject_id AND archived.folder = answer.folder AND archived.name = answer.name
+		       )
+		   ) AS "due!: bool""#,
+		subject,
+		cutoff
+	)
+	.fetch_one(&mut *conn)
+	.await?;
+	Ok(due)
+}
+
+/// Whether the mailbox has let go of the take that `picked` (an answer's name)
+/// answers: it said so when home asked it to archive the pickup.
+///
+/// # Errors
+/// Any `sqlx` failure.
+pub async fn pickup_gone(conn: &mut SqliteConnection, subject: &str, picked: &str) -> Result<bool, MailboxError> {
+	let gone = sqlx::query_scalar!(
+		r#"SELECT EXISTS (
+		     SELECT 1 FROM mailbox_archive_answer
+		     WHERE subject_id = ?1 AND folder = 'pickup' AND name = 'pickup-' || substr(?2, length('picked-') + 1)
+		       AND answer IN ('archived', 'unchanged', 'gone')
+		   ) AS "gone!: bool""#,
+		subject,
+		picked
+	)
+	.fetch_one(&mut *conn)
+	.await?;
+	Ok(gone)
 }
 
 /// One file `subject`'s archive holds, as the mailbox listed it when home

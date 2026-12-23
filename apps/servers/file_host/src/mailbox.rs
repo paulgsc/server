@@ -68,8 +68,9 @@
 //!
 //! **Archiving** (docs/identity.md invariant 21). The mailbox is where the
 //! routine and home meet, not the record, so with `MAILBOX_ARCHIVE_TOKEN` a
-//! pass also moves each file live there for `MAILBOX_ARCHIVE_DAYS` into
-//! `mailbox_archive`, then has the mailbox drop its bytes, and puts an
+//! pass also moves each file live there for 30 days (the owner's words) or
+//! `MAILBOX_ARCHIVE_DAYS` (the rest; a few folders never go,
+//! [`pass::ARCHIVES`]) into `mailbox_archive`, then has the mailbox drop its bytes, and puts an
 //! archived file back when the routine asks (`pass`'s module doc).
 //!
 //! **Expected runs** (`routine_watch`). After each pass, home says when each

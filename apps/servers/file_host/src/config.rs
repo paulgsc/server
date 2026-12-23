@@ -531,7 +531,8 @@ pub struct Config {
 	pub mailbox_archive_token: Option<String>,
 
 	/// Days a file stays live in the mailbox before home archives it. At
-	/// least 30, the mailbox's own floor.
+	/// least 30, the mailbox's own floor. What the owner said or wrote goes
+	/// after 30 whatever this says, except a note on an episode.
 	#[arg(long, env = "MAILBOX_ARCHIVE_DAYS", default_value = "90", help_heading = "Jobs mailbox")]
 	pub mailbox_archive_days: u64,
 

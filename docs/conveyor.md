@@ -46,7 +46,11 @@ ready for pickup" and "An answer to a pickup"). Home's half is `file_host`'s
   at `ready-for-pickup`, invariant 2's rule for any mover. The move's `at` is home's clock.
   A take the owner moved on stays where the owner put it, and its answer is kept and
   moves nothing.
-- Neither folder is archived yet (`mailbox::pass::ARCHIVES`; paulgsc/server#850).
+- Both are archived after 30 days (the owner, 2026-12-23, paulgsc/server#850): a pickup once
+  home's archive holds it, whether or not the routine answered it, and its answer only once
+  the mailbox has let the pickup go, so the routine never finds a take without its answer.
+  One the routine had not answered in those 30 days is seen by it no more: the take stays at
+  `ready-for-pickup` until the owner moves it on, or off and back, which files it anew.
 
 ## Invariants
 
