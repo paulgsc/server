@@ -6,6 +6,7 @@
 pub mod build_info;
 pub mod call_weeks;
 pub mod cards_essays;
+pub mod clips;
 pub mod contention;
 pub mod conversation_renders;
 pub mod deploy;
@@ -22,6 +23,7 @@ pub mod refusals;
 pub mod report_weeks;
 pub mod routine;
 pub mod rust_essays;
+pub mod rust_rounds;
 pub mod stage;
 pub mod storage;
 pub mod transcribe;

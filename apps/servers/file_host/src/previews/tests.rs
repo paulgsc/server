@@ -1,4 +1,4 @@
-use super::{current, failure_class, id_at, prune, read, request, template_of, Asked, Folders, State, LIFETIME, RETIRED, TEMPLATES};
+use super::{current, failure_class, hold_open, id_at, prune, read, request, template_of, Asked, Folders, State, LIFETIME, RETIRED, TEMPLATES};
 use std::path::Path;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -379,4 +379,28 @@ async fn a_retired_template_s_preview_is_pruned_as_any_other() {
 	assert_eq!(pruned.removed, [ready, waiting]);
 	assert_eq!(requests(&folders), Vec::<String>::new());
 	assert!(!folders.renders.join(ready).exists());
+}
+
+/// #1187: a prune the drive refuses is held open until one finishes.
+#[tokio::test]
+async fn a_prune_that_cannot_finish_is_held_open_until_one_does() {
+	let dir = tempfile::tempdir().unwrap();
+	let mut folders = folders(dir.path());
+	let clean = prune(&folders, at(120)).await;
+	assert!(clean.is_ok());
+	// A file where a folder should be does not read as one.
+	folders.work = dir.path().join("a-file");
+	std::fs::write(&folders.work, b"").unwrap();
+	let refused = prune(&folders, at(120)).await;
+	assert!(refused.is_err());
+
+	let recorder = metrics_util::debugging::DebuggingRecorder::new();
+	let snapshotter = recorder.snapshotter();
+	for (pruned, level) in [(&refused, 1.0), (&clean, 0.0)] {
+		metrics::with_local_recorder(&recorder, || {
+			crate::failure::open(crate::failure::Step::PreviewsPrune, 9);
+			hold_open(pruned);
+		});
+		assert_eq!(crate::failure::held::open(&snapshotter, crate::failure::Step::PreviewsPrune), Some(level));
+	}
 }

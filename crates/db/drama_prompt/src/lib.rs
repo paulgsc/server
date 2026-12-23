@@ -2,11 +2,13 @@
 //! prompt the phone asks for ("Ask for the next scene"), sent home by its
 //! drain; and, under a `rust-` stamp in the same table, the owner's Rust
 //! Rounds asks (paulgsc/server#1584, RR36): the on-call routine asked to try
-//! a paste or fold in a focus take, when it is due.
+//! a paste, fold in a focus take or answer a reflection said on a reading
+//! (RR40, paulgsc/some-ui#4156), when it is due. What it answered a
+//! reflection is read back beside its ask ([`replies`]).
 //!
 //! `20261101000700_create_drama_prompt.up.sql` and
-//! `20261220000300_add_rust_ask_to_drama_prompt.up.sql` record the design;
-//! in short:
+//! `20261220000300_add_rust_ask_to_drama_prompt.up.sql` record the design
+//! (the second from before `reading` joined `try` and `focus`); in short:
 //!
 //! - **Append-only.** [`put_prompt`] stores a prompt or ask under its
 //!   stamp, or nothing when that stamp already holds the same one; anything
@@ -34,9 +36,9 @@
 //!   `git grep -n drama_prompt -- '*.rs'` shows no other writer.
 
 use chrono::{DateTime, Duration, SecondsFormat, Utc};
-use rust_round_repo::week::is_week_id;
 use serde::{Deserialize, Serialize};
 use sqlx::SqliteConnection;
+use voice_repo::RustRef;
 
 /// A refused field and why, as `file_host` answers it in a `422`.
 pub type Problem = (&'static str, &'static str);
@@ -121,7 +123,7 @@ pub struct Prompt {
 	pub text: String,
 }
 
-/// What a Rust Rounds ask asks the on-call routine to do (RR36, RR34).
+/// What a Rust Rounds ask asks the on-call routine to do (RR36, RR34, RR40).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum AskKind {
@@ -129,6 +131,10 @@ pub enum AskKind {
 	Try,
 	/// Fold a focus take into the week: `ref` names it, `<week>:FOCUS:<at>`.
 	Focus,
+	/// Answer a reflection said on a reading (RR40, paulgsc/some-ui#4156):
+	/// `ref` names it, `<week>:<ticket>:reading:<n>:<at>`. The answer is read
+	/// back by [`replies`].
+	Reading,
 }
 
 impl AskKind {
@@ -138,21 +144,14 @@ impl AskKind {
 		match self {
 			Self::Try => "try",
 			Self::Focus => "focus",
+			Self::Reading => "reading",
 		}
 	}
 
 	/// The kind `name` is, if any.
 	#[must_use]
 	pub fn named(name: &str) -> Option<Self> {
-		[Self::Try, Self::Focus].into_iter().find(|kind| kind.as_str() == name)
-	}
-
-	/// The middle part of the `ref` this kind names: `PASTE` or `FOCUS`.
-	const fn names(self) -> &'static str {
-		match self {
-			Self::Try => "PASTE",
-			Self::Focus => "FOCUS",
-		}
+		[Self::Try, Self::Focus, Self::Reading].into_iter().find(|kind| kind.as_str() == name)
 	}
 }
 
@@ -169,8 +168,9 @@ pub struct RustAsk {
 	/// [`MAX_DUE_DAYS`] after it.
 	pub due: String,
 	/// What it is about, by id: a paste for [`AskKind::Try`], a focus take
-	/// for [`AskKind::Focus`]. Checked for shape only: each reaches home on
-	/// its own lane, so either may arrive before the ask.
+	/// for [`AskKind::Focus`], a reflection for [`AskKind::Reading`]. Checked
+	/// for shape only: each reaches home on its own lane, so either may
+	/// arrive before the ask.
 	#[serde(rename = "ref")]
 	pub of_ref: String,
 }
@@ -309,16 +309,19 @@ fn instant(at: &str) -> Option<DateTime<Utc>> {
 	(canonical(&parsed) == at && parsed.timestamp_subsec_nanos() < 1_000_000_000).then_some(parsed)
 }
 
-/// Whether `of_ref` is the shape `kind` names: `<week>:PASTE:<at>` or
-/// `<week>:FOCUS:<at>`, a week `YYYY-wNN` and an instant in the
-/// [`canonical`] form. Shape only: nothing here reads the take or paste.
+/// Whether `of_ref` is the shape `kind` names.
+///
+/// That is `<week>:PASTE:<at>`, `<week>:FOCUS:<at>` or
+/// `<week>:<ticket>:reading:<n>:<at>`, a week `YYYY-wNN` and an instant in
+/// the [`canonical`] form. Shape only: nothing here reads the take or paste.
 #[must_use]
 pub fn is_ask_ref(kind: AskKind, of_ref: &str) -> bool {
-	let mut parts = of_ref.splitn(3, ':');
-	let (Some(week), Some(names), Some(at)) = (parts.next(), parts.next(), parts.next()) else {
-		return false;
+	let at = match (kind, RustRef::parse(of_ref)) {
+		(AskKind::Try, Some(RustRef::Paste { at, .. })) | (AskKind::Focus, Some(RustRef::Focus { at, .. })) | (AskKind::Reading, Some(RustRef::Reflection { at, .. })) => at,
+		(AskKind::Try | AskKind::Focus | AskKind::Reading, _) => return false,
 	};
-	is_week_id(week) && names == kind.names() && instant(at).is_some()
+	// Read again for the leap second the mailbox does not take.
+	instant(at).is_some()
 }
 
 /// Why the Jobs mailbox would refuse a prompt whose text this is.
@@ -446,7 +449,7 @@ fn parse_ask(stamp: &str, body: &[u8], now: DateTime<Utc>) -> Result<RustAsk, Ve
 	}
 	let kind = AskKind::named(&sent.ask);
 	if kind.is_none() {
-		problems.push(("ask", "must be try or focus"));
+		problems.push(("ask", "must be try, focus or reading"));
 	}
 	match (instant(&sent.due), asked_at) {
 		(None, _) => problems.push(("due", "must be an instant in UTC to the millisecond, as 2026-12-20T21:00:00.000Z")),
@@ -462,6 +465,7 @@ fn parse_ask(stamp: &str, body: &[u8], now: DateTime<Utc>) -> Result<RustAsk, Ve
 				match kind {
 					AskKind::Try => "must name a paste: <week>:PASTE:<at>",
 					AskKind::Focus => "must name a focus take: <week>:FOCUS:<at>",
+					AskKind::Reading => "must name a reflection: <week>:<ticket>:reading:<n>:<at>",
 				},
 			));
 		}
@@ -528,16 +532,16 @@ pub async fn put_prompt(conn: &mut SqliteConnection, subject: &str, stamp: &str,
 
 /// The week and the instant a paste's ref names, `<week>:PASTE:<at>`.
 fn paste_named(of_ref: &str) -> Option<(&str, DateTime<Utc>)> {
-	let mut parts = of_ref.splitn(3, ':');
-	let (Some(week), Some("PASTE"), Some(at)) = (parts.next(), parts.next(), parts.next()) else {
+	let Some(RustRef::Paste { week, at }) = RustRef::parse(of_ref) else {
 		return None;
 	};
 	Some((week, instant(at)?))
 }
 
-/// The text of the paste `ask` names, if `subject` holds it: the week's
-/// pastes (a handful) read, and the one made at the ref's instant, whatever
-/// offset it was stored with. `None` for a `focus` ask.
+/// The text of the paste `ask` names, if `subject` holds it.
+///
+/// The week's pastes (a handful) read, and the one made at the ref's instant, whatever
+/// offset it was stored with. `None` for any ask but a `try`.
 ///
 /// # Errors
 /// Any `sqlx` failure.
@@ -582,6 +586,148 @@ pub async fn asks_naming_paste(conn: &mut SqliteConnection, subject: &str, week:
 			.filter_map(|row| match Asked::from_row(row.stamp, row.text, row.ask, row.due, row.of_ref) {
 				Some(Asked::Rust(ask)) => Some(ask),
 				_ => None,
+			})
+			.collect(),
+	)
+}
+
+/// What the routine's answer to an ask is, in `brief`
+/// (paulgsc/some-ui `apps/mailbox`, "What a put must satisfy").
+const ANSWER_SCHEMA: &str = "some-ui.rust-answer/1";
+
+/// What an answer's name starts with; the digits of its ask's stamp and
+/// `.json` follow.
+pub const ANSWER_PREFIX: &str = "rust-answer-";
+
+/// What came of an ask, by its answer's `outcome`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Came {
+	/// `replied`: what the routine said of a reflection, by paragraph (RR40,
+	/// paulgsc/some-ui#4156).
+	Replied(Vec<String>),
+	/// `refused`: the routine would not take the ask.
+	Refused,
+	/// `folded`, `listed`, or an outcome this build does not know.
+	Other,
+}
+
+/// The routine's answer to a Rust Rounds ask, as home reads it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Answer {
+	/// When the routine answered.
+	pub at: String,
+	/// What came of the ask.
+	pub came: Came,
+}
+
+/// An answer's file, less what home has no use for (`note`).
+#[derive(Deserialize)]
+struct AnswerFile {
+	schema: String,
+	prompt: String,
+	at: String,
+	outcome: String,
+	reply: Option<Vec<String>>,
+}
+
+/// `body` as the answer its `name` says, `rust-answer-<digits>.json`, or
+/// `None` for one that is not.
+///
+/// It names its ask's stamp, says when, and carries a `reply` of at least
+/// one paragraph, none blank, exactly when its outcome is `replied`. An
+/// outcome this build does not know is still an answer. How long a reply
+/// may be is the mailbox's rule, held before home sees one, and not said
+/// again here.
+#[must_use]
+pub fn read_answer(name: &str, body: &[u8]) -> Option<Answer> {
+	let digits = name.strip_prefix(ANSWER_PREFIX)?.strip_suffix(".json")?;
+	// A body that is no answer is the caller's to count.
+	let Ok(file) = serde_json::from_slice::<AnswerFile>(body) else {
+		return None;
+	};
+	let names_it = file.prompt.strip_prefix(Prefix::Rust.as_str()) == Some(digits) && is_stamp(&file.prompt);
+	let at_reads = DateTime::parse_from_rfc3339(&file.at).is_ok();
+	if file.schema != ANSWER_SCHEMA || !names_it || !at_reads {
+		return None;
+	}
+	let came = match (file.outcome.as_str(), file.reply) {
+		("replied", Some(said)) if !said.is_empty() && said.iter().all(|each| !each.trim().is_empty()) => Came::Replied(said),
+		("replied", _) | (_, Some(_)) => return None,
+		("refused", None) => Came::Refused,
+		(_, None) => Came::Other,
+	};
+	Some(Answer { at: file.at, came })
+}
+
+/// What came of one reflection the routine was asked about.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Reply {
+	/// The reflection's `ref`, `<week>:<ticket>:reading:<n>:<at>`.
+	#[serde(rename = "ref")]
+	pub of_ref: String,
+	/// When the routine answered.
+	pub at: String,
+	#[serde(flatten)]
+	pub outcome: ReplyOutcome,
+}
+
+/// `outcome` on the wire, with `reply` exactly when it is `replied`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(tag = "outcome", rename_all = "lowercase")]
+pub enum ReplyOutcome {
+	/// The routine replied: what it said, by paragraph.
+	Replied { reply: Vec<String> },
+	/// The routine would not take the ask, so no reply will come.
+	Refused,
+}
+
+/// What came of each reflection `subject` said on a reading of `week` and
+/// asked about, in the order asked (RR40, paulgsc/some-ui#4156).
+///
+/// Each `reading` ask whose ref is of the week, joined to its answer in the
+/// subject's copy of the mailbox by the answer's name, as [`ring`] reads
+/// it: replied to, or refused, so the phone can say no reply will come. An ask
+/// not answered yet, one whose outcome is neither (the routine writes none
+/// for a `reading` ask) and an answer that does not read ([`read_answer`],
+/// counted when it was kept) are not there. One range of the table's key, the subject's `rust-`
+/// stamps, each `reading` ask of the week a key read of `mailbox_item`.
+///
+/// # Errors
+/// Any `sqlx` failure.
+pub async fn replies(conn: &mut SqliteConnection, subject: &str, week: &str) -> Result<Vec<Reply>, sqlx::Error> {
+	// Every ref of the week, and no other: `:` sorts just before `;`.
+	let (from, to) = (String::from(week) + ":", String::from(week) + ";");
+	// Every `rust-` stamp, and no other: `-` sorts just before `.`.
+	let rows = sqlx::query!(
+		r#"SELECT ask.ref AS "of_ref!", answer.name AS "name!", answer.body AS "body!: Vec<u8>"
+		   FROM drama_prompt AS ask
+		   JOIN mailbox_item AS answer
+		     ON answer.subject_id = ask.subject_id AND answer.folder = 'brief'
+		       AND answer.name = 'rust-answer-' || substr(ask.stamp, 6) || '.json'
+		   WHERE ask.subject_id = ?1 AND ask.stamp >= 'rust-' AND ask.stamp < 'rust.'
+		     AND ask.ask = 'reading' AND ask.ref >= ?2 AND ask.ref < ?3
+		   ORDER BY ask.stamp"#,
+		subject,
+		from,
+		to
+	)
+	.fetch_all(&mut *conn)
+	.await?;
+	Ok(
+		rows
+			.into_iter()
+			.filter_map(|row| {
+				let answer = read_answer(&row.name, &row.body)?;
+				let outcome = match answer.came {
+					Came::Replied(reply) => ReplyOutcome::Replied { reply },
+					Came::Refused => ReplyOutcome::Refused,
+					Came::Other => return None,
+				};
+				Some(Reply {
+					of_ref: row.of_ref,
+					at: answer.at,
+					outcome,
+				})
 			})
 			.collect(),
 	)
@@ -642,7 +788,10 @@ pub async fn ring(conn: &mut SqliteConnection) -> Result<Vec<Due>, sqlx::Error> 
 
 #[cfg(test)]
 mod tests {
-	use super::{asks_naming_paste, carries, is_ask_ref, is_stamp, parse, paste_for, put_prompt, ring, AskKind, Asked, Change, Due, PromptError, MAX_TEXT_BYTES, RING_MAX};
+	use super::{
+		asks_naming_paste, carries, is_ask_ref, is_stamp, parse, paste_for, put_prompt, read_answer, replies, ring, Answer, AskKind, Asked, Came, Change, Due, PromptError, Reply,
+		ReplyOutcome, MAX_TEXT_BYTES, RING_MAX,
+	};
 	use chrono::{DateTime, Utc};
 	use serde_json::{json, Value};
 	use sqlx::{sqlite::SqlitePoolOptions, SqlitePool};
@@ -689,6 +838,7 @@ mod tests {
 	const RUST: &str = "rust-20261101T085900000Z";
 	const PASTE: &str = "2026-w44:PASTE:2026-11-01T08:58:00.000Z";
 	const FOCUS: &str = "2026-w44:FOCUS:2026-11-01T08:58:00.000Z";
+	const READING: &str = "2026-w44:RR-101:reading:2:2026-11-01T08:58:00.000Z";
 
 	fn ask(stamp: &str, kind: &str, due: &str, of_ref: &str) -> Value {
 		json!({ "stamp": stamp, "ask": kind, "due": due, "ref": of_ref })
@@ -778,6 +928,7 @@ mod tests {
 		assert_eq!(fields(RUST, &ask(RUST, "focus", due, PASTE)), ["ref"], "a focus names a focus take");
 		for bad in [
 			"2026-w44:PASTE:2026-11-01T08:58:00Z",
+			"2026-w44:PASTE:2026-11-01T23:59:60.000Z",
 			"2026-w44:PASTE:2026-11-01T09:58:00.000+01:00",
 			"2026-w54:PASTE:2026-11-01T08:58:00.000Z",
 			"2026-w44:PASTE",
@@ -822,6 +973,141 @@ mod tests {
 		assert_eq!(fields(STAMP, &ask(STAMP, "try", due, PASTE)), ["body"], "a drama- stamp takes a text, not an ask");
 		assert_eq!(fields("rust-x", &asked("rust-x", "x")), ["body"]);
 		assert!(is_ask_ref(AskKind::Try, PASTE) && is_ask_ref(AskKind::Focus, FOCUS));
+	}
+
+	/// RR40 (paulgsc/some-ui#4156): a `reading` ask names a reflection, in
+	/// full, and nothing else does.
+	#[test]
+	fn a_reading_ask_names_a_reflection() {
+		let due = "2026-11-02T14:00:00.000Z";
+		assert!(parse(RUST, ask(RUST, "reading", due, READING).to_string().as_bytes(), now()).is_ok());
+		for bad in [
+			PASTE,
+			FOCUS,
+			"2026-w44:RR-101:reading:2",
+			"2026-w44:RR-101:reading:0:2026-11-01T08:58:00.000Z",
+			"2026-w44:RR-101:reading:2:2026-11-01T08:58:00Z",
+			"2026-w44:RR-101:reading:2:2026-11-01T08:58:60.000Z",
+			"2026-w54:RR-101:reading:2:2026-11-01T08:58:00.000Z",
+			"2026-w44:RR-101:2",
+			"2026-w44:RR-101:read:friction",
+		] {
+			assert_eq!(fields(RUST, &ask(RUST, "reading", due, bad)), ["ref"], "{bad}");
+		}
+		for kind in ["try", "focus"] {
+			assert_eq!(fields(RUST, &ask(RUST, kind, due, READING)), ["ref"], "{kind} names no reflection");
+		}
+	}
+
+	/// The answer to [`RUST`], with `outcome` and `reply`.
+	fn answer(outcome: &str, reply: &Value) -> Value {
+		let mut answer = json!({ "schema": "some-ui.rust-answer/1", "prompt": RUST, "at": "2026-11-02T14:05:00.000Z", "outcome": outcome });
+		if !reply.is_null() {
+			answer["reply"] = reply.clone();
+		}
+		answer
+	}
+
+	/// An answer reads as its name says, with a reply exactly when its
+	/// outcome is `replied`.
+	#[test]
+	fn an_answer_reads_as_its_name_says() {
+		const NAME: &str = "rust-answer-20261101T085900000Z.json";
+		let read = |name: &str, body: &Value| read_answer(name, body.to_string().as_bytes());
+		let at = String::from("2026-11-02T14:05:00.000Z");
+		let said = json!(["You had it right.", "Drop runs in reverse order."]);
+		assert_eq!(
+			read(NAME, &answer("replied", &said)),
+			Some(Answer {
+				at: at.clone(),
+				came: Came::Replied(vec!["You had it right.".into(), "Drop runs in reverse order.".into()])
+			})
+		);
+		for (outcome, came) in [("folded", Came::Other), ("listed", Came::Other), ("refused", Came::Refused), ("a-later-one", Came::Other)] {
+			assert_eq!(read(NAME, &answer(outcome, &Value::Null)), Some(Answer { at: at.clone(), came }), "{outcome}");
+			assert_eq!(read(NAME, &answer(outcome, &said)), None, "{outcome} carries no reply");
+		}
+		for reply in [Value::Null, json!([]), json!(["Right.", " "]), json!("Right."), json!([1])] {
+			assert_eq!(read(NAME, &answer("replied", &reply)), None, "{reply}");
+		}
+		let good = answer("replied", &said);
+		assert_eq!(read("rust-answer-20261101T085900001Z.json", &good), None, "another ask's name");
+		for (key, value) in [("schema", json!("some-ui.rust-ask/1")), ("prompt", json!(STAMP)), ("at", json!("later"))] {
+			let mut bad = good.clone();
+			bad[key] = value;
+			assert_eq!(read(NAME, &bad), None, "{key}");
+		}
+	}
+
+	/// RR40: a week's replies are what the subject's `reading` asks of it
+	/// were answered, in the order asked, a refused one named as such; none
+	/// of an ask unanswered or whose answer doesn't read, of another kind,
+	/// week or subject, and no drama prompt.
+	#[tokio::test]
+	async fn a_weeks_replies_are_its_reading_asks_answered() {
+		let pool = pool().await;
+		let mut conn = pool.acquire().await.unwrap();
+		let said = |ticket: &str, week: &str| String::from(week) + ":" + ticket + ":reading:1:2026-11-01T08:58:00.000Z";
+		let replied = |stamp: &str, words: &str| {
+			let mut file = answer("replied", &json!([words]));
+			file["prompt"] = json!(stamp);
+			file
+		};
+		put_prompt(&mut conn, A, STAMP, asked(STAMP, "Write the next scene.").to_string().as_bytes(), now())
+			.await
+			.unwrap();
+		let mut seq = 0;
+		for (subject, second, kind, of_ref, outcome) in [
+			(A, "02", "reading", said("RR-102", "2026-w44"), Some("second")),
+			(A, "01", "reading", said("RR-101", "2026-w44"), Some("first")),
+			(A, "03", "reading", said("RR-103", "2026-w44"), None),
+			(A, "04", "reading", said("RR-104", "2026-w44"), Some("refused")),
+			(A, "05", "reading", said("RR-105", "2026-w44"), Some("")),
+			(A, "06", "focus", FOCUS.to_owned(), Some("a focus")),
+			(A, "08", "try", PASTE.to_owned(), Some("a try")),
+			(A, "07", "reading", said("RR-101", "2026-w45"), Some("next week")),
+			(B, "01", "reading", said("RR-101", "2026-w44"), Some("theirs")),
+		] {
+			let digits = String::from("20261101T0859") + second + "000Z";
+			let stamp = String::from("rust-") + &digits;
+			let sent = ask(&stamp, kind, "2026-11-02T14:00:00.000Z", &of_ref);
+			put_prompt(&mut conn, subject, &stamp, sent.to_string().as_bytes(), now()).await.unwrap();
+			let Some(outcome) = outcome else { continue };
+			let mut file = replied(&stamp, outcome);
+			if outcome == "refused" {
+				file["outcome"] = json!("refused");
+				file.as_object_mut().unwrap().remove("reply");
+			}
+			seq += 1;
+			sqlx::query("INSERT INTO mailbox_item (subject_id, folder, name, seq, sha256, size, body, pulled_at) VALUES (?1, 'brief', ?2, ?3, 's', 0, ?4, 'now')")
+				.bind(subject)
+				.bind(String::from("rust-answer-") + &digits + ".json")
+				.bind(seq)
+				.bind(file.to_string().into_bytes())
+				.execute(&mut *conn)
+				.await
+				.unwrap();
+		}
+		let reply = |ticket: &str, words: &str| Reply {
+			of_ref: said(ticket, "2026-w44"),
+			at: "2026-11-02T14:05:00.000Z".into(),
+			outcome: ReplyOutcome::Replied { reply: vec![words.into()] },
+		};
+		let refused = Reply {
+			outcome: ReplyOutcome::Refused,
+			..reply("RR-104", "")
+		};
+		assert_eq!(
+			serde_json::to_value(&refused).unwrap(),
+			json!({ "ref": said("RR-104", "2026-w44"), "at": "2026-11-02T14:05:00.000Z", "outcome": "refused" }),
+			"a refused one carries no reply"
+		);
+		assert_eq!(
+			replies(&mut conn, A, "2026-w44").await.unwrap(),
+			[reply("RR-101", "first"), reply("RR-102", "second"), refused]
+		);
+		assert_eq!(replies(&mut conn, B, "2026-w44").await.unwrap(), [reply("RR-101", "theirs")]);
+		assert!(replies(&mut conn, B, "2026-w45").await.unwrap().is_empty());
 	}
 
 	/// `ring`'s query, word for word: `query_as!` takes only a literal, so

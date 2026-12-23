@@ -28,9 +28,13 @@
 use crate::settings::Teams;
 use chrono::{DateTime, Duration as Span, SecondsFormat, Utc};
 use game_feed_repo::{Fetched, Read, Response};
-use nfl_feed::{scoreboard::Scoreboard, GameState};
+use nfl_feed::{scoreboard::Scoreboard, FeedError, GameState};
 use sqlx::SqlitePool;
-use std::{collections::BTreeMap, future::Future, time::Duration};
+use std::{
+	collections::{BTreeMap, BTreeSet},
+	future::Future,
+	time::Duration,
+};
 
 /// How long after kickoff a game the feed still calls `pre` is polled at the
 /// live cadence. Past it, the game waits for the scoreboard to say it began
@@ -255,7 +259,19 @@ struct Track {
 	/// The newest summary said final but held too few plays (#1350): fetched
 	/// again, backing off, and held open as `game-feed/short_final`.
 	short_final: bool,
+	answered: Answered,
 	target: Target,
+}
+
+/// What is wrong with the answers a game's summary got (#1185).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+struct Answered {
+	/// The newest `200` for it did not read as a summary: held open as
+	/// `game-feed/unreadable`.
+	unreadable: bool,
+	/// The game was live at the newest summary, which held no play: held open
+	/// as `game-feed/no_plays`.
+	no_plays: bool,
 }
 
 impl Track {
@@ -338,6 +354,10 @@ pub struct Schedule {
 	scoreboard: Target,
 	/// When the scoreboard was last read well: `None` before the first.
 	read_at: Option<DateTime<Utc>>,
+	/// The newest `200` for the scoreboard did not read as one (#1185).
+	board_unreadable: bool,
+	/// Teams the newest `200` for whose season did not read as one (#1185).
+	seasons_unreadable: BTreeSet<String>,
 	games: BTreeMap<String, Track>,
 	/// Each chosen team's season fetch, by team; a team no longer chosen is
 	/// dropped, and one chosen again starts from what home kept of it.
@@ -351,6 +371,8 @@ impl Schedule {
 		Self {
 			scoreboard: Target::now(now),
 			read_at: None,
+			board_unreadable: false,
+			seasons_unreadable: BTreeSet::new(),
 			games: BTreeMap::new(),
 			seasons: BTreeMap::new(),
 		}
@@ -379,6 +401,27 @@ impl Schedule {
 	#[must_use]
 	pub fn short_finals(&self) -> usize {
 		self.games.values().filter(|track| track.short_final && !track.done).count()
+	}
+
+	/// How many of the things the feed still fetches answered, newest, a `200`
+	/// it can't read (#1185).
+	///
+	/// Counted over the scoreboard, each game's summary and each
+	/// team's season. Each is asked again, backing off, so it is a level; a
+	/// refusal or no answer in between says nothing of the shape, and leaves
+	/// it.
+	#[must_use]
+	pub fn unreadable(&self, now: DateTime<Utc>, teams: &Teams) -> usize {
+		usize::from(self.board_unreadable) + self.seasons_unreadable.len() + self.games.values().filter(|track| track.answered.unreadable && track.fetched(now, teams)).count()
+	}
+
+	/// How many games the feed still fetches that were live at their newest
+	/// summary, which held no play (#1185).
+	///
+	/// Every game is one for its first minutes.
+	#[must_use]
+	pub fn without_plays(&self, now: DateTime<Utc>, teams: &Teams) -> usize {
+		self.games.values().filter(|track| track.answered.no_plays && track.fetched(now, teams)).count()
 	}
 
 	fn chosen<'a>(&'a self, teams: &'a Teams) -> impl Iterator<Item = &'a Track> + 'a {
@@ -428,6 +471,7 @@ impl Schedule {
 				completed: false,
 				done: done.contains(&game.id),
 				short_final: false,
+				answered: Answered::default(),
 				target: Target::now(now),
 			});
 			track.kickoff = game.kickoff.or(track.kickoff);
@@ -493,7 +537,9 @@ pub async fn run_once<F: Fetch>(
 			// a failing store is not asked again every wake.
 			schedule.scoreboard.failed(now, cadence.scoreboard, cadence.backoff_cap);
 		}
-		match read? {
+		let read = read?;
+		schedule.board_unreadable = still_unreadable(schedule.board_unreadable, read.as_ref());
+		match read {
 			Some(Read::Scoreboard(board)) => {
 				let mut done = Vec::new();
 				let mut conn = db.acquire().await?;
@@ -516,9 +562,14 @@ pub async fn run_once<F: Fetch>(
 		if read.is_err() {
 			track.target.failed(now, cadence.live, cadence.backoff_cap);
 		}
-		match read? {
+		let read = read?;
+		track.answered.unreadable = still_unreadable(track.answered.unreadable, read.as_ref());
+		match read {
 			Some(Read::Summary(summary)) => {
 				track.state = later(track.state, summary.status.state);
+				// Live by either page's word: a summary whose header moved
+				// says no state, and has no play to show for it.
+				track.answered.no_plays = track.state == Some(GameState::In) && summary.plays.is_empty();
 				// The summary's own word, not the scoreboard's: the
 				// scoreboard can say `post` before the summary has the
 				// last plays.
@@ -565,6 +616,7 @@ async fn seasons<F: Fetch>(
 ) -> Result<(), sqlx::Error> {
 	let now = clock();
 	schedule.seasons.retain(|team, _| teams.iter().any(|named| named == team));
+	schedule.seasons_unreadable.retain(|team| schedule.seasons.contains_key(team));
 	for team in teams.iter() {
 		if schedule.seasons.contains_key(team) {
 			continue;
@@ -608,8 +660,25 @@ async fn seasons<F: Fetch>(
 			target.failed(now, cadence.scoreboard, cadence.refresh);
 		}
 	}
-	read?;
+	if still_unreadable(schedule.seasons_unreadable.contains(&team), read?.as_ref()) {
+		schedule.seasons_unreadable.insert(team);
+	} else {
+		schedule.seasons_unreadable.remove(&team);
+	}
 	Ok(())
+}
+
+/// Whether a target's newest `200` did not read (#1185), after `read`: a
+/// refusal, or no answer, leaves it as it `was`. `not_asked` did read: it is
+/// a season with no game, as a team may have for months a year, which nothing
+/// on home could clear. It is also a season naming another team or none, so a
+/// change of only those fields is seen on the dashboard alone.
+const fn still_unreadable(was: bool, read: Option<&Read>) -> bool {
+	match read {
+		Some(Read::Unreadable(FeedError::NotJson(_) | FeedError::NotAnObject)) => true,
+		None | Some(Read::Status(_)) => was,
+		Some(Read::Unreadable(FeedError::NotAsked) | Read::Scoreboard(_) | Read::Summary(_) | Read::Schedule(_)) => false,
+	}
 }
 
 /// One fetch: kept, if anything answered, and read. `None` when nothing
@@ -988,6 +1057,76 @@ mod tests {
 		assert_eq!(schedule.followed(kickoff_plus(10_000 + 915), &Teams::default()), 0);
 		let mut conn = db.acquire().await.unwrap();
 		assert!(game_feed_repo::holds_final(&mut conn, GAME).await.unwrap());
+	}
+
+	/// #1185: a season that does not read is held until one does. One that
+	/// holds no game does read, as every team's is out of season, and a team
+	/// no longer chosen owes none.
+	#[tokio::test]
+	async fn a_season_that_does_not_read_is_held_and_an_empty_one_is_not() {
+		let db = pool().await;
+		let fetch = Canned::default();
+		let (board_url, season_url) = (nfl_feed::scoreboard_url(), nfl_feed::schedule_url("SF"));
+		let (mut now, sf) = (at(TUESDAY), teams(&["SF"]));
+		let mut schedule = Schedule::new(now);
+		let empty = br#"{"team":{"abbreviation":"SF"},"events":[]}"#;
+		for (body, kind, held) in [(&b"<html>"[..], "not_json", 1), (&empty[..], "not_asked", 0), (&b"[]"[..], "not_an_object", 1)] {
+			fetch.answer(&board_url, 200, &board(&[]));
+			fetch.answer(&season_url, 200, body);
+			assert!(season_for(&db, &fetch, &mut schedule, now, &sf).await.fetched.contains(&kind), "{kind}");
+			assert_eq!(schedule.unreadable(now, &sf), held, "{kind}");
+			// Past any backoff.
+			now += Span::days(2);
+		}
+		fetch.answer(&board_url, 200, &board(&[]));
+		fetch.answer(&nfl_feed::schedule_url("KC"), 200, empty);
+		season_for(&db, &fetch, &mut schedule, now, &teams(&["KC"])).await;
+		assert_eq!(schedule.unreadable(now, &teams(&["KC"])), 0, "SF is no longer chosen");
+	}
+
+	/// #1185: a `200` the feed can't read is a level, held while it is asked
+	/// again and through a refusal, and gone once one reads; so is a live
+	/// game whose summary holds no play.
+	#[tokio::test]
+	async fn an_answer_that_does_not_read_and_a_live_game_with_no_plays_are_held() {
+		let db = pool().await;
+		let fetch = Canned::default();
+		let board_url = nfl_feed::scoreboard_url();
+		let game_url = nfl_feed::summary_url(GAME);
+		let mut page: serde_json::Value = serde_json::from_slice(BOARD).unwrap();
+		page["events"][0]["status"]["type"]["state"] = serde_json::json!("in");
+		let mut live: serde_json::Value = serde_json::from_slice(FINAL).unwrap();
+		live["header"]["competitions"][0]["status"]["type"]["state"] = serde_json::json!("in");
+		live["header"]["competitions"][0]["status"]["type"]["completed"] = serde_json::json!(false);
+		let mut bare = live.clone();
+		bare["drives"] = serde_json::json!({});
+
+		let mut schedule = Schedule::new(kickoff_plus(60));
+		// Far enough apart that every backoff has passed.
+		let mut now = kickoff_plus(60);
+		// The scoreboard first, with nothing yet known to fetch.
+		fetch.answer(&board_url, 200, b"<html>");
+		pass_at(&db, &fetch, &mut schedule, now).await;
+		assert_eq!(schedule.unreadable(now, &Teams::default()), 1, "the scoreboard");
+		now += Span::seconds(1000);
+		fetch.answer(&board_url, 500, b"busy");
+		pass_at(&db, &fetch, &mut schedule, now).await;
+		assert_eq!(schedule.unreadable(now, &Teams::default()), 1, "a refusal says nothing of the shape");
+
+		for (body, unreadable, no_plays) in [
+			(b"[]".to_vec(), 1, 0),
+			(bare.to_string().into_bytes(), 0, 1),
+			(live.to_string().into_bytes(), 0, 0),
+			// A page that lost its header too: the scoreboard says it is live.
+			(b"{}".to_vec(), 0, 1),
+		] {
+			now += Span::seconds(1000);
+			fetch.answer(&board_url, 200, page.to_string().as_bytes());
+			fetch.answer(&game_url, 200, &body);
+			pass_at(&db, &fetch, &mut schedule, now).await;
+			let seen = (schedule.unreadable(now, &Teams::default()), schedule.without_plays(now, &Teams::default()));
+			assert_eq!(seen, (unreadable, no_plays), "{} bytes", body.len());
+		}
 	}
 
 	#[tokio::test]
@@ -1440,6 +1579,7 @@ mod tests {
 			completed: false,
 			done: false,
 			short_final: false,
+			answered: Answered::default(),
 			target: Target::now(at(KICKOFF)),
 		};
 		let days_ahead = at(KICKOFF) - Span::days(3);
@@ -1520,6 +1660,7 @@ mod tests {
 			completed: false,
 			done: false,
 			short_final: false,
+			answered: Answered::default(),
 			target: Target::now(at(KICKOFF)),
 		};
 		assert!(!track.overrunning(at(KICKOFF) + PRE_GRACE - Span::seconds(1)));
@@ -1557,6 +1698,7 @@ mod tests {
 			completed: false,
 			done: false,
 			short_final: false,
+			answered: Answered::default(),
 			teams: [None, None],
 			target: Target::now(at(KICKOFF)),
 		};
@@ -1572,6 +1714,7 @@ mod tests {
 			completed: false,
 			done: false,
 			short_final: false,
+			answered: Answered::default(),
 			teams: [None, None],
 			target: Target::now(at(KICKOFF)),
 		};

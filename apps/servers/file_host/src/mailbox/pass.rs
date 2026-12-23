@@ -1440,6 +1440,10 @@ async fn keep(db: &SqlitePool, deletion: &DeletionLock, subject: &str, item: Ite
 	let interview_reads = names_interview && rust_round_repo::interview::read(item.body).is_ok_and(|week| rust_round_repo::interview::mailbox_name(&week.id) == item.name);
 	let names_picked = item.folder == Folder::Picked.as_str();
 	let picked = names_picked.then(|| picked(item)).flatten();
+	// The routine's answer to an ask leaves the ring by its name alone, so
+	// one the phone could never be shown is heard of here (RR40).
+	let names_answer = in_brief && item.name.starts_with(drama_prompt_repo::ANSWER_PREFIX);
+	let answer_reads = names_answer && drama_prompt_repo::read_answer(item.name, item.body).is_some();
 	// Named as one of those, and not reading as it: kept as a plain brief,
 	// counted once, when it is first kept (#1175).
 	let unread = [
@@ -1447,6 +1451,7 @@ async fn keep(db: &SqlitePool, deletion: &DeletionLock, subject: &str, item: Ite
 		(names_week && week.is_none(), "a Rust Rounds week"),
 		(names_interview && !interview_reads, "a mock interview's week"),
 		(names_picked && picked.is_none(), "a pickup's answer"),
+		(names_answer && !answer_reads, "the answer to a Rust Rounds ask"),
 	]
 	.into_iter()
 	.find_map(|(unread, what)| unread.then_some(what));
@@ -5667,6 +5672,32 @@ mod tests {
 		fake.add(10, "rust-week-2026-w46.json", r#"{"schema":"some-ui.rust-week/2","id":"2026-w46","tickets":5}"#);
 		assert_eq!(pass(&pool, &fake).await.unwrap().kept, 1);
 		pass_at(&pool, &fake, "2026-10-23T15:15:00.000Z").await.unwrap();
+		assert_eq!(failures(&snapshotter), [(String::from("read_body"), 1)]);
+	}
+
+	/// RR40 (paulgsc/some-ui#4156): the routine's answer to an ask that does
+	/// not read as one leaves the ring by its name all the same, so it is
+	/// counted once, when kept; one that reads is not.
+	#[tokio::test]
+	async fn an_answer_that_does_not_read_is_counted_once_when_kept() {
+		let recorder = metrics_util::debugging::DebuggingRecorder::new();
+		let snapshotter = recorder.snapshotter();
+		let _recorder = metrics::set_default_local_recorder(&recorder);
+		let (pool, fake) = (pool().await, Fake::default());
+		let answer = |digits: &str, rest: &str| {
+			String::from(r#"{"schema":"some-ui.rust-answer/1","prompt":"rust-"#) + digits + r#"","at":"2026-10-23T14:00:00.000Z","outcome":"# + rest + "}"
+		};
+		fake.add(
+			10,
+			"rust-answer-20261023T130000000Z.json",
+			&answer("20261023T130000000Z", r#""replied","reply":["Right."]"#),
+		);
+		fake.add(11, "rust-answer-20261023T130000001Z.json", &answer("20261023T130000001Z", r#""folded","note":"RR-9""#));
+		assert_eq!(pass(&pool, &fake).await.unwrap().kept, 2);
+		assert_eq!(failures(&snapshotter), []);
+		fake.add(12, "rust-answer-20261023T130000002Z.json", &answer("20261023T130000002Z", r#""replied""#));
+		assert_eq!(pass_at(&pool, &fake, "2026-10-23T15:15:00.000Z").await.unwrap().kept, 1);
+		pass_at(&pool, &fake, "2026-10-23T15:30:00.000Z").await.unwrap();
 		assert_eq!(failures(&snapshotter), [(String::from("read_body"), 1)]);
 	}
 

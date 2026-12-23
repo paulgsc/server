@@ -119,9 +119,16 @@ says what holds it, or **Planned** with its issue where nothing does yet.
    Slack. Counting changes no function's shape and no outcome stored truly,
    and adds no clock: a deterministic refusal is counted once and held
    (invariant 7), and a yield is not a failure (invariant 3), so nothing
-   converts one into a `Failure`. One outcome stored falsely was corrected
+   converts one into a `Failure`. A count made as the process dies would die
+   with it, so a panic leaves a note beside the database and the next start
+   counts it once (`home-server`'s `panicked`, #1186); a restart with no
+   panic says nothing, and an end that is no panic (a kill, a C library's
+   abort) leaves no note. One outcome stored falsely was corrected
    with it: a file the mailbox can never take is now `unfit`, final, not
    `refused` and handed again (the coordinator's call on #1192's review).
+   So was a voice note the box failed to decode, now `failed`, not
+   `unreadable`, which blames the note (#1184); ffmpeg that itself runs out
+   of drive still reads as the note's.
    The labels are closed sets (`Process`, the ledger's process ids, and
    `Step`), started at 0 at boot. The cause is logged, so keeping what
    docs/identity.md keeps out of logs out of it is the caller's duty. Held
@@ -152,7 +159,9 @@ says what holds it, or **Planned** with its issue where nothing does yet.
    subject is tried again only at its next eligibility (`no_device_accepted`),
    and a walk render the clips pass rejected and removed (`walk_rejected`);
    a level for either would read 0 at the next pass while nothing was fixed
-   (Codex on #1221). The open steps beyond the mailbox's (#1179, #809): the
+   (Codex on #1221). The open steps beyond the mailbox's (#1179, #809): an
+   ESPN answer that does not read and a live game with no plays (`game-feed`'s
+   `unreadable` and `no_plays`, #1185), the
    call's, the report weeks' and the cards essays' render
    signals a tick could not read (`report-weeks` and `cards-essays`
    `observe`, #1227; each also when its worker's last pass does not
@@ -162,14 +171,21 @@ says what holds it, or **Planned** with its issue where nothing does yet.
    or look for (`tidy`, `interview_tidy`, `cards-essays`' `tidy`), the
    call's next-week answer, what a clips pass could not take and asks
    again, the Jobs run records waiting on a phone (`jobs-notice`'s
-   `refused` and `unanswered`, #1176) and the Snips keys waiting on a fetch
-   that may clear (`snips-pickup`'s `retry`, #1177). Nothing is
+   `refused` and `unanswered`, #1176), a Rust Rounds program waiting with no
+   runner on the machine (`rust-rounds-runs`' `no_runner`, #1182), the
+   Snips keys waiting on a fetch
+   that may clear (`snips-pickup`'s `retry`, #1177) and the ringer's files
+   that can't be read (`rust-asks-ringer`'s `read_ring` and `read_totals`,
+   #1584; `RoutineRingUnreadable` tells those after 5 minutes). Nothing is
    stored for it and it adds no clock: the
    passes that already run set it. `HomeFailuresOpen`
    (`infra/prometheus/rules/home.yml`) tells the owner while one stays open
    for about 2 hours (1h45m and the 15 minutes its window holds a cleared
    level). One that clears sooner with nothing lost (an ask the routine
    withdrew, an index a newer one replaced) never tells; that is the bound.
+   Two more are open the same way: a walk whose last render failed (`clips`'
+   `walk_failed`, #809) and a prune of previews that could not finish
+   (`template-preview`'s `prune`, #1187).
    A condition nothing can fix is not a level, since it would page for good
    with no action behind it: a held Rust Rounds week that does not read
    stays held (nothing rewrites `mailbox_item`), so it is counted once, as
