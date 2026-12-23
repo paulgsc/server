@@ -922,7 +922,8 @@ groups:
         # LA4: the render in progress was stopped for memory or pressure
         # three times in a row (call_weeks::lane::POLICY.stuck_after). The
         # lane decides this, so no wait is added: a job stays stuck until
-        # the worker finishes or gives it up, and a new job starts at zero.
+        # the worker finishes or gives it up. One that gives its turn brings
+        # its stops back with it (LA6); any other new job starts at zero.
         expr: |
           max(lane_stuck) == 1
         labels:
@@ -957,7 +958,7 @@ groups:
 
       - alert: LaneSignalsUnreadable
         # A signal the lane decides from could not be read (no PSI in the
-        # kernel, /proc/meminfo, or a garbled job or peak file from the
+        # kernel, /proc/meminfo, or a garbled job, job.stops or peak file from the
         # render worker). Under LA2 that is never room, so batch work never
         # starts; every `unknown` decision comes from one of these. Held 5
         # minutes: a reading that comes back within that is said by the

@@ -403,8 +403,7 @@
       "fn tick": {
         "let meminfo = tokio::fs::read_to_string(&paths.meminfo).await.ok();": 1,
         "let now_ms = u64::try_from(self.started.elapsed().as_millis()).unwrap_or(u64::MAX);": 1,
-        "let pressure = tokio::fs::read_to_string(&paths.pressure).await.ok();": 1,
-        "let written_at = write_whole(&paths.status, DECISION, &decision_text(decision, now)).await.ok().map(|()| now);": 1
+        "let pressure = tokio::fs::read_to_string(&paths.pressure).await.ok();": 1
       }
     }
   },

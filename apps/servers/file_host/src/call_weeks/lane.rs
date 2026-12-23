@@ -7,7 +7,7 @@
 //!
 //! - **To the render worker:** the decision, written whole to
 //!   `renders/call-worker/lane` ([`DECISION`]) as `key=value` lines: `verb`,
-//!   `why`, `stops`, `stuck` and `at` (Unix seconds). A file older than
+//!   `why`, `stops`, `stuck`, `at` (Unix seconds) and `room` (LA6). A file older than
 //!   [`STALE_AFTER`], or none read yet, means stop (L4c reads it; LA7).
 //! - **To Prometheus:** the decision, every signal it read and whether each
 //!   could be read, and when it last wrote a decision
@@ -30,11 +30,13 @@
 //! - The batch job and its peak, from the render worker's status folder:
 //!   `job`, a decimal id the worker gives each job (never reused, kept
 //!   through pauses and evacuations), and `peak`, the most its kind was
-//!   measured to need, in bytes, page cache left out (LA5). Both are L4c's to write. Missing, there is no
-//!   job and the peak is [`DECLARED_PEAK_BYTES`]; present and not a number,
-//!   that signal is unreadable, which is never room (LA2).
+//!   measured to need, in bytes, page cache left out (LA5); and `job.stops`,
+//!   the stops a job that gave its turn brings to its new id (LA6). All are L4c's to write. Missing, there is no
+//!   job, the peak is [`DECLARED_PEAK_BYTES`] and the job brings no stops;
+//!   present and not a number, that signal (the job's, for its stops) is
+//!   unreadable, which is never room (LA2).
 //!
-//! **Cost:** two `/proc` reads, two small file reads, one directory listing
+//! **Cost:** two `/proc` reads, three small file reads, one directory listing
 //! of the status folder (a file or two a week) and one small write and
 //! rename, every five seconds. Nothing it reads or writes names a week or a
 //! person.
@@ -92,6 +94,10 @@ pub const DECISION: &str = "lane";
 
 /// The job in progress, as the render worker writes it (L4c).
 pub const JOB: &str = "job";
+
+/// The stops the job was counted before it gave its turn (LA6), which its
+/// new id goes on from (LA4).
+pub const STOPS: &str = "job.stops";
 
 /// The most the job's kind was measured to need, in bytes (LA5).
 pub const PEAK: &str = "peak";
@@ -254,6 +260,7 @@ impl Number {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct Batch {
 	job: Number,
+	stops: Number,
 	peak: Number,
 	/// An attempt of either of the render worker's jobs is in progress: the
 	/// worker keeps its log as `.<key>.log` in that job's status folder until
@@ -275,6 +282,7 @@ impl Batch {
 		}
 		Self {
 			job: Number::read(&status.join(JOB)).await,
+			stops: Number::read(&status.join(STOPS)).await,
 			peak: Number::read(&status.join(PEAK)).await,
 			attempting: attempting_any,
 			attempt_seen: seen_any,
@@ -338,9 +346,13 @@ pub struct Readable {
 fn signals(now_ms: u64, meminfo: Option<&str>, pressure: Option<&str>, interactive_waiting: bool, batch: &Batch) -> (Signals, Readable) {
 	let mem_available_bytes = meminfo.and_then(::lane::mem_available_bytes);
 	let memory_pressure_pct = pressure.and_then(::lane::pressure_some_avg10);
-	let batch_job = match batch.job {
-		Number::Value(id) => Some(id),
-		Number::Absent | Number::Unreadable => None,
+	// A job whose stops cannot be read is one whose count is not known: it is
+	// no more admitted than one whose id cannot be (LA4).
+	let (batch_job, batch_stops, job_readable) = match (batch.job, batch.stops) {
+		(Number::Unreadable, _) | (_, Number::Unreadable) => (None, 0, false),
+		(Number::Absent, _) => (None, 0, true),
+		(Number::Value(id), Number::Absent) => (Some(id), 0, true),
+		(Number::Value(id), Number::Value(stops)) => u32::try_from(stops).map_or((None, 0, false), |stops| (Some(id), stops, true)),
 	};
 	// A peak of nothing is no measurement.
 	let peak = match batch.peak {
@@ -348,7 +360,6 @@ fn signals(now_ms: u64, meminfo: Option<&str>, pressure: Option<&str>, interacti
 		Number::Value(peak) if peak > 0 => Some(peak),
 		Number::Value(_) | Number::Unreadable => None,
 	};
-	let job_readable = batch.job != Number::Unreadable;
 	// A job that cannot be read is no job the lane can admit: it is passed
 	// with no peak, which is never room, so the lane says stop, `unknown`,
 	// whatever it said before (LA2, LA3). The job's stop count starts again
@@ -367,22 +378,34 @@ fn signals(now_ms: u64, meminfo: Option<&str>, pressure: Option<&str>, interacti
 			memory_pressure_pct,
 			interactive_waiting,
 			batch_job,
+			batch_stops,
 			batch_peak_bytes,
 		},
 		readable,
 	)
 }
 
+/// The bytes free above the floor, for the worker to see whether another
+/// waiting job has room when this one does not (LA6); `None` when free memory
+/// could not be read.
+fn room(signals: &Signals) -> Option<u64> {
+	signals.mem_available_bytes.map(|free| free.saturating_sub(POLICY.floor_bytes))
+}
+
 /// The decision as the render worker reads it.
-fn decision_text(decision: Decision, at: i64) -> String {
-	let mut text = String::with_capacity(64);
+fn decision_text(decision: Decision, room: Option<u64>, at: i64) -> String {
+	let mut text = String::with_capacity(96);
+	let room = room.map(|bytes| ("room", bytes.to_string()));
 	for (key, value) in [
 		("verb", decision.verb.name().to_owned()),
 		("why", decision.why.name().to_owned()),
 		("stops", decision.stops.to_string()),
 		("stuck", decision.stuck.to_string()),
 		("at", at.to_string()),
-	] {
+	]
+	.into_iter()
+	.chain(room)
+	{
 		text.push_str(key);
 		text.push('=');
 		text.push_str(&value);
@@ -444,8 +467,8 @@ struct Ticked {
 	/// Of each kind, whether interactive work was waiting this tick.
 	busy_by: ByKind<bool>,
 	batch_active: bool,
-	/// When the decision was written, or `None` when it could not be.
-	written_at: Option<i64>,
+	/// When the decision was written, or why it could not be.
+	written_at: Result<i64, std::io::ErrorKind>,
 }
 
 /// The lane between ticks.
@@ -475,7 +498,10 @@ impl Lane {
 		let (signals, readable) = signals(now_ms, meminfo.as_deref(), pressure.as_deref(), waiting, &batch);
 		let (state, decision) = ::lane::step(self.state, &signals, &POLICY);
 		self.state = state;
-		let written_at = write_whole(&paths.status, DECISION, &decision_text(decision, now)).await.ok().map(|()| now);
+		let written_at = write_whole(&paths.status, DECISION, &decision_text(decision, room(&signals), now))
+			.await
+			.map(|()| now)
+			.map_err(|err| err.kind());
 		Ticked {
 			decision,
 			signals,
@@ -499,7 +525,7 @@ pub fn spawn(state: &AppState) {
 		crate::metrics::lane::record_started(&POLICY, DECLARED_PEAK_BYTES);
 		let paths = Paths::server();
 		let mut lane = Lane::new();
-		let mut said: Option<(Verb, Why, bool, bool)> = None;
+		let mut said: Option<(Verb, Why, bool, Result<(), std::io::ErrorKind>)> = None;
 		let mut ticker = tokio::time::interval(TICK);
 		ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
 		loop {
@@ -512,7 +538,7 @@ pub fn spawn(state: &AppState) {
 					let done = lane.tick(&paths, &interactive, chrono::Utc::now().timestamp()).await;
 					crate::metrics::lane::record(&done.decision, &done.signals, &done.readable, done.idle, done.batch_active, done.written_at);
 					crate::metrics::lane::record_busy_by(done.busy_by);
-					let now = (done.decision.verb, done.decision.why, done.decision.stuck, done.written_at.is_some());
+					let now = (done.decision.verb, done.decision.why, done.decision.stuck, done.written_at.map(|_| ()));
 					if said != Some(now) {
 						log_change(&done);
 						said = Some(now);
@@ -524,13 +550,14 @@ pub fn spawn(state: &AppState) {
 }
 
 /// One line when the decision, whether it is stuck, or whether it could be
-/// written changes.
+/// written (and if not, why) changes.
 fn log_change(ticked: &Ticked) {
 	let (verb, why) = (ticked.decision.verb.name(), ticked.decision.why.name());
-	if ticked.written_at.is_none() {
+	if let Err(cause) = ticked.written_at {
 		warn!(
 			verb,
 			why,
+			%cause,
 			error = "storage",
 			"batch lane cannot write its decision; the render worker will treat it as stale"
 		);
@@ -638,6 +665,7 @@ mod tests {
 	fn the_peak_is_declared_until_measured_and_a_garbled_file_is_unreadable() {
 		let batch = |job, peak| Batch {
 			job,
+			stops: Number::Absent,
 			peak,
 			attempting: false,
 			attempt_seen: false,
@@ -664,6 +692,32 @@ mod tests {
 		let (signals, readable) = signals_of(&batch(Number::Absent, Number::Value(0)));
 		assert_eq!(signals.batch_peak_bytes, None, "a peak of nothing is no measurement");
 		assert!(!readable.peak);
+	}
+
+	/// LA4, LA6: the stops a job was counted before it gave its turn are read
+	/// with it, so the third is stuck though the first two were under
+	/// another id; and a count that cannot be read admits nothing.
+	#[tokio::test]
+	async fn a_job_brings_the_stops_it_had_before_it_gave_its_turn() {
+		let dir = tempfile::tempdir().unwrap();
+		let paths = paths(dir.path());
+		std::fs::write(paths.status.join(JOB), "7\n").unwrap();
+		std::fs::write(paths.status.join(STOPS), "3\n").unwrap();
+		let mut lane = Lane::new();
+		let ticked = lane.tick(&paths, &Interactive::default(), 1).await;
+		assert_eq!((ticked.decision.stops, ticked.decision.stuck), (3, true));
+		assert!(decision_file(&paths).contains("stops=3\nstuck=true\n"), "and the worker is told");
+		std::fs::write(paths.status.join(STOPS), "three\n").unwrap();
+		let ticked = lane.tick(&paths, &Interactive::default(), 2).await;
+		assert!(
+			!ticked.readable.job && ticked.signals.batch_peak_bytes.is_none(),
+			"a count that cannot be read is never room"
+		);
+		assert_eq!(ticked.decision.why, Why::Unknown);
+		std::fs::remove_file(paths.status.join(JOB)).unwrap();
+		std::fs::write(paths.status.join(STOPS), "3\n").unwrap();
+		let ticked = lane.tick(&paths, &Interactive::default(), 3).await;
+		assert_eq!((ticked.decision.stops, ticked.decision.stuck), (0, false), "with no job they are nobody's");
 	}
 
 	fn signals_of(batch: &Batch) -> (Signals, Readable) {
@@ -694,6 +748,7 @@ mod tests {
 	fn no_psi_or_no_meminfo_is_unreadable() {
 		let batch = Batch {
 			job: Number::Absent,
+			stops: Number::Absent,
 			peak: Number::Absent,
 			attempting: false,
 			attempt_seen: false,
@@ -711,9 +766,9 @@ mod tests {
 		let ticked = lane.tick(&paths, &Interactive::default(), 1_731_000_000).await;
 		assert_eq!(ticked.decision.verb, Verb::Stop, "room is held for the hold-down first");
 		assert_eq!(ticked.decision.why, Why::Settling);
-		assert_eq!(ticked.written_at, Some(1_731_000_000));
+		assert_eq!(ticked.written_at, Ok(1_731_000_000));
 		assert!(ticked.idle);
-		assert_eq!(decision_file(&paths), "verb=stop\nwhy=settling\nstops=0\nstuck=false\nat=1731000000\n");
+		assert_eq!(decision_file(&paths), "verb=stop\nwhy=settling\nstops=0\nstuck=false\nat=1731000000\nroom=10140516352\n");
 		assert!(!paths.status.join(".lane").exists(), "nothing half written is left behind");
 		assert!(!Batch::read(&paths.status, &paths.attempts).await.attempting, "its own file is not an attempt");
 	}
@@ -756,7 +811,7 @@ mod tests {
 		assert!(!ticked.readable.pressure && ticked.readable.meminfo);
 		std::fs::remove_dir_all(&paths.status).unwrap();
 		let ticked = lane.tick(&paths, &Interactive::default(), 2).await;
-		assert_eq!(ticked.written_at, None);
+		assert_eq!(ticked.written_at, Err(std::io::ErrorKind::NotFound), "and it says why");
 		assert!(!ticked.idle, "a status folder that cannot be listed is never idle");
 	}
 
