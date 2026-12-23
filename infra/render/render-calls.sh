@@ -1145,19 +1145,22 @@ holds_now() {
   [ "$HOLDS" -gt 0 ] || HOLDS=0
 }
 
-# One look at what the run holds, kept when it is the most of this run
-# (ATTEMPT_NEED). A look every LANE_POLL misses a spike shorter than that; the
-# lane's floor is what such a spike lands in, and past it LA3 stops the job.
-measure() {
-  holds_now || return 0
-  [ "$HOLDS" -le "$ATTEMPT_NEED" ] || ATTEMPT_NEED=$HOLDS
+# The file the job's need is kept in: its kind's, and for a conversation its
+# step's, since a podcast (audio alone) is no measure of a video's two cuts.
+need_file() {
+  case $JOB_KIND in
+    conversation) echo "need.${JOB_KEY##*.}" ;;
+    *) echo need ;;
+  esac
 }
 
 # The most the job's kind has ever needed, in KIND_NEED: what its runs kept,
 # or FIRST_NEED for a kind that has it; false when it was never measured.
 kind_need() {
+  local file
+  file="$STATUS/$(need_file)"
   KIND_NEED=
-  [ -r "$STATUS/need" ] && read -r KIND_NEED < "$STATUS/need"
+  [ -r "$file" ] && read -r KIND_NEED < "$file"
   [[ "$KIND_NEED" =~ ^[1-9][0-9]{0,17}$ ]] && return 0
   KIND_NEED=
   case $FIRST_KINDS in
@@ -1177,17 +1180,30 @@ say_need() {
   fi
 }
 
-# Keeps the run's need when its kind never needed as much. However the run
-# ended: one the lane stopped for memory needed at least what it held, and is
-# not let in again on less. Never lowered, since a run over kept steps skips
-# what those steps took.
-keep_need() {
-  if [ "$ATTEMPT_NEED" -eq 0 ]; then
+# One look at what the run holds, the most of the job's kept in JOB_NEED. More
+# than its kind ever needed is kept at once, so it outlives a run that is
+# stopped, or whose container dies under it: neither is let in again on less.
+# A look every LANE_POLL misses a spike shorter than that; the lane's floor is
+# what such a spike lands in, and past it LA3 stops the job.
+measure() {
+  holds_now || return 0
+  [ "$HOLDS" -gt "$JOB_NEED" ] || return 0
+  JOB_NEED=$HOLDS
+  if kind_need && [ "$JOB_NEED" -gt "$KIND_NEED" ]; then
+    put "$(need_file)" "$JOB_NEED" && say_need
+  fi
+}
+
+# A job of a kind never measured has rendered: its need is the kind's first,
+# if this job made every step of it (JOB_WHOLE). One that ended sooner, or ran
+# over steps an earlier one kept, says less than the kind needs, and the
+# declared ceiling stands. Never lowered after, for the same reason.
+first_need() {
+  if [ "$JOB_NEED" -eq 0 ]; then
     echo "what the render held could not be read; the lane keeps what it had for it"
     return 0
   fi
-  if kind_need && [ "$ATTEMPT_NEED" -le "$KIND_NEED" ]; then return 0; fi
-  put need "$ATTEMPT_NEED" && say_need
+  kind_need || [ "$JOB_WHOLE" -eq 0 ] || put "$(need_file)" "$JOB_NEED"
 }
 
 # `root` and every process under it, one pid a line, from /proc. Not its
@@ -1301,7 +1317,7 @@ wait_for_room() {
 attempt() {
   local job=$1 key=$2 log=$3 paused=0 moved=0 status
   local tmp="$TMP_BASE/render.$JOB_ID"
-  ATTEMPT='' ATTEMPT_EXIT=0 AFRESH=0 ATTEMPT_NEED=0
+  ATTEMPT='' ATTEMPT_EXIT=0 AFRESH=0
   # Its own temporary folder, gone after it, killed or not: a killed
   # Chromium leaves its profile behind, and /tmp is held in memory.
   rm -rf "${tmp:?}" && mkdir -p "$tmp"
@@ -1356,7 +1372,6 @@ attempt() {
   status=$?
   RECORDER=
   rm -rf "${tmp:?}"
-  keep_need
   # It finished between the last look and the kill: done, not a yield.
   if [ "$status" -eq 0 ]; then
     ATTEMPT='done'
@@ -1379,7 +1394,9 @@ attempt() {
 # the lane says, until it renders (0), fails (1), or is let go (2).
 render_episode() {
   local job=$1 key=$2
-  local log="$STATUS/.$key.log" made asked rev
+  local log="$STATUS/.$key.log" made asked rev kept
+  # Work an earlier job of it left, whose steps this one will not make again.
+  kept=$(ls -A "$(finished "$job" "$key")" 2> /dev/null | head -n 1)
   : > "$log" || return 1
   if ! mkdir -p "$WORK" 2>> "$log"; then
     echo "the work folder $WORK could not be made" | tee -a "$log"
@@ -1397,6 +1414,8 @@ render_episode() {
   asked=$(date +%s)
   JOB_PAUSE_FAILS=0
   AFRESH=$LEFT_AFRESH
+  JOB_NEED=0 JOB_WHOLE=1
+  if [ "$LEFT_AFRESH" -eq 1 ] || [ -n "$kept" ]; then JOB_WHOLE=0; fi
   while true; do
     wait_for_room "$job" "$key" "$asked" "$log" "$AFRESH"
     case $? in
@@ -1433,6 +1452,7 @@ render_episode() {
     job_state waiting
     asked=$(date +%s)
   done
+  first_need
   # How long it rendered, pauses and waits left out: the next job of this
   # kind's rough bar measures against it.
   job_state 'done'

@@ -446,9 +446,12 @@ way; CI runs it on every PR.
   counted it would ask for the same bytes twice: `memory.peak`, used until
   2026-12-23, sat at the container's 4 GiB cap while the render itself never
   held more than 1.5 GiB, and home, with 6.1 GiB available, refused every
-  start. A kind's need is its own and only grows, whichever way a run ends:
-  one the lane stopped is not let in again on less, and a run over kept steps,
-  which takes less, does not lower it. To start one again from nothing, remove
+  start. A kind's need is its own (a conversation's is its step's) and only
+  grows. More than it ever needed is kept the moment it is seen, so a run the
+  lane stopped, or whose container died, is not let in again on less; a run
+  over kept steps, which takes less, does not lower it. A kind's first need is
+  kept only from a job that rendered and made every step itself: one that
+  ended sooner says less than the kind takes. To start one again from nothing, remove
   its `need`. Each job is named beside its kind's need plus the speaker's
   room, as the declared peak counts it (`peak`, written before `job`, which
   the lane reads first). A kind this worker has not measured starts from

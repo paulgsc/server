@@ -19,7 +19,7 @@
 //!
 //! The same folder carries the batch lane's files (`super::lane`): `lane`,
 //! the decision this server writes for the worker, and `job` and `peak`, the
-//! job in progress and its measured peak, which the worker writes (L4c).
+//! job in progress and what its kind needs, which the worker writes (LA5).
 //!
 //! It reads file names and one number, never a week's words or a log's.
 //! Cost: one read of `call_week`'s days and up to two `stat`s per week held,

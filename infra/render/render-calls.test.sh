@@ -997,6 +997,22 @@ check "LA5: a kind never measured is named with no peak, never the call's" test 
 lane_says run
 wait "$PASS"
 check "LA5: and once rendered has its own need" need_is preview "$OWN"
+# One that ends early, or is a conversation's lighter step, is no measure of
+# what the kind takes: the declared peak stands.
+rm "$ROOT/renders/preview-worker/need"
+touch "$FAKE/no-sample"
+echo '{}' > "$ROOT/previews/conference-call-20261108T091000Z.json"
+run_job preview > "$SCRATCH/pass.out" 2>&1
+check "LA5: a first run that failed says no need" test ! -e "$ROOT/renders/preview-worker/need"
+rm "$FAKE/no-sample"
+use_job conversation
+JOB_KIND=conversation JOB_KEY=subject-a.talk.v1.podcast JOB_NEED=$GIB JOB_WHOLE=1
+mkdir -p "$STATUS"
+first_need
+JOB_KEY=subject-a.talk.v1.video
+check "LA5: a conversation's podcast says nothing of its video's need" bash -c '! "$@"' _ test -e "$STATUS/need"
+check "LA5: which stays unmeasured" test "$(kind_need && echo measured)" = ""
+use_job call
 lane_says stop
 FIRST_NEED=$HOME_FIRST_NEED
 run_job report > "$SCRATCH/pass.out" 2>&1 &
