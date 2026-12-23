@@ -359,13 +359,10 @@ mod tests {
 		wrong["at"] = json!("yesterday");
 		wrong["screen"] = Value::Null;
 		assert_eq!(named(call(&app, Method::PUT, &event_path(S, "e2"), Some(&a), &wrong).await), ["at", "screen"]);
+		// A sitting moves from Record to Watch (SK1): ordinary use, taken.
 		let mut watch = entered("e3");
 		watch["kind"] = json!("watch");
-		assert_eq!(
-			named(call(&app, Method::PUT, &event_path(S, "e3"), Some(&a), &watch).await),
-			["kind"],
-			"a sitting keeps one kind"
-		);
+		assert_eq!(call(&app, Method::PUT, &event_path(S, "e3"), Some(&a), &watch).await.0, StatusCode::OK);
 		assert_eq!(named(call(&app, Method::PUT, &event_path(S, "other"), Some(&a), &entered("e4")).await), ["id"]);
 		assert_eq!(named(call(&app, Method::PUT, &event_path("s-other", "e5"), Some(&a), &entered("e5")).await), ["sitting"]);
 		assert_eq!(named(call(&app, Method::PUT, &event_path(S, "e6"), Some(&a), &json!("event")).await), ["body"]);
@@ -392,7 +389,7 @@ mod tests {
 		assert_eq!(call(&app, Method::GET, "/studio/friction", Some(&b), &Value::Null).await.1, json!({ "reports": [] }));
 		assert_eq!(
 			call(&app, Method::GET, &events(S), Some(&a), &Value::Null).await.1,
-			json!({ "sitting": S, "events": [opened("e1")] }),
+			json!({ "sitting": S, "events": [opened("e1"), watch] }),
 			"nothing refused was written"
 		);
 		assert_eq!(

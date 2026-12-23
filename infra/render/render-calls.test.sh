@@ -16,7 +16,8 @@
 #   #927), the pinned stage and home's Kokoro speaker; a video it refuses as
 #   too long, past MAX_VIDEO_MB or past the frame (#975) fails its attempt,
 #   and is held, not tried again on RETRY_AFTER's clock, until what it was
-#   refused for changes (RF1, #928);
+#   refused for changes (RF1, #928); so is an input the recorder does not
+#   take (RF2, #1661);
 # - the worker's own loop (`serve`) tries a failed week again on its own
 #   clock, RETRY_AFTER after the failure, with no pass run by hand;
 # - the stage and the speaker are pinned by digest, the recorders by commit,
@@ -28,6 +29,7 @@
 #
 # - no render starts on a missing or stale decision, nor before the lane
 #   has seen the job; it starts once the lane says run;
+# - a decision missing for a moment kills no render (LA7, #1661);
 # - a pause freezes the recorder and what it started, and the render then
 #   finishes with the same bytes, no failed.log, its steps made once;
 # - a stop kills them, keeps the work and the job's id, and the render
@@ -829,6 +831,34 @@ wait "$PASS"
 check "and it resumes with the same bytes" test "$(video_of)" = "$REFERENCE"
 check "after the lane saw it taken away and named again, so it checked room" taken_away_then "$id"
 
+# LA7 (#1661): the decision's file is not there for a moment, as on home's
+# NTFS drive while the next one is renamed over it. The last decision stands
+# until it is stale by its own time: no render is killed for the moment, and
+# one that lasts is still stop.
+fresh went-missing 2026-10-30
+echo 6 > "$FAKE/steps"
+echo 1 > "$FAKE/hold-at"
+# Long enough that a slow runner does not turn the moment into a stale one.
+STALE_AFTER=5
+pass_behind
+check "the recorder reaches its first step" within has_steps 1
+recorder=$(cat "$FAKE/pid")
+lane_says hold
+rm -f "$ROOT/renders/call-worker/lane"
+sleep 0.5
+# Not `kill -0`, which a killed process nobody has reaped yet still answers.
+still_runs() {
+  ! gone "$1"
+}
+check "LA7: a decision not there for a moment kills no render" still_runs "$recorder"
+check "LA7: one missing past STALE_AFTER does" within gone "$recorder"
+check "LA7: as stale" within grep -q "gave way (the lane: stop, stale)" "$SCRATCH/pass.out"
+rm "$FAKE/hold-at"
+lane_says run
+wait "$PASS"
+STALE_AFTER=2
+check "and it resumes with the same bytes" test "$(video_of)" = "$REFERENCE"
+
 # A pause: frozen, then finished with the same bytes.
 fresh paused 2026-10-30
 echo 6 > "$FAKE/steps"
@@ -1357,8 +1387,11 @@ run_job cards-essay > "$SCRATCH/pass.out" 2>&1
 check "both essays are made, once each, and no other file is read" test "$(wc -l < "$FAKE/cards-runs")" -eq 2 \
   -a -e "$ROOT/renders/cards-essay/nixos-upgrade-2026-11-14/cards.mp4"
 
-# An essay the recorder refuses keeps its words for the owner and is tried
-# again, as any episode.
+# RF2 (#1661): an essay the recorder refuses keeps its words for the owner,
+# and is held until it changes: with no wait between tries (RETRY_AFTER 0), a
+# second pass neither records it nor names it a job, so it never takes the
+# lane from what can be made. On home one such essay stood at the head of the
+# line for days.
 fresh cards-refused
 mkdir -p "$ROOT/cards-essays"
 echo '{}' > "$ROOT/cards-essays/zfs-2026-11-02.json"
@@ -1366,10 +1399,18 @@ touch "$FAKE/not-cards"
 run_job cards-essay > "$SCRATCH/pass.out" 2>&1
 check "a refused essay's words are its failed.log" grep -q "not a card" "$ROOT/renders/cards-essay-worker/zfs-2026-11-02.failed.log"
 check "and it leaves no folder in renders/cards-essay" test ! -e "$ROOT/renders/cards-essay/zfs-2026-11-02"
-rm "$FAKE/not-cards"
+check "RF2: its refusal is kept as the recorder's" grep -qx "reason=recorder" "$ROOT/renders/cards-essay-worker/zfs-2026-11-02.refused"
+seq_before=$(cat "$ROOT/renders/call-worker/job-seq")
 run_job cards-essay > "$SCRATCH/pass.out" 2>&1
-check "and once it is fixed it renders, and its failed.log goes" \
-  test -e "$ROOT/renders/cards-essay/zfs-2026-11-02/cards.mp4" -a ! -e "$ROOT/renders/cards-essay-worker/zfs-2026-11-02.failed.log"
+check "RF2: it is not recorded again while it is the same essay" test "$(wc -l < "$FAKE/cards-runs")" -eq 1
+check "RF2: nor named a job the lane would hold for it" test "$(cat "$ROOT/renders/call-worker/job-seq")" = "$seq_before"
+rm "$FAKE/not-cards"
+sleep 0.01
+echo '{"fixed":true}' > "$ROOT/cards-essays/zfs-2026-11-02.json"
+run_job cards-essay > "$SCRATCH/pass.out" 2>&1
+check "RF2: once it is fixed it renders, and its failed.log and refusal go" \
+  test ! -e "$ROOT/renders/cards-essay-worker/zfs-2026-11-02.refused" -a \
+  -e "$ROOT/renders/cards-essay/zfs-2026-11-02/cards.mp4" -a ! -e "$ROOT/renders/cards-essay-worker/zfs-2026-11-02.failed.log"
 
 # What a cards essay names that only home holds (WALK7, #1052; SNIPS4):
 # file_host gives each kind in <key>.<kind>/ beside the essay (takes, snips,
@@ -1543,7 +1584,7 @@ check "an essay past its length is refused, its failed.log the recorder's words"
   grep -qF "the video would run 24.4 min, past the policy's 15.0 min" "$ROOT/renders/rust-essay-worker/2026-w46.failed.log"
 check "its refusal is kept as a reason, the minutes and the cap, never its words" \
   test "$(grep -v '^held=' "$ROOT/renders/rust-essay-worker/2026-w46.refused")" = "$(printf 'reason=too-long\nminutes=24.4\ncap=15.0')"
-check "and it is said so" grep -qF "refused by the policy; it is tried again once what it was refused for changes" "$SCRATCH/pass.out"
+check "and it is said so" grep -qF "was refused; it is tried again once what it was refused for changes" "$SCRATCH/pass.out"
 run_job rust-essay > "$SCRATCH/pass.out" 2>&1
 touch -d '2 hours ago' "$ROOT/renders/rust-essay-worker/2026-w46.failed.log"
 run_job rust-essay > "$SCRATCH/pass.out" 2>&1
@@ -1841,6 +1882,27 @@ check "a week call-parts refuses fails as its recorder's refusal does, with its 
   grep -qF "can't make a call:" "$ROOT/renders/call-worker/2026-11-06.failed.log"
 check "and keeps no count of parts, so the next attempt asks again" test ! -e "$ROOT/renders/call/2026-11-06.parts"
 check "and records nothing" test "$(runs_of 2026-11-06)" -eq 0
+asked=$(wc -l < "$FAKE/parts-runs")
+pass
+check "RF2: and is not asked again while it is the same week" test "$(wc -l < "$FAKE/parts-runs")" -eq "$asked"
+
+# RF2: the recorders' own words for an input they do not take (some-ui, the
+# files REFUSED_INPUT names; copied from them, not from it), and nothing
+# that only quotes them, is a refusal of the input.
+for words in "/cards-essays/zfs-2026-11-02.json isn't a cards essay:" "/weeks/2026-11-06.json isn't a week of the call:" \
+  "/essays/2026-w46/essay.json isn't a Rust Rounds essay:" "/interview-essays/2026-w47/essay.json isn't an interview essay:" \
+  "/report-weeks/2026-W46.json isn't home's weeks:" "The report of 2026-W46 can't be drawn:" \
+  "/conversation-renders/a.t.v1.podcast.json isn't a stage home handed the job" "/conversation-renders/a.t.v1.podcast.json holds no conversation home keeps:" \
+  "/conversation-renders/a.t.v1.podcast.json: the conversation has no topic" "the conversation has no version 2" \
+  "it is handed for cards-essay, and its topic names call" "the sample: week is required" "there is no walk of clocks; there are: ledger, topik" \
+  "/essays/2026-w46/essay.json is no essay: its schema is neither some-ui.rust-essay/1 nor some-ui.interview-essay/1" \
+  "/weeks/2026-11-06.json can't make a call:" "The stage's week can't make a call:" \
+  "The stage's essay can't make a video:" "The stage's report can't make a video:"; do
+  printf 'recording\n%s\nP5: a problem\nthe recorder exited 1\n' "$words" > "$SCRATCH/words.log"
+  check "RF2: refused: $words" test "$(refusal "$SCRATCH/words.log" ab12 0)" = "$(printf 'reason=recorder\nheld=ab12')"
+done
+printf 'P5: it says "/a.json isn'"'"'t a cards essay:"\n/a.json isn'"'"'t a PNG\nthe page timed out\n' > "$SCRATCH/words.log"
+check "words that quote one, or another failure, are no refusal" bash -c '! "$@"' _ grep -qE "$REFUSED_INPUT" "$SCRATCH/words.log"
 
 # A newer revision file_host gave of a week no part of which is made
 # (paulgsc/server#879, C380): the week of 2026-11-06 on home, counted one
