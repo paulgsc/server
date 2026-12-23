@@ -423,6 +423,57 @@ pub async fn routine_files(conn: &mut SqliteConnection, subject: &str, limit: i6
 	Ok(files)
 }
 
+/// When home took in the oldest of the files [`routine_files`] answers for
+/// `limit`, or `None` while it holds none.
+///
+/// # Errors
+/// Any `sqlx` failure.
+pub async fn oldest_listed(conn: &mut SqliteConnection, subject: &str, limit: i64) -> Result<Option<String>, MailboxError> {
+	let oldest = sqlx::query_scalar!(
+		r#"SELECT MIN(pulled_at) AS "at?: String" FROM (
+		     SELECT pulled_at FROM mailbox_item
+		     WHERE subject_id = ?1 AND folder IN ('scene', 'drama')
+		     ORDER BY seq DESC
+		     LIMIT ?2
+		   )"#,
+		subject,
+		limit
+	)
+	.fetch_one(&mut *conn)
+	.await?;
+	Ok(oldest)
+}
+
+/// Which of the routine's lessons home took in since `since` any of
+/// `subject`'s phones has opened, as `<folder>/<name>`, sorted.
+///
+/// Every list of opened lessons filed since then is read, not the newest
+/// alone: a phone names what it opened itself. A lesson is opened only after
+/// home took it in, so the lists are a range of their names, which carry when
+/// home filed each (`opened-<stamp>.json`). `since` is ISO-8601 UTC to the
+/// millisecond, as `pulled_at` is.
+///
+/// # Errors
+/// Any `sqlx` failure.
+pub async fn opened_since(conn: &mut SqliteConnection, subject: &str, since: &str) -> Result<Vec<String>, MailboxError> {
+	let opened = sqlx::query_scalar!(
+		r#"SELECT folder || '/' || name AS "key!: String" FROM mailbox_item
+		   WHERE subject_id = ?1 AND folder IN ('scene', 'drama') AND pulled_at >= ?2
+		     AND folder || '/' || name IN (
+		       SELECT named.value
+		       FROM mailbox_outgoing AS filed, json_each(CAST(filed.body AS TEXT), '$.opened') AS named
+		       WHERE filed.subject_id = ?1 AND filed.folder = 'opened'
+		         AND filed.name >= 'opened-' || replace(replace(replace(?2, '-', ''), ':', ''), '.', '')
+		     )
+		   ORDER BY 1"#,
+		subject,
+		since
+	)
+	.fetch_all(&mut *conn)
+	.await?;
+	Ok(opened)
+}
+
 /// `subject`'s newest run records from the reflections routine (the `run`
 /// folder: what each run found and added), newest first, at most `limit`.
 ///

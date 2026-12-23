@@ -21,7 +21,8 @@
 //!                                 body at the draft's `at`, 422 why (an `at` after the deadline,
 //!                                 or home's clock past it: the week is final), 404 no week;
 //!                                 `over`, optional, as `routes::rust_rounds`' send takes it:
-//!                                 412 `{ error, sent }` when home holds another draft
+//!                                 412 `{ error, sent }` when home holds another draft, 422
+//!                                 when it is neither `none` nor an instant
 //! GET /interview-weeks/:id/record → { week, opens, due, closed,
 //!                                 sent: { at, receivedAt, draft } | null,
 //!                                 questions: [{ question, answered, take, recordedAt }],

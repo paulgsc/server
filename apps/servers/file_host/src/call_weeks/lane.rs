@@ -8,7 +8,7 @@
 //! - **To the render worker:** the decision, written whole to
 //!   `renders/call-worker/lane` ([`DECISION`]) as `key=value` lines: `verb`,
 //!   `why`, `stops`, `stuck` and `at` (Unix seconds). A file older than
-//!   [`STALE_AFTER`], or missing, means stop (L4c reads it).
+//!   [`STALE_AFTER`], or none read yet, means stop (L4c reads it; LA7).
 //! - **To Prometheus:** the decision, every signal it read and whether each
 //!   could be read, and when it last wrote a decision
 //!   (`metrics::lane`), for the CALL dashboard's LANE row and the `Lane*`
@@ -29,8 +29,8 @@
 //!   next one, so no hearing is too short to be seen.
 //! - The batch job and its peak, from the render worker's status folder:
 //!   `job`, a decimal id the worker gives each job (never reused, kept
-//!   through pauses and evacuations), and `peak`, the measured peak in bytes
-//!   of its last finished run. Both are L4c's to write. Missing, there is no
+//!   through pauses and evacuations), and `peak`, the most its kind was
+//!   measured to need, in bytes, page cache left out (LA5). Both are L4c's to write. Missing, there is no
 //!   job and the peak is [`DECLARED_PEAK_BYTES`]; present and not a number,
 //!   that signal is unreadable, which is never room (LA2).
 //!
@@ -77,7 +77,7 @@ pub const POLICY: Policy = Policy {
 	stuck_after: NonZeroU32::MIN.saturating_add(2),
 };
 
-/// The most a render may take before one is measured.
+/// The most a render may take, for a kind never measured.
 ///
 /// The render worker's 4 GiB cap and the speaker's room above what it holds
 /// between renders (its 3 GiB cap less the 1.25 GB it keeps, #691), as
@@ -93,7 +93,7 @@ pub const DECISION: &str = "lane";
 /// The job in progress, as the render worker writes it (L4c).
 pub const JOB: &str = "job";
 
-/// The measured peak of the job's last finished run, in bytes (L4c).
+/// The most the job's kind was measured to need, in bytes (LA5).
 pub const PEAK: &str = "peak";
 
 /// The kernel's memory signals, host-wide.
