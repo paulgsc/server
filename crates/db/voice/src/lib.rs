@@ -398,7 +398,8 @@ pub struct SaidBite<'a> {
 	pub scenario: Option<&'a str>,
 	/// `offered`, `just-happened`, `said-first` or `every-scenario`.
 	pub how: Option<&'a str>,
-	/// Which offer the screen was showing, a whole number from 0.
+	/// Which offer the screen was showing: the live socket's number, a whole
+	/// number from 0, about the milliseconds since 1970 (GB3).
 	pub seq: Option<&'a str>,
 	/// The live strip as the screen showed it, empty included.
 	pub strip: Option<&'a str>,
@@ -463,6 +464,20 @@ pub const MAX_LINE_CHARS: usize = 500;
 /// The most a phone's clock may be off home's, either way: a day.
 const MAX_OFFSET_MS: i64 = 86_400_000;
 const MAX_SCENARIO_CHARS: usize = 64;
+/// The largest offer number a bite may name: JavaScript's largest safe
+/// integer, the live socket's own bound (`file_host`'s `game_live::wire`).
+///
+/// **GB3 (promise): a bite said with home's offer on screen is never refused
+/// for the offer's number** (paulgsc/some-ui#4250).
+/// - _Claim:_ [`describe`] takes as `seq` every number the live socket gives
+///   an offer.
+/// - _Family:_ how the bite was said × the number (a socket's first since
+///   home started, which is the start's clock in milliseconds; one raised to
+///   a phone's floor; the largest the wire can carry).
+/// - _Proof:_ `game_live/tests.rs` "gb3" (numbers the socket itself gives,
+///   through [`describe`]) and this file's "gb3" (the bound, each way of
+///   saying one, and what is stored).
+pub const MAX_OFFER_SEQ: i64 = 9_007_199_254_740_991;
 /// The first catalogue version to name units (#3049).
 const UNITS_SINCE: i64 = 2;
 
@@ -648,7 +663,7 @@ fn describe_bite(said: SaidBite<'_>, day: bool, problems: &mut Vec<Problem>) -> 
 		}
 	};
 	let seq = said.seq.and_then(|seq| {
-		let parsed = whole(seq, false, i64::from(u32::MAX));
+		let parsed = whole(seq, false, MAX_OFFER_SEQ);
 		if parsed.is_none() {
 			problems.push(("seq", "not an offer's number: a whole number from 0"));
 		}
@@ -1695,6 +1710,36 @@ mod tests {
 		let empty_context = SaidBite { context: Some(""), ..said_bite() };
 		let bite = describe("b3", said_game(empty_context), b"take").unwrap().bite.unwrap();
 		assert_eq!(bite.context, None, "an empty context is no context, never a refusal");
+	}
+
+	/// GB3: home numbers its offers from the milliseconds since 1970, which no
+	/// `u32` holds, and every bite said with one on screen was refused.
+	#[tokio::test]
+	async fn gb3_a_bite_names_an_offer_by_the_number_home_gave_it() {
+		let pool = pool().await;
+		for how in ["offered", "just-happened", "said-first", "every-scenario"] {
+			for seq in ["0", "1797205980001", "9007199254740991"] {
+				let bite = SaidBite {
+					how: Some(how),
+					seq: Some(seq),
+					..said_bite()
+				};
+				let id = String::from(how) + "-" + seq;
+				let note = describe(&id, said_game(bite), b"take").unwrap();
+				assert_eq!(put(&pool, "a", &note, b"take").await.unwrap(), Change::Added, "{id}");
+				let stored: Option<i64> = sqlx::query_scalar("SELECT offer_seq FROM game_bite WHERE note_id = ?1")
+					.bind(&id)
+					.fetch_one(&pool)
+					.await
+					.unwrap();
+				assert_eq!(stored, Some(seq.parse().unwrap()), "{id}");
+			}
+		}
+		let past = SaidBite {
+			seq: Some("9007199254740992"),
+			..said_bite()
+		};
+		assert_eq!(fields(describe("b1", said_game(past), b"take").unwrap_err()), ["seq"]);
 	}
 
 	#[test]
