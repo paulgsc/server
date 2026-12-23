@@ -114,12 +114,13 @@ link and a let-go receipt are still written for an episode rendered before (`fee
    from the parent and goes with it (`ON DELETE CASCADE`). Every one is in `DECLARED_REFERENCES`
    with why, a composite key as its columns in key order, and the same test fails on one that is
    not listed, one that is listed but gone, or one that breaks either rule. #511 found the LeeType
-   pair undocumented. There are 18 now, on 15 tables:
+   pair undocumented. There are 19 now, on 16 tables:
 
    | Child | Parent | Why |
    |---|---|---|
    | `leetype_round_run.round_id`, `leetype_round_witness.round_id` | `leetype_round` | Derived from the round's body, rewritten with it, and gone with it (`CASCADE`). |
    | `game_feed_response.sha256` | `game_feed_body` | A fetch names its body by hash. A body is never deleted (STORAGE4, #555). |
+   | `game_feed_state.response_id` | `game_feed_response` | A reading names the fetch it was read from. A fetch is never deleted. |
    | `game_feed_play.response_id`, `game_feed_play.supersedes` | `game_feed_response`, `game_feed_play` | A play version names its fetch and the version it revises. None is ever deleted. |
    | `rust_round_run.source_seq`, `rust_round_drop.source_seq` | `rust_round_source` | A run or drop names its program. A program is never deleted (`rust_round_source_is_kept`). |
    | `call_week_revision`, `call_video_link`, `call_video_deletion`, `call_part_link`, `call_part_deletion` (`week_from`) | `call_week` | Each names the week it is about. A kept week is never deleted. |

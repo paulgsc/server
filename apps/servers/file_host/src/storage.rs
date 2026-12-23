@@ -82,6 +82,7 @@ pub fn spawn(state: &AppState) {
 	let cancel = state.core.cancel_token.clone();
 	let db = state.core.shared_db.clone();
 	crate::metrics::storage::record_pass_deadline(PASS_DEADLINE);
+	crate::metrics::storage::record_ceilings(CEILINGS);
 
 	tokio::spawn(async move {
 		info!(interval_secs = CHECK_INTERVAL.as_secs(), "storage sampler started");
@@ -255,6 +256,29 @@ pub async fn refresh_footprint(db: &SqlitePool) {
 		}
 		Err(err) => debug!(error = %err, "could not read the database's size"),
 	}
+}
+
+/// The most each table is meant to hold, stated by the change that made it
+/// (paulgsc/server#1668).
+///
+/// Nothing is deleted at one: past it, the owner is told
+/// (`StorageTablePastCeiling`). Policy.
+pub const CEILINGS: &[(&str, i64)] = &[
+	// About 100 bytes for each summary fetched: about 6 MB when it was made.
+	("game_feed_state", 64 * 1024 * 1024),
+];
+
+/// The bytes in the WAL of the database `db` opens, or `None` for one in
+/// memory.
+///
+/// # Errors
+/// The file's length not reading, or any storage failure.
+pub(crate) async fn wal(db: &SqlitePool) -> Result<Option<i64>, sqlx::Error> {
+	let footprint = storage_repo::footprint(&mut *db.acquire().await?).await?;
+	if footprint.file.is_empty() {
+		return Ok(None);
+	}
+	Ok(Some(saturating(wal_bytes(&footprint.file).map_err(sqlx::Error::Io)?)))
 }
 
 /// The `-wal` file's length beside `database`, 0 when there is none (no
@@ -466,6 +490,7 @@ mod tests {
 				let dir = tempfile::tempdir().unwrap();
 				let pool = open(&dir.path().join("home.db")).await;
 				let cancel = CancellationToken::new();
+				crate::metrics::storage::record_ceilings(super::CEILINGS);
 				super::refresh_footprint(&pool).await;
 				for at in ["2026-10-28T03:00:00Z", "2026-10-29T03:00:00Z"] {
 					check_once(&pool, utc(at), DEADLINE, &cancel, &mut Tried::default()).await.unwrap();
@@ -481,6 +506,8 @@ mod tests {
 			"storage_sample_timestamp_seconds ",
 			"storage_sample_bytes{kind=\"table\",name=\"voice_note\"} ",
 			"storage_sample_bytes{kind=\"disk_free\",name=\"disk_free\"} ",
+			"storage_sample_bytes{kind=\"table\",name=\"game_feed_state\"} ",
+			"storage_table_ceiling_bytes{kind=\"table\",name=\"game_feed_state\"} 67108864",
 			"storage_growth_span_days{window=\"7d\"} 1",
 			"storage_growth_span_days{window=\"90d\"} 1",
 			"storage_growth_bytes_per_day{window=\"7d\"} ",

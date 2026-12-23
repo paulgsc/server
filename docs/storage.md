@@ -64,6 +64,19 @@ in free disk and a shorter runway, while the database's own rows stay the same.
   restart republishes the figures without sampling again. That is three range
   reads on the primary key, whatever the length of the history.
 
+## A table's ceiling
+
+"Nothing should ever be allowed to be unbounded" (the owner, 2026-12-23,
+paulgsc/server#1668). A change that makes a table states the most it is meant
+to hold, in `storage::CEILINGS`, exported as `storage_table_ceiling_bytes`.
+Past it, by the day's sample, `StorageTablePastCeiling` tells the owner in
+Slack: for about an hour when it is first found past, then for an hour each
+Monday while it is, never all along, so it leaves Slack's red for what is broken
+(SR1). One that passes within a week of another being past is first told on a
+Monday, the next one home is on for at that hour. **It deletes nothing:** a table outgrowing what was expected of
+it is a question for the owner. One table has a ceiling so far, `game_feed_state`
+(64 MiB); the rest are the epic's.
+
 ## What the daily pass costs (RE7)
 
 RE7: idle maintenance has its own budget. A pass reads every page of every
@@ -168,6 +181,7 @@ SQLite datasource (the epic decided against one).
 | `storage_growth_bytes_per_day{window}` | hourly | The database's rate over `7d` and `90d`; NaN while the span is 0. |
 | `storage_growth_span_days{window}` | hourly | The days each window covers so far. |
 | `storage_runway_days` | hourly | Free disk ÷ the 7-day rate; −1 not growing; NaN with no rate. |
+| `storage_table_ceiling_bytes{kind,name}` | once | The most a table is meant to hold. |
 | `storage_sample_timestamp_seconds` | hourly | When the newest set was taken. |
 | `storage_sample_failing` | hourly | 1 if the last check failed, or today's pass already ran out of time. |
 | `storage_sample_last_pass_duration_seconds` | each pass | How long the last pass that measured took. |
@@ -229,7 +243,9 @@ the sqlx upgrade.
 - **No forecast beyond the straight-line runway.** No fitted curve, no
   seasonality, no second derivative. The 7-day rate against the 90-day rate
   is the only "is this new" signal.
-- **No alerts.** Not in this story.
+- **One alert on what it finds:** `StorageTablePastCeiling`, a table past the
+  most it was meant to hold ("A table's ceiling", above). None reads a rate or
+  the runway.
 - **No budget shares per table or family.** The epic decided against them.
   STORAGE3 states each family's growth model in the assurance ledger (RE9),
   and these samples are its `measured` evidence.
