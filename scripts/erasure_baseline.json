@@ -1577,10 +1577,6 @@
       "fn held": {
         "let taken_at = meta.modified().ok().map(|at| chrono::DateTime::<chrono::Utc>::from(at).to_rfc3339()).unwrap_or_default();": 1
       },
-      "fn observe": {
-        ".and_then(|meta| meta.modified().ok())": 1,
-        ".ok()": 1
-      },
       "fn plays": {
         "(of == week).then(|| (revision, essay::read_of(kind, &file.body).ok()))": 1
       },
@@ -2335,9 +2331,6 @@
       },
       "fn label": {
         "Ok(body.and_then(|body| nfl_feed::summary::matchup(&body).ok().flatten()).map(|matchup| matchup.label()))": 1
-      },
-      "fn rust_round": {
-        "(true, Some(ticket), Some(n)) if is_ticket_key(ticket) && is_point(n) => (owned(first), owned(ticket), n.parse().ok(), None, None, None),": 1
       }
     }
   },

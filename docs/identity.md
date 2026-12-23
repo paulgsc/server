@@ -1543,8 +1543,11 @@ nowhere is marked as such and belongs to review.
     one is a `422`, and the week's record lists it from the notes; or for
     what to focus on next (RR34, paulgsc/some-ui#4056), `<week>:FOCUS:<at>`,
     the moment in a paste ref's form, likewise never an answer and listed
-    from the notes
-    (`voice_repo::is_rust_round_ref`; any other `ref` is a `422`). It
+    from the notes; or for a reflection said on a reading (RR40,
+    paulgsc/some-ui#4156), `<week>:<ticket>:reading:<n>:<at>`, the reading's
+    place in its ticket and when the take was started, likewise never an
+    answer and listed from the notes
+    (`voice_repo::RustRef`; any other `ref` is a `422`). It
     carries nothing beside it (`20261102000100_add_rust_round_to_voice_note`),
     is heard by the transcriber like every note, and has its transcript
     filed for the mailbox like a Studio take's (invariant 19). **An
@@ -2138,7 +2141,9 @@ nowhere is marked as such and belongs to review.
     output is discarded, and the worker logs only each attempt's kind, whether
     it was heard verbatim (so of an interview take), how long it took, how
     long its audio and speech are, and how many detections and runs it made,
-    as it ends, and how many attempts of each kind a pass kept (TR3). The text leaves home in six ways only. One is a transcript
+    as it ends, how many attempts of each kind a pass kept (TR3), and, of an
+    attempt the engine or the box failed, which step failed, a fixed phrase
+    with at most the kind of OS error (#1184). The text leaves home in six ways only. One is a transcript
     filed for the Jobs mailbox (invariant 19), for the routines to read, and since
     paulgsc/server#577 that file carries that model's words too, each with
     its time, how sure the model was and its language (`words`). Another,
@@ -2473,9 +2478,10 @@ nowhere is marked as such and belongs to review.
     plays (for each question, the newest take of its answer that this week's
     send or an earlier week's names under the week's opening version and
     that was not deleted, so a week with no new take reuses the last, C736),
-    its pastes, its friction and focus takes (RR33, RR34: each held
-    `rust-round` note of the subject said for `<week>:<ticket>:<step>:friction`
-    or `<week>:FOCUS:<at>`, read from the notes, so one said after the
+    its pastes, its friction and focus takes and reflections (RR33, RR34,
+    RR40: each held `rust-round` note of the subject said for
+    `<week>:<ticket>:<step>:friction`, `<week>:FOCUS:<at>` or
+    `<week>:<ticket>:reading:<n>:<at>`, read from the notes, so one said after the
     deadline is listed too), each ticket's hand-offs as its send kept them
     (RR35: the moment the owner handed it off to work it through with a
     model, and the moment and the model's name, or `none`, when it came

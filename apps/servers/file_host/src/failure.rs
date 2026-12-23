@@ -71,6 +71,7 @@ pub enum Process {
 	ConversationRenders,
 	GameFeed,
 	HomeDeploy,
+	HomeServer,
 	HomeTranscription,
 	JobsNotice,
 	MailboxPasses,
@@ -86,7 +87,7 @@ pub enum Process {
 
 impl Process {
 	/// Every process, for tests and for anything that lists them.
-	pub const ALL: [Self; 18] = [
+	pub const ALL: [Self; 19] = [
 		Self::BiteMatched,
 		Self::CallWeeks,
 		Self::CardsEssays,
@@ -94,6 +95,7 @@ impl Process {
 		Self::ConversationRenders,
 		Self::GameFeed,
 		Self::HomeDeploy,
+		Self::HomeServer,
 		Self::HomeTranscription,
 		Self::JobsNotice,
 		Self::MailboxPasses,
@@ -118,6 +120,7 @@ impl Process {
 			Self::ConversationRenders => "conversation-renders",
 			Self::GameFeed => "game-feed",
 			Self::HomeDeploy => "home-deploy",
+			Self::HomeServer => "home-server",
 			Self::HomeTranscription => "home-transcription",
 			Self::JobsNotice => "jobs-notice",
 			Self::MailboxPasses => "mailbox-passes",
@@ -236,11 +239,26 @@ steps! {
 	/// answer in time), kept as one loss; the last loss it is allowed keeps it
 	/// as `runner-lost`. Counted once per loss kept.
 	RustRoundsRunLost => RustRoundsRuns, "run_lost";
+	/// Open: a Rust Rounds program no toolchain has recorded waits, and there
+	/// is no runner on this machine to record it (nothing at its socket): every program waits
+	/// until one is there (#1182). A machine with no runner and no program
+	/// waiting owes nothing, and neither does one the operator paused.
+	RustRoundsNoRunner => RustRoundsRuns, "no_runner", open;
 	/// The ring marker the ringer reads (`routine_ring::ring`,
 	/// paulgsc/server#1584) could not be read from home's asks or written:
 	/// the asks are held, and the next ask's commit, or the next start,
 	/// writes it whole. Counted once per write that failed.
 	RingMarker => RustAsksRinger, "write_marker";
+	/// Open: the ringer has run, and its last tick, its fires or the ring
+	/// marker can't be read, or the marker is gone, so how long a due ask
+	/// has waited is unknown and `RoutineAskUnfired` is silent
+	/// (`metrics::deploy::unfired_seconds`, RA1). `RoutineRingUnreadable`
+	/// tells the owner after 5 minutes, sooner than `HomeFailuresOpen`.
+	RingerReadRing => RustAsksRinger, "read_ring", open;
+	/// Open: the ringer's failure totals are there and can't be read, so a
+	/// failed fire is not told, and the ringer, which reads them too, fires
+	/// nothing (RA1). As `read_ring`.
+	RingerReadTotals => RustAsksRinger, "read_totals", open;
 	/// A study nudge was claimed and sent, no device confirmed it, and a
 	/// delivery timed out: the intervention is spent and kept, never sent
 	/// again (#1180). Counted when it is kept; a process that dies between
@@ -289,6 +307,12 @@ steps! {
 	/// Open: home's deploy marker is there and its time can't be read, so
 	/// how long a deploy has waited is unknown (HD3, #1208).
 	HomeDeployReadMarker => HomeDeploy, "read_marker", open;
+	/// The last run of this process (`file_host`, or a job that runs alone)
+	/// ended in a panic: told once by the next start, from the note it left
+	/// (`crate::crash_note`, #1186). The cause names which process; its own
+	/// container's log has the panic's message. A restart with no panic is not
+	/// one, nor is an end that is no panic (a kill, a C library's abort).
+	HomeServerPanicked => HomeServer, "panicked";
 	/// Open: Jobs run records no phone took this pass because every phone
 	/// met a final refusal (a key or JWT home must fix, a token FCM calls
 	/// invalid). Each is tried again every pass until a phone takes it or
@@ -326,9 +350,33 @@ steps! {
 	/// it is open (#1227).
 	ReportWeeksObserve => ReportWeeks, "observe", open;
 	/// Open: what the render worker made of the Cards essays, which a tick
-	/// could not read (a storage error); the `cards_essay_render_*` gauges are
-	/// unknown (`NaN`) while it is open (#1227).
+	/// could not read (a storage error), leaving the `cards_essay_render_*`
+	/// gauges unknown (`NaN`, #1227); or the worker's `last-pass` there and
+	/// unreadable (#1183).
 	CardsEssaysObserve => CardsEssays, "observe", open;
+	/// Open: files of an essay a tidy could not remove (its takes, a week let
+	/// go or withdrawn), and folders it could not read to look for them,
+	/// tried again every minute; copies of takes may stay on the drive while
+	/// it is open (#1183).
+	CardsEssaysTidy => CardsEssays, "tidy", open;
+	/// Open: what the render worker made of the Rust Rounds essays given,
+	/// which a tick could not read (a folder of theirs), or the worker's
+	/// `last-pass` there and unreadable; the gauges of what was not read are
+	/// unknown (`NaN`) while it is open (#1183).
+	RustEssaysObserve => RustEssays, "observe", open;
+	/// Open: as cards-essays' `tidy`, of the Rust Rounds essays (#1183).
+	RustEssaysTidy => RustEssays, "tidy", open;
+	/// Open: whether a Rust Rounds essay owed is overdue, which a pass could
+	/// not read (a storage error), so `rust_essays_owed_overdue` is unknown (`NaN`) and
+	/// `RustEssayOverdue` is silent while it is open (#1183).
+	RustEssaysOverdue => RustEssays, "overdue", open;
+	/// Open: as `observe`, of the interview essays (#1183).
+	InterviewEssaysObserve => RustEssays, "interview_observe", open;
+	/// Open: as `tidy`, of the interview essays (#1183).
+	InterviewEssaysTidy => RustEssays, "interview_tidy", open;
+	/// Open: as `overdue`, of the interview essays (`interview_essays_owed_overdue`,
+	/// `InterviewEssayOverdue`) (#1183).
+	InterviewEssaysOverdue => RustEssays, "interview_overdue", open;
 	/// Open: conversation steps the last pass could not give or write back
 	/// (a record that does not replay, a take refused or that does not read,
 	/// the drive, storage, or a `heard` the record's step refused). Nothing
@@ -339,6 +387,18 @@ steps! {
 	/// tick could not read (its status folder); the `conversation_render_*`
 	/// gauges are unknown (`NaN`) while it is open.
 	ConversationRendersObserve => ConversationRenders, "observe", open;
+	/// The transcriber's engine failed an attempt at a note (the VAD, its
+	/// state, a language, a decode or its tokens; the cause names which).
+	/// Counted once per attempt (#1184), one storage would not keep included:
+	/// it is made again next pass. A deadline or a shutdown is neither.
+	TranscribeEngine => HomeTranscription, "engine";
+	/// The box failed an attempt before the engine heard it: no scratch
+	/// directory, a file not written or read, or ffmpeg not started or
+	/// killed. Counted once per attempt, kept as `failed`, never as the
+	/// note's own `unreadable` (#1184). At most `ATTEMPTS` a note, unless
+	/// storage does not keep the attempt either (a full drive under both),
+	/// when each pass makes it again and counts it again.
+	TranscribeDecodeHost => HomeTranscription, "decode_host";
 	/// Open: the phrase shelf's intents did not read or embed at start
 	/// (`meaning::MeaningContext::from_config`, paulgsc/server#1261), so the
 	/// phrase lookup answers `503` while the take library's meaning index runs

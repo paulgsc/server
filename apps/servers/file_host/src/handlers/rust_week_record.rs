@@ -11,7 +11,8 @@
 //! the deadline, the final after it), the takes of the week's opening it
 //! plays (paulgsc/some-ui#3269, C736: for each question, the newest kept
 //! take of its answer from that week or an earlier one), the errors pasted
-//! in it, the friction and focus said in it (RR33, RR34, from the voice notes), each
+//! in it, the friction, focus and reflections said in it (RR33, RR34,
+//! RR40, from the voice notes), each
 //! ticket's hand-offs as the send kept them (RR35: when it was handed off to
 //! work it through with a model, and when and with which it came back; no
 //! words), and how often each ticket was opened, read from the phone's
@@ -107,46 +108,11 @@ pub struct WeekRecord {
 	pub unanswered: Vec<String>,
 	/// The errors pasted in the week, in the order they were made.
 	pub pastes: Vec<StoredPaste>,
-	/// What was in the way, said at a step of a ticket's flow (RR33,
-	/// paulgsc/some-ui#4055; contract epoch 41): every friction take the
-	/// subject holds said in this week (`<week>:<ticket>:<step>:friction`), in
-	/// the order they were recorded. Read from the voice notes, never the
-	/// send, so friction said after the deadline is listed too and never
-	/// touches the draft; a take deleted from My data is not. Never scored:
-	/// a send naming one as an answer is refused.
-	pub friction: Vec<FrictionRecord>,
-	/// What the owner said to focus on next (RR34, paulgsc/some-ui#4056):
-	/// every focus take the subject holds said in this week
-	/// (`<week>:FOCUS:<at>`), in the order they were recorded. Read from the
-	/// voice notes as friction is, and never an answer.
-	pub focus: Vec<FocusRecord>,
-}
-
-/// One focus take of a week ([`WeekRecord::focus`]).
-#[derive(Debug, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct FocusRecord {
-	/// The moment its `ref` names, which the phone and the routine match it
-	/// by: an instant in UTC to the millisecond.
-	pub at: String,
-	/// The take's voice-note id.
-	pub take: String,
-	/// When it was recorded, as home keeps it.
-	pub recorded_at: String,
-}
-
-/// One friction take of a week ([`WeekRecord::friction`]).
-#[derive(Debug, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct FrictionRecord {
-	pub ticket: String,
-	/// The step of the ticket's flow it was said at: `read`, `academy` or
-	/// `voice` (`voice_repo::FRICTION_STEPS`).
-	pub step: &'static str,
-	/// The take's voice-note id.
-	pub take: String,
-	/// When it was recorded, as home keeps it.
-	pub recorded_at: String,
+	/// The takes said in it that answer nothing, as `friction`, `focus` and
+	/// `reflections` (`voice_repo::WeekTakes`): a send naming one as an
+	/// answer is refused.
+	#[serde(flatten)]
+	pub takes: voice_repo::WeekTakes,
 }
 
 /// When a week was sent.
@@ -575,7 +541,7 @@ pub(crate) async fn week_record(conn: &mut SqliteConnection, subject: &str, week
 		});
 	}
 	let opening = opening(&mut *conn, subject, &week).await?;
-	let (friction, focus) = unscored(&mut *conn, subject, &week.id).await?;
+	let takes = voice_repo::week_takes(&mut *conn, subject, &week.id).await?;
 	Ok(Some(WeekRecord {
 		week: week.id,
 		opens: window.opens,
@@ -590,38 +556,8 @@ pub(crate) async fn week_record(conn: &mut SqliteConnection, subject: &str, week
 		opening,
 		unanswered,
 		pastes,
-		friction,
-		focus,
+		takes,
 	}))
-}
-
-/// The friction (RR33) and focus (RR34) takes `subject` said in `week`, as
-/// the record lists them: read from the voice notes, never the send.
-///
-/// # Errors
-/// Any `sqlx` failure.
-async fn unscored(conn: &mut SqliteConnection, subject: &str, week: &str) -> Result<(Vec<FrictionRecord>, Vec<FocusRecord>), sqlx::Error> {
-	let takes = voice_repo::week_takes(&mut *conn, subject, week).await?;
-	let focus = takes
-		.focus
-		.into_iter()
-		.map(|each| FocusRecord {
-			at: each.at,
-			take: each.take,
-			recorded_at: each.recorded_at,
-		})
-		.collect();
-	let friction = takes
-		.friction
-		.into_iter()
-		.map(|each| FrictionRecord {
-			ticket: each.ticket,
-			step: each.step,
-			take: each.take,
-			recorded_at: each.recorded_at,
-		})
-		.collect();
-	Ok((friction, focus))
 }
 
 /// The takes of `week`'s opening it plays for `subject`
