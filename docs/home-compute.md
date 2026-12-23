@@ -308,7 +308,7 @@ stuck=false
 at=1731000000
 ```
 
-`at` is Unix seconds. A decision older than **30 s**, or none, means stop:
+`at` is Unix seconds. A decision older than **30 s**, or none read yet, means stop:
 the worker never runs on a lane that has stopped deciding. A look that finds
 no whole decision takes the last one read, until that one is 30 s old
 (**LA7**, #1661): on home's NTFS drive the file is at moments not there while

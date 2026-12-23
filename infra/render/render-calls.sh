@@ -153,8 +153,8 @@
 #   admits one batch job at a time. <lane>/job.state says which it is and
 #   where it is, for the phone's Renders page (SFEED13, paulgsc/some-ui#2761).
 # - **It starts** only on a run decision written after its id was, so the
-#   lane has seen it and found room for its peak (LA2). A missing decision,
-#   or one older than STALE_AFTER, is stop.
+#   lane has seen it and found room for its peak (LA2). No decision read
+#   yet, or one older than STALE_AFTER, is stop (LA7).
 # - **Pause** freezes the recorder and everything it started (SIGSTOP, then
 #   SIGCONT on run): it keeps its memory and takes no CPU.
 # - **Stop** kills them, letting go of their memory; the job waits for room
