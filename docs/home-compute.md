@@ -56,7 +56,9 @@ says what holds it, or **Planned** with its issue where nothing does yet.
    `transcribe::turn`'s and `transcribe::pass`'s tests.
 3. **A yield is never a failure, and resumed work never pays twice for a
    step it kept.** A pause or a stop leaves no `failed.log`, and the job
-   resumes from its step cache under the same id. Held by
+   resumes from its step cache under the same id. One that then gives its
+   turn (LA6) resumes from it too, as a new job under a new id that goes on
+   from its counts (LA6). Held by
    `render-calls.test.sh`'s pause and stop cases (L4c, #708). Seeing the
    steps that were paid twice is L7 (#712, **Planned**).
 4. **A collision never becomes a recorded result, within a bound.** A
@@ -268,8 +270,10 @@ code. What it promises, each held by a test in `crates/lane/src/tests.rs`:
   keeps through pauses and evacuations until the job finishes or is given
   up. From the policy's `stuck_after` (at least one) in a row the decision
   says the job is stuck, so one that never fits is reported, not retried
-  silently. A tick with another id, or none, starts the count again, so one
-  job's stops are never another's and an idle lane is never stuck.
+  silently. A tick with another id starts the count at the stops that job
+  brings from a turn it gave (LA6), else at zero, and a tick with none at
+  zero, so one job's stops are never another's and an idle lane is never
+  stuck.
 
 A kernel without PSI (`/proc/pressure` missing) leaves the pressure signal
 unreadable, and under LA2 batch work then never runs: home's kernel must have
@@ -314,11 +318,15 @@ why=settling
 stops=0
 stuck=false
 at=1731000000
+room=6442450944
 ```
+
+`room` is `MemAvailable` above the floor in bytes, absent when it could not
+be read (LA6).
 
 `at` is Unix seconds. A decision older than **30 s**, or none read yet, means stop:
 the worker never runs on a lane that has stopped deciding. A look that finds
-no whole decision takes the last one read, until that one is 30 s old
+no whole decision takes the last one read, its room with it, until that one is 30 s old
 (**LA7**, #1661): on home's NTFS drive the file is at moments not there while
 the next is renamed over it, and each such moment used to kill the render in
 progress. The bound is the same as for a file left unchanged. Held by
@@ -406,7 +414,7 @@ point below with a fake lane and a recorder slow enough to be caught half
 way; CI runs it on every PR.
 
 - **A job** is one episode's attempt, from its first try until it renders,
-  fails or is let go. A week of the call that is a series of parts
+  fails, is let go or gives its turn (LA6). A week of the call that is a series of parts
   (some-ui#2918) is one job a part, keyed `<from>` for part 1 and
   `<from>-p<k>` after, so a part is admitted, paused, stopped and resumed
   from its own step cache on its own, never a whole week at once; the week's
@@ -430,6 +438,32 @@ way; CI runs it on every PR.
 - **It starts** only on a `run` written after its id was, so the lane has
   seen it and found room for its peak (LA2). None read yet, or the last
   one read more than 30 s from now either way, is stop (LA7).
+- **It gives its turn when it has no room and another does** (LA6, #1661). A
+  job the lane refuses for `memory` looks, at once and then each minute,
+  whether an episode waits whose own measured need (its kind's, a
+  conversation's by step) fits in the lane's `room`. If one does, it and those
+  of its need go back in line: its work is
+  kept, it is no failure, and the next pass asks it again. If none does, it keeps its place. One kind that
+  can't start so never holds up one that can. It is not starved by them: it is
+  asked in its old order on every pass, each turn it gives makes or fails one
+  episode, a made one is never made again and a failed one waits its hour, so
+  what can go before it is the episodes already waiting and the few a week
+  that arrive. A kind never measured is never given a turn this way, since
+  only the lane knows what it takes it for, but it does give its own. It is
+  asked again as a new job, under a new id. Its counts of stops (LA4), of
+  restarts it was left by (#740) and of attempts that failed soon after a
+  pause go on: they are kept beside its work, in
+  `.<key>.gave` in its kind's work folder, until it is asked again or its
+  input changes, and its new job names its stops to the lane in `job.stops`,
+  written before `job`. So a render that never fits is still called stuck,
+  and one that kills its container, or keeps failing after a pause, still
+  fails. One that can't write them
+  keeps its place. While that file is there its work is not removed for
+  `WORK_MAX_MB`, across a restart too. Its `yields` and its `ran` start
+  again, and if it had made some of its steps, it is no measure of a kind
+  never measured (LA5). A stuck job that gives its turn is named only for
+  moments, so `LaneStuck` may first speak of it when it next runs or keeps
+  its place.
 - **It reads the decision every 2 s** while a job waits or runs.
   - `pause` freezes the recorder and every process under it (SIGSTOP; SIGCONT
     on `run`). The tree is read from `/proc`, not the process group:
@@ -443,18 +477,20 @@ way; CI runs it on every PR.
     had finished is a cache hit.
   - An attempt that fails within 5 minutes of a pause or a resume, or dies
     while frozen, is run again the same way, not failed: a page's timeout runs on while the
-    recorder is frozen. At most 3 times a job; past that, or later, it
+    recorder is frozen. At most 3 times a job, the turns it gives included (a restart of the
+    worker starts the count again; those it was not asked for have their own cap); past that, or later, it
     failed, so a real failure never loops.
   - **A job that let go of its memory without the lane's stop** (a restart
     killed it, it failed of a pause, or its decision went stale) is taken
     away (`job` removed) until the lane writes a decision without it, then
     named again under the same id. The lane checks room only for a job it
     has not seen running (LA2), so this is what makes it check before the
-    job takes its memory again. Its count of stops starts again (LA4); a
+    job takes its memory again. Its count of stops starts again, at what it
+    brought from a turn it gave (LA4); a
     stop the lane decided never goes this way, so a job that never fits is
     still counted to stuck. A restart in the moment the job is taken away
-    loses its id: it comes back as a new job, its count, `yields` and `ran`
-    started again (the phone's bar too), its work kept.
+    leaves it as any other restart does: its id, its restarts, the stops it brought and its
+    work stay, as `job.state` still names it.
   - **A yield is never a failure:** no `failed.log`, no `CallRenderFailed`.
 - **Its need** (LA5, #1661): what the render container holds less its page
   cache (both file lists) and reclaimable slab, looked at every 2 s while a
