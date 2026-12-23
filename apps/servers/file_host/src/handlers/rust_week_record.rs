@@ -28,6 +28,7 @@
 //! a handler runs (invariant 9). Nothing of a body reaches a log line: the
 //! spans skip every argument (invariant 6).
 
+use crate::handlers::db::activities::{etag_value, if_none_match_hits, not_modified};
 use crate::handlers::rust_rounds::{current_week, mailbox_failure, now, tagged};
 use crate::handlers::rust_work_spans::RefusalBody;
 use crate::subject::Paired;
@@ -35,7 +36,7 @@ use crate::FileHostError;
 use axum::{
 	body::Bytes,
 	extract::{Path, Query, State},
-	http::{HeaderMap, StatusCode},
+	http::{header::ETAG, HeaderMap, StatusCode},
 	response::{IntoResponse, Response},
 	Json,
 };
@@ -774,4 +775,27 @@ pub(crate) async fn get_session(paired: Paired, State(db): State<SqlitePool>, he
 		.await?
 		.ok_or(FileHostError::NotFound)?;
 	tagged(&headers, body.into_bytes())
+}
+
+/// `GET /rust-round-log/played`: each card, note and paste the caller's
+/// sessions name, once.
+///
+/// The `ETag` is the sessions held and the hash of each one's last revision
+/// (`rust_round_repo::log::Heads::tag`), so a phone that has the answer
+/// already is told so without a session being read.
+///
+/// # Errors
+/// 401 without a session, 403 for a browser's, 500 for a storage failure.
+#[axum::debug_handler(state = crate::AppState)]
+#[instrument(name = "rust_round_log_played", skip_all, fields(otel.kind = "server"))]
+pub(crate) async fn get_played(paired: Paired, State(db): State<SqlitePool>, headers: HeaderMap) -> Result<Response, FileHostError> {
+	// One read snapshot, so the tag is of the sessions the answer is made from.
+	let mut tx = db.begin().await?;
+	let heads = rust_round_repo::log::heads(&mut tx, paired.subject.as_str()).await?;
+	let etag = etag_value(&heads.tag())?;
+	if if_none_match_hits(&headers, &etag) {
+		return Ok(not_modified(etag));
+	}
+	let played = rust_round_repo::log::played(&mut tx, paired.subject.as_str(), &heads).await?;
+	Ok(([(ETAG, etag)], Json(played)).into_response())
 }
