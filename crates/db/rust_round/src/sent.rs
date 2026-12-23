@@ -68,7 +68,7 @@ const SKEW_MINUTES: i64 = 5;
 pub const SENT_TWICE: &str = "home holds another send of this week at this moment; a send is named by its moment, and the phone never reuses one";
 
 /// [`DraftError::Moved`]'s words, for the `412`.
-pub const SENT_OVER_ANOTHER: &str = "home holds another draft of this week than the one this send was joined over; join it with `sent`, what stands, and send again";
+pub const SENT_OVER_ANOTHER: &str = "the draft this send was joined over is not what home holds; `sent` is the draft that stands, or null when home holds none";
 
 /// [`RoundError::Rewritten`]'s words for a paste, for the `409`.
 pub const PASTED_TWICE: &str = "home holds another paste at this moment of this week; a paste is kept as it was";
@@ -1343,7 +1343,7 @@ mod tests {
 	/// one, compared as an instant: over any other, or over none beside a
 	/// draft, nothing is written and the draft that stands is answered whole
 	/// (paulgsc/server#1653). The draft being this very send already is
-	/// `unchanged` whatever it was joined over.
+	/// `unchanged`, whichever draft it was joined over.
 	#[tokio::test]
 	async fn a_send_joined_over_another_draft_writes_nothing() {
 		let pool = pool().await;

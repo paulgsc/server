@@ -16,6 +16,7 @@
 //! invariant 29), append-only, and in the same transaction files what the
 //! reflections routine reads of it for the mailbox's `reflection` folder
 //! (`mailbox::pass::reflection_file`): its text, its session and when.
+//! `GET /routine/reflections` reads them back to the owner's paired phones.
 //!
 //! **The owner's drama prompts.** `PUT /routine/prompts/:stamp` keeps each
 //! next scene's prompt the phone asks for (`drama_prompt_repo`,
@@ -24,7 +25,8 @@
 //! folder (`mailbox::pass::prompt_file`): its stamp and its markdown.
 //! Nothing typed reaches a log: each handler here records only `otel.kind`.
 
-use crate::subject::SubjectId;
+use crate::mailbox::index::reflections::UNOPENED_DAYS;
+use crate::subject::{Paired, SubjectId};
 use crate::FileHostError;
 use axum::{
 	body::Bytes,
@@ -54,6 +56,13 @@ pub(crate) struct RoutineFiles {
 	/// What each of the routine's runs found and added, newest first. The
 	/// jobs routine's are served by `GET /jobs/runs`, not here.
 	pub runs: Vec<HeldFile>,
+	/// Which of `files` a phone of the caller's has opened, each
+	/// `<folder>/<name>`, as every phone told `PUT /routine/opened`.
+	pub opened: Vec<String>,
+	/// The stamp of the caller's newest ask for a next scene
+	/// (`drama-<moment>`), from whichever phone; never its text. Null when
+	/// home holds none.
+	pub asked: Option<String>,
 	/// When home answered (ISO-8601 UTC): the phone keeps the runs it saw,
 	/// and tells a routine that went quiet from a look made before it was due.
 	pub at: String,
@@ -83,12 +92,24 @@ pub(crate) struct HeldFile {
 #[axum::debug_handler(state = crate::AppState)]
 #[instrument(name = "routine_files", skip_all, fields(otel.kind = "server"))]
 pub(crate) async fn get_files(subject: SubjectId, State(db): State<SqlitePool>) -> Result<Json<RoutineFiles>, FileHostError> {
-	let mut conn = db.acquire().await?;
+	// One snapshot, so a lesson the poller keeps meanwhile can't move the
+	// twenty between the reads.
+	let mut conn = db.begin().await?;
 	let files = mailbox_repo::routine_files(&mut conn, subject.as_str(), FILES_PER_ANSWER).await?;
 	let runs = mailbox_repo::routine_runs(&mut conn, subject.as_str(), RUNS_PER_ANSWER).await?;
+	// What any phone opened of the lessons since the oldest one listed came,
+	// less any the answer does not list.
+	let mut opened = match mailbox_repo::oldest_listed(&mut conn, subject.as_str(), FILES_PER_ANSWER).await? {
+		Some(oldest) => mailbox_repo::opened_since(&mut conn, subject.as_str(), &oldest).await?,
+		None => Vec::new(),
+	};
+	opened.retain(|key| files.iter().any(|file| key.split_once('/') == Some((file.folder.as_str(), file.name.as_str()))));
+	let asked = drama_prompt_repo::newest_scene_ask(&mut conn, subject.as_str()).await?;
 	Ok(Json(RoutineFiles {
 		files: readable(files),
 		runs: readable(runs),
+		opened,
+		asked,
 		at: crate::mailbox::pass::now(),
 	}))
 }
@@ -118,7 +139,8 @@ fn readable(held: Vec<mailbox_repo::RoutineFile>) -> Vec<HeldFile> {
 		.collect()
 }
 
-/// The most names one filing holds: every file one answer lists, and more.
+/// The most names a phone tells at once: every file one answer lists, and
+/// more. The list filed may hold more, those of earlier lists after them.
 pub(crate) const OPENED_PER_FILING: usize = 100;
 
 /// `PUT /routine/opened`: the routine's lessons the phone has opened.
@@ -152,7 +174,10 @@ fn names_a_lesson(key: &str) -> bool {
 /// `PUT /routine/opened`: which of the routine's lessons the phone opened.
 ///
 /// Filed with home's outbox as one `opened-<stamp>.json`, for the poller to
-/// hand to the mailbox. Names only: nothing of the lessons, and no time but
+/// hand to the mailbox. The routine and its index read the newest list alone,
+/// so each names what this phone opened and, after it, every lesson the index
+/// still counts that an earlier list names, whichever phone filed it. No
+/// earlier list is changed. Names only: nothing of the lessons, and no time but
 /// home's own when it filed them.
 ///
 /// # Errors
@@ -173,16 +198,25 @@ pub(crate) async fn put_opened(
 	if !body.opened.iter().all(|key| names_a_lesson(key)) {
 		return Err(FileHostError::unprocessable_entity([("opened", "a name that is not one of the routine's lessons")]));
 	}
+	let mut tx = db.begin_with("BEGIN IMMEDIATE").await?;
+	// Read once the write lock is held, so of two phones telling at once the
+	// later list is the later named, and it has read the earlier.
 	let at = Utc::now();
+	let since = (at - chrono::Duration::days(UNOPENED_DAYS)).to_rfc3339_opts(SecondsFormat::Millis, true);
+	let mut opened = body.opened;
+	for earlier in mailbox_repo::opened_since(&mut tx, subject.as_str(), &since).await? {
+		if !opened.contains(&earlier) {
+			opened.push(earlier);
+		}
+	}
 	let name = at.format("opened-%Y%m%dT%H%M%S%3fZ.json").to_string();
 	let file = serde_json::json!({
 		"schema": "some-ui.routine-opened/1",
-		"opened": body.opened,
+		"opened": opened,
 		"at": at.to_rfc3339_opts(SecondsFormat::Millis, true),
 	});
 	let bytes = file.to_string().into_bytes();
 	let sha256 = hex::encode(Sha256::digest(&bytes));
-	let mut tx = db.begin_with("BEGIN IMMEDIATE").await?;
 	let change = mailbox_repo::file_outgoing(
 		&mut tx,
 		subject.as_str(),
@@ -209,6 +243,28 @@ pub(crate) async fn put_opened(
 		outbox.filed();
 	}
 	Ok(Json(Filed { change }))
+}
+
+/// `GET /routine/reflections`
+#[derive(Debug, Serialize)]
+pub(crate) struct Reflections {
+	/// Newest first, at most `reflection_repo::REFLECTIONS_LISTED`, each as
+	/// the phone that wrote it keeps it.
+	pub reflections: Vec<reflection_repo::Reflection>,
+}
+
+/// `GET /routine/reflections`: the caller's written reflections, for another
+/// of their phones to show.
+///
+/// # Errors
+/// 401 without a session, 403 for a browser's, and 500 for a storage
+/// failure.
+#[axum::debug_handler(state = crate::AppState)]
+#[instrument(name = "routine_reflections", skip_all, fields(otel.kind = "server"))]
+pub(crate) async fn get_reflections(paired: Paired, State(db): State<SqlitePool>) -> Result<Json<Reflections>, FileHostError> {
+	let mut conn = db.acquire().await?;
+	let reflections = reflection_repo::reflections(&mut conn, paired.subject.as_str()).await?;
+	Ok(Json(Reflections { reflections }))
 }
 
 /// `PUT /routine/reflections/:id`
@@ -464,15 +520,19 @@ mod tests {
 	}
 
 	async fn get(state: TestState, auth: Option<&str>) -> (StatusCode, Value) {
+		get_at(state, "/routine/files", auth).await
+	}
+
+	async fn get_at(state: TestState, path: &str, auth: Option<&str>) -> (StatusCode, Value) {
 		let app: Router = crate::routes::routine::routine().into_table_router().with_state(state);
-		let mut request = Request::builder().method(Method::GET).uri("/routine/files");
+		let mut request = Request::builder().method(Method::GET).uri(path);
 		if let Some(auth) = auth {
 			request = request.header(AUTHORIZATION, auth);
 		}
 		let response = app.oneshot(request.body(Body::empty()).unwrap()).await.unwrap();
 		let status = response.status();
 		let bytes = axum::body::to_bytes(response.into_body(), usize::MAX).await.unwrap();
-		(status, serde_json::from_slice(&bytes).unwrap_or(Value::Null))
+		(status, serde_json::from_slice(&bytes).unwrap())
 	}
 
 	#[tokio::test]
@@ -511,6 +571,8 @@ mod tests {
 					{ "folder": "run", "name": "run-6.json", "file": run },
 					{ "folder": "run", "name": "run-4.json", "file": run },
 				],
+				"opened": [],
+				"asked": null,
 			})
 		);
 	}
@@ -586,6 +648,113 @@ mod tests {
 		assert_eq!(answer["runs"], json!([{ "folder": "run", "name": "run-1.json", "file": { "routine": "reflections" } }]));
 	}
 
+	/// The files say which any of the caller's phones opened, and the newest scene ask by its
+	/// stamp, never its text.
+	#[tokio::test]
+	async fn files_say_what_either_phone_opened_and_last_asked() {
+		let state = state().await;
+		let (one, two, theirs) = (session(&state, A).await, session(&state, A).await, session(&state, B).await);
+		for (folder, seq) in [("scene", 1), ("drama", 2), ("scene", 3)] {
+			let name = String::from(folder) + "-" + &seq.to_string() + ".json";
+			sqlx::query("INSERT INTO mailbox_item (subject_id, folder, name, seq, sha256, size, body, pulled_at) VALUES (?1, ?2, ?3, ?4, 's', 0, ?5, '2026-12-01T08:00:00.000Z')")
+				.bind(A)
+				.bind(folder)
+				.bind(name)
+				.bind(seq)
+				.bind(json!({}).to_string().into_bytes())
+				.execute(&state.pool)
+				.await
+				.unwrap();
+		}
+		// Two filings in one millisecond would share a name.
+		for (phone, opened) in [
+			(&one, json!(["scene/scene-1.json", "scene/gone.json"])),
+			(&two, json!(["drama/drama-2.json"])),
+			(&theirs, json!(["scene/scene-3.json"])),
+		] {
+			assert_eq!(put(state.clone(), Some(phone), &json!({ "opened": opened })).await.0, StatusCode::OK);
+			tokio::time::sleep(std::time::Duration::from_millis(2)).await;
+		}
+		for stamp in ["drama-20261101T081500000Z", "drama-20261102T081500000Z"] {
+			let ask = json!({ "stamp": stamp, "text": "Write the next scene." });
+			assert_eq!(put_prompt(state.clone(), Some(&one), stamp, &ask).await.0, StatusCode::OK);
+		}
+		// A later ask of Rust Rounds, whose stamp sorts after every scene's.
+		let rust = json!({ "stamp": "rust-20261103T081500000Z", "ask": "focus", "due": "2026-11-04T14:00:00.000Z", "ref": "2026-w45:FOCUS:2026-11-03T08:14:00.000Z" });
+		assert_eq!(put_prompt(state.clone(), Some(&one), "rust-20261103T081500000Z", &rust).await.0, StatusCode::OK);
+		let (status, answer) = get(state.clone(), Some(&two)).await;
+		assert_eq!(status, StatusCode::OK);
+		assert_eq!(answer["opened"], json!(["drama/drama-2.json", "scene/scene-1.json"]));
+		assert_eq!(answer["asked"], json!("drama-20261102T081500000Z"));
+		assert!(!answer.to_string().contains("Write the next scene."), "never its text");
+		let (_, answer) = get(state, Some(&theirs)).await;
+		assert_eq!((&answer["opened"], &answer["asked"]), (&json!([]), &Value::Null), "another subject's are theirs");
+	}
+
+	/// What was opened is read back as far as the oldest file listed, from a
+	/// list filed before phones' lists were joined, and names no file past the
+	/// twenty listed.
+	#[tokio::test]
+	async fn opened_reaches_the_oldest_file_listed_and_no_further() {
+		let state = state().await;
+		let phone = session(&state, A).await;
+		// Scenes 0 and 1 are past the twenty, 1 taken in at the same moment as
+		// the oldest listed, scene 2.
+		for seq in 0..=21_i64 {
+			let day = if seq == 1 { 2 } else { seq.max(1) };
+			sqlx::query("INSERT INTO mailbox_item (subject_id, folder, name, seq, sha256, size, body, pulled_at) VALUES (?1, 'scene', ?2, ?3, 's', 0, x'7b7d', ?4)")
+				.bind(A)
+				.bind(String::from("scene-") + &seq.to_string() + ".json")
+				.bind(seq)
+				.bind(String::from("2026-12-") + if day < 10 { "0" } else { "" } + &day.to_string() + "T08:00:00.000Z")
+				.execute(&state.pool)
+				.await
+				.unwrap();
+		}
+		for (name, opened) in [
+			// Before scene 2 came: not read.
+			("opened-20261201T090000000Z.json", json!(["scene/scene-3.json"])),
+			("opened-20261202T090000000Z.json", json!(["scene/scene-1.json", "scene/scene-2.json"])),
+			("opened-20261221T090000000Z.json", json!(["scene/scene-21.json", "scene/scene-1.json"])),
+		] {
+			sqlx::query("INSERT INTO mailbox_outgoing (subject_id, folder, name, sha256, body, filed_at) VALUES (?1, 'opened', ?2, 's', ?3, 'then')")
+				.bind(A)
+				.bind(name)
+				.bind(json!({ "opened": opened }).to_string().into_bytes())
+				.execute(&state.pool)
+				.await
+				.unwrap();
+		}
+		let (_, answer) = get(state, Some(&phone)).await;
+		assert_eq!(answer["files"].as_array().unwrap().len(), 20);
+		assert_eq!(answer["opened"], json!(["scene/scene-2.json", "scene/scene-21.json"]));
+	}
+
+	/// docs/identity.md invariant 29: a written reflection reads back whole
+	/// to another of the owner's paired phones, and to no browser, nor to
+	/// anyone else.
+	#[tokio::test]
+	async fn written_reflections_read_back_to_the_owners_phones_only() {
+		const PATH: &str = "/routine/reflections";
+		let state = state().await;
+		let (one, two, theirs) = (session(&state, A).await, session(&state, A).await, session(&state, B).await);
+		let sent = typed("r1", "The second scene felt slow.");
+		assert_eq!(put_reflection(state.clone(), Some(&one), "r1", &sent).await.0, StatusCode::OK);
+		assert_eq!(get_at(state.clone(), PATH, Some(&two)).await, (StatusCode::OK, json!({ "reflections": [sent] })));
+		assert_eq!(get_at(state.clone(), PATH, Some(&theirs)).await, (StatusCode::OK, json!({ "reflections": [] })));
+		assert_eq!(get_at(state.clone(), PATH, None).await.0, StatusCode::UNAUTHORIZED);
+		let cookie = SessionToken::mint();
+		let now = now();
+		assert!(state.auth.repository().create_session(&cookie.hash(Carrier::Cookie), A, now + 3_600, now).await.unwrap());
+		let app: Router = crate::routes::routine::routine().into_table_router().with_state(state);
+		let request = Request::builder()
+			.uri(PATH)
+			.header(axum::http::header::COOKIE, cookie.set_cookie(3_600).to_str().unwrap().split(';').next().unwrap())
+			.body(Body::empty())
+			.unwrap();
+		assert_eq!(app.oneshot(request).await.unwrap().status(), StatusCode::FORBIDDEN, "a paired phone's only");
+	}
+
 	async fn put(state: TestState, auth: Option<&str>, body: &Value) -> (StatusCode, Value) {
 		let app: Router = crate::routes::routine::routine().into_table_router().with_state(state);
 		let mut request = Request::builder()
@@ -617,6 +786,103 @@ mod tests {
 		let file: Value = serde_json::from_slice(&pending[0].body).unwrap();
 		assert_eq!(file["schema"], "some-ui.routine-opened/1");
 		assert_eq!(file["opened"], names["opened"]);
+	}
+
+	/// The newest list names what either phone opened, whichever filed last
+	/// and however often, so the routine, which reads it alone, never counts a
+	/// lesson the other phone opened as waiting. Earlier lists stay as filed,
+	/// and a lesson the index no longer counts is not carried on.
+	#[tokio::test]
+	async fn the_newest_opened_list_names_what_either_phone_opened() {
+		const ONE: &str = "scene/scene-1.json";
+		const TWO: &str = "drama/drama-2.json";
+		for first_is_one in [true, false] {
+			let state = state().await;
+			let (one, two, theirs) = (session(&state, A).await, session(&state, A).await, session(&state, B).await);
+			let held = |days: i64| (chrono::Utc::now() - chrono::Duration::days(days)).to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+			for (folder, name, seq, at) in [
+				("scene", "scene-1.json", 1, held(2)),
+				("drama", "drama-2.json", 2, held(1)),
+				("scene", "scene-old.json", 3, held(40)),
+			] {
+				sqlx::query("INSERT INTO mailbox_item (subject_id, folder, name, seq, sha256, size, body, pulled_at) VALUES (?1, ?2, ?3, ?4, 's', 0, x'7b7d', ?5)")
+					.bind(A)
+					.bind(folder)
+					.bind(name)
+					.bind(seq)
+					.bind(at)
+					.execute(&state.pool)
+					.await
+					.unwrap();
+			}
+			let (first, then) = if first_is_one { ((&one, ONE), (&two, TWO)) } else { ((&two, TWO), (&one, ONE)) };
+			let filings = [
+				(first.0, json!([first.1, "scene/scene-old.json"])),
+				(&theirs, json!(["scene/theirs.json"])),
+				(then.0, json!([then.1])),
+				(then.0, json!([then.1])),
+				(first.0, json!([first.1])),
+			];
+			for (phone, opened) in filings {
+				assert_eq!(put(state.clone(), Some(phone), &json!({ "opened": opened })).await.0, StatusCode::OK);
+				// A list is named for its millisecond.
+				tokio::time::sleep(std::time::Duration::from_millis(2)).await;
+			}
+			let bodies: Vec<Vec<u8>> = sqlx::query_scalar("SELECT body FROM mailbox_outgoing WHERE subject_id = ?1 AND folder = 'opened' ORDER BY name")
+				.bind(A)
+				.fetch_all(&state.pool)
+				.await
+				.unwrap();
+			let lists: Vec<Value> = bodies.iter().map(|body| serde_json::from_slice::<Value>(body).unwrap()["opened"].clone()).collect();
+			assert_eq!(
+				lists,
+				[
+					json!([first.1, "scene/scene-old.json"]),
+					json!([then.1, first.1]),
+					json!([then.1, first.1]),
+					json!([first.1, then.1]),
+				],
+				"first is one: {first_is_one}"
+			);
+		}
+	}
+
+	/// Every list of the thirty days is read, not the newest alone: those
+	/// phones filed before lists were joined each name only their own. A
+	/// lesson nobody opened is never named, nor one only another subject's
+	/// phone says it opened.
+	#[tokio::test]
+	async fn a_filing_joins_every_earlier_list_of_its_own_subject() {
+		let state = state().await;
+		let phone = session(&state, A).await;
+		let ago = |days: i64| chrono::Utc::now() - chrono::Duration::days(days);
+		for seq in 1..=4 {
+			sqlx::query("INSERT INTO mailbox_item (subject_id, folder, name, seq, sha256, size, body, pulled_at) VALUES (?1, 'scene', ?2, ?3, 's', 0, x'7b7d', ?4)")
+				.bind(A)
+				.bind(String::from("scene-") + &seq.to_string() + ".json")
+				.bind(seq)
+				.bind(ago(9).to_rfc3339_opts(chrono::SecondsFormat::Millis, true))
+				.execute(&state.pool)
+				.await
+				.unwrap();
+		}
+		for (subject, days, opened) in [(A, 8, "scene/scene-1.json"), (A, 7, "scene/scene-2.json"), (B, 6, "scene/scene-4.json")] {
+			sqlx::query("INSERT INTO mailbox_outgoing (subject_id, folder, name, sha256, body, filed_at) VALUES (?1, 'opened', ?2, 's', ?3, 'then')")
+				.bind(subject)
+				.bind(ago(days).format("opened-%Y%m%dT%H%M%S%3fZ.json").to_string())
+				.bind(json!({ "schema": "some-ui.routine-opened/1", "opened": [opened] }).to_string().into_bytes())
+				.execute(&state.pool)
+				.await
+				.unwrap();
+		}
+		assert_eq!(put(state.clone(), Some(&phone), &json!({ "opened": ["scene/scene-3.json"] })).await.0, StatusCode::OK);
+		let newest: Vec<u8> = sqlx::query_scalar("SELECT body FROM mailbox_outgoing WHERE subject_id = ?1 AND folder = 'opened' ORDER BY name DESC LIMIT 1")
+			.bind(A)
+			.fetch_one(&state.pool)
+			.await
+			.unwrap();
+		let newest: Value = serde_json::from_slice(&newest).unwrap();
+		assert_eq!(newest["opened"], json!(["scene/scene-3.json", "scene/scene-1.json", "scene/scene-2.json"]));
 	}
 
 	#[tokio::test]

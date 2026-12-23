@@ -224,7 +224,7 @@ the image's `record:essay`, which tells the kinds apart by the essay's
 schema, so, as the call's series is, it is no edge yet: until home's release
 pins a render image whose `record:essay` reads `some-ui.interview-essay/1`,
 an interview essay given fails to render (`InterviewEssayRenderFailed`) and
-is tried again hourly. A
+is held until the image or the essay changes (RF2). A
 call's part let go is marked `<key>.let-go` in `call-weeks` (some-ui#2918),
 also without a raise: only server's `render-calls.sh` reads it, never the
 image. What the call's series needs of the image (`render call-parts`, and
