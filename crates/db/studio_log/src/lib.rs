@@ -2,7 +2,8 @@
 //! #2257): each sitting's screens entered and left, the page hidden and
 //! shown, the sitting opened and closed, and at its end how it went.
 //!
-//! `20261030000200_create_studio_log.up.sql` records the design; in short:
+//! `20261030000200_create_studio_log.up.sql` records the design (but for its
+//! `kind`, which said every event of a sitting carries one: SK1); in short:
 //!
 //! - **Append-only.** [`put_event`] and [`put_report`] store a row under its
 //!   id, or nothing when that id already holds the same body; a different
@@ -11,8 +12,10 @@
 //!   deletes. Account deletion is the one delete: its generic sweep of
 //!   `SUBJECT_SCOPED_TABLES`, and the migration's triggers on `account`.
 //! - **The phone's rules, held here too.** A write passes [`parse_event`] or
-//!   [`parse_report`], and every event of a sitting carries the sitting's
-//!   one kind.
+//!   [`parse_report`].
+//! - **An event's kind is its screen's.** A sitting that goes from Record to
+//!   Watch says so event by event, as the phone does (SK1, #1670): its events
+//!   need not agree, and the sitting is listed by the kind of its first.
 //! - **Per subject, and only per subject.** Every query takes the subject and
 //!   filters on it; nothing reads across subjects.
 //! - **No background writer.** The one caller is `file_host`'s
@@ -100,8 +103,9 @@ pub const UNREADABLE: &str = "a stored Studio log entry does not read back";
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct SittingEvents {
 	pub sitting: String,
-	/// In the order the phone recorded them: by `at`, then the order they
-	/// reached home.
+	/// By `at`, then the order they reached home. Events of one instant can so
+	/// be out of the phone's order, where home took some later (SK1): a
+	/// reader that folds them orders those ties itself.
 	pub events: Vec<Event>,
 }
 
@@ -110,7 +114,8 @@ pub struct SittingEvents {
 #[serde(rename_all = "camelCase")]
 pub struct Sitting {
 	pub sitting: String,
-	/// The sitting's kind, as each of its events carries it.
+	/// What it was opened on: its first event's kind. Its later events may
+	/// carry others (SK1).
 	pub kind: String,
 	/// Its first and last event's `at`, as ISO-8601 UTC to the millisecond.
 	pub first_at: String,
@@ -158,8 +163,7 @@ fn standing<T: DeserializeOwned + PartialEq>(held: &str, sent: T) -> Result<(Cha
 /// the write see one snapshot.
 ///
 /// # Errors
-/// [`LogError::Invalid`] naming every problem [`parse_event`] finds, or a
-/// `kind` other than the one the sitting's held events carry;
+/// [`LogError::Invalid`] naming every problem [`parse_event`] finds;
 /// [`LogError::Rewritten`] when `id` already holds a different event in
 /// `sitting`; and [`LogError::Storage`] for any `sqlx` failure. A refusal is
 /// decided before anything is written.
@@ -177,12 +181,6 @@ pub async fn put_event(conn: &mut SqliteConnection, subject: &str, sitting: &str
 		return standing(&held, event);
 	}
 	let kind = event.kind.as_str();
-	let held_kind = sqlx::query_scalar!("SELECT kind FROM studio_sitting_event WHERE subject_id = ?1 AND sitting_id = ?2 LIMIT 1", subject, sitting)
-		.fetch_optional(&mut *conn)
-		.await?;
-	if held_kind.is_some_and(|held| held != kind) {
-		return Err(LogError::Invalid(vec![("kind", "must be the sitting's kind, as its earlier events carry it")]));
-	}
 	let at = instant(&event.at).ok_or(LogError::Unreadable)?;
 	let happened = event.happened.as_str();
 	let body = text(&event)?;
@@ -235,11 +233,13 @@ pub async fn sittings(conn: &mut SqliteConnection, subject: &str) -> Result<Sitt
 	let rows = sqlx::query!(
 		r#"SELECT
 			sitting_id AS "sitting!: String",
-			MIN(kind) AS "kind!: String",
+			(SELECT first.kind FROM studio_sitting_event AS first
+				WHERE first.subject_id = ?1 AND first.sitting_id = held.sitting_id
+				ORDER BY first.at, first.rowid LIMIT 1) AS "kind!: String",
 			MIN(at) AS "first_at!: String",
 			MAX(at) AS "last_at!: String",
 			COUNT(*) AS "events!: i64"
-		FROM studio_sitting_event
+		FROM studio_sitting_event AS held
 		WHERE subject_id = ?1
 		GROUP BY sitting_id
 		ORDER BY MAX(at) DESC, sitting_id
@@ -481,15 +481,45 @@ mod tests {
 		assert!(update.unwrap_err().to_string().contains("append-only"), "no row is ever updated");
 	}
 
+	/// SK1 (#1670): what the phone logs as a sitting goes from Record to
+	/// Watch and back, the events home once refused arriving last. The first
+	/// two are soundbites' `logBetween`'s own output for that move, run on
+	/// 2026-12-23; home refused the second.
 	#[tokio::test]
-	async fn a_sitting_keeps_one_kind() {
+	async fn a_sitting_may_move_between_kinds() {
 		let pool = pool().await;
-		put(&pool, A, &entered(S1, "e1", "2026-10-30T09:15:00.000Z")).await.unwrap();
-		let mut watch = hidden(S1, "e2", "2026-10-30T09:16:00.000Z");
-		watch["kind"] = json!("watch");
-		assert!(matches!(put(&pool, A, &watch).await, Err(LogError::Invalid(problems)) if problems == [("kind", "must be the sitting's kind, as its earlier events carry it")]));
-		assert_eq!(put(&pool, B, &watch).await.unwrap(), Change::Added, "another subject's sitting is its own");
-		assert_eq!(count(&pool, "studio_sitting_event").await, 2);
+		let sitting = "s1-20261223T150000000Z";
+		let event =
+			|id: &str, at: &str, kind: &str, happened: &str, screen: &str| json!({ "id": id, "at": at, "sitting": sitting, "kind": kind, "type": happened, "screen": screen });
+		let moved = [
+			event("e1", "2026-12-23T15:07:00.000Z", "record", "screen_left", "record:a"),
+			event("e2", "2026-12-23T15:07:00.000Z", "watch", "screen_entered", "watch"),
+			event("e3", "2026-12-23T15:09:00.000Z", "watch", "screen_left", "watch"),
+			event("e4", "2026-12-23T15:09:00.000Z", "record", "screen_entered", "record:a"),
+		];
+		for each in [&moved[0], &moved[3], &moved[1], &moved[2]] {
+			assert_eq!(put(&pool, A, each).await.unwrap(), Change::Added, "{each}");
+			assert_eq!(put(&pool, A, each).await.unwrap(), Change::Unchanged, "sent again: {each}");
+		}
+		let held = sitting_events(&mut pool.acquire().await.unwrap(), A, sitting).await.unwrap();
+		assert_eq!(
+			serde_json::to_value(&held.events).unwrap(),
+			json!([&moved[0], &moved[1], &moved[3], &moved[2]]),
+			"each as sent, so the phone knows home holds the sitting; those of one instant in the order they arrived"
+		);
+		let listed = sittings(&mut pool.acquire().await.unwrap(), A).await.unwrap().sittings;
+		assert_eq!((listed[0].kind.as_str(), listed[0].events), ("record", 4), "one sitting, listed by its first event's kind");
+
+		// Opened on Watch, its later Record event home's first: listed as
+		// `watch`, neither the first in the alphabet nor the first to arrive.
+		let later = entered(S2, "e2", "2026-12-23T16:01:00.000Z");
+		let mut opened = hidden(S2, "e1", "2026-12-23T16:00:00.000Z");
+		opened["kind"] = json!("watch");
+		for each in [&later, &opened] {
+			put(&pool, A, each).await.unwrap();
+		}
+		let listed = sittings(&mut pool.acquire().await.unwrap(), A).await.unwrap().sittings;
+		assert_eq!((listed[0].sitting.as_str(), listed[0].kind.as_str()), (S2, "watch"));
 	}
 
 	#[tokio::test]
