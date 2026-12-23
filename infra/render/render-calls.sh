@@ -250,6 +250,20 @@ SCENE_NAMED='^scene ([A-Za-z0-9][A-Za-z0-9._-]{0,63}) is named: (.{1,480})$'
 # no refusal: an uncaught throw (a crash, a timeout) exits 1 too.
 REFUSED_ASSET='^asset refused: '
 
+# A recorder's refusal of what it was given to record (RF2, #1661): its own
+# line, then each problem on a line of its own, printed before anything is
+# drawn when the input does not read as what it says it is (some-ui
+# apps/www/tests/record/cards.ts, call-recording.ts, conversation.ts,
+# essay-recording.ts and report-recording.ts; packages/video-render/src/cli.ts, `call-parts`;
+# packages/video-motion/src/cli.ts, `walk`). The
+# check is a pure reading of the file, so the same input is refused the same
+# way. A whole line, never part of one: a problem's words, which may quote the
+# input, are never read as it.
+# What home hands beside an input (a take that isn't there, a snip) is not
+# this, nor is what a recorder finds only once it has begun: those keep the
+# hourly retry.
+REFUSED_INPUT="^(/[^ ]+ (isn't (a cards essay|a week of the call|a Rust Rounds essay|an interview essay|home's weeks)|can't make a call|holds no conversation home keeps)|The report of [^ ]+ can't be drawn|The stage's (week|essay|report) can't make a (call|video)):\$|^/[^ ]+ is no essay: its schema is neither |^/[^ ]+ isn't a stage home handed the job\$|^/[^ ]+: the conversation has no topic\$|^the conversation has no version [0-9]+\$|^it is handed for [^ ]+, and its topic names |^the sample: |^there is no walk of [^ ]+; there are: "
+
 # The image the recorders are (deploy/home/release.json's render pin, which
 # call-render.yml hands in): a new image may say another length or size.
 RENDER_IMAGE=${RENDER_IMAGE:-}
@@ -1639,8 +1653,9 @@ held_by() {
 # and ids, never its words) and `held`, what it holds for.
 # Only the last attempt's lines are read, from byte `from` of the job's log:
 # an earlier attempt of the same job (one that gave way to a newer revision,
-# or after a pause) refused may not be what the last one failed of. False
-# when the last attempt was not refused by the policy.
+# or after a pause) refused may not be what the last one failed of. A
+# recorder's refusal of its input (REFUSED_INPUT) is held the same way, as
+# `reason=recorder`. False when the last attempt was refused by neither.
 refusal() {
   local log=$1 held=$2 from=${3:-0} line scenes
   line=$(tail -c +"$(( from + 1 ))" "$log" | grep -oE "$REFUSED_LONG|$REFUSED_LARGE|$REFUSED_FIT" | tail -n 1)
@@ -1679,14 +1694,16 @@ refusal() {
     printf 'reason=too-long\nminutes=%s\ncap=%s\nheld=%s\n' "${BASH_REMATCH[1]}" "${BASH_REMATCH[3]}" "$held"
   elif [[ "$line" =~ ^$REFUSED_LARGE$ ]]; then
     printf 'reason=too-large\nmb=%s\ncap=%s\nheld=%s\n' "${BASH_REMATCH[1]}" "${BASH_REMATCH[2]}" "$held"
+  elif grep -qE "$REFUSED_INPUT" < <(tail -c +"$(( from + 1 ))" "$log" | tr -d '\r'); then
+    printf 'reason=recorder\nheld=%s\n' "$held"
   else
     return 1
   fi
 }
 
 # Whether `job`'s `key` is not to be tried now: a preview that failed stays
-# failed (the owner asks for another, under a new id); one the policy refused
-# waits until what it was refused for changes (`held_by`), then is tried at
+# failed (the owner asks for another, under a new id); one the policy or its
+# recorder refused waits until what it was refused for changes (`held_by`), then is tried at
 # once; any other failure waits RETRY_AFTER.
 failed_recently() {
   local job=$1 failed="$STATUS/$2.failed.log" refused="$STATUS/$2.refused" when held=
@@ -1771,7 +1788,7 @@ render_one() {
       # has, so Run again (which never moves a log beside a .refused) never
       # takes a refused one for a burnt one. A .refused with no failed.log
       # beside it is read by nothing, and swept next pass if the move fails.
-      # A refusal by the policy is kept as its reason, a preview's too: the
+      # A refusal by the policy or the recorder is kept as its reason, a preview's too: the
       # phone says why (#929).
       # Not `tail | grep -q`: under pipefail, grep leaving early can fail the
       # tail, and a refusal would read as none.
@@ -1802,7 +1819,7 @@ render_one() {
       if [ "$job" = preview ]; then
         echo "the preview $key did not render; the owner asks for another" >&2
       elif [ -e "$STATUS/$key.refused" ]; then
-        echo "the $job of $key was refused by the policy; it is tried again once what it was refused for changes (its input, its cap, the recorders, the speaker or the brand files)" >&2
+        echo "the $job of $key was refused; it is tried again once what it was refused for changes (its input, its cap, the recorders, the speaker or the brand files)" >&2
       else
         echo "the $job of $key did not render; it is tried again in an hour" >&2
       fi ;;
