@@ -932,7 +932,7 @@ groups:
 
       - alert: LaneSignalsUnreadable
         # A signal the lane decides from could not be read (no PSI in the
-        # kernel, /proc/meminfo, or a garbled job or peak file from the
+        # kernel, /proc/meminfo, or a garbled job, job.stops or peak file from the
         # render worker). Under LA2 that is never room, so batch work never
         # starts; every `unknown` decision comes from one of these. Held 5
         # minutes: a reading that comes back within that is said by the

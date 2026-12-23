@@ -1259,6 +1259,7 @@ check "LA6: under its new id it was left by the one restart it had" within in_th
 check "LA6: that id is new" bash -c '! grep -qx id=42 "$1"' _ "$lane/job.state"
 check "LA6: and it brings the lane its two stops" test "$(cat "$lane/job.stops" 2> /dev/null)" = 2
 within job_state_is waiting
+check "LA6: what it left is over once it is asked again" test ! -e "$ROOT/renders/call-work/.2026-10-30.gave"
 kill -9 "$PASS"
 wait "$PASS" 2> /dev/null
 # Killed under it again, it gives its turn a second time.
@@ -1293,6 +1294,43 @@ check "LA6: what a job left as it gave its turn is read back" test "$GAVE_STOPS/
 echo '{"changed":true}' > "$ROOT/weeks/2026-10-30.json"
 take_counts call 2026-10-30
 check "LA6: never for an input that changed since" test "$GAVE_STOPS/$GAVE_RESTARTS" = 0/0
+# A week's newer revision is in the sum only once it is taken in: a sibling
+# part being made changes nothing this one is made from.
+echo '{"newer":true}' > "$ROOT/weeks/2026-10-30.next"
+keep_counts call 2026-10-30-p2
+mkdir -p "$ROOT/renders/call/2026-10-30" && touch "$ROOT/renders/call/2026-10-30/call.mp4"
+take_counts call 2026-10-30-p2
+check "LA6: a part's counts stay though another part is made" test "$GAVE_STOPS/$GAVE_RESTARTS" = 2/2
+rm -r "$ROOT/renders/call/2026-10-30" "$ROOT/weeks/2026-10-30.next"
+lane_says stop
+run_job call > "$SCRATCH/pass.out" 2>&1 &
+PASS=$!
+within job_state_is waiting
+check "LA6: and go with a part its week no longer has" test ! -e "$WORK/.2026-10-30-p2.gave"
+kill -9 "$PASS"
+wait "$PASS" 2> /dev/null
+# A restart while the job is taken away for the lane to check room again.
+killed_under 43 1
+rm "$lane/job"
+echo 2 > "$lane/job.stops"
+render_one call 2026-10-30 > "$SCRATCH/pass.out" 2>&1 &
+PASS=$!
+check "a job a restart left while it was taken away is that job still, one restart more" within in_the_job restarts=2
+check "with its id" in_the_job id=43
+check "and the stops it brought" test "$(cat "$lane/job.stops")" = 2
+kill -9 "$PASS"
+wait "$PASS" 2> /dev/null
+# A count a power cut left empty.
+: > "$lane/job.stops"
+rm "$lane/job.termed" 2> /dev/null
+render_one call 2026-10-30 > "$SCRATCH/pass.out" 2>&1 &
+PASS=$!
+check "a count left garbled is dropped, so the lane is not held by it" within test ! -e "$lane/job.stops"
+kill -9 "$PASS"
+wait "$PASS" 2> /dev/null
+end_job
+JOB_RESTARTS=2 LANE_STOPS=2
+keep_counts call 2026-10-30
 rm "$ROOT/weeks/2026-10-30.json"
 run_job call > "$SCRATCH/pass.out" 2>&1
 check "LA6: and it goes with an episode no longer held" test ! -e "$WORK/.2026-10-30.gave"

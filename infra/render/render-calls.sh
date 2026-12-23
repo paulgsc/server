@@ -1008,7 +1008,7 @@ read_lane() {
 left_job() {
   local line id=
   LEFT_ID='' LEFT_KIND='' LEFT_KEY='' LEFT_SINCE='' LEFT_YIELDS='' LEFT_RAN=0 LEFT_RESTARTS=0
-  [ -r "$LANE/job.state" ] && [ -r "$LANE/job" ] || return 1
+  [ -r "$LANE/job.state" ] || return 1
   # A last line with no newline is read too.
   while IFS= read -r line || [ -n "$line" ]; do
     case $line in
@@ -1021,7 +1021,9 @@ left_job() {
       restarts=*) LEFT_RESTARTS=${line#restarts=} ;;
     esac
   done < "$LANE/job.state"
-  read -r id < "$LANE/job"
+  # Its id is not there while it is taken away for the lane to check room
+  # again (`wait_for_room`): a restart then leaves it as any other does.
+  if [ -e "$LANE/job" ]; then read -r id < "$LANE/job"; else id=$LEFT_ID; fi
   fits "$LEFT_ID" && [ "$id" = "$LEFT_ID" ] || return 1
   [[ "$LEFT_SINCE" =~ ^[0-9]{1,12}$ ]] && [[ "$LEFT_YIELDS" =~ ^[0-9]{1,9}$ ]] || return 1
   [[ "$LEFT_RAN" =~ ^[0-9]{1,9}$ ]] && [[ "$LEFT_RESTARTS" =~ ^[0-9]{1,9}$ ]] || return 1
@@ -1082,6 +1084,9 @@ begin_job() {
     [ -e "$LANE/job.termed" ] || JOB_RESTARTS=$(( JOB_RESTARTS + 1 ))
     # Left by a restart: whatever it held went with the container.
     LEFT_AFRESH=1
+    # A count a power cut left garbled would keep the lane from admitting
+    # anything (`job.stops`), and nothing else writes it again.
+    [ ! -e "$LANE/job.stops" ] || grep -qxE '[0-9]{1,9}' "$LANE/job.stops" || rm -f "${LANE:?}/job.stops"
   else
     LEFT_AFRESH=0
     new_job_id || return 1
@@ -1137,7 +1142,9 @@ take_counts() {
 
 # The job is over: rendered, failed or let go.
 end_job() {
-  rm -f "${LANE:?}/job" "${LANE:?}/job.state" "${LANE:?}/job.progress" "${LANE:?}/job.termed" "${LANE:?}/job.alive" "${LANE:?}/job.stops"
+  # Its state first: a job.state with no job is one taken away for a moment
+  # (`left_job`), which one that is over is not.
+  rm -f "${LANE:?}/job.state" "${LANE:?}/job" "${LANE:?}/job.progress" "${LANE:?}/job.termed" "${LANE:?}/job.alive" "${LANE:?}/job.stops"
 }
 
 # The worker's sign of life while a job renders or is paused (#739): its id
@@ -1741,9 +1748,11 @@ held_by() {
 }
 
 # What `job`'s `key` is made from, as one sum: its inputs' names, sizes and
-# times, as `held_by` reads them, and none of the recorders' or the flags.
+# times, as `held_by` reads them, and none of the recorders' or the flags. A
+# week's newer revision not taken in is left out: one that is taken in changes
+# .taken (`promote`), and one that is not changes nothing the part is made of.
 input_sum() {
-  inputs_of "$1" "$2" | looks_of | sha256sum | cut -d' ' -f1
+  inputs_of "$1" "$2" | grep -vxF -e "$INPUT/$(week_of "$2").next" | looks_of | sha256sum | cut -d' ' -f1
 }
 
 # The name, size and time of each path read, and of all in it.
@@ -1956,7 +1965,11 @@ run_job() {
     [ -e "$left" ] || continue
     key=${left##*/.}
     key=${key%.gave}
-    if made "$job" "$key" || ! holds "$job" "$key"; then rm -f "$left"; fi
+    # A part its week no longer has is asked no more either.
+    if made "$job" "$key" || ! holds "$job" "$key" ||
+      { [ "$job" = call ] && [ "$(part_of "$key")" -gt "$(parts_known "$(week_of "$key")")" ]; }; then
+      rm -f "$left"
+    fi
   done
   for key in $(episodes "$job"); do
     # One that gave its turn takes those of its own need with it: they have no
@@ -2007,7 +2020,7 @@ resume_left() {
 # the restart is not one of the job's `restarts`.
 on_term() {
   [ -n "${RECORDER:-}" ] && kill_tree "$RECORDER"
-  [ -n "${LANE:-}" ] && [ -e "$LANE/job" ] && touch "$LANE/job.termed"
+  [ -n "${LANE:-}" ] && [ -e "$LANE/job.state" ] && touch "$LANE/job.termed"
   exit 143
 }
 
