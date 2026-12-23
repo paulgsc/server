@@ -802,12 +802,12 @@ pub struct Heard {
 	pub heard_at: String,
 }
 
-/// `subject`'s transcripts that heard something and are not filed yet.
+/// `subject`'s transcripts a routine reads that are not filed yet.
 ///
-/// Oldest heard first, at most `limit`. A note heard as nothing at all, or
-/// not heard, is never one: the routine reads that from the absence. The
-/// exception is a Rust Rounds or interview take (paulgsc/server#908,
-/// HEARD1), which the week's routine and its essay must not wait on: one
+/// Oldest heard first, at most `limit`. A note home is done with and heard
+/// nothing in is one too, whatever kind a routine reads it as, so no routine
+/// waits for words that never come (paulgsc/server#1669; first for a Rust
+/// Rounds or interview take, paulgsc/server#908, HEARD1): one
 /// home found silent, or heard as nothing but blank text (paulgsc/server#913),
 /// judged `nothing_said`, while no model has heard words in it, and one every attempt failed on as
 /// its last attempt (judged `failed`) while no model has ended the note, so
@@ -849,11 +849,10 @@ pub async fn unfiled_transcripts(conn: &mut SqliteConnection, subject: &str, lim
 		   FROM voice_transcript AS heard
 		   JOIN voice_note AS note ON note.subject_id = heard.subject_id AND note.note_id = heard.note_id
 		   WHERE heard.subject_id = ?1
+		     AND note.of_kind IN ('reflection', 'jobs', 'scene', 'studio', 'rust-round', 'interview')
 		     AND ((heard.outcome = 'heard'
-		           AND trim(heard.text, char(9, 10, 11, 12, 13, 32, 133, 160, 5760, 8192, 8193, 8194, 8195, 8196, 8197, 8198, 8199, 8200, 8201, 8202, 8232, 8233, 8239, 8287, 12288)) <> ''
-		           AND note.of_kind IN ('reflection', 'jobs', 'scene', 'studio', 'rust-round', 'interview'))
-		          OR (note.of_kind IN ('rust-round', 'interview')
-		              AND (heard.outcome = 'silent' OR (heard.outcome = 'heard' AND trim(heard.text, char(9, 10, 11, 12, 13, 32, 133, 160, 5760, 8192, 8193, 8194, 8195, 8196, 8197, 8198, 8199, 8200, 8201, 8202, 8232, 8233, 8239, 8287, 12288)) = ''))
+		           AND trim(heard.text, char(9, 10, 11, 12, 13, 32, 133, 160, 5760, 8192, 8193, 8194, 8195, 8196, 8197, 8198, 8199, 8200, 8201, 8202, 8232, 8233, 8239, 8287, 12288)) <> '')
+		          OR ((heard.outcome = 'silent' OR (heard.outcome = 'heard' AND trim(heard.text, char(9, 10, 11, 12, 13, 32, 133, 160, 5760, 8192, 8193, 8194, 8195, 8196, 8197, 8198, 8199, 8200, 8201, 8202, 8232, 8233, 8239, 8287, 12288)) = ''))
 		              AND EXISTS (
 		                SELECT 1 FROM voice_transcript_verdict AS judged
 		                WHERE judged.subject_id = heard.subject_id AND judged.note_id = heard.note_id
@@ -863,8 +862,7 @@ pub async fn unfiled_transcripts(conn: &mut SqliteConnection, subject: &str, lim
 		                WHERE spoken.subject_id = heard.subject_id AND spoken.note_id = heard.note_id
 		                  AND spoken.outcome = 'heard' AND trim(spoken.text, char(9, 10, 11, 12, 13, 32, 133, 160, 5760, 8192, 8193, 8194, 8195, 8196, 8197, 8198, 8199, 8200, 8201, 8202, 8232, 8233, 8239, 8287, 12288)) <> ''
 		                  AND NOT EXISTS (SELECT 1 FROM voice_note_superseded sup WHERE sup.subject_id = spoken.subject_id AND sup.note_id = spoken.note_id AND sup.model = spoken.model)))
-		          OR (note.of_kind IN ('rust-round', 'interview')
-		              AND EXISTS (
+		          OR (EXISTS (
 		                SELECT 1 FROM voice_transcript_verdict AS judged
 		                WHERE judged.subject_id = heard.subject_id AND judged.note_id = heard.note_id
 		                  AND judged.model = heard.model AND judged.attempt = heard.attempt AND judged.verdict = 'failed')
@@ -2761,7 +2759,7 @@ mod tests {
 		assert_eq!(
 			unfiled(&pool, A).await,
 			[(String::from("n1"), String::from("small")), (String::from("n2"), String::from("small"))],
-			"oldest heard first; never a failure, a silence or nothing but blanks, nor another subject's"
+			"oldest heard first; never an attempt to be made again, a silence or blanks no verdict was given on, nor another subject's"
 		);
 		let all = unfiled_transcripts(&mut pool.acquire().await.unwrap(), A, 10).await.unwrap();
 		assert_eq!((all[0].text.as_str(), all[0].language.as_deref().unwrap(), all[0].of_kind.as_str()), ("하나", "ko", "jobs"));

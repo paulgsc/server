@@ -175,7 +175,7 @@ const TABLE_LIFECYCLE: &[(&str, Lifecycle, &str)] = &[
 	("mailbox_item", AppendOnly, "every file home read from the Jobs mailbox"),
 	("mailbox_leetype_log", AppendOnly, "each decision on a finished LeetType session"),
 	("mailbox_outgoing", AppendOnly, "every file filed with home for the mailbox"),
-	("mailbox_transcript", AppendOnly, "which heard transcripts home filed for the mailbox"),
+	("mailbox_transcript", AppendOnly, "which transcripts home filed for the mailbox, those with nothing heard included"),
 	(
 		"mood_events",
 		Legacy,

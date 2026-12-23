@@ -5,7 +5,8 @@
 //! session files, the routine's answers to Studio takes' pickups, and the
 //! outcomes the Jobs routine read in the owner's mail) holds
 //! after home's cursor for it and keeps each file that checks out, then files
-//! each transcript home heard and has not filed ([`TRANSCRIPT_SCHEMA`]), each
+//! a transcript of each note home is done with, its words or that nothing was
+//! heard, if not filed yet ([`TRANSCRIPT_SCHEMA`]), each
 //! Studio take ready for pickup that home has heard ([`PICKUP_SCHEMA`]) and
 //! each finished `LeetType` session whose log is due ([`LEETYPE_LOG_SCHEMA`]),
 //! and hands the mailbox what is filed: the
@@ -988,7 +989,8 @@ impl Handing {
 	}
 }
 
-/// Files each transcript home heard and has not filed, oldest heard first,
+/// Files a transcript of each note home is done with and has not filed, its
+/// words or that nothing was heard (#1669), oldest heard first,
 /// at most [`ITEMS_PER_PASS`]; more are filed by the next pass.
 async fn file_transcripts(db: &SqlitePool, subject: &str, deletion: &DeletionLock, now: &(impl Fn() -> String + Sync), outcome: &mut Outcome) -> Result<(), Failure> {
 	let heard = {
@@ -3223,14 +3225,14 @@ mod tests {
 	/// HEARD1 (paulgsc/server#908): a Rust Rounds take every attempt failed on,
 	/// or one home found silent,
 	/// is filed with no text, no words and no language beside its `failed`
-	/// verdict, so the week's routine stops waiting for it; a reflection's is
-	/// not, nor a failure a model then outlived by hearing the note.
+	/// verdict, so the week's routine stops waiting for it; a failure a model
+	/// then outlived by hearing the note is not.
 	#[tokio::test]
 	async fn a_rust_rounds_take_home_could_not_hear_or_found_silent_is_filed() {
 		let (pool, fake) = (pool().await, Fake::default());
 		for (note, of, of_ref) in [
 			("qm311", "rust-round", "2026-w46:QM-311"),
-			("thought", "reflection", "session-1"),
+			("thought", "soundbite", "direct"),
 			("qm312", "rust-round", "2026-w46:QM-312"),
 		] {
 			sqlx::query(
@@ -3284,7 +3286,10 @@ mod tests {
 		assert_eq!(outcome.filed, 3, "QM-311's failure, QM-312's hearing and QM-313's silence");
 		let puts = fake.puts.lock().unwrap().clone();
 		assert!(puts.contains(&String::from("/v1/transcript/items/transcript-qm311-1.json")), "{puts:?}");
-		assert!(!puts.iter().any(|put| put.contains("thought")), "a reflection's failure stays home: {puts:?}");
+		assert!(
+			!puts.iter().any(|put| put.contains("thought")),
+			"no routine reads a soundbite, so its failure stays home: {puts:?}"
+		);
 		let at = puts.iter().position(|put| put.contains("qm311")).unwrap();
 		let body: serde_json::Value = serde_json::from_str(&fake.put_bodies.lock().unwrap()[at]).unwrap();
 		assert_eq!(
@@ -3347,6 +3352,74 @@ mod tests {
 			"shaped as a silence"
 		);
 		assert_eq!(pass(&pool, &fake).await.unwrap().filed, 0, "filed once");
+	}
+
+	/// paulgsc/server#1669: a note of any kind a routine reads is answered once
+	/// home is done with it, heard or not, so none is waited on for good; one
+	/// home may try again is not, nor one of a kind no routine reads.
+	#[tokio::test]
+	async fn a_note_of_every_kind_a_routine_reads_is_answered_though_nothing_was_heard() {
+		const READ: [&str; 6] = ["reflection", "jobs", "scene", "studio", "rust-round", "interview"];
+		let (pool, fake) = (pool().await, Fake::default());
+		for of in READ.into_iter().chain(["soundbite", "lens", "leetype"]) {
+			for (how, outcome, verdict) in [("silent", "silent", Some("nothing_said")), ("failed", "failed", Some("failed")), ("trying", "failed", None)] {
+				let note = [of, "-", how].concat();
+				sqlx::query(
+					"INSERT INTO voice_note (subject_id, note_id, of_kind, of_ref, recorded_at, content_type, size, sha256, stored_at)
+					 VALUES (?1, ?2, ?3, 'r', '2026-12-19T23:00:16.000Z', 'audio/webm', 1, 's', 'now')",
+				)
+				.bind(OWNER)
+				.bind(&note)
+				.bind(of)
+				.execute(&pool)
+				.await
+				.unwrap();
+				sqlx::query(
+					"INSERT INTO voice_transcript (subject_id, note_id, model, engine, attempt, outcome, duration_ms, took_ms, heard_at)
+					 VALUES (?1, ?2, 'ggml-small-q5_1.bin', 'whisper.cpp', 1, ?3, CASE WHEN ?3 = 'silent' THEN 4000 END, 10, '2026-12-19T23:05:00.000Z')",
+				)
+				.bind(OWNER)
+				.bind(&note)
+				.bind(outcome)
+				.execute(&pool)
+				.await
+				.unwrap();
+				if let Some(verdict) = verdict {
+					sqlx::query(
+						"INSERT INTO voice_transcript_verdict (subject_id, note_id, model, attempt, rule, verdict, reasons, judged_at)
+						 VALUES (?1, ?2, 'ggml-small-q5_1.bin', 1, 'heard-1', ?3, '', 'now')",
+					)
+					.bind(OWNER)
+					.bind(&note)
+					.bind(verdict)
+					.execute(&pool)
+					.await
+					.unwrap();
+				}
+			}
+		}
+		while pass(&pool, &fake).await.unwrap().filed > 0 {}
+		let mut answered: Vec<(String, String)> = fake
+			.put_bodies
+			.lock()
+			.unwrap()
+			.iter()
+			.map(|body| serde_json::from_str::<serde_json::Value>(body).unwrap())
+			.map(|body| {
+				assert_eq!(
+					(&body["text"], &body["language"], &body["words"]),
+					(&serde_json::json!(""), &serde_json::Value::Null, &serde_json::json!([]))
+				);
+				(body["note"].as_str().unwrap().to_owned(), body["verdict"]["kind"].as_str().unwrap().to_owned())
+			})
+			.collect();
+		answered.sort();
+		let mut expected: Vec<(String, String)> = READ
+			.iter()
+			.flat_map(|of| [([of, "-silent"].concat(), "nothing_said".to_owned()), ([of, "-failed"].concat(), "failed".to_owned())])
+			.collect();
+		expected.sort();
+		assert_eq!(answered, expected);
 	}
 
 	/// HEARD1, the interview arm: an interview take home found silent, and
