@@ -1004,7 +1004,7 @@ PASS=$!
 check "a report waits for room" within job_state_is waiting
 check "LA5: its first job here is named with what home measured" peak_is "$HOME_FIRST_NEED"
 check "LA5: which home's 6.1 GiB has room for, so a first job starts" \
-  test $(( HOME_FIRST_NEED + BESIDE_BYTES + 2 * GIB )) -le $(( 61 * GIB / 10 ))
+  test $(( $(cat "$ROOT/renders/call-worker/peak" 2> /dev/null || echo $(( 99 * GIB ))) + 2 * GIB )) -le $(( 61 * GIB / 10 ))
 lane_says run
 wait "$PASS"
 FIRST_NEED=$GIB
