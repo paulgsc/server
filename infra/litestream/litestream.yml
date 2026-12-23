@@ -26,6 +26,9 @@ socket:
 # next one; the newest is always kept. So a deleted account's rows leave the
 # replica one retention after the snapshot that last held them.
 #
+# A snapshot it was stopped while writing (.ltx.tmp) is not one of these and
+# never ages out: start.sh removes it at the next start.
+#
 # The numbers are policy, the owner's (C1623, agreed 2026-11-28): a snapshot
 # a day, kept 3 days. A migration's backup (its TXID) then restores for 3
 # days after it ran.
