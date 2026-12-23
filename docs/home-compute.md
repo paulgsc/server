@@ -183,6 +183,9 @@ says what holds it, or **Planned** with its issue where nothing does yet.
    for about 2 hours (1h45m and the 15 minutes its window holds a cleared
    level). One that clears sooner with nothing lost (an ask the routine
    withdrew, an index a newer one replaced) never tells; that is the bound.
+   Two more are open the same way: a walk whose last render failed (`clips`'
+   `walk_failed`, #809) and a prune of previews that could not finish
+   (`template-preview`'s `prune`, #1187).
    A condition nothing can fix is not a level, since it would page for good
    with no action behind it: a held Rust Rounds week that does not read
    stays held (nothing rewrites `mailbox_item`), so it is counted once, as
