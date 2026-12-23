@@ -343,7 +343,10 @@ that, and that wait is not interactive work.
 Free memory needed to start a render is the floor plus the peak, 7.84 GiB
 with the declared one. A box that never has that free never starts a
 render, and says so: the lane's reason stays `memory`, the LANE row shows
-how long, and `CallRenderOverdue` fires on the week left waiting.
+how long, `LaneNoRoom` says it by name after 3 hours, and the waiting kind's
+`*RenderOverdue` fires where it has one (a preview, a clip's walk, a
+conversation and an asset have none, so for them `LaneNoRoom` is the only
+one).
 
 ### What it says
 
@@ -362,6 +365,10 @@ how long, and `CallRenderOverdue` fires on the week left waiting.
   - `LaneStale`: no decision written for over a minute, held a minute (one
     never written included).
   - `LaneStuck`: the job in progress is stuck (LA4).
+  - `LaneNoRoom` (**LA8**, #1661): a job named for 3 hours in which the lane
+    let nothing run, nine ticks in ten for `memory`. It says what a start needs.
+    `LaneStuck` counts stops of a job that ran, so one that never starts was
+    said only by its kind's `*RenderOverdue`, which can't say why.
   - `LaneSignalsUnreadable`: a signal unreadable for 5 minutes, named. Every
     `unknown` decision comes from one, so a kernel without PSI is heard
     here.

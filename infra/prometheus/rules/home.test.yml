@@ -1753,6 +1753,76 @@ tests:
         alertname: LaneStuck
         exp_alerts: []
 
+  # LA8 (#1661), home's own numbers of 2026-12-23: a job named, refused for
+  # memory hour after hour with a pressure stop now and then, and no `run` or
+  # `pause` series, since file_host restarted.
+  - name: a lane that has refused every start for 3 hours says so, with what a start needs (LA8)
+    interval: 1m
+    input_series:
+      - series: 'lane_batch_job_present{job="file_host"}'
+        values: '1x300'
+      - series: 'lane_ticks_total{job="file_host",verb="stop",why="memory"}'
+        values: '0+11x300'
+      - series: 'lane_ticks_total{job="file_host",verb="stop",why="pressure"}'
+        values: '0+1x300'
+      - series: 'lane_batch_peak_bytes{job="file_host"}'
+        values: '4711150464x230 _x70'
+      - series: 'lane_floor_bytes{job="file_host"}'
+        values: '2147483648x230 _x70'
+    alert_rule_test:
+      # Two hours of it are not three.
+      - eval_time: 2h
+        alertname: LaneNoRoom
+        exp_alerts: []
+      # The gauges have been gone for ten minutes: the words still say the need.
+      - eval_time: 4h
+        alertname: LaneNoRoom
+        exp_alerts:
+          - exp_labels:
+              objective: LN3
+              says: "Home has had no room to start a render for 3 hours, so every video waits: the next needs 6.388GiB free, 2GiB of it to stay free, and that was not free for 30 seconds together. WHO DUNNIT's Memory row says what holds the rest, the desktop included."
+
+  - name: a lane that let a render run in those 3 hours, or has no job, is not said to have no room (LA8)
+    interval: 1m
+    input_series:
+      - series: 'lane_batch_job_present{job="file_host"}'
+        values: '1x300 0x200'
+      - series: 'lane_ticks_total{job="file_host",verb="stop",why="memory"}'
+        values: '0+11x500'
+      - series: 'lane_ticks_total{job="file_host",verb="run",why="clear"}'
+        values: '0x200 0+1x5 5x295'
+      - series: 'lane_batch_peak_bytes{job="file_host"}'
+        values: '4711150464x500'
+      - series: 'lane_floor_bytes{job="file_host"}'
+        values: '2147483648x500'
+    alert_rule_test:
+      # A render ran at 201 to 206 minutes: quiet until 3 hours after it.
+      - eval_time: 4h
+        alertname: LaneNoRoom
+        exp_alerts: []
+      # Past that, but nothing has waited since minute 300.
+      - eval_time: 8h
+        alertname: LaneNoRoom
+        exp_alerts: []
+
+  - name: a lane held back by interactive work, not memory, is not said to have no room (LA8)
+    interval: 1m
+    input_series:
+      - series: 'lane_batch_job_present{job="file_host"}'
+        values: '1x300'
+      - series: 'lane_ticks_total{job="file_host",verb="stop",why="busy"}'
+        values: '0+11x300'
+      - series: 'lane_ticks_total{job="file_host",verb="stop",why="memory"}'
+        values: '0+1x300'
+      - series: 'lane_batch_peak_bytes{job="file_host"}'
+        values: '4711150464x300'
+      - series: 'lane_floor_bytes{job="file_host"}'
+        values: '2147483648x300'
+    alert_rule_test:
+      - eval_time: 4h
+        alertname: LaneNoRoom
+        exp_alerts: []
+
   - name: a signal unreadable for 5 minutes is said, naming it (LN3)
     interval: 1m
     input_series:

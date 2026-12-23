@@ -929,6 +929,32 @@ groups:
           objective: LN3
           says: "A render on home was stopped three times in a row for memory or pressure: it may never fit. The CALL dashboard's LANE row shows free memory against its peak and the floor."
 
+      - alert: LaneNoRoom
+        # LA8 (#1661): a job has been named for 3 hours and the lane has let
+        # nothing run, nine ticks in ten for want of memory. LaneStuck counts the stops
+        # of a job that ran, so one that never starts was never said by it,
+        # only by its kind's `*RenderOverdue`, which can't say why. Three
+        # hours is what those wait. `lane_ticks_total` has no `run` or `pause`
+        # series until the first such tick after file_host starts, so theirs
+        # is an `unless`, never `== 0`. A job is absent for a moment as one
+        # ends and the next is named, so it is named for nearly all of it: 162
+        # of the 180 minutes, counted, never averaged, so a home just back
+        # up is not read as 3 hours of waiting. `says` is a label, so words
+        # that move are a new alert: the need moves only as a render ends or
+        # another kind waits, free memory is left out, and the need is read
+        # over 15 minutes, since a scrape missed as file_host restarts would
+        # leave it out of the words.
+        expr: |
+          sum_over_time(max(lane_batch_job_present)[3h:1m]) > 162
+          and on() (
+            sum(increase(lane_ticks_total{verb="stop",why="memory"}[3h]))
+            > 0.9 * sum(increase(lane_ticks_total[3h]))
+          )
+          unless on() (sum(increase(lane_ticks_total{verb=~"run|pause"}[3h])) > 0)
+        labels:
+          objective: LN3
+          says: "Home has had no room to start a render for 3 hours, so every video waits: the next needs {{ with query \"max(last_over_time(lane_batch_peak_bytes[15m])) + max(last_over_time(lane_floor_bytes[15m]))\" }}{{ . | first | value | humanize1024 }}B{{ end }} free, 2GiB of it to stay free, and that was not free for 30 seconds together. WHO DUNNIT's Memory row says what holds the rest, the desktop included."
+
       - alert: LaneSignalsUnreadable
         # A signal the lane decides from could not be read (no PSI in the
         # kernel, /proc/meminfo, or a garbled job or peak file from the
