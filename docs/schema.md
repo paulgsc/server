@@ -86,11 +86,13 @@ link and a let-go receipt are still written for an episode rendered before (`fee
    an `UPDATE`, a `DELETE FROM`, a `REPLACE INTO` (or `INSERT OR REPLACE`), or an upsert's
    `DO UPDATE` against an append-only table. The only way through is an entry in
    `APPEND_ONLY_REWRITES` that says why that row may change, the way a `Lifetime:` line does in
-   paulgsc/some-ui, and an entry that matches nothing fails too. Seven entries stand, all in
+   paulgsc/some-ui, and an entry that matches nothing fails too. Eight entries stand. One is
+   `game_feed_repo::let_go`: a prune of saved ESPN summaries, by hand, of a list the owner said yes
+   to (#1668), whose receipt is each fetch's own row. The others are all in
    `crates/db/voice/src/delete.rs`: My data's delete of a take (MD3) removes its `voice_note`,
    audio, transcripts, words, set-aside mark, conveyor moves and fast-track marks, and `let_go_audio` drops an
    interview retake's audio (IW8). Each is a site in some-ui's `docs/discard-sites.md` with the
-   owner's ruling, and each leaves a receipt in `voice_note_deletion`; that list's row for the
+   owner's ruling, and each of those leaves a receipt in `voice_note_deletion`; that list's row for the
    take names `voice_note_fast_track` too (#1090, some-ui#3407). Test code is read out
    lexically: `#[cfg(test)]`, `#[test]`, `#[tokio::test]` and `#[sqlx::test]` items, out-of-line
    test modules, `#![cfg(test)]` files, and `tests/`, `benches/` and `examples/` directories.
@@ -114,12 +116,11 @@ link and a let-go receipt are still written for an episode rendered before (`fee
    from the parent and goes with it (`ON DELETE CASCADE`). Every one is in `DECLARED_REFERENCES`
    with why, a composite key as its columns in key order, and the same test fails on one that is
    not listed, one that is listed but gone, or one that breaks either rule. #511 found the LeeType
-   pair undocumented. There are 19 now, on 16 tables:
+   pair undocumented. There are 18 now, on 15 tables:
 
    | Child | Parent | Why |
    |---|---|---|
    | `leetype_round_run.round_id`, `leetype_round_witness.round_id` | `leetype_round` | Derived from the round's body, rewritten with it, and gone with it (`CASCADE`). |
-   | `game_feed_response.sha256` | `game_feed_body` | A fetch names its body by hash. A body is never deleted (STORAGE4, #555). |
    | `game_feed_state.response_id` | `game_feed_response` | A reading names the fetch it was read from. A fetch is never deleted. |
    | `game_feed_play.response_id`, `game_feed_play.supersedes` | `game_feed_response`, `game_feed_play` | A play version names its fetch and the version it revises. None is ever deleted. |
    | `rust_round_run.source_seq`, `rust_round_drop.source_seq` | `rust_round_source` | A run or drop names its program. A program is never deleted (`rust_round_source_is_kept`). |
@@ -142,6 +143,7 @@ link and a let-go receipt are still written for an episode rendered before (`fee
      `voice_note_fast_track`,
      `studio_take_move`, `mailbox_transcript` and `game_bite`, and `stage_want.item_key` for
      the transcriber's stage;
+   - `game_feed_response.sha256` → `game_feed_body`, whose summaries may have gone (GF2);
    - `mailbox_leetype_log.session_id` → `leetype_session_event.session_id`;
    - `studio_friction.sitting_id` → `studio_sitting_event.sitting_id`;
    - the takes a `conversation_event`'s body names (a point's `take`, an owner's turn's `take`)

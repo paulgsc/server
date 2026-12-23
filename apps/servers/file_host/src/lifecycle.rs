@@ -131,7 +131,11 @@ const TABLE_LIFECYCLE: &[(&str, Lifecycle, &str)] = &[
 	("engagement_gate", State, "one row per subject, the waker's due index, rewritten each pass"),
 	("episode_note", AppendOnly, "each note the owner left on a feed episode (SFEED6)"),
 	("game_bite", AppendOnly, "each game bite, as said"),
-	("game_feed_body", AppendOnly, "each distinct ESPN body, once by hash; never deleted"),
+	(
+		"game_feed_body",
+		AppendOnly,
+		"each distinct ESPN body, once by hash; a summary's goes only once what it said is kept, on the owner's yes to an exact list (#1668)",
+	),
 	("game_feed_play", AppendOnly, "each version of a play read from the feed; a revision is a new row; never deleted"),
 	("game_feed_response", AppendOnly, "each fetch from ESPN's feed; never deleted"),
 	("game_feed_state", AppendOnly, "what each summary said of its game, by version of the reading; never deleted"),
@@ -300,7 +304,6 @@ const DECLARED_REFERENCES: &[(&str, &str, &str, &str)] = &[
 		"game_feed_play",
 		"a revision names the version it revises, in the same append-only table",
 	),
-	("game_feed_response", "sha256", "game_feed_body", "a fetch names its body by hash; a body is never deleted"),
 	(
 		"game_feed_state",
 		"response_id",
@@ -348,6 +351,13 @@ const DECLARED_REFERENCES: &[(&str, &str, &str, &str)] = &[
 /// `Lifetime:` line does in paulgsc/some-ui, and goes on that list too; most
 /// such sites belong in a new row instead.
 const APPEND_ONLY_REWRITES: &[(&str, &str, &str, usize, &str)] = &[
+	(
+		"crates/db/game_feed/src/lib.rs",
+		"DELETE",
+		"game_feed_body",
+		1,
+		"a prune of the saved ESPN answers (#1668), run by hand on a list the owner said yes to: a discard site paulgsc/some-ui's docs/discard-sites.md lists with it; each fetch's row, with its hash and size, stays; the table refuses any body but a summary's whose every fetch has a row that read, and the prune first proves the rows and the play log against it",
+	),
 	(
 		"crates/db/voice/src/delete.rs",
 		"DELETE",

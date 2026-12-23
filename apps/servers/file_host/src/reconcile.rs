@@ -868,7 +868,7 @@ mod tests {
 	use metrics_util::debugging::DebuggingRecorder;
 	use nfl_feed::summary::Play;
 	use serde_json::{json, Value};
-	use sqlx::{sqlite::SqlitePoolOptions, SqlitePool};
+	use sqlx::{sqlite::SqlitePoolOptions, SqliteConnection, SqlitePool};
 	use voice_repo::bite_match;
 	use voice_repo::bite_match::{newest_match, Mapping, Match, Method, Reason};
 	use voice_repo::VoiceError;
@@ -1299,8 +1299,8 @@ mod tests {
 			let t = kept_a_day_live(&db).await;
 			bite(&db, "n0", Some("in.third-long"), "offered", t + TimeDelta::hours(5), Some(0)).await;
 			sqlx::raw_sql(
-				"PRAGMA foreign_keys = OFF; DROP TRIGGER game_feed_state_no_update; DROP TRIGGER game_feed_state_no_delete;
-				 DROP TRIGGER game_feed_play_no_update; DROP TRIGGER game_feed_body_no_delete;",
+				"DROP TRIGGER game_feed_state_no_update; DROP TRIGGER game_feed_state_no_delete;
+				 DROP TRIGGER game_feed_play_no_update; DROP TRIGGER game_feed_body_goes_once_kept;",
 			)
 			.execute(&db)
 			.await
@@ -1311,6 +1311,300 @@ mod tests {
 			assert_eq!((read.summaries, read.checked, read.missing, read.differ, read.plays_differ > 0), proof, "{broken}: {plan}");
 			assert_eq!((plan.differ, plan.holds(), plan.code.is_some()), (0, holds, holds), "{broken}: {plan}");
 			assert_eq!(plan.stays.bodies + plan.goes.bodies, i64::try_from(read.checked).unwrap() + 1, "and the board: {broken}");
+		}
+	}
+
+	/// A scoreboard kept at `now` that says no game is near.
+	async fn quiet(db: &SqlitePool, now: DateTime<Utc>) {
+		let later = (now + TimeDelta::days(3)).format("%Y-%m-%dT%H:%MZ").to_string();
+		keep(db, Fetched::Scoreboard, &board_of(9, &[("401873099", &later, "SF", "LAR")]), now).await;
+	}
+
+	/// Which scoreboard lets a prune run: one of now, of this week, that says
+	/// of each game it lists that it is not on.
+	#[tokio::test]
+	async fn a_prune_runs_only_while_a_scoreboard_says_no_game_is_on() {
+		use super::prune::clear_of_games;
+		let now = at("2026-11-09T12:00:00Z");
+		let game = |kickoff: &str| board_of(10, &[("401873099", kickoff, "SF", "LAR")]);
+		let (old, soon) = ("2026-11-05T01:15Z", "2026-11-09T13:30Z");
+		for (what, board, kept_at, clear) in [
+			("over", with_status(&game(old), "401873099", "post", true), now, true),
+			("to come", game("2026-11-10T01:15Z"), now, true),
+			("a day old", game("2026-11-10T01:15Z"), now - TimeDelta::hours(35), true),
+			("two days old", game("2026-11-10T01:15Z"), now - TimeDelta::hours(37), false),
+			("soon", game(soon), now, false),
+			("on", with_status(&game(old), "401873099", "in", false), now, false),
+			("postponed", with_status(&game(old), "401873099", "post", false), now, false),
+			("no game", board_of(10, &[]), now, false),
+			(
+				"last week's",
+				with_status(&board_of(9, &[("401873099", old, "SF", "LAR")]), "401873099", "post", true),
+				now,
+				false,
+			),
+			("next week's", board_of(11, &[("401873099", "2026-11-15T18:00Z", "SF", "LAR")]), now, false),
+			("no week", b"{}".to_vec(), now, false),
+		] {
+			let db = pool().await;
+			keep(&db, Fetched::Scoreboard, &board, kept_at).await;
+			assert_eq!(clear_of_games(&mut db.acquire().await.unwrap(), now).await.unwrap(), clear, "{what}");
+			if clear {
+				// The feed is following a game the board does not list.
+				keep(&db, Fetched::Summary(GAME), &live_through(&third_long(&plays())), now - TimeDelta::minutes(1)).await;
+				assert!(!clear_of_games(&mut db.acquire().await.unwrap(), now).await.unwrap(), "{what}, and a game on");
+			}
+		}
+	}
+
+	/// A prune on `conn`, a transaction ending at `bytes` alone, heard by nobody.
+	async fn prune(conn: &mut SqliteConnection, code: &str, at: DateTime<Utc>, bytes: i64) -> Result<super::prune::LetGo, super::prune::Refused> {
+		let held = std::time::Duration::from_secs(60);
+		super::prune::carry_out(conn, code, || at, super::prune::Batch { bytes, held }, |_| Ok(())).await
+	}
+
+	/// What a prune does, of the list its code names and no other: those bodies
+	/// go, every bite reads as before, one that comes later too, and the run
+	/// after it holds with nothing left to go.
+	#[tokio::test]
+	async fn a_prune_lets_its_one_list_go_and_every_bite_reads_the_same() {
+		use super::prune::{plan, Refused};
+		let db = pool().await;
+		let t = kept_a_day_live(&db).await;
+		let now = t + TimeDelta::days(10);
+		bite(&db, "n1", Some("in.third-long"), "offered", t + TimeDelta::seconds(20), Some(0)).await;
+		reconcile(&db, GAME, now).await.unwrap();
+		let before = matched(&db, "n1").await;
+		quiet(&db, now).await;
+		let mut conn = db.acquire().await.unwrap();
+		let list = plan(&mut conn, now).await.unwrap();
+		let code = list.code.clone().unwrap();
+		assert!(list.goes.bodies > 100, "{list}");
+
+		let later = now + TimeDelta::hours(1);
+		for (approved, at) in [("yes", later), ("2026-12-01 yes", later), (code.as_str(), now - TimeDelta::hours(1))] {
+			assert!(matches!(prune(&mut conn, approved, at, i64::MAX).await, Err(Refused::NotACode)), "{approved}");
+		}
+		let (start, digit) = code.split_at(code.len() - 1);
+		let other = [start, if digit == "0" { "1" } else { "0" }].concat();
+		assert!(matches!(prune(&mut conn, &other, later, i64::MAX).await, Err(Refused::AnotherList)));
+		let held = "SELECT COUNT(*) FROM game_feed_body";
+		assert_eq!(sqlx::query_scalar::<_, i64>(held).fetch_one(&mut *conn).await.unwrap(), 147, "a refusal deletes nothing");
+
+		let done = prune(&mut conn, &code, later, 1_000_000).await.unwrap();
+		assert_eq!((done.gone, done.left.bodies, &done.stopped, done.differ), (list.goes, 0, &None, Some(0)), "{done}");
+		assert_eq!(sqlx::query_scalar::<_, i64>(held).fetch_one(&mut *conn).await.unwrap(), list.stays.bodies);
+		let again = plan(&mut conn, later).await.unwrap();
+		assert!(again.holds() && again.goes.bodies == 0, "{again}");
+		assert!(matches!(prune(&mut conn, &code, later, i64::MAX).await, Err(Refused::AnotherList)));
+		drop(conn);
+		assert_eq!(matched(&db, "n1").await, before);
+		bite(&db, "n2", Some("in.third-long"), "offered", t + TimeDelta::seconds(21), Some(0)).await;
+		reconcile(&db, GAME, later).await.unwrap();
+		assert_eq!(matched(&db, "n2").await.1, before.1);
+	}
+
+	/// A list is refused once a bite has come, when an answer has nothing kept
+	/// of it, and near a game; and nothing goes.
+	#[tokio::test]
+	async fn a_prune_refuses_a_list_that_is_no_longer_so() {
+		use super::prune::{plan, Refused};
+		for case in ["bite", "not kept", "game soon", "in play", "no board", "empty board", "half a board", "old board"] {
+			let db = pool().await;
+			let t = kept_a_day_live(&db).await;
+			bite(&db, "n0", Some("in.third-long"), "offered", t + TimeDelta::hours(5), Some(0)).await;
+			let now = t + TimeDelta::days(10);
+			quiet(&db, now).await;
+			let code = plan(&mut db.acquire().await.unwrap(), now).await.unwrap().code.unwrap();
+			let mut at = now;
+			match case {
+				"old board" => at = now + TimeDelta::hours(37),
+				"empty board" => keep(&db, Fetched::Scoreboard, b"{}", now).await,
+				"half a board" => {
+					let week = board_of(9, &[("401873099", "2026-10-20T00:15Z", "SF", "LAR")]);
+					let mut page: Value = serde_json::from_slice(&with_status(&week, "401873099", "suspended", false)).unwrap();
+					page["events"][0]["date"] = json!("TBD");
+					keep(&db, Fetched::Scoreboard, page.to_string().as_bytes(), now).await;
+				}
+				"bite" => bite(&db, "n1", Some("in.third-long"), "offered", t, Some(0)).await,
+				"in play" => {
+					let week = board_of(9, &[("401873099", "2026-10-20T00:15Z", "SF", "LAR")]);
+					keep(&db, Fetched::Scoreboard, &with_status(&week, "401873099", "in", false), now).await;
+				}
+				"no board" => keep(&db, Fetched::Scoreboard, b"<html>busy</html>", now).await,
+				"game soon" => {
+					let soon = (now + TimeDelta::minutes(90)).format("%Y-%m-%dT%H:%MZ").to_string();
+					keep(&db, Fetched::Scoreboard, &board_of(9, &[("401873099", &soon, "SF", "LAR")]), now).await;
+				}
+				_ => {
+					sqlx::raw_sql("DROP TRIGGER game_feed_state_no_delete; DELETE FROM game_feed_state WHERE response_id = 5")
+						.execute(&db)
+						.await
+						.unwrap();
+				}
+			}
+			let refused = prune(&mut db.acquire().await.unwrap(), &code, at, i64::MAX).await.unwrap_err();
+			let right = match case {
+				"bite" => matches!(refused, Refused::AnotherList),
+				"not kept" => matches!(refused, Refused::DoesNotHold),
+				_ => matches!(refused, Refused::Game),
+			};
+			assert!(right, "{case}: {refused}");
+			let held: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM game_feed_body WHERE length(body) > 10000")
+				.fetch_one(&db)
+				.await
+				.unwrap();
+			assert_eq!(held, 145, "{case}");
+		}
+	}
+
+	/// A transaction ends on time as well as on size, so the server's writes
+	/// never wait long; each is told; and a prune nobody hears stops.
+	#[tokio::test]
+	async fn a_prune_holds_the_lock_for_a_time_and_tells_each_transaction() {
+		use super::prune::{carry_out, plan, Batch};
+		for heard in [true, false] {
+			let db = pool().await;
+			let t = kept_a_day_live(&db).await;
+			bite(&db, "n0", Some("in.third-long"), "offered", t + TimeDelta::hours(5), Some(0)).await;
+			let now = t + TimeDelta::days(10);
+			quiet(&db, now).await;
+			let mut conn = db.acquire().await.unwrap();
+			let list = plan(&mut conn, now).await.unwrap();
+			let batch = Batch {
+				bytes: i64::MAX,
+				held: std::time::Duration::ZERO,
+			};
+			let mut told = Vec::new();
+			let done = carry_out(
+				&mut conn,
+				&list.code.unwrap(),
+				|| now,
+				batch,
+				|gone| {
+					told.push(gone.bodies);
+					if heard {
+						Ok(())
+					} else {
+						Err(std::io::ErrorKind::BrokenPipe.into())
+					}
+				},
+			)
+			.await
+			.unwrap();
+			let batches = if heard { list.goes.bodies } else { 1 };
+			assert_eq!(told, (1..=batches).collect::<Vec<_>>(), "one body each, out of time after the first");
+			assert_eq!((done.gone.bodies, done.stopped.is_none(), done.whole().is_ok()), (batches, heard, heard), "{done}");
+		}
+	}
+
+	/// The clock is read before each transaction: a prune that began well before
+	/// a kickoff stops once it is near.
+	#[tokio::test]
+	async fn a_prune_stops_as_a_kickoff_nears() {
+		use super::prune::{carry_out, plan, Batch};
+		let db = pool().await;
+		let t = kept_a_day_live(&db).await;
+		bite(&db, "n0", Some("in.third-long"), "offered", t + TimeDelta::hours(5), Some(0)).await;
+		let now = t + TimeDelta::days(10);
+		quiet(&db, now).await;
+		let kickoff = (now + TimeDelta::hours(3)).format("%Y-%m-%dT%H:%MZ").to_string();
+		keep(&db, Fetched::Scoreboard, &board_of(9, &[("401873099", &kickoff, "SF", "LAR")]), now).await;
+		let mut conn = db.acquire().await.unwrap();
+		let code = plan(&mut conn, now).await.unwrap().code.unwrap();
+		let clock = std::cell::Cell::new(now);
+		let batch = Batch {
+			bytes: 1,
+			held: std::time::Duration::from_secs(60),
+		};
+		let told = |_| {
+			clock.set(now + TimeDelta::minutes(90));
+			Ok(())
+		};
+		let done = carry_out(&mut conn, &code, || clock.get(), batch, told).await.unwrap();
+		assert_eq!((done.gone.bodies, done.stopped.is_some(), done.whole().is_ok()), (1, true, false), "{done}");
+	}
+
+	/// While a prune runs: a body fetched again stays, and is no reason not to
+	/// compare; a bite that comes, or a game that nears, stops it before its
+	/// next transaction, what it had not reached staying; and a bite that reads
+	/// otherwise after it is counted.
+	#[tokio::test]
+	async fn what_comes_during_a_prune_is_heeded() {
+		for case in ["bite", "one for another", "game soon", "changed", "fetched again"] {
+			let dir = tempfile::tempdir().unwrap();
+			let url = ["sqlite://", dir.path().join("home.db").to_str().unwrap()].concat();
+			let options = crate::db::connect_options(&url).unwrap().create_if_missing(true);
+			let db = SqlitePoolOptions::new().max_connections(2).connect_with(options).await.unwrap();
+			MIGRATOR.run(&db).await.unwrap();
+			let t = kept_a_day_live(&db).await;
+			bite(&db, "n0", Some("in.third-long"), "offered", t + TimeDelta::hours(5), Some(0)).await;
+			let now = t + TimeDelta::days(10);
+			quiet(&db, now).await;
+			let list = super::prune::plan(&mut db.acquire().await.unwrap(), now).await.unwrap();
+			let code = list.code.clone().unwrap();
+			let held = "SELECT COUNT(*) FROM game_feed_body";
+			let prune = async {
+				let mut conn = db.acquire().await.unwrap();
+				// One body a transaction, so there is always a next one.
+				prune(&mut conn, &code, now, 1).await.unwrap()
+			};
+			let meanwhile = async {
+				while sqlx::query_scalar::<_, i64>(held).fetch_one(&db).await.unwrap() == 147 {
+					tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+				}
+				if case == "bite" {
+					bite(&db, "n1", Some("in.third-long"), "offered", t, Some(0)).await;
+					return;
+				}
+				if case == "one for another" {
+					// As many bites and recordings as before, but not the same.
+					sqlx::raw_sql(
+						"PRAGMA foreign_keys = OFF; DROP TRIGGER game_bite_is_append_only; DROP TRIGGER voice_note_is_append_only;
+						 BEGIN; UPDATE game_bite SET note_id = 'n9'; UPDATE voice_note SET note_id = 'n9'; COMMIT;",
+					)
+					.execute(&db)
+					.await
+					.unwrap();
+					return;
+				}
+				if case == "game soon" {
+					let soon = (now + TimeDelta::minutes(90)).format("%Y-%m-%dT%H:%MZ").to_string();
+					keep(&db, Fetched::Scoreboard, &board_of(9, &[("401873099", &soon, "SF", "LAR")]), now).await;
+					return;
+				}
+				if case == "changed" {
+					let said = (t + TimeDelta::seconds(20)).to_rfc3339_opts(SecondsFormat::Millis, true);
+					sqlx::query("DROP TRIGGER game_bite_is_append_only").execute(&db).await.unwrap();
+					sqlx::query("UPDATE game_bite SET started_at = ?1").bind(said).execute(&db).await.unwrap();
+					return;
+				}
+				// The last of the list, so not reached yet: of those before `t`,
+				// which all go. The final and those near the bite stay.
+				let unreached: Vec<u8> = sqlx::query_scalar(
+					"SELECT b.body FROM game_feed_body b JOIN game_feed_response r ON r.sha256 = b.sha256
+					 WHERE r.kind = 'summary' AND r.fetched_at < ?1 ORDER BY b.sha256 DESC LIMIT 1",
+				)
+				.bind(t.to_rfc3339_opts(SecondsFormat::Millis, true))
+				.fetch_one(&db)
+				.await
+				.unwrap();
+				// An hour ago: one of a game on now would stop it.
+				keep(&db, Fetched::Summary(GAME), &unreached, now - TimeDelta::hours(1)).await;
+			};
+			let (done, ()) = tokio::join!(prune, meanwhile);
+			let stops = matches!(case, "bite" | "one for another" | "game soon");
+			assert_eq!(
+				(done.stopped.is_some(), done.differ.is_none(), done.whole().is_ok()),
+				(stops, stops, case == "fetched again"),
+				"{case}: {done}"
+			);
+			assert_eq!(done.differ.is_some_and(|differ| differ > 0), case == "changed", "{done}");
+			assert!(done.gone.bodies >= 1 && (stops || done.left.bodies == i64::from(case == "fetched again")), "{case}: {done}");
+			assert_eq!(done.left.bodies >= 1, case != "changed", "{case}: {done}");
+			assert_eq!(done.gone.bodies + done.left.bodies, list.goes.bodies);
+			let came = i64::from(case == "game soon");
+			assert_eq!(sqlx::query_scalar::<_, i64>(held).fetch_one(&db).await.unwrap(), 147 + came - done.gone.bodies);
 		}
 	}
 
