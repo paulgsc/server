@@ -8,7 +8,7 @@
 //! - **To the render worker:** the decision, written whole to
 //!   `renders/call-worker/lane` ([`DECISION`]) as `key=value` lines: `verb`,
 //!   `why`, `stops`, `stuck` and `at` (Unix seconds). A file older than
-//!   [`STALE_AFTER`], or missing, means stop (L4c reads it).
+//!   [`STALE_AFTER`], or none read yet, means stop (L4c reads it; LA7).
 //! - **To Prometheus:** the decision, every signal it read and whether each
 //!   could be read, and when it last wrote a decision
 //!   (`metrics::lane`), for the CALL dashboard's LANE row and the `Lane*`
