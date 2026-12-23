@@ -77,6 +77,12 @@ pub async fn game_at(conn: &mut SqliteConnection, game_id: &str, at: DateTime<Ut
 	let week = game_feed_repo::week(conn, &as_of).await?.unwrap_or_default();
 	let summary = game_feed_repo::summary(conn, game_id, &as_of).await?;
 	if let Some((game, listed)) = week.games.iter().find(|game| game.id == game_id).and_then(|game| Some((game, listing(game)?))) {
+		// The board can be ten minutes behind the summary home let go, so its
+		// snap to come is not told as this time's: it is unknown (GF6).
+		if summary.is_none() && game_feed_repo::summary_let_go(conn, game_id, &as_of).await? {
+			let game = scoreboard::Game { situation: None, ..game.clone() };
+			return Ok(Some(engine_game(&game, &listed, None, at)));
+		}
 		return Ok(Some(engine_game(game, &listed, summary, at)));
 	}
 	let named = match &summary {

@@ -95,6 +95,34 @@ async fn keep(db: &SqlitePool, fetched: Fetched<'_>, body: &[u8], fetched_at: Da
 	tx.commit().await.unwrap();
 }
 
+/// GF6: the board can be ten minutes behind the summary, so where a summary's
+/// body was let go the board's snap to come is not told as that time's; where
+/// none was ever fetched it is all home knew, and is.
+#[tokio::test]
+async fn a_boards_snap_to_come_never_stands_in_for_a_summary_let_go() {
+	const LIVE: &str = "401856734";
+	const BOARD: &[u8] = include_bytes!("../../../../../../crates/nfl_feed/testdata/cfb-scoreboard-2026-10-31-live.json");
+	const SUMMARY: &[u8] = include_bytes!("../../../../../../crates/nfl_feed/testdata/cfb-summary-401856734-live.json");
+	let db = pool().await;
+	let then = at("2026-10-31T21:38:00Z");
+	keep(&db, Fetched::Scoreboard, BOARD, then).await;
+	let game = |db: SqlitePool| async move { offer::game_at(&mut db.acquire().await.unwrap(), LIVE, then + TimeDelta::minutes(1)).await.unwrap().unwrap() };
+	assert!(game(db.clone()).await.situation.is_some(), "never fetched");
+
+	keep(&db, Fetched::Summary(LIVE), SUMMARY, then).await;
+	let read = game(db.clone()).await;
+	sqlx::raw_sql(
+		"PRAGMA foreign_keys = OFF;
+		 DROP TRIGGER game_feed_body_no_delete;
+		 DELETE FROM game_feed_body WHERE sha256 = (SELECT sha256 FROM game_feed_response WHERE kind = 'summary');",
+	)
+	.execute(&db)
+	.await
+	.unwrap();
+	let gone = game(db).await;
+	assert_eq!((gone.situation, &gone.home, &gone.away), (None, &read.home, &read.away));
+}
+
 /// A paired phone's session: its `Authorization`, and the token.
 async fn paired(auth: &AuthContext, db: &SqlitePool) -> (HeaderMap, String) {
 	sqlx::query("INSERT INTO account (subject_id, user_handle) VALUES ('subject-a', x'01')")

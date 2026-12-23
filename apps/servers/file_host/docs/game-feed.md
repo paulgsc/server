@@ -171,6 +171,18 @@ the week is live. The worker's own share is at most one cadence plus one wake,
   a person, so none is subject-scoped (`privacy::NOT_SUBJECT_SCOPED`).
 - **GF5: logs and metrics carry counts and kinds,** never a URL, a body or a
   play's text.
+- **GF6: a body home no longer holds is never read as an older one.** A read
+  of a game or the week as of a time (`game_feed_repo::summary`, `week`) picks
+  the newest response by then, and only then its body. If that body is gone it
+  says it has none; the one before would be an earlier state told as that
+  time's. `offer::game_at`, which falls back to the week's board, then leaves
+  the snap to come unknown (`summary_let_go`; the status stays the board's),
+  since the board can be ten minutes behind. A read that says how old its
+  answer is passes over a body let go to the next one held: a walk over the
+  boards (`board_before`, `board_after`) and a team's season; and a game's two
+  teams, the same in every body, are read from the newest held
+  (`voice_repo::about`). Nothing lets a body go today (GF2); this holds before
+  anything may (paulgsc/server#1668).
 
 ## Storage: unique bodies per followed game
 
