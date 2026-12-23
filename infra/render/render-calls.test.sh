@@ -1015,6 +1015,28 @@ PAUSE_FAILS=3
 check "past the cap a failure after a pause is a failure" test -e "$ROOT/renders/call-worker/2026-10-30.failed.log"
 check "and is not run again" test "$(runs_of 2026-10-30)" -eq 1
 
+# LA6: that cap is the job's across the turns it gives, so one that keeps
+# failing after a pause fails though it gave its turn between.
+fresh pause-fails-turn 2026-10-30
+echo 3 > "$FAKE/steps"
+echo 1 > "$FAKE/hold-at"
+touch "$FAKE/fail-after-pause"
+PAUSE_FAILS=1
+use_job call
+mkdir -p "$WORK"
+JOB_RESTARTS=0 LANE_STOPS=0 JOB_PAUSE_FAILS=1
+keep_counts call 2026-10-30
+pass_behind
+check "the recorder reaches its first step" within has_steps 1
+lane_says pause
+check "the job says it is paused" within job_state_is paused
+rm "$FAKE/hold-at"
+lane_says run
+wait "$PASS"
+PAUSE_FAILS=3
+check "LA6: a failure after a pause counts those before it gave its turn" test -e "$ROOT/renders/call-worker/2026-10-30.failed.log"
+check "LA6: so it is not run again" test "$(runs_of 2026-10-30)" -eq 1
+
 # A failed job is over; a need that can't be read is not written.
 fresh failed-job 2026-10-30
 touch "$FAKE/fail-2026-10-30"
@@ -1286,21 +1308,21 @@ check "LA6: the third restart across two turns is a failure (#740)" \
   grep -q "was left by 3 restarts the worker was not asked for" "$lane/2026-10-30.failed.log"
 use_job call
 # An input that changed since is another render: neither count is its.
-JOB_RESTARTS=2 LANE_STOPS=2
+JOB_RESTARTS=2 LANE_STOPS=2 JOB_PAUSE_FAILS=2
 mkdir -p "$WORK"
 keep_counts call 2026-10-30
 take_counts call 2026-10-30
-check "LA6: what a job left as it gave its turn is read back" test "$GAVE_STOPS/$GAVE_RESTARTS" = 2/2
+check "LA6: what a job left as it gave its turn is read back" test "$GAVE_STOPS/$GAVE_RESTARTS/$GAVE_PAUSE_FAILS" = 2/2/2
 echo '{"changed":true}' > "$ROOT/weeks/2026-10-30.json"
 take_counts call 2026-10-30
-check "LA6: never for an input that changed since" test "$GAVE_STOPS/$GAVE_RESTARTS" = 0/0
+check "LA6: never for an input that changed since" test "$GAVE_STOPS/$GAVE_RESTARTS/$GAVE_PAUSE_FAILS" = 0/0/0
 # A week's newer revision is in the sum only once it is taken in: a sibling
 # part being made changes nothing this one is made from.
 echo '{"newer":true}' > "$ROOT/weeks/2026-10-30.next"
 keep_counts call 2026-10-30-p2
 mkdir -p "$ROOT/renders/call/2026-10-30" && touch "$ROOT/renders/call/2026-10-30/call.mp4"
 take_counts call 2026-10-30-p2
-check "LA6: a part's counts stay though another part is made" test "$GAVE_STOPS/$GAVE_RESTARTS" = 2/2
+check "LA6: a part's counts stay though another part is made" test "$GAVE_STOPS/$GAVE_RESTARTS/$GAVE_PAUSE_FAILS" = 2/2/2
 rm -r "$ROOT/renders/call/2026-10-30" "$ROOT/weeks/2026-10-30.next"
 lane_says stop
 run_job call > "$SCRATCH/pass.out" 2>&1 &
@@ -1331,7 +1353,7 @@ check "under its id" in_the_job id=44
 kill -9 "$PASS"
 wait "$PASS" 2> /dev/null
 end_job
-JOB_RESTARTS=2 LANE_STOPS=2
+JOB_RESTARTS=2 LANE_STOPS=2 JOB_PAUSE_FAILS=2
 keep_counts call 2026-10-30
 rm "$ROOT/weeks/2026-10-30.json"
 run_job call > "$SCRATCH/pass.out" 2>&1

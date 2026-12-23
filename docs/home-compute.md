@@ -58,7 +58,7 @@ says what holds it, or **Planned** with its issue where nothing does yet.
    step it kept.** A pause or a stop leaves no `failed.log`, and the job
    resumes from its step cache under the same id. One that then gives its
    turn (LA6) resumes from it too, as a new job under a new id that goes on
-   from its counts of stops and restarts. Held by
+   from its counts (LA6). Held by
    `render-calls.test.sh`'s pause and stop cases (L4c, #708). Seeing the
    steps that were paid twice is L7 (#712, **Planned**).
 4. **A collision never becomes a recorded result, within a bound.** A
@@ -438,12 +438,14 @@ way; CI runs it on every PR.
   what can go before it is the episodes already waiting and the few a week
   that arrive. A kind never measured is never given a turn this way, since
   only the lane knows what it takes it for, but it does give its own. It is
-  asked again as a new job, under a new id. Its counts of stops (LA4) and of
-  restarts it was left by (#740) go on: they are kept beside its work, in
+  asked again as a new job, under a new id. Its counts of stops (LA4), of
+  restarts it was left by (#740) and of attempts that failed soon after a
+  pause go on: they are kept beside its work, in
   `.<key>.gave` in its kind's work folder, until it is asked again or its
   input changes, and its new job names its stops to the lane in `job.stops`,
   written before `job`. So a render that never fits is still called stuck,
-  and one that kills its container still fails. One that can't write them
+  and one that kills its container, or keeps failing after a pause, still
+  fails. One that can't write them
   keeps its place. While that file is there its work is not removed for
   `WORK_MAX_MB`, across a restart too. Its `yields` and its `ran` start
   again, and if it had made some of its steps, it is no measure of a kind
@@ -463,7 +465,7 @@ way; CI runs it on every PR.
     had finished is a cache hit.
   - An attempt that fails within 5 minutes of a pause or a resume, or dies
     while frozen, is run again the same way, not failed: a page's timeout runs on while the
-    recorder is frozen. At most 3 times a job; past that, or later, it
+    recorder is frozen. At most 3 times a job, the turns it gives included; past that, or later, it
     failed, so a real failure never loops.
   - **A job that let go of its memory without the lane's stop** (a restart
     killed it, it failed of a pause, or its decision went stale) is taken

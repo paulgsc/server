@@ -166,7 +166,7 @@
 #   taken away and named again, so the lane checks room before it runs.
 # - **A turn** (LA6, #1661): a job with no room for its need gives its turn
 #   to one waiting that has room for its own, and is asked again on the next
-#   pass under a new id, its work and its counts of stops and restarts kept.
+#   pass under a new id, its work and its counts (`keep_counts`) kept.
 #   With none to give it to, it waits, first in line.
 # - **Its need** (LA5, #1661): the most memory its runs really held, page
 #   cache left out, looked at every LANE_POLL while one runs and kept as the
@@ -1075,10 +1075,10 @@ job_state() {
 # The job for `job`'s `key`: the one a restart left for it, with its id, or
 # a new one. A restart left it without a TERM (no job.termed) is one more of
 # its `restarts`. One that gave its turn goes on from the counts it had
-# (`take_counts`): its restarts here, its stops in job.stops, which the lane
-# reads when it first sees the job (LA4).
+# (`take_counts`): its restarts and its failures of a pause here, its stops in
+# job.stops, which the lane reads when it first sees the job (LA4).
 begin_job() {
-  JOB_KIND=$1 JOB_KEY=$2 JOB_YIELDS=0 JOB_RAN=0 JOB_RESTARTS=0 JOB_STATE=''
+  JOB_KIND=$1 JOB_KEY=$2 JOB_YIELDS=0 JOB_RAN=0 JOB_RESTARTS=0 JOB_PAUSE_FAILS=0 JOB_STATE=''
   if left_job && [ "$LEFT_KIND" = "$1" ] && [ "$LEFT_KEY" = "$2" ]; then
     JOB_ID=$LEFT_ID JOB_SINCE=$LEFT_SINCE JOB_YIELDS=$LEFT_YIELDS JOB_RAN=$LEFT_RAN JOB_RESTARTS=$LEFT_RESTARTS
     [ -e "$LANE/job.termed" ] || JOB_RESTARTS=$(( JOB_RESTARTS + 1 ))
@@ -1092,7 +1092,7 @@ begin_job() {
     new_job_id || return 1
     JOB_SINCE=$(date +%s)
     take_counts "$1" "$2"
-    JOB_RESTARTS=$GAVE_RESTARTS
+    JOB_RESTARTS=$GAVE_RESTARTS JOB_PAUSE_FAILS=$GAVE_PAUSE_FAILS
     # Before the job is named, as its need is (below).
     if [ "$GAVE_STOPS" -gt 0 ]; then
       put_in "$LANE" job.stops "$GAVE_STOPS" || return 1
@@ -1112,32 +1112,34 @@ begin_job() {
 
 # What `job`'s `key` leaves as it gives its turn (LA6), beside its work and
 # out of the recorder's way, in <work>/.<key>.gave: the stops the lane counted
-# it (LA4), the restarts it was left by (RESTARTS), and what its input was.
-# Neither count starts again with its new id, so a render that never fits is
-# still called stuck, and one that kills its container still fails. While the
+# it (LA4), the restarts it was left by (RESTARTS), the attempts that failed of
+# a pause (PAUSE_FAILS), and what its input was. None of these starts again
+# with its new id, so a render that never fits is still called stuck, and one
+# that kills its container or keeps failing after a pause still fails. While the
 # file is there, its work is kept past WORK_MAX_MB (`prune_work`). False when
 # it can't be written.
 keep_counts() {
-  put_in "$WORK" ".$2.gave" "$(printf 'stops=%s\nrestarts=%s\ninput=%s' "$LANE_STOPS" "$JOB_RESTARTS" "$(input_sum "$1" "$2")")"
+  put_in "$WORK" ".$2.gave" "$(printf 'stops=%s\nrestarts=%s\npause_fails=%s\ninput=%s' "$LANE_STOPS" "$JOB_RESTARTS" "$JOB_PAUSE_FAILS" "$(input_sum "$1" "$2")")"
 }
 
-# The counts `keep_counts` left for `job`'s `key`, in GAVE_STOPS and
-# GAVE_RESTARTS: zeros when it left none, or its input has changed since, which
+# The counts `keep_counts` left for `job`'s `key`, in GAVE_STOPS, GAVE_RESTARTS
+# and GAVE_PAUSE_FAILS: zeros when it left none, or its input has changed since, which
 # makes it another render.
 take_counts() {
-  local line stops= restarts= input=
-  GAVE_STOPS=0 GAVE_RESTARTS=0
+  local line stops= restarts= pause_fails= input=
+  GAVE_STOPS=0 GAVE_RESTARTS=0 GAVE_PAUSE_FAILS=0
   [ -r "$WORK/.$2.gave" ] || return 0
   while IFS= read -r line; do
     case $line in
       stops=*) stops=${line#stops=} ;;
       restarts=*) restarts=${line#restarts=} ;;
+      pause_fails=*) pause_fails=${line#pause_fails=} ;;
       input=*) input=${line#input=} ;;
     esac
   done < "$WORK/.$2.gave"
   [ "$input" = "$(input_sum "$1" "$2")" ] || return 0
-  [[ "$stops" =~ ^[0-9]{1,9}$ ]] && [[ "$restarts" =~ ^[0-9]{1,9}$ ]] || return 0
-  GAVE_STOPS=$stops GAVE_RESTARTS=$restarts
+  [[ "$stops" =~ ^[0-9]{1,9}$ ]] && [[ "$restarts" =~ ^[0-9]{1,9}$ ]] && [[ "$pause_fails" =~ ^[0-9]{1,9}$ ]] || return 0
+  GAVE_STOPS=$stops GAVE_RESTARTS=$restarts GAVE_PAUSE_FAILS=$pause_fails
 }
 
 # The job is over: rendered, failed or let go.
@@ -1527,7 +1529,6 @@ render_episode() {
     return 1
   fi
   asked=$(date +%s)
-  JOB_PAUSE_FAILS=0
   AFRESH=$LEFT_AFRESH
   JOB_NEED=0 JOB_WHOLE=1
   if [ "$LEFT_AFRESH" -eq 1 ] || [ -n "$kept" ]; then JOB_WHOLE=0; fi
