@@ -111,16 +111,57 @@ async fn a_boards_snap_to_come_never_stands_in_for_a_summary_let_go() {
 
 	keep(&db, Fetched::Summary(LIVE), SUMMARY, then).await;
 	let read = game(db.clone()).await;
+	let_the_summary_go(&db).await;
+	let gone = game(db).await;
+	assert_eq!((gone.situation, &gone.home, &gone.away), (None, &read.home, &read.away));
+}
+
+/// GF6, on the phone's own path: with a summary let go, the offer it is sent
+/// is the one a board with no snap to come gives, never the older board's.
+#[tokio::test]
+async fn a_phone_is_never_offered_a_boards_snap_for_a_summary_let_go() {
+	const LIVE: &str = "401856734";
+	const BOARD: &[u8] = include_bytes!("../../../../../../crates/nfl_feed/testdata/cfb-scoreboard-2026-10-31-live.json");
+	const SUMMARY: &[u8] = include_bytes!("../../../../../../crates/nfl_feed/testdata/cfb-summary-401856734-live.json");
+	let then = at("2026-10-31T21:38:00Z");
+	let mut said = hello(None);
+	said["gameId"] = json!(LIVE);
+	said["watching"] = json!({ LIVE: true });
+	let Ok(wire::Inbound::Hello(said)) = wire::read(&said.to_string()) else {
+		panic!("{said}")
+	};
+	let offered = |db: SqlitePool| {
+		let said = said.clone();
+		async move { offer::state(&db, &said, then + TimeDelta::minutes(1), true).await.unwrap().offer.unwrap() }
+	};
+	let mut no_snap: Value = serde_json::from_slice(BOARD).unwrap();
+	for event in no_snap["events"].as_array_mut().unwrap() {
+		event["competitions"][0].as_object_mut().unwrap().remove("situation");
+	}
+	let mut gone = Vec::new();
+	for board in [BOARD.to_vec(), no_snap.to_string().into_bytes()] {
+		let db = pool().await;
+		keep(&db, Fetched::Scoreboard, &board, then).await;
+		keep(&db, Fetched::Summary(LIVE), SUMMARY, then).await;
+		let read = offered(db.clone()).await;
+		let_the_summary_go(&db).await;
+		let now = offered(db).await;
+		assert_ne!(now, read, "the snap to come shows in an offer");
+		gone.push(now);
+	}
+	assert_eq!(gone[0], gone[1]);
+}
+
+/// What a prune of the game's summary would leave.
+async fn let_the_summary_go(db: &SqlitePool) {
 	sqlx::raw_sql(
 		"PRAGMA foreign_keys = OFF;
 		 DROP TRIGGER game_feed_body_no_delete;
 		 DELETE FROM game_feed_body WHERE sha256 = (SELECT sha256 FROM game_feed_response WHERE kind = 'summary');",
 	)
-	.execute(&db)
+	.execute(db)
 	.await
 	.unwrap();
-	let gone = game(db).await;
-	assert_eq!((gone.situation, &gone.home, &gone.away), (None, &read.home, &read.away));
 }
 
 /// A paired phone's session: its `Authorization`, and the token.

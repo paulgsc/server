@@ -175,7 +175,8 @@ the week is live. The worker's own share is at most one cadence plus one wake,
   of a game or the week as of a time (`game_feed_repo::summary`, `week`) picks
   the newest response by then, and only then its body. If that body is gone it
   says it has none; the one before would be an earlier state told as that
-  time's. `offer::game_at`, which falls back to the week's board, then leaves
+  time's. The phone's offer and `offer::game_at`, which fall
+  back to the week's board by one function, then leave
   the snap to come unknown (`summary_let_go`; the status stays the board's),
   since the board can be ten minutes behind. A read that says how old its
   answer is passes over a body let go to the next one held: a walk over the
