@@ -620,11 +620,21 @@ nowhere is marked as such and belongs to review.
    `infra/compose/litestream.yml`), which every migrating run requires
    caught up first (`file_host::migrate`, AS16 #563): a snapshot of the
    whole database a day, and every transaction between, each snapshot
-   deleted once it is older than the retention
-   (`infra/litestream/litestream.yml`, a discard site; 3 days, the owner's,
-   C1623). A deleted account's rows stay in the replica until the last
-   snapshot that held them has aged out. Of the copies the server took of
-   the whole database before that, to `backups/` (the newest 5 kept, the
+   deleted at the first pass (daily at 00:00 UTC, and as Litestream starts)
+   that finds it older than the retention (`infra/litestream/litestream.yml`,
+   a discard site; 3 days, the owner's, C1623, set as 71 hours since
+   2026-12-23: "yes, delete old backup copies after 71 hours"). That is the
+   third daily pass after it was taken, or the fourth for one taken more than
+   an hour after its own pass, as after a restart. The transactions written
+   between it and the next snapshot go when that next one does. So a deleted
+   account's rows are gone from the replica within 4 days of their deletion,
+   and a day more for each snapshot that was late or missed. A snapshot
+   Litestream was stopped while writing never ages out, so the ones a stop
+   leaves are removed as it next starts, or, if that fails, at a later start
+   (`infra/litestream/start.sh`, a discard site, #1675; the owner,
+   2026-12-23: "yes, delete the half-finished backup copies"). Of the copies
+   the server took of the whole database before that, to `backups/` (the
+   newest 5 kept, the
    owner's count, 2026-11-10), the owner keeps the newest and removes the
    other four by hand once the first deploy with Litestream has succeeded
    (2026-11-28); no run on home copies or prunes any more, so the one kept
