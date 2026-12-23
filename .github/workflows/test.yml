@@ -249,6 +249,14 @@ jobs:
           docker run --rm -v "$PWD/infra/grafana/dashboards:/workspace:ro" \
             -v "$RUNNER_TEMP/generated:/generated" "$image"
 
+      # server#1675: what a stopped Litestream left unfinished in its replica
+      # is removed as it starts, and nothing else is. Run inside the very
+      # image home runs, by the digest release.json pins.
+      - name: Prove Litestream's start clears only unfinished copies
+        run: |
+          image=$(jq -er '.services["litestream"].image' deploy/home/release.json)
+          docker run --rm -v "$PWD/infra/litestream:/t:ro" --entrypoint sh "$image" /t/start.test.sh
+
       # CW5, CW6 (paulgsc/some-ui#2659): home's render worker, one pass at a
       # time with a fake recorder. Here for the same reason: required, on
       # every PR, and the worker is infra no other job runs.
