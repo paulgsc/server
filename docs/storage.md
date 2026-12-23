@@ -50,8 +50,8 @@ in free disk and a shorter runway, while the database's own rows stay the same.
   connection skips, and the gauges keep their last values.
 - **Once per UTC day, checked every hour** (`storage::spawn`). The first check
   runs at start, then one runs every hour. Each check reads one row: is today
-  held? If it is, the check stops there. If not, it samples. So a restart never
-  samples a day twice (the primary key `(day, kind, name)` and the
+  held? If it is, the check stops there. If not, it samples, unless this run
+  of the server already ran out of time on today ("The budget", below). So a restart never samples a day twice (the primary key `(day, kind, name)` and the
   in-transaction check in `storage_repo::record` refuse it anyway), and a host
   that was down at any given hour still samples that day. Daily, because the
   windows are measured in days, and about 80 rows a day (a few MB a year)
@@ -76,8 +76,17 @@ bound by how fast the disk reads the whole file once.
 
 **The budget:**
 
-- **At most one full pass per UTC day.** A check that finds the day held
-  reads one row.
+- **At most one sample per UTC day, and a pass out of time ends its day**
+  (SZ1), in one run of the server. A check that finds the day held reads one
+  row. A pass past its deadline would only run past it again, so no later
+  check of that UTC day reads: the day stays unsampled, and
+  `storage_sample_failing` stays 1 until a day is sampled. Any other failure
+  (storage, the filesystem) may clear on its own, and the next hour tries
+  again. The day is kept in memory, so each restart may try once more.
+  Before #1665 a failed pass was tried again every hour. From 2026-12-13,
+  when `game_feed_body` alone outlasted the deadline, home read that whole
+  table every hour (11 GiB, then 16 by the 23rd), for 5 to 22 minutes, and
+  kept nothing.
 - **One b-tree per step.** Each step takes a connection from the pool and
   gives it back, and yields to the runtime between steps. The pass never
   holds more than one of the pool's five connections, and it never holds one
@@ -85,9 +94,9 @@ bound by how fast the disk reads the whole file once.
   a step runs, its snapshot holds the WAL's checkpoint back.
 - **A deadline, `storage::PASS_DEADLINE` (5 minutes).** It is checked between
   steps, the waker's pattern, and once more before the write: a pass past it
-  stops, writes nothing, and sets `storage_sample_failing` to 1, and the next
-  hour tries again. A step that started in time can run past the deadline by
-  its own read time, which is at most the largest b-tree's; the pass then
+  stops, writes nothing, and sets `storage_sample_failing` to 1. A step that
+  started in time can run past the deadline by its own read time, which is at
+  most the largest b-tree's; the pass then
   writes nothing. At the warm rate, 5 minutes covers roughly
   800 GB. Cold, at 100 MB/s, it covers about 30 GB, which is near where
   `voice_note`'s migration says the audio moves out (about 20 GB). The STORAGE
@@ -135,7 +144,7 @@ SQLite datasource (the epic decided against one).
 | `storage_growth_span_days{window}` | hourly | The days each window covers so far. |
 | `storage_runway_days` | hourly | Free disk ÷ the 7-day rate; −1 not growing; NaN with no rate. |
 | `storage_sample_timestamp_seconds` | hourly | When the newest set was taken. |
-| `storage_sample_failing` | hourly | 1 if the last check failed. |
+| `storage_sample_failing` | hourly | 1 if the last check failed, or today's pass already ran out of time. |
 | `storage_sample_last_pass_duration_seconds` | each pass | How long the last pass that measured took. |
 | `storage_sample_pass_deadline_seconds` | once | `PASS_DEADLINE`. |
 
