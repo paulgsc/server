@@ -32,7 +32,9 @@
 //!                                   `over`, optional, is the `at` of the draft the send was
 //!                                   joined over, or `none`: when home holds another, 412
 //!                                   `{ error, sent: the draft that stands, whole | null }` and
-//!                                   nothing is written, unless the draft is this very send
+//!                                   nothing is written, unless the draft is this very send;
+//!                                   neither `none` nor an instant is a 422 naming `over`,
+//!                                   read before anything else of the send
 //! PUT /rust-weeks/:id/pastes/:at  → { change, paste: { at, text, note } }: the body is a paste, `{ at, text, note }`;
 //!                                   201 added, 200 the same again, 409 another, 422 why, 404
 //! GET /rust-weeks/:id/record      → { week, opens, due, closed,
