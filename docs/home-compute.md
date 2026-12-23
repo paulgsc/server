@@ -413,8 +413,8 @@ way; CI runs it on every PR.
   `scenes`, how many, once the recorder says; `since`), a count and never a
   scene's name, gone with the job and counted afresh by each run (C138).
 - **It starts** only on a `run` written after its id was, so the lane has
-  seen it and found room for its peak (LA2). A decision missing, unreadable,
-  or more than 30 s from now either way is stop.
+  seen it and found room for its peak (LA2). None read yet, or the last
+  one read more than 30 s from now either way, is stop (LA7).
 - **It reads the decision every 2 s** while a job waits or runs.
   - `pause` freezes the recorder and every process under it (SIGSTOP; SIGCONT
     on `run`). The tree is read from `/proc`, not the process group:
