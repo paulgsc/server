@@ -124,13 +124,14 @@ impl<S: Subscriber> Layer<S> for OnlyWhatIsRead {
 /// before they were counted, so no alert heard them (#1186). So the filter is
 /// `said`'s alone.
 ///
-/// A caller that only asks whether a level is on (`enabled!`, or `sqlx` after
-/// each statement) and then says nothing leaves a filtered layer's "no" behind
-/// for the next event on that thread. An `ERROR` whose callsite is known to be
-/// on is not asked about again, so it would take that "no" and be lost. So
-/// the count is a plain layer, which no filter answers for, and `loggable` is
-/// a dynamic filter, asked at every event that may be said, which overwrites
-/// it. [`OnlyWhatIsRead`], over both, is what such a caller is answered by.
+/// [`OnlyWhatIsRead`], over both, answers a caller that only asks whether a
+/// level is on (`enabled!`, or `sqlx` after each statement). It says yes to an
+/// `ERROR` anywhere, and then a filtered layer that is asked about one in a
+/// module `rust_log` quiets leaves its "no" behind for the next event on that
+/// thread. An `ERROR` whose callsite is known to be on is not asked about
+/// again, so it would take that "no" and be lost. So the count is a plain
+/// layer, which no filter answers for, and `loggable` is a dynamic filter,
+/// asked at every event that may be said, which overwrites it.
 ///
 /// Whatever `rust_log` says, `auth::loggable` holds back what no log line may
 /// carry: the `WebAuthn` library's own debug spans record whole credentials.
@@ -311,8 +312,22 @@ mod tests {
 
 	/// Asking whether an `ERROR` is on in a quieted module, which it is, for the
 	/// count, does not keep the next one elsewhere out of the log.
+	///
+	/// Another test's dispatcher, alive in this process, can hide the fault, so
+	/// this runs in a process of its own.
 	#[test]
 	fn an_error_asked_about_where_it_is_quiet_leaves_the_next_one_said() {
+		let alone = std::process::Command::new(std::env::current_exe().unwrap())
+			.args(["--exact", "metrics::observability::tests::asked_about_where_it_is_quiet", "--ignored"])
+			.output()
+			.unwrap();
+		let said = String::from_utf8_lossy(&alone.stdout);
+		assert!(alone.status.success() && said.contains("1 passed"), "{said}");
+	}
+
+	#[test]
+	#[ignore = "run by the test above, in a process of its own"]
+	fn asked_about_where_it_is_quiet() {
 		let captured = Captured::default();
 		let subscriber = || counted_and_said(captured.clone(), "info,quiet=off,other=debug").unwrap();
 		let _second = tracing::Dispatch::new(subscriber());
