@@ -108,7 +108,8 @@ says what holds it, or **Planned** with its issue where nothing does yet.
    does not take (RF2, #1661: `isn't a cards essay:`, `can't make a call:` and
    the like, a pure reading of the file, `REFUSED_INPUT`): retried hourly, one
    such essay stood at the head of the line for days and held every kind
-   behind it. Only the last attempt's own refusal
+   behind it. What home hands beside an input and the recorder can't use (a
+   take, a snip) is not this, and keeps the hour. Only the last attempt's own refusal
    counts: an earlier attempt of the same job refused is not what a later
    one failed of. Every other
    failure may clear on its own and is tried again an hour after it.
@@ -469,7 +470,8 @@ way; CI runs it on every PR.
 - **A failure is tried again an hour later; a refusal by the policy once
   what it was refused for changes** (invariant 7). A refusal keeps
   `<key>.refused` beside its `failed.log`: its reason (`too-long` with the
-  minutes and the cap, `too-large` with the MB and the cap, or `overflow`
+  minutes and the cap, `too-large` with the MB and the cap, `recorder` for
+  an input its recorder does not take (RF2), or `overflow`
   with the scenes past the frame, at most twelve by id, and how many; the
   recorder's numbers and ids, never its words) and `held`, one sum, taken before
   each attempt, of every flag the recorder is handed (the job's caps among

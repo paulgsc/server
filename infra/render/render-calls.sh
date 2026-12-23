@@ -258,7 +258,9 @@ REFUSED_ASSET='^asset refused: '
 # check is a pure reading of the file, so the same input is refused the same
 # way. A whole line, never part of one: a problem's words, which may quote the
 # input, are never read as it.
-REFUSED_INPUT="^(/[^ ]+ isn't a (cards essay|week of the call)|/[^ ]+ can't make a call|The stage's (week|essay|report) can't make a (call|video)):\$"
+# What home hands beside an input (a take that isn't there, a snip) is not
+# this: those keep the hourly retry.
+REFUSED_INPUT="^(/[^ ]+ (isn't (a cards essay|a week of the call|a Rust Rounds essay|an interview essay|home's weeks)|can't make a call)|The report of [^ ]+ can't be drawn|The stage's (week|essay|report) can't make a (call|video)):\$|^/[^ ]+ is no essay: its schema is neither "
 
 # The image the recorders are (deploy/home/release.json's render pin, which
 # call-render.yml hands in): a new image may say another length or size.
@@ -1773,7 +1775,7 @@ render_one() {
       # has, so Run again (which never moves a log beside a .refused) never
       # takes a refused one for a burnt one. A .refused with no failed.log
       # beside it is read by nothing, and swept next pass if the move fails.
-      # A refusal by the policy is kept as its reason, a preview's too: the
+      # A refusal by the policy or the recorder is kept as its reason, a preview's too: the
       # phone says why (#929).
       # Not `tail | grep -q`: under pipefail, grep leaving early can fail the
       # tail, and a refusal would read as none.

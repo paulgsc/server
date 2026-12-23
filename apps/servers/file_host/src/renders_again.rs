@@ -296,8 +296,8 @@ pub(crate) struct Step {
 	#[serde(skip_serializing_if = "Option::is_none")]
 	pub ended_at: Option<i64>,
 	/// Why it failed or is blocked: the board's `reason` (`too-long`,
-	/// `too-large`, `overflow`, a home refusal's), `recorder` for an asset
-	/// the recorder refused (held: asking again changes nothing), `no-video`, `made-with-video`,
+	/// `too-large`, `overflow`, a home refusal's), `recorder` for an asset or
+	/// an input the recorder refused (held: asking again changes nothing), `no-video`, `made-with-video`,
 	/// `unreadable`, or `settling` for a failure whose refusal is still being
 	/// written.
 	#[serde(skip_serializing_if = "Option::is_none")]
@@ -481,6 +481,9 @@ async fn video_step(place: &Place, seen: &Seen<'_>) -> Step {
 			reason: seen.reason,
 			..Step::at(asset, Stage::Failed)
 		};
+		if step.reason.is_none() && recorder_refused(&place.refused).await {
+			return step.why(RECORDER);
+		}
 		if seen.reason.is_some_and(is_home_refusal) {
 			step.state = Stage::Blocked;
 			step.blocking.clone_from(&seen.blocking);
@@ -493,6 +496,16 @@ async fn video_step(place: &Place, seen: &Seen<'_>) -> Step {
 		return Step::at(asset, Stage::Waiting);
 	}
 	step
+}
+
+/// Why, for what the recorder itself refused: the worker's `reason=recorder`.
+const RECORDER: &str = "recorder";
+
+/// Whether `refused` is the worker's hold on an input its recorder does not
+/// take (RF2, `infra/render/render-calls.sh`). One that can't be read is not
+/// known to be: Run again then says `settling`, as for one half written.
+async fn recorder_refused(refused: &std::path::Path) -> bool {
+	tokio::fs::read_to_string(refused).await.is_ok_and(|text| text.lines().next() == Some("reason=recorder"))
 }
 
 /// A step in flight: the lane's job when it is this one, else asked.
@@ -666,10 +679,10 @@ async fn recheck(db: &SqlitePool, again: &Again, key: &str, current: Step) -> Re
 	})
 }
 
-/// A failed render: a policy refusal is held; a burnt one has its log moved
+/// A failed render: a refusal by the policy or the recorder is held; a burnt one has its log moved
 /// aside, its time the ask's, so the worker's next look takes it.
 async fn burnt(place: &Place, current: Step, now: i64) -> Result<(Code, Step), Failed> {
-	if current.reason.is_some_and(|reason| POLICY.contains(&reason)) {
+	if current.reason.is_some_and(|reason| reason == RECORDER || POLICY.contains(&reason)) {
 		return Ok((Code::Conflict, current));
 	}
 	// A refusal of any shape beside the log is never moved (the worker
@@ -972,6 +985,14 @@ mod tests {
 		let (code, step) = produce(&db, &again, "long-2026-11-21", Asset::Video).await.unwrap();
 		assert_eq!((code, step.state, step.reason), (Code::Conflict, Stage::Failed, Some("too-long")));
 		assert!(status.join("long-2026-11-21.failed.log").exists(), "left as it was");
+
+		// The recorder refused the essay itself (RF2): held, and said so,
+		// never `settling`, which asks the owner to try again in a minute.
+		write(&status.join("odd-2026-11-22.failed.log"), "x\n");
+		write(&status.join("odd-2026-11-22.refused"), "reason=recorder\nheld=ab12\n");
+		let (code, step) = produce(&db, &again, "odd-2026-11-22", Asset::Video).await.unwrap();
+		assert_eq!((code, step.state, step.reason), (Code::Conflict, Stage::Failed, Some("recorder")));
+		assert!(status.join("odd-2026-11-22.failed.log").exists(), "left as it was");
 
 		// A refusal of no shape the board reads, or one half written (its log
 		// first): never moved, said settling.
