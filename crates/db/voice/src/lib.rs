@@ -37,7 +37,7 @@
 //!   as a Studio take does; what the phone wrote beside a soundbite or an
 //!   answer is `study_note_repo`'s, keyed by the phone's ids.
 //! - **A Rust Rounds note is a voice note** (paulgsc/some-ui#2237, RR6),
-//!   said for [`Of::RustRound`], its `ref` as [`is_rust_round_ref`] says,
+//!   said for [`Of::RustRound`], its `ref` as [`RustRef`] says,
 //!   and nothing beside it. Its audio is read back, as a Studio take's is
 //!   ([`PLAYED_BACK`], [`audio_head`], [`audio_body`]).
 //! - **An interview take is a voice note** (paulgsc/some-ui#2932, IW1), said
@@ -108,6 +108,7 @@ pub mod interview;
 pub mod kept;
 pub mod meaning;
 pub mod on_drive;
+mod rust_ref;
 pub mod set_aside;
 pub mod takes;
 pub mod transcript;
@@ -115,11 +116,8 @@ pub mod used;
 pub mod verdict;
 
 use chrono::{DateTime, SecondsFormat, Utc};
-use rust_round_repo::{
-	interview::is_session_id,
-	round::is_slug,
-	week::{is_ticket_key, is_week_id},
-};
+pub use rust_ref::RustRef;
+use rust_round_repo::{interview::is_session_id, round::is_slug};
 use serde::Serialize;
 use sha2::{Digest as _, Sha256};
 use sqlx::SqliteConnection;
@@ -197,7 +195,7 @@ kinds! {
 	/// which names the take by this note's id.
 	Leetype => "leetype",
 	/// A note said on a Rust Rounds card (paulgsc/some-ui#2237, RR6), its
-	/// `ref` as [`is_rust_round_ref`] says.
+	/// `ref` as [`RustRef`] says.
 	RustRound => "rust-round",
 	/// A take said in a week of mock interview (paulgsc/some-ui#2932, IW1):
 	/// an answer to one of the week's questions, or a teleprompter card read
@@ -496,115 +494,6 @@ pub fn is_note_id(id: &str) -> bool {
 	is_name(id, MAX_ID_CHARS) && !ROUTE_NAMES.contains(&id)
 }
 
-/// Whether `of_ref` names what a [`Of::RustRound`] note is said for: a card
-/// of a round, or a ticket, point, paste, opening question, friction or focus of a
-/// week.
-///
-/// - **A card:** `<round>:<card>`, or `<round>:<card>:<note>` on a refine
-///   card, `<note>` the earlier note's id (which may itself hold `:`): a
-///   refine's new take names the note it refines, so the pair is home's
-///   record. The round and card are ids as a round has them
-///   (`rust_round_repo::round::is_slug`).
-/// - **A ticket** (RR13, paulgsc/some-ui#2688): `<week>:<ticket>`, like
-///   `2026-w46:QM-311`, the week's id and the ticket's key as a week has them
-///   (`rust_round_repo::week::is_week_id`, `is_ticket_key`). A ticket's key
-///   holds a capital and a slug never does, so no ref reads as both.
-/// - **A point of a ticket** (RR24, paulgsc/some-ui#3248): `<week>:<ticket>:<n>`,
-///   like `2026-w46:QM-311:2`, the take for the ticket's second speak-to
-///   point, counted from 1 ([`is_point`]). The point is read from the `ref`,
-///   never from what was said; `<week>:<ticket>` stays the take for the whole
-///   ticket.
-/// - **An error pasted from the owner's own code** (RR13, paulgsc/some-ui#2504):
-///   `<week>:PASTE:<at>`, like `2026-w46:PASTE:2026-11-09T17:04:00.000Z`, the
-///   week it was pasted in and when, as an instant to the millisecond in UTC
-///   (the form [`instant`] gives). `PASTE` is neither a slug nor a ticket's
-///   key, so it reads as neither.
-///
-/// - **Friction at a step of a ticket** (RR33, paulgsc/some-ui#4055, C2551):
-///   `<week>:<ticket>:<step>:friction`, like `2026-w46:QM-311:academy:friction`,
-///   what is in the way at that step of the ticket's flow, one of
-///   [`FRICTION_STEPS`]; a ticket has no whole-ticket or per-fork friction.
-///   Several takes may share one, each its own note. It is never an answer: no answer's `ref` ends in
-///   [`FRICTION`], so a send naming one is refused
-///   (`rust_round_repo::sent::take_refs`), and the week's record lists it on
-///   its own ([`week_takes`]).
-///
-/// - **What to focus on next** (RR34, paulgsc/some-ui#4056):
-///   `<week>:FOCUS:<at>`, like `2026-w46:FOCUS:2026-11-09T17:04:00.000Z`, the
-///   week it was said in and the moment the phone names it by, in the
-///   paste's form ([`instant`]). It is never an answer: no answer's `ref`
-///   names [`FOCUS`], so a send naming one is refused, and the week's record
-///   lists it on its own ([`week_takes`]). `FOCUS` is neither a slug nor a
-///   ticket's key, so it reads as neither.
-///
-/// - **An answer to a week's opening question** (paulgsc/some-ui#3269, C736):
-///   `<week>:opening:<n>`, like `2026-w47:opening:2`, n from 1 to 3, the
-///   week it was said in. A card's ref never reads as one: a round named
-///   like a week with a card named `opening` is refused.
-///
-/// Both sit within the rule every `ref` meets, which [`describe`] checks too.
-#[must_use]
-pub fn is_rust_round_ref(of_ref: &str) -> bool {
-	let mut parts = of_ref.splitn(3, ':');
-	let (Some(first), Some(second)) = (parts.next(), parts.next()) else {
-		return false;
-	};
-	let rest = parts.next();
-	let opening = is_week_id(first) && second == OPENING;
-	let card = !opening && is_slug(first) && is_slug(second) && rest.is_none_or(is_note_id);
-	let ticket = is_week_id(first) && is_ticket_key(second) && rest.is_none_or(|rest| is_point(rest) || friction_step(rest).is_some());
-	let paste = is_week_id(first) && (second == PASTE || second == FOCUS) && rest.is_some_and(|at| instant(at).as_deref() == Some(at));
-	let answer = opening && rest.is_some_and(is_opening_question);
-	card || ticket || paste || answer
-}
-
-/// The second part of an opening answer's `ref` ([`is_rust_round_ref`]).
-pub const OPENING: &str = "opening";
-
-/// The last part of a friction take's `ref` ([`is_rust_round_ref`], RR33).
-pub const FRICTION: &str = "friction";
-
-/// The steps of a ticket's flow friction may be said at (RR33): reading
-/// it, its academy, and speaking to it. The phone's routine reads `step` as
-/// this same closed set.
-pub const FRICTION_STEPS: [&str; 3] = ["read", "academy", "voice"];
-
-/// The step `rest`, what follows a ticket in a `ref`, names when it is
-/// `<step>:friction`, as one of [`FRICTION_STEPS`].
-fn friction_step(rest: &str) -> Option<&'static str> {
-	let (step, last) = rest.split_once(':')?;
-	if last != FRICTION {
-		return None;
-	}
-	FRICTION_STEPS.into_iter().find(|known| *known == step)
-}
-
-/// The ticket and step a friction take's `ref` names in `week`
-/// (`<week>:<ticket>:<step>:friction`, RR33), or `None` for any other `ref`.
-#[must_use]
-pub fn friction_of(week: &str, of_ref: &str) -> Option<(String, &'static str)> {
-	let rest = of_ref.strip_prefix(week)?.strip_prefix(':')?;
-	let (ticket, rest) = rest.split_once(':')?;
-	let step = friction_step(rest)?;
-	(is_week_id(week) && is_ticket_key(ticket)).then(|| (ticket.to_owned(), step))
-}
-
-/// An opening question's number in an answer's `ref`: `1`, `2` or `3`.
-#[must_use]
-pub fn is_opening_question(part: &str) -> bool {
-	matches!(part, "1" | "2" | "3")
-}
-
-/// A speak-to point's number in a ticket's `ref`: 1 to 99, no leading zero.
-///
-/// RR24. A week caps a ticket's points (`SPEAK_TO_MAX` in paulgsc/some-ui's
-/// week format); this is only the shape, which the week's send checks
-/// against the ticket's own count.
-#[must_use]
-pub fn is_point(part: &str) -> bool {
-	part.parse::<u8>().is_ok_and(|n| (1..=99).contains(&n)) && !part.starts_with('0') && part.bytes().all(|byte| byte.is_ascii_digit())
-}
-
 /// Whether `of_ref` names what an [`Of::Interview`] take was said for
 /// (paulgsc/some-ui#2932, IW1): a question of a session, or a teleprompter
 /// card of a session read aloud (paulgsc/some-ui#2936).
@@ -632,20 +521,6 @@ pub fn is_interview_ref(of_ref: &str) -> bool {
 
 /// The second part of a teleprompter read's `ref` ([`is_interview_ref`]).
 const READ: &str = "read";
-
-/// The second part of a pasted error's `ref` ([`is_rust_round_ref`]).
-const PASTE: &str = "PASTE";
-
-/// The second part of a focus take's `ref` ([`is_rust_round_ref`], RR34).
-pub const FOCUS: &str = "FOCUS";
-
-/// The moment a focus take's `ref` names in `week` (`<week>:FOCUS:<at>`,
-/// RR34), or `None` for any other `ref`.
-#[must_use]
-pub fn focus_of(week: &str, of_ref: &str) -> Option<String> {
-	let at = of_ref.strip_prefix(week)?.strip_prefix(':')?.strip_prefix(FOCUS)?.strip_prefix(':')?;
-	(is_week_id(week) && instant(at).as_deref() == Some(at)).then(|| at.to_owned())
-}
 
 /// What a game bite said with no game known starts its `ref` with
 /// (paulgsc/some-ui#3721, GWB22): `day:YYYY-MM-DD`.
@@ -881,10 +756,10 @@ pub fn describe(id: &str, said: Said<'_>, body: &[u8]) -> Result<Note, Vec<Probl
 		problems.push(("ref", "not which one: 1 to 200 letters, digits, '-', '_', '.' or ':'"));
 	}
 	let of_ref = match (of, of_ref) {
-		(Some(Of::RustRound), Some(of_ref)) if !is_rust_round_ref(of_ref) => {
+		(Some(Of::RustRound), Some(of_ref)) if RustRef::parse(of_ref).is_none() => {
 			problems.push((
 				"ref",
-				"not what a Rust Rounds note answers: <round>:<card>, <round>:<card>:<note> on a refine card, <week>:<ticket>, <week>:<ticket>:<n>, <week>:<ticket>:<step>:friction, <week>:opening:<n>, <week>:PASTE:<at>, or <week>:FOCUS:<at>",
+				"not what a Rust Rounds note answers: <round>:<card>, <round>:<card>:<note> on a refine card, <week>:<ticket>, <week>:<ticket>:<n>, <week>:<ticket>:<step>:friction, <week>:opening:<n>, <week>:<ticket>:reading:<n>:<at>, <week>:PASTE:<at>, or <week>:FOCUS:<at>",
 			));
 			None
 		}
@@ -1068,11 +943,13 @@ pub async fn ref_of(conn: &mut SqliteConnection, subject: &str, note_id: &str, o
 
 /// A friction take of a week (RR33, paulgsc/some-ui#4055), as [`week_takes`]
 /// reads it.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct Friction {
 	/// The ticket its `ref` names.
 	pub ticket: String,
-	/// The step of the ticket's flow its `ref` names, one of [`FRICTION_STEPS`].
+	/// The step of the ticket's flow its `ref` names: `read`, `academy` or
+	/// `voice`.
 	pub step: &'static str,
 	/// The take's voice-note id.
 	pub take: String,
@@ -1082,7 +959,8 @@ pub struct Friction {
 
 /// A focus take of a week (RR34, paulgsc/some-ui#4056), as [`week_takes`]
 /// reads it.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct Focus {
 	/// The moment its `ref` names, which the phone and the routine match it by.
 	pub at: String,
@@ -1092,22 +970,46 @@ pub struct Focus {
 	pub recorded_at: String,
 }
 
-/// The takes of a week that answer nothing, as [`week_takes`] reads them.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct WeekTakes {
-	/// Its friction takes (RR33).
-	pub friction: Vec<Friction>,
-	/// Its focus takes (RR34).
-	pub focus: Vec<Focus>,
+/// A reflection said on a reading of a week (RR40, paulgsc/some-ui#4156), as
+/// [`week_takes`] reads it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Reflection {
+	/// The ticket its `ref` names.
+	pub ticket: String,
+	/// The reading's place in its ticket, from 1.
+	pub reading: u8,
+	/// The moment its `ref` names: when the take was started.
+	pub at: String,
+	/// The take's voice-note id.
+	pub take: String,
+	/// When the phone recorded it.
+	pub recorded_at: String,
 }
 
-/// Every friction take (RR33) and focus take (RR34) `subject` holds said in
-/// `week`.
+/// The takes of a week that answer nothing, as [`week_takes`] reads them and
+/// the week's record lists them.
 ///
-/// A friction take is an [`Of::RustRound`] note whose `ref` is
-/// `<week>:<ticket>:<step>:friction` ([`friction_of`]), a focus take one
-/// whose `ref` is `<week>:FOCUS:<at>` ([`focus_of`]). Each list is in the
-/// order they were recorded (as instants, then by id for a tie).
+/// Each list is in the order the takes were recorded, read from the voice
+/// notes and never a send: one said after the deadline is there, and one
+/// deleted from My data is not. None is ever scored.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+pub struct WeekTakes {
+	/// What was in the way, said at a step of a ticket's flow (RR33,
+	/// paulgsc/some-ui#4055; contract epoch 41).
+	pub friction: Vec<Friction>,
+	/// What the owner said to focus on next (RR34, paulgsc/some-ui#4056).
+	pub focus: Vec<Focus>,
+	/// What the owner said while reading (RR40, paulgsc/some-ui#4156;
+	/// contract epoch 44).
+	pub reflections: Vec<Reflection>,
+}
+
+/// Every friction take (RR33), focus take (RR34) and reflection (RR40)
+/// `subject` holds said in `week`.
+///
+/// Each is an [`Of::RustRound`] note whose `ref` is one ([`RustRef`]), listed
+/// in the order they were recorded (as instants, then by id for a tie).
 ///
 /// A note deleted from My data is no longer held, so it is not listed. It
 /// reads the notes, never a send: a take said after the week's deadline
@@ -1134,24 +1036,35 @@ pub async fn week_takes(conn: &mut SqliteConnection, subject: &str, week: &str) 
 	.await?;
 	let mut takes = WeekTakes::default();
 	for note in notes {
-		if let Some((ticket, step)) = friction_of(week, &note.of_ref) {
-			takes.friction.push(Friction {
-				ticket,
+		let (take, recorded_at) = (note.note_id, note.recorded_at);
+		match RustRef::parse(&note.of_ref) {
+			Some(RustRef::Friction { ticket, step, .. }) => takes.friction.push(Friction {
+				ticket: ticket.to_owned(),
 				step,
-				take: note.note_id,
-				recorded_at: note.recorded_at,
-			});
-		} else if let Some(at) = focus_of(week, &note.of_ref) {
-			takes.focus.push(Focus {
-				at,
-				take: note.note_id,
-				recorded_at: note.recorded_at,
-			});
+				take,
+				recorded_at,
+			}),
+			Some(RustRef::Focus { at, .. }) => takes.focus.push(Focus {
+				at: at.to_owned(),
+				take,
+				recorded_at,
+			}),
+			Some(RustRef::Reflection { ticket, reading, at, .. }) => takes.reflections.push(Reflection {
+				ticket: ticket.to_owned(),
+				reading,
+				at: at.to_owned(),
+				take,
+				recorded_at,
+			}),
+			// An answer, a paste's note or a card's: the send, the week's
+			// pastes and the round say those.
+			Some(RustRef::Card { .. } | RustRef::Ticket { .. } | RustRef::Point { .. } | RustRef::Opening { .. } | RustRef::Paste { .. }) | None => {}
 		}
 	}
 	let order = |take: &str, at: &str| (rust_round_repo::time_order_key(at), take.to_owned());
 	takes.friction.sort_by_key(|each| order(&each.take, &each.recorded_at));
 	takes.focus.sort_by_key(|each| order(&each.take, &each.recorded_at));
+	takes.reflections.sort_by_key(|each| order(&each.take, &each.recorded_at));
 	Ok(takes)
 }
 
@@ -1425,8 +1338,8 @@ async fn held_bite(conn: &mut SqliteConnection, subject: &str, note_id: &str) ->
 #[cfg(test)]
 mod tests {
 	use super::{
-		audio_body, audio_head, date_of, day_of, describe, focus_of, friction_of, is_game_ref, is_interview_ref, is_note_id, is_rust_round_ref, put_note, week_takes, whole,
-		AudioHead, Change, Note, Of, Said, SaidBite, VoiceError, MAX_LINE_CHARS, NOTE_CEILING, PLAYED_BACK,
+		audio_body, audio_head, date_of, day_of, describe, is_game_ref, is_interview_ref, is_note_id, put_note, week_takes, whole, AudioHead, Change, Note, Of, Reflection,
+		RustRef, Said, SaidBite, VoiceError, MAX_LINE_CHARS, NOTE_CEILING, PLAYED_BACK,
 	};
 	use sqlx::{sqlite::SqlitePoolOptions, SqlitePool};
 
@@ -2600,8 +2513,10 @@ mod tests {
 			"2026-w46:QM-311:academy:friction",
 			"2026-w46:QM-311:voice:friction",
 			"2026-w46:FOCUS:2026-11-09T17:04:00.000Z",
+			"2026-w46:QM-311:reading:1:2026-11-09T17:04:00.000Z",
+			"2026-w46:QM-311:reading:12:2026-11-09T17:04:00.000Z",
 		] {
-			assert!(is_rust_round_ref(good), "{good}");
+			assert!(RustRef::parse(good).is_some(), "{good}");
 			let note = describe("r1", said_take("rust-round", good), b"said").unwrap();
 			assert_eq!((note.of, note.of_ref.as_str()), (Of::RustRound, good));
 		}
@@ -2650,8 +2565,18 @@ mod tests {
 			"2026-w46:FOCUS:",
 			"2026-w46:FOCUS:2026-11-09T17:04:00Z",
 			"2026-w54:FOCUS:2026-11-09T17:04:00.000Z",
+			"2026-w46:QM-311:reading",
+			"2026-w46:QM-311:reading:2",
+			"2026-w46:QM-311:reading:2:",
+			"2026-w46:QM-311:reading:0:2026-11-09T17:04:00.000Z",
+			"2026-w46:QM-311:reading:02:2026-11-09T17:04:00.000Z",
+			"2026-w46:QM-311:reading:2026-11-09T17:04:00.000Z",
+			"2026-w46:QM-311:reading:2:2026-11-09T17:04:00Z",
+			"2026-w46:QM-311:reading:2:2026-11-09T17:04:00.000Z:1",
+			"2026-w46:QM-311:Reading:2:2026-11-09T17:04:00.000Z",
+			"2026-w54:QM-311:reading:2:2026-11-09T17:04:00.000Z",
 		] {
-			assert!(!is_rust_round_ref(bad), "{bad}");
+			assert_eq!(RustRef::parse(bad), None, "{bad}");
 			let refused = describe("r1", said_take("rust-round", bad), b"said").unwrap_err();
 			assert_eq!(refused.iter().map(|(field, _)| *field).collect::<Vec<_>>(), ["ref"], "{bad}");
 		}
@@ -2741,23 +2666,46 @@ mod tests {
 			"B's own, and none of A's"
 		);
 		assert!(theirs.focus.is_empty());
-		assert_eq!(focus_of("2026-w46", "2026-w46:FOCUS:2026-11-10T10:00:00.000Z").as_deref(), Some("2026-11-10T10:00:00.000Z"));
-		for other in [
-			"2026-w46:PASTE:2026-11-10T10:00:00.000Z",
-			"2026-w47:FOCUS:2026-11-10T10:00:00.000Z",
-			"2026-w46:FOCUS:2026-11-10T10:00:00Z",
+	}
+
+	/// RR40 (paulgsc/some-ui#4156): a week's reflections are its subject's
+	/// Rust Rounds notes said on a reading, `<week>:<ticket>:reading:<n>:<at>`,
+	/// in the order they were recorded, each with what its `ref` names, and
+	/// none is friction or focus.
+	#[tokio::test]
+	async fn a_weeks_reflections_are_its_takes_in_recorded_order() {
+		let pool = pool().await;
+		for (subject, id, of_ref, at) in [
+			(A, "late", "2026-w46:QM-311:reading:1:2026-11-09T11:00:00.000Z", "2026-11-11T11:00:00Z"),
+			(A, "early", "2026-w46:QM-312:reading:2:2026-11-10T11:00:00.000Z", "2026-11-10T11:00:00Z"),
+			(A, "next-week", "2026-w47:QM-311:reading:1:2026-11-17T11:00:00.000Z", "2026-11-17T11:00:00Z"),
+			(A, "answer", "2026-w46:QM-311:2", "2026-11-10T11:00:00Z"),
+			(B, "theirs", "2026-w46:QM-311:reading:1:2026-11-10T11:00:00.000Z", "2026-11-10T11:00:00Z"),
 		] {
-			assert_eq!(focus_of("2026-w46", other), None, "{other}");
+			let said = Said {
+				at: Some(at),
+				..said_take("rust-round", of_ref)
+			};
+			let note = describe(id, said, id.as_bytes()).unwrap();
+			put(&pool, subject, &note, id.as_bytes()).await.unwrap();
 		}
-		assert_eq!(friction_of("2026-w46", "2026-w46:QM-311:voice:friction"), Some((String::from("QM-311"), "voice")));
-		for other in [
-			"2026-w46:QM-311:2",
-			"2026-w47:QM-311:voice:friction",
-			"2026-w46:QM-311:2:friction",
-			"2026-w46:QM-311:2:verdict",
-		] {
-			assert_eq!(friction_of("2026-w46", other), None, "{other}");
-		}
+		let takes = week_takes(&mut pool.acquire().await.unwrap(), A, "2026-w46").await.unwrap();
+		let said = |ticket: &str, reading: u8, at: &str, take: &str, recorded_at: &str| Reflection {
+			ticket: ticket.to_owned(),
+			reading,
+			at: at.to_owned(),
+			take: take.to_owned(),
+			recorded_at: recorded_at.to_owned(),
+		};
+		assert_eq!(
+			takes.reflections,
+			[
+				said("QM-312", 2, "2026-11-10T11:00:00.000Z", "early", "2026-11-10T11:00:00.000Z"),
+				said("QM-311", 1, "2026-11-09T11:00:00.000Z", "late", "2026-11-11T11:00:00.000Z")
+			],
+			"by when recorded, not by the moment the ref names"
+		);
+		assert!(takes.friction.is_empty() && takes.focus.is_empty());
 	}
 
 	/// The rebuild that widened `voice_note` for `rust-round` keeps every note

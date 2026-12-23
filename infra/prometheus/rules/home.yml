@@ -1099,3 +1099,40 @@ groups:
         labels:
           objective: OA8
           says: "Home's {{ $labels.process }} has had a failure open at {{ $labels.step }} for about 2 hours, met again each time home looks and not counted again; what each step means is its line in file_host's failure.rs Step table, and failures_open says how many."
+
+  # The nightly copy of the owner's GitHub repositories, their issues and
+  # their pull requests: paulgsc/dotfiles nixos/github-backup writes these
+  # series to a file after each run, and node_exporter's textfile collector
+  # reads it (../../compose/monitoring.yml). Restoring from it is that
+  # repo's docs/github-backup.md.
+  - name: home-backup
+    rules:
+      - alert: GithubBackupFailed
+        # BK1: the last run finished and could not save this part. It runs
+        # nightly, so this holds until a later night saves it. One alert per
+        # repository and part: one failing does not stop the others.
+        expr: |
+          max by (repo, part) (github_backup_ok) == 0
+        for: 5m
+        labels:
+          objective: BK1
+          says: "Last night's GitHub backup could not save {{ $labels.repo }}'s {{ if eq $labels.part \"code\" }}code, or it has no main any more{{ else }}issues and pull requests{{ end }}. What earlier nights saved is untouched. `journalctl -u github-backup` on home says why."
+      - alert: GithubBackupStale
+        # BK1: a run stamps its end however it went, so 36 hours without one
+        # is a timer that stopped, or a run that hung or was killed. The hour
+        # lets a night missed while home was off catch up after boot.
+        expr: |
+          (time() - max(github_backup_last_run_timestamp_seconds)) > 36 * 3600
+        for: 1h
+        labels:
+          objective: BK1
+          says: "No GitHub backup has finished on home for 36 hours. `systemctl status github-backup.timer github-backup` on home says why."
+      - alert: GithubBackupMissing
+        # BK1: the file is gone, or node_exporter no longer reads it, which
+        # the two above read as nothing wrong. 36 hours, so home can take
+        # this rule before its first backup has run.
+        expr: absent(github_backup_last_run_timestamp_seconds)
+        for: 36h
+        labels:
+          objective: BK1
+          says: "Home has reported nothing about its GitHub backup for 36 hours, so it may not be running. `systemctl status github-backup.timer github-backup` on home says whether it is."

@@ -134,7 +134,7 @@ pub const SUBJECT_SCOPED_TABLES: &[(&str, &str)] = &[
 	),
 	(
 		"mailbox_item",
-		"the files home read from the Jobs mailbox for the owner (paulgsc/some-ui `apps/mailbox`), each a routine's file (the Jobs digest, the reflections routine's word sets, dramas and run records, or a LeetType session file): its bytes as the mailbox held them, its hash, size and sequence number, and when home read it; see docs/identity.md invariant 19",
+		"the files home read from the Jobs mailbox for the owner (paulgsc/some-ui `apps/mailbox`), each a routine's file (such as the Jobs digest, the reflections routine's word sets, dramas and run records, a LeetType session file, a week of Rust Rounds, or the on-call routine's answer to one of the owner's asks, which may hold its reply to a reflection of theirs): its bytes as the mailbox held them, its hash, size and sequence number, and when home read it; see docs/identity.md invariant 19",
 	),
 	(
 		"mailbox_leetype_log",
@@ -281,7 +281,7 @@ pub const SUBJECT_SCOPED_TABLES: &[(&str, &str)] = &[
 	),
 	(
 		"drama_prompt",
-		"each next scene's prompt the owner's phone asked for and sent home (paulgsc/some-ui#2179): the prompt's markdown as written, which holds the scene asked for and the last drama's review in the owner's words, its stamp, and when it reached home; and each Rust Rounds ask for the on-call routine (paulgsc/server#1584): its stamp, whether to try a paste or fold in a focus take, when it is due, and the id of the paste or take; see docs/identity.md invariant 31",
+		"each next scene's prompt the owner's phone asked for and sent home (paulgsc/some-ui#2179): the prompt's markdown as written, which holds the scene asked for and the last drama's review in the owner's words, its stamp, and when it reached home; and each Rust Rounds ask for the on-call routine (paulgsc/server#1584): its stamp, whether to try a paste, fold in a focus take or answer a reflection said on a reading, when it is due, and the id of the paste, take or reflection; see docs/identity.md invariant 31",
 	),
 	(
 		"phrase_hunch",

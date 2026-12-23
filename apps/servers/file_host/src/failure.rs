@@ -299,6 +299,14 @@ steps! {
 	/// read. Removed, it is walked again, a new render, so each render
 	/// rejected is counted once (#809, Codex on #1221).
 	ClipsWalkRejected => Clips, "walk_rejected";
+	/// Open: walk sides given to the render worker whose last attempt failed
+	/// (`<clip>-<side>.failed.log`), tried again by the worker until one is
+	/// made (#809).
+	ClipsWalkFailed => Clips, "walk_failed", open;
+	/// Open: the last prune of template previews could not finish (the drive
+	/// refused a read or a removal), so what it left stays on the drive; the
+	/// next tries again (#1187).
+	PreviewsPrune => TemplatePreview, "prune", open;
 	/// Open: home's deploy record (`state.json`) is there and can't be read
 	/// or parsed. Every sweep meets it again until someone repairs it: envctl
 	/// refuses every on-demand or relayed pass over it and never writes it
@@ -387,6 +395,18 @@ steps! {
 	/// tick could not read (its status folder); the `conversation_render_*`
 	/// gauges are unknown (`NaN`) while it is open.
 	ConversationRendersObserve => ConversationRenders, "observe", open;
+	/// The transcriber's engine failed an attempt at a note (the VAD, its
+	/// state, a language, a decode or its tokens; the cause names which).
+	/// Counted once per attempt (#1184), one storage would not keep included:
+	/// it is made again next pass. A deadline or a shutdown is neither.
+	TranscribeEngine => HomeTranscription, "engine";
+	/// The box failed an attempt before the engine heard it: no scratch
+	/// directory, a file not written or read, or ffmpeg not started or
+	/// killed. Counted once per attempt, kept as `failed`, never as the
+	/// note's own `unreadable` (#1184). At most `ATTEMPTS` a note, unless
+	/// storage does not keep the attempt either (a full drive under both),
+	/// when each pass makes it again and counts it again.
+	TranscribeDecodeHost => HomeTranscription, "decode_host";
 	/// Open: the phrase shelf's intents did not read or embed at start
 	/// (`meaning::MeaningContext::from_config`, paulgsc/server#1261), so the
 	/// phrase lookup answers `503` while the take library's meaning index runs
@@ -402,6 +422,19 @@ steps! {
 	/// restart after the scoreboard dropped it lets it go unread, and its
 	/// bites are then `bite-matched/no_final`'s past a day.
 	GameFeedShortFinal => GameFeed, "short_final", open;
+	/// Open: things the feed asks ESPN for (the scoreboard, a game's summary,
+	/// a team's season) whose newest `200` did not read as what was asked:
+	/// kept raw, and asked again, backing off. ESPN's shape has most likely
+	/// changed, so the plays of a live game are missed meanwhile (#1185). A season
+	/// answered `not_asked` (no game in it, or no team's or another's) is not
+	/// one: out of season that is ordinary, so it is the dashboard's alone. Held until the next read of it, which
+	/// for a season waits out a game followed and its backoff, a day at most.
+	GameFeedUnreadable => GameFeed, "unreadable", open;
+	/// Open: games live by the scoreboard or their own summary whose newest
+	/// summary held no play: its drives missing, or not where the feed reads
+	/// them. A game's first minutes are
+	/// one too, well inside the 2 hours `HomeFailuresOpen` waits (#1185).
+	GameFeedNoPlays => GameFeed, "no_plays", open;
 	/// Open: bites no pass has matched, said more than
 	/// `reconcile::OVERDUE` ago, of a game home fetched but holds no final
 	/// for, so the reconciler skips it every pass (paulgsc/server#1347). In

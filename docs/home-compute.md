@@ -126,6 +126,9 @@ says what holds it, or **Planned** with its issue where nothing does yet.
    abort) leaves no note. One outcome stored falsely was corrected
    with it: a file the mailbox can never take is now `unfit`, final, not
    `refused` and handed again (the coordinator's call on #1192's review).
+   So was a voice note the box failed to decode, now `failed`, not
+   `unreadable`, which blames the note (#1184); ffmpeg that itself runs out
+   of drive still reads as the note's.
    The labels are closed sets (`Process`, the ledger's process ids, and
    `Step`), started at 0 at boot. The cause is logged, so keeping what
    docs/identity.md keeps out of logs out of it is the caller's duty. Held
@@ -156,7 +159,9 @@ says what holds it, or **Planned** with its issue where nothing does yet.
    subject is tried again only at its next eligibility (`no_device_accepted`),
    and a walk render the clips pass rejected and removed (`walk_rejected`);
    a level for either would read 0 at the next pass while nothing was fixed
-   (Codex on #1221). The open steps beyond the mailbox's (#1179, #809): the
+   (Codex on #1221). The open steps beyond the mailbox's (#1179, #809): an
+   ESPN answer that does not read and a live game with no plays (`game-feed`'s
+   `unreadable` and `no_plays`, #1185), the
    call's, the report weeks' and the cards essays' render
    signals a tick could not read (`report-weeks` and `cards-essays`
    `observe`, #1227; each also when its worker's last pass does not
@@ -178,6 +183,9 @@ says what holds it, or **Planned** with its issue where nothing does yet.
    for about 2 hours (1h45m and the 15 minutes its window holds a cleared
    level). One that clears sooner with nothing lost (an ask the routine
    withdrew, an index a newer one replaced) never tells; that is the bound.
+   Two more are open the same way: a walk whose last render failed (`clips`'
+   `walk_failed`, #809) and a prune of previews that could not finish
+   (`template-preview`'s `prune`, #1187).
    A condition nothing can fix is not a level, since it would page for good
    with no action behind it: a held Rust Rounds week that does not read
    stays held (nothing rewrites `mailbox_item`), so it is counted once, as

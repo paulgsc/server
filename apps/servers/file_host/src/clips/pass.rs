@@ -93,6 +93,8 @@ pub(crate) struct Folders {
 	/// Each walk the render worker finished: `<clip>-<side>/walk.json` and
 	/// its snips.
 	pub walk_renders: PathBuf,
+	/// How each walk went: a failed one's `<clip>-<side>.failed.log`.
+	pub walk_status: PathBuf,
 }
 
 /// What a pass did.
@@ -114,6 +116,12 @@ pub(crate) struct Pass {
 	/// Of those, walk sides rejected and removed, so the next pass does not
 	/// meet them: each is counted once, at `walk_rejected`, never held open.
 	pub rejected: usize,
+	/// Walks given to the render worker, not made, whose last attempt failed
+	/// (its `failed.log`, which the worker removes once one is made); `None`
+	/// when the pass got no index to look by, or could not look. A side the
+	/// index names in no shape home takes adds nothing: it is one of
+	/// `failures`, and would else keep every other walk's count unknown.
+	pub walks_failed: Option<usize>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -230,6 +238,7 @@ async fn run_pinned<F: Fetch>(db: &SqlitePool, fetch: &F, folders: &Folders, clo
 			.map(|frame| (frame.clip_id, frame.side, frame.file))
 			.collect()
 	};
+	pass.walks_failed = Some(0);
 	for raw in index.clips {
 		let Some(clip) = serde_json::from_value::<Clip>(raw).ok().filter(|clip| is_plain(&clip.id)) else {
 			pass.failures.push("unreadable");
@@ -320,12 +329,22 @@ async fn walk<F: Fetch>(fetch: &F, at: &Taking<'_>, side: &Side, pass: &mut Pass
 	let made = at.folders.walk_renders.join(&key);
 	match tokio::fs::read(made.join(crate::clips::WALK_FILE)).await {
 		Ok(body) => take_walk(at, side, &made, &body, pass).await,
-		Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-			queue_walk(fetch, at.folders, at.clip, &key, side, pass).await;
-			Ok(())
-		}
-		Err(_) => {
-			pass.failures.push("drive");
+		Err(error) => {
+			let absent = error.kind() == std::io::ErrorKind::NotFound;
+			// Looked for whatever kept `walk.json` from reading: the worker
+			// removes the log once the walk is made.
+			let log = tokio::fs::try_exists(at.folders.walk_status.join(String::from(&key) + ".failed.log")).await;
+			if log.is_err() || !absent {
+				pass.failures.push("drive");
+			}
+			// A log not looked at says nothing: the level is left as it stands.
+			pass.walks_failed = match (pass.walks_failed, log) {
+				(Some(n), Ok(failed)) => Some(n + usize::from(failed)),
+				_ => None,
+			};
+			if absent {
+				queue_walk(fetch, at.folders, at.clip, &key, side, pass).await;
+			}
 			Ok(())
 		}
 	}
@@ -617,6 +636,7 @@ mod tests {
 			frames: root.join("renders/clips"),
 			walks: root.join("clip-walks"),
 			walk_renders: root.join("renders/clip-walk"),
+			walk_status: root.join("renders/clip-walk-worker"),
 		}
 	}
 
@@ -677,6 +697,40 @@ mod tests {
 		clip_frame_repo::held(&mut conn).await.unwrap().into_iter().map(|f| (f.clip_id, f.side, f.file)).collect()
 	}
 
+	/// #809: a walk the render worker could not make is seen by every pass
+	/// until it is made, and not at all by a pass that got no index.
+	#[tokio::test]
+	async fn a_walk_whose_last_attempt_failed_is_counted_until_it_is_made() {
+		let (pool, dir) = (pool().await, tempfile::tempdir().unwrap());
+		let folders = folders(dir.path());
+		let fake = Fake::default();
+		assert_eq!(run_once(&pool, &fake, &folders, &clock).await.unwrap().walks_failed, None, "no index");
+		fake.ok("clips/index.json", walk_index(&["Opens", "Keeps awake"]).as_bytes());
+		fake.ok("clips/ledger-wake/after/sample.json", br#"{"schema":"some-ui.walk-sample/suspender-ledger/1"}"#);
+		assert_eq!(run_once(&pool, &fake, &folders, &clock).await.unwrap().walks_failed, Some(0), "given");
+		std::fs::create_dir_all(&folders.walk_status).unwrap();
+		let log = folders.walk_status.join("ledger-wake-after.failed.log");
+		std::fs::write(&log, b"why").unwrap();
+		for _ in 0..2 {
+			assert_eq!(run_once(&pool, &fake, &folders, &clock).await.unwrap().walks_failed, Some(1), "a level, not a sum");
+		}
+		let unread = folders.walk_renders.join("ledger-wake-after").join(crate::clips::WALK_FILE);
+		std::fs::create_dir_all(&unread).unwrap();
+		let drive = run_once(&pool, &fake, &folders, &clock).await.unwrap();
+		assert_eq!(
+			(drive.walks_failed, drive.failures),
+			(Some(1), vec!["drive"]),
+			"a walk.json that does not read is no walk made"
+		);
+		std::fs::remove_dir(&unread).unwrap();
+		let mut blind = folders.clone();
+		blind.walk_status = log;
+		let unseen = run_once(&pool, &fake, &blind, &clock).await.unwrap();
+		assert_eq!((unseen.walks_failed, unseen.failures), (None, vec!["drive"]), "a folder that does not read says nothing");
+		finish_walk(&folders, &["Opens", "Keeps awake"]);
+		assert_eq!(run_once(&pool, &fake, &folders, &clock).await.unwrap().walks_failed, Some(0), "made");
+	}
+
 	#[tokio::test]
 	async fn each_frame_home_lacks_is_kept_once_as_checked() {
 		let (pool, dir) = (pool().await, tempfile::tempdir().unwrap());
@@ -696,6 +750,7 @@ mod tests {
 		// Given once: the next pass asks for the index alone.
 		let waiting = run_once(&pool, &fake, &folders, &clock).await.unwrap();
 		assert_eq!((waiting.queued, waiting.failures.clone()), (0, vec![]));
+		assert_eq!(waiting.walks_failed, Some(0), "waiting is not failed");
 		assert_eq!(fake.asked(), ["clips/index.json"]);
 
 		// Rendered: its frames are kept, under their names, with a row each.
