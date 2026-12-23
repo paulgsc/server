@@ -809,12 +809,13 @@ pub struct Heard {
 /// waits for words that never come (paulgsc/server#1669; first for a Rust
 /// Rounds or interview take, paulgsc/server#908, HEARD1): one
 /// home found silent, or heard as nothing but blank text (paulgsc/server#913),
-/// judged `nothing_said`, while no model has heard words in it, and one every attempt failed on as
-/// its last attempt (judged `failed`) while no model has ended the note, so
-/// neither is ever filed after, and numbered above, a hearing; each with no
-/// text and no language, its verdict saying which. Blank is [`BLANK`]'s, as
-/// `judge`'s is: Unicode white space. One judged otherwise, or kept before
-/// verdicts were, is never filed; a failure is filed once judged
+/// not judged otherwise than `nothing_said` (one kept before verdicts were
+/// has no verdict), while no model has heard words in it, and one every
+/// attempt failed on as its last attempt (judged `failed`) while no model
+/// has ended the note, so neither is ever filed after, and numbered above, a
+/// hearing; each with no text and no language, its verdict saying which.
+/// Blank is [`BLANK`]'s, as `judge`'s is: Unicode white space. One judged
+/// otherwise is never filed; a failure is filed once judged
 /// (20261122004001 judged those that ran out before verdicts were). Only
 /// a note said for a kind a routine reads is one (`reflection`, `jobs`,
 /// `scene`, `studio`, `rust-round`, which a Rust Rounds tutor reads:
@@ -853,10 +854,10 @@ pub async fn unfiled_transcripts(conn: &mut SqliteConnection, subject: &str, lim
 		     AND ((heard.outcome = 'heard'
 		           AND trim(heard.text, char(9, 10, 11, 12, 13, 32, 133, 160, 5760, 8192, 8193, 8194, 8195, 8196, 8197, 8198, 8199, 8200, 8201, 8202, 8232, 8233, 8239, 8287, 12288)) <> '')
 		          OR ((heard.outcome = 'silent' OR (heard.outcome = 'heard' AND trim(heard.text, char(9, 10, 11, 12, 13, 32, 133, 160, 5760, 8192, 8193, 8194, 8195, 8196, 8197, 8198, 8199, 8200, 8201, 8202, 8232, 8233, 8239, 8287, 12288)) = ''))
-		              AND EXISTS (
+		              AND NOT EXISTS (
 		                SELECT 1 FROM voice_transcript_verdict AS judged
 		                WHERE judged.subject_id = heard.subject_id AND judged.note_id = heard.note_id
-		                  AND judged.model = heard.model AND judged.attempt = heard.attempt AND judged.verdict = 'nothing_said')
+		                  AND judged.model = heard.model AND judged.attempt = heard.attempt AND judged.verdict <> 'nothing_said')
 		              AND NOT EXISTS (
 		                SELECT 1 FROM voice_transcript AS spoken
 		                WHERE spoken.subject_id = heard.subject_id AND spoken.note_id = heard.note_id
@@ -2748,7 +2749,7 @@ mod tests {
 	}
 
 	#[tokio::test]
-	async fn only_heard_transcripts_wait_to_be_filed_oldest_first() {
+	async fn transcripts_wait_to_be_filed_oldest_first() {
 		let pool = pool().await;
 		heard(&pool, A, ("n2", "small", 1), "heard", Some("둘"), "2026-10-25T09:02:00.000Z").await;
 		heard(&pool, A, ("n1", "small", 1), "failed", None, "2026-10-25T09:00:00.000Z").await;
@@ -2758,13 +2759,17 @@ mod tests {
 		heard(&pool, B, ("n9", "small", 1), "heard", Some("b"), "2026-10-25T09:00:00.000Z").await;
 		assert_eq!(
 			unfiled(&pool, A).await,
-			[(String::from("n1"), String::from("small")), (String::from("n2"), String::from("small"))],
-			"oldest heard first; never an attempt to be made again, a silence or blanks no verdict was given on, nor another subject's"
+			["n1", "n2", "n3", "n4"].map(|note| (String::from(note), String::from("small"))),
+			"oldest heard first, a silence and blanks kept before verdicts were among them; never an attempt to be made again, nor another subject's"
 		);
 		let all = unfiled_transcripts(&mut pool.acquire().await.unwrap(), A, 10).await.unwrap();
 		assert_eq!((all[0].text.as_str(), all[0].language.as_deref().unwrap(), all[0].of_kind.as_str()), ("하나", "ko", "jobs"));
 		file_next(&pool, A, "n1", "small").await.unwrap();
-		assert_eq!(unfiled(&pool, A).await, [(String::from("n2"), String::from("small"))], "a filed one waits no more");
+		assert_eq!(
+			unfiled(&pool, A).await,
+			["n2", "n3", "n4"].map(|note| (String::from(note), String::from("small"))),
+			"a filed one waits no more"
+		);
 	}
 
 	/// A game bite leaves home only in the weekly bundle, and a soundbite, a

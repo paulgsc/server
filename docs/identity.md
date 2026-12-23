@@ -1154,7 +1154,8 @@ nowhere is marked as such and belongs to review.
       these kinds home found silent, or every attempt failed on
       while no model has heard it, is filed too, with no text, no words and
       no language beside its `nothing_said` or `failed` verdict, so no
-      routine waits for words that never come (paulgsc/server#1669). All as `transcript-<note>-<n>.json` in
+      routine waits for words that never come (paulgsc/server#1669; a silence
+      kept before verdicts were is filed as `nothing_said`, and none is stored). All as `transcript-<note>-<n>.json` in
       `some-ui.voice-transcript/1`: the note's id, what it was said for and
       which one, when it was recorded, the text, its language and model, and
       when home heard it. That is text; nothing in it points at audio, and the
