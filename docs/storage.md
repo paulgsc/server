@@ -112,12 +112,11 @@ largest of the set before, and a pass that works one out logs its name at
 warm, and a release build on 2026-10-29 at 270 to 340 ms for a 1.09 GB file.
 Cold, on home's NTFS drive, it is far slower: 5 to 22 minutes for
 `game_feed_body` alone in December 2026, which is what outgrew the deadline
-(#1665). The rest is not timed on home yet. Its pages lie scattered between
-the feed's bodies, so a cold read may cost a seek a page, far slower for each
-byte than the bodies; what is known is that all of it and 11 GiB of bodies
-were read inside 5 minutes on 2026-12-12.
-`storage_sample_last_pass_duration_seconds` says what it takes. The 10 s
-header read took about 0.15 ms.
+(#1665). The rest, some 60 MiB, took 212 s on 2026-12-24, 171 s on the 25th and
+76 s on the 28th (#1743). Its pages lie scattered between the feed's bodies, so
+a cold read may cost a seek a page, far slower for each byte than the bodies.
+`storage_sample_last_pass_duration_seconds` says what it takes. The 10 s header
+read took about 0.15 ms.
 
 **The budget:**
 

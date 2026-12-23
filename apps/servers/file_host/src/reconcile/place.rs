@@ -787,7 +787,7 @@ enum Settled {
 /// Everything placing a day bite reads, whatever the teams chosen: what a
 /// prune compares, over every body and over only what would stay
 /// ([`super::prune`]).
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct Placing(Basis);
 
 impl Placing {

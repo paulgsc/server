@@ -168,8 +168,7 @@ async fn let_the_summary_go(db: &SqlitePool) {
 /// What a prune of the game's summary would leave.
 async fn let_the_answer_go(db: &SqlitePool) {
 	sqlx::raw_sql(
-		"PRAGMA foreign_keys = OFF;
-		 DROP TRIGGER game_feed_body_no_delete;
+		"DROP TRIGGER game_feed_body_goes_once_kept;
 		 DELETE FROM game_feed_body WHERE sha256 = (SELECT sha256 FROM game_feed_response WHERE kind = 'summary');",
 	)
 	.execute(db)

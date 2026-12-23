@@ -1,6 +1,6 @@
 //! What a prune of the saved ESPN answers would let go, and a check that every
 //! bite that reads does so the same without it (paulgsc/server#1668).
-//! **It deletes nothing.**
+//! And the prune itself ([`carry_out`]), of one list the owner has said yes to.
 //!
 //! The owner, 2026-12-23: "everything is thrown away other than the things I
 //! generated". A live game's summary is a new body at nearly every play, and
@@ -67,10 +67,12 @@
 //!
 //! The list and the check read one snapshot, so a game the feed is following cannot change
 //! between the two runs, nor an answer fetched meanwhile count as one to go.
-//! Whatever deletes by this rule must build it in the transaction it deletes
-//! in, for the same reason.
+//! A prune makes the list before it deletes, holding no lock, and then asks at
+//! each transaction what could have changed since: a game that nears, a bite, or
+//! an answer that names a body again.
 //!
-//! The connection is opened read-only; its temporary tables are its own.
+//! The dry run's connection is opened read-only; its temporary tables are its
+//! own.
 //! What it prints is counts, bytes and ESPN's game ids: nobody's words, and
 //! no note's id.
 
@@ -82,10 +84,15 @@ use super::{
 use crate::game_feed::pass::POST_GRACE;
 use chrono::{DateTime, SecondsFormat, TimeDelta, Utc};
 use game_feed_repo::Proof;
+use nfl_feed::{scoreboard::Game, GameState};
 use scenario_engine::ENGINE_VERSION;
 use sha2::{Digest, Sha256};
 use sqlx::{sqlite::SqliteConnectOptions, ConnectOptions, Connection, Row, SqliteConnection};
-use std::{fmt, str::FromStr, time::Duration};
+use std::{
+	fmt, io,
+	str::FromStr,
+	time::{Duration, Instant},
+};
 use voice_repo::bite_match::{self, GameBite, Match, Method};
 
 /// How far either side of a bite its game's summaries stay. Policy: past the
@@ -97,6 +104,38 @@ const RECENT: TimeDelta = TimeDelta::days(7);
 
 /// How many of the things not read a dry run says, the commonest first.
 const UNREAD_SAID: usize = 60;
+
+/// The most one transaction of a prune lets go, in bytes of bodies and in time.
+///
+/// The server's own writes wait while it holds the write lock, and give up
+/// after 5 s (`db::connect_options`). Whichever comes first ends it. Policy.
+const BATCH: Batch = Batch {
+	bytes: 50_000_000,
+	held: Duration::from_millis(500),
+};
+
+/// How long it rests after each, so the server's own writes go between. Policy.
+const REST: Duration = Duration::from_millis(if cfg!(test) { 20 } else { 250 });
+
+/// How long a prune waits for the server to finish a write.
+const WAIT: Duration = Duration::from_secs(60);
+
+/// How long before a kickoff a prune may no longer start: it reads and frees
+/// some 18 GB. Policy.
+const BEFORE_KICKOFF: TimeDelta = TimeDelta::hours(2);
+
+/// How old the scoreboard may be that says no game is near: the feed asks for
+/// one at least once a day (`game_feed`), so an older one is a feed that is
+/// off or refused, and says nothing of today. Policy.
+const BOARD_AGE: TimeDelta = TimeDelta::hours(36);
+
+/// Where one transaction of a prune ends: once it has let this much go, or has
+/// held the write lock this long.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct Batch {
+	pub bytes: i64,
+	pub held: Duration,
+}
 
 /// One game's summaries.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -127,6 +166,8 @@ pub struct Plan {
 	/// The time the list is as of, and its name: `<time> <hash>`. `None` when
 	/// the run did not hold ([`Plan::holds`]): then there is no list to act on.
 	pub code: Option<String>,
+	/// What the prune itself needs of the run.
+	basis: Basis,
 	/// Every body that stays, scoreboards and seasons included.
 	pub stays: Weight,
 	pub goes: Weight,
@@ -158,6 +199,17 @@ pub struct Plan {
 	pub records: Records,
 }
 
+/// What a run was made from, for a prune to act on.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+struct Basis {
+	/// Every body that would go, and its bytes.
+	goes: Vec<(String, i64)>,
+	/// The newest answer the run saw.
+	newest: i64,
+	games: Vec<String>,
+	reading: Reading,
+}
+
 /// How many of the owner's own records there are, for the owner to check
 /// against what they remember: none is read by a prune but to be kept near.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -173,6 +225,9 @@ pub struct Records {
 	pub deleted_game_recordings: i64,
 	/// Every kind of recording home holds, and how many.
 	pub by_kind: Vec<(String, i64)>,
+	/// A hash of which bites and recordings of them there are, and of the
+	/// newest match and mapping: one gone as another comes changes no count.
+	which: String,
 }
 
 impl fmt::Display for Plan {
@@ -257,8 +312,299 @@ pub async fn plan_at(database_url: &str, now: DateTime<Utc>) -> Result<Plan, Voi
 	Ok(plan)
 }
 
+/// What a prune did.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct LetGo {
+	pub gone: Weight,
+	/// Of the list, what stayed.
+	pub left: Weight,
+	/// Why it stopped before the end of the list, if it did.
+	pub stopped: Option<String>,
+	/// The readings of a game or a bite that differ from before it: any is a
+	/// fault. `None` when they could not be compared: it stopped, or a bite or
+	/// a match has come since.
+	pub differ: Option<usize>,
+}
+
+impl LetGo {
+	/// Say `why` too, after why it stopped already, if it had.
+	fn also(&mut self, why: &str) {
+		self.stopped = Some(self.stopped.take().map_or_else(|| why.to_owned(), |first| [&first, "; and ", why].concat()));
+	}
+
+	/// Whether it got to the end of the list, where only a body fetched again
+	/// stays, and every game and bite was read again and reads as before.
+	///
+	/// # Errors
+	/// What is not so, in words: a run that was not compared is not one that
+	/// was checked.
+	pub const fn whole(&self) -> Result<(), &'static str> {
+		match (&self.stopped, self.differ) {
+			(Some(_), _) => Err("stopped: see above for what had gone"),
+			(None, None) => Err("it got to the end of the list, but what was read before can no longer be compared, by a new list neither: a bite, a recording or a match came or went meanwhile. What the run proved before it let anything go still stands"),
+			(None, Some(0)) => Ok(()),
+			(None, Some(_)) => Err("something reads otherwise than before"),
+		}
+	}
+}
+
+impl fmt::Display for LetGo {
+	fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+		writeln!(f, "gone: {}", self.gone)?;
+		writeln!(f, "left of the list: {}", self.left)?;
+		if let Some(why) = &self.stopped {
+			writeln!(f, "stopped: {why}")?;
+		}
+		match self.differ {
+			Some(differ) => writeln!(f, "games and bites that read otherwise than before: {differ}")?,
+			None => writeln!(f, "games and bites not compared with before: a bite or a match came meanwhile, or it stopped")?,
+		}
+		writeln!(f, "the file is as large as before: the room is free inside it")
+	}
+}
+
+/// Why a prune let nothing go.
+#[derive(Debug, thiserror::Error)]
+pub enum Refused {
+	#[error("that is not a list's code: <time> <hash>, as --game-feed-prune-plan prints it")]
+	NotACode,
+	#[error("a game is in play or starts within two hours, or no scoreboard of the last 36 hours says")]
+	Game,
+	#[error("home holds no bite, or something would read differently or is not kept yet")]
+	DoesNotHold,
+	#[error("this is another list than the one said yes to: something has come since")]
+	AnotherList,
+	#[error(transparent)]
+	Storage(#[from] VoiceError),
+}
+
+impl From<sqlx::Error> for Refused {
+	fn from(err: sqlx::Error) -> Self {
+		Self::Storage(err.into())
+	}
+}
+
+/// Let go the one list `approved` names, in the database at `database_url`.
+///
+/// # Errors
+/// [`Refused`], and then nothing has gone. A failure once something has is
+/// [`LetGo::stopped`].
+pub async fn carry_out_at(database_url: &str, approved: &str) -> Result<LetGo, Refused> {
+	let mut conn = crate::db::connect_options(database_url)?.busy_timeout(WAIT).connect().await?;
+	let mut done = carry_out(&mut conn, approved, Utc::now, BATCH, |gone| {
+		use std::io::Write as _;
+		writeln!(std::io::stderr(), "gone so far: {gone}")
+	})
+	.await?;
+	// No refusal: what went has gone.
+	if let Err(err) = conn.close().await {
+		done.also(&["the database did not close: ", &err.to_string()].concat());
+	}
+	Ok(done)
+}
+
+/// Make the run again as of `approved`'s time, and let its list go if it holds
+/// and is the one `approved` names.
+///
+/// The proof and the list are made before the first delete, holding no write
+/// lock. Then a transaction for each `batch`. Before each it asks again whether
+/// a game is near, and in each whether a bite, a recording or a match has come
+/// or gone since the list was made: then it stops, and what is left is another
+/// list. A body fetched again since stays (`game_feed_repo::let_go`). `tell`
+/// is told what has gone after each, so a run that is killed has said it.
+/// After it, every game and bite is read again as before it.
+pub(super) async fn carry_out(
+	conn: &mut SqliteConnection,
+	approved: &str,
+	now: impl Fn() -> DateTime<Utc>,
+	batch: Batch,
+	tell: impl FnMut(Weight) -> io::Result<()>,
+) -> Result<LetGo, Refused> {
+	let Some((time, _)) = approved.split_once(' ') else { return Err(Refused::NotACode) };
+	let Ok(as_of) = DateTime::parse_from_rfc3339(time) else { return Err(Refused::NotACode) };
+	let as_of = as_of.to_utc();
+	if as_of > now() {
+		return Err(Refused::NotACode);
+	}
+	if !clear_of_games(conn, now()).await? {
+		return Err(Refused::Game);
+	}
+	let run = plan(conn, as_of).await?;
+	let Some(code) = &run.code else { return Err(Refused::DoesNotHold) };
+	if code != approved {
+		return Err(Refused::AnotherList);
+	}
+
+	let list = run.basis.goes.iter().fold(Weight::default(), |all, (_, bytes)| Weight {
+		bodies: all.bodies + 1,
+		bytes: all.bytes + bytes,
+	});
+	let mut done = LetGo::default();
+	match let_list_go(conn, &run, batch, now, tell, &mut done.gone).await {
+		Ok(stopped) => done.stopped = stopped.map(String::from),
+		Err(err) if done.gone.bodies == 0 => return Err(err.into()),
+		// Each transaction before it stands, so what went is said.
+		Err(err) => done.stopped = Some(err.to_string()),
+	}
+	done.left = list.less(done.gone);
+	if done.stopped.is_none() {
+		// Everything has gone: a failure here is no refusal either.
+		match differs(conn, &run, as_of).await {
+			Ok(differ) => done.differ = differ,
+			Err(err) => done.stopped = Some(["all of the list went, but the games and bites could not be read again: ", &err.to_string()].concat()),
+		}
+	}
+	Ok(done)
+}
+
+/// Let `run`'s list go, adding each transaction to `gone` once it stands and
+/// then telling it. Returns why it stopped before the end, if it did.
+///
+/// Freeing a body reads each of its pages, and on home's disk that is most of
+/// the work, so a transaction's bodies are read before it, while the server can
+/// still write.
+async fn let_list_go(
+	conn: &mut SqliteConnection,
+	run: &Plan,
+	batch: Batch,
+	now: impl Fn() -> DateTime<Utc>,
+	mut tell: impl FnMut(Weight) -> io::Result<()>,
+	gone: &mut Weight,
+) -> Result<Option<&'static str>, VoiceError> {
+	let mut left = run.basis.goes.as_slice();
+	while !left.is_empty() {
+		if !clear_of_games(conn, now()).await? {
+			return Ok(Some(
+				"a game is in play or starts within two hours, or no scoreboard of the last 36 hours says: make a new list for the rest",
+			));
+		}
+		let (mut next, mut bytes) = (0, 0);
+		for (_, size) in left {
+			if bytes >= batch.bytes {
+				break;
+			}
+			bytes += size;
+			next += 1;
+		}
+		for (body, _) in &left[..next] {
+			sqlx::query("SELECT body FROM game_feed_body WHERE sha256 = ?1")
+				.bind(body)
+				.fetch_optional(&mut *conn)
+				.await?;
+		}
+
+		let mut tx = conn.begin_with("BEGIN IMMEDIATE").await?;
+		let held = Instant::now();
+		if !run.records.same_bites(&records(&mut tx).await?) {
+			return Ok(Some("a bite, a recording or a match came or went since the list was made: make a new list for the rest"));
+		}
+		let (mut went, mut looked) = (Weight::default(), 0);
+		for (body, bytes) in &left[..next] {
+			if game_feed_repo::let_go(&mut tx, body, run.basis.newest).await? {
+				went.bodies += 1;
+				went.bytes += bytes;
+			}
+			looked += 1;
+			if held.elapsed() >= batch.held {
+				break;
+			}
+		}
+		tx.commit().await?;
+		left = &left[looked..];
+		gone.bodies += went.bodies;
+		gone.bytes += went.bytes;
+		if tell(*gone).is_err() {
+			return Ok(Some("nobody can be told how much has gone"));
+		}
+		tokio::time::sleep(REST).await;
+	}
+	Ok(None)
+}
+
+/// How many games and bites read otherwise than in `run`, in one snapshot, over
+/// the answers there were then: one fetched since would alone read otherwise,
+/// and the feed fetches all the while. `None` when a bite or a match has come
+/// or gone since.
+async fn differs(conn: &mut SqliteConnection, run: &Plan, as_of: DateTime<Utc>) -> Result<Option<usize>, VoiceError> {
+	let mut tx = conn.begin().await?;
+	if !run.records.same_bites(&records(&mut tx).await?) {
+		return Ok(None);
+	}
+	answers_until(&mut tx, run.basis.newest).await?;
+	let after = read(&mut tx, &run.basis.games, as_of).await?;
+	tx.rollback().await?;
+	Ok(Some(run.basis.reading.differs_from(&after)))
+}
+
+/// From here `conn` reads only the answers up to `newest`, and what they told,
+/// as [`shadow`] hides bodies.
+async fn answers_until(conn: &mut SqliteConnection, newest: i64) -> Result<(), VoiceError> {
+	sqlx::query("CREATE TEMP TABLE prune_newest AS SELECT ?1 AS response_id")
+		.bind(newest)
+		.execute(&mut *conn)
+		.await?;
+	sqlx::raw_sql(
+		"CREATE TEMP VIEW game_feed_response AS SELECT * FROM main.game_feed_response WHERE response_id <= (SELECT response_id FROM temp.prune_newest);
+		 CREATE TEMP VIEW game_feed_play AS SELECT * FROM main.game_feed_play WHERE response_id <= (SELECT response_id FROM temp.prune_newest);
+		 CREATE TEMP VIEW game_feed_state AS SELECT * FROM main.game_feed_state WHERE response_id <= (SELECT response_id FROM temp.prune_newest);",
+	)
+	.execute(&mut *conn)
+	.await?;
+	Ok(())
+}
+
+/// Whether the newest scoreboard says no game is in play at `now` or soon
+/// after. Not when there is none of the last [`BOARD_AGE`], when now is not in
+/// its week, when it lists no game, or when it leaves unsaid of any whether it
+/// is on: one postponed may be back on. One it has not called begun is taken
+/// to be over [`POST_GRACE`] after its kickoff. Nor when the feed's own newest answers
+/// say a game is on, which a board may not list (one moved past its week).
+pub(super) async fn clear_of_games(conn: &mut SqliteConnection, now: DateTime<Utc>) -> Result<bool, VoiceError> {
+	let at = stamp(now);
+	let on: bool = sqlx::query_scalar(
+		"SELECT EXISTS (SELECT 1 FROM (SELECT response_id, fetched_at FROM game_feed_response ORDER BY response_id DESC LIMIT 1000) r
+		   JOIN game_feed_state s ON s.response_id = r.response_id WHERE s.state = 'in' AND r.fetched_at >= ?1)",
+	)
+	.bind(stamp(now - TimeDelta::minutes(30)))
+	.fetch_one(&mut *conn)
+	.await?;
+	if on {
+		return Ok(false);
+	}
+	let fetched: Option<String> = sqlx::query_scalar("SELECT MAX(fetched_at) FROM game_feed_response WHERE kind = 'scoreboard' AND status = 200 AND fetched_at <= ?1")
+		.bind(&at)
+		.fetch_one(&mut *conn)
+		.await?;
+	if fetched.is_none_or(|fetched| fetched < stamp(now - BOARD_AGE)) {
+		return Ok(false);
+	}
+	let Some(week) = game_feed_repo::week(conn, &at).await? else { return Ok(false) };
+	let clear = |game: &Game| match game.status.state {
+		Some(GameState::Post) => game.status.is_final(),
+		Some(GameState::In) => false,
+		Some(GameState::Pre) | None => game.kickoff.is_some_and(|kickoff| now < kickoff - BEFORE_KICKOFF || now - kickoff >= POST_GRACE),
+	};
+	let its_week = week.calendar.as_ref().and_then(|calendar| calendar.weeks.iter().find(|held| held.is_of(&week)));
+	Ok(its_week.is_some_and(|held| held.holds(now)) && week.skipped == 0 && !week.games.is_empty() && week.games.iter().all(clear))
+}
+
+impl Records {
+	/// Whether `other` counts the same bites, recordings of them and matches,
+	/// and they are the same ones: other kinds of recording may come and go.
+	fn same_bites(&self, other: &Self) -> bool {
+		self.game_recordings == other.game_recordings
+			&& self.without_bite == other.without_bite
+			&& self.bites == other.bites
+			&& self.without_recording == other.without_recording
+			&& self.matches == other.matches
+			&& self.mappings == other.mappings
+			&& self.deleted_game_recordings == other.deleted_game_recordings
+			&& self.which == other.which
+	}
+}
+
 /// What the bites and games read, over the bodies `conn` sees.
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(super) struct Reading {
 	/// Whether each game's whole final is held.
 	finals: Vec<bool>,
@@ -270,6 +616,13 @@ pub(super) struct Reading {
 }
 
 impl Reading {
+	/// How many readings of a game or a bite are otherwise in `after`.
+	fn differs_from(&self, after: &Self) -> usize {
+		differing(&self.finals, &after.finals)
+			+ differing(&self.matches().collect::<Vec<_>>(), &after.matches().collect::<Vec<_>>())
+			+ differing(&self.placings().collect::<Vec<_>>(), &after.placings().collect::<Vec<_>>())
+	}
+
 	/// Every match, of the bites games hold and then of the others.
 	fn matches(&self) -> impl Iterator<Item = &Match> {
 		let days = self.days.iter().flat_map(|(_, matched)| matched);
@@ -287,8 +640,9 @@ impl Reading {
 /// # Errors
 /// Any storage failure.
 pub(crate) async fn plan(conn: &mut SqliteConnection, now: DateTime<Utc>) -> Result<Plan, VoiceError> {
-	// Both tables only grow, so this holds for the snapshot after it, and
-	// reading every answer does not hold one.
+	// Rows are only added, or let go by a prune, which the proof allows for:
+	// so it holds for the snapshot after it, and reading every answer does not
+	// hold one.
 	let mut plan = Plan {
 		proof: game_feed_repo::prove(conn).await?,
 		..Plan::default()
@@ -303,6 +657,13 @@ pub(crate) async fn plan(conn: &mut SqliteConnection, now: DateTime<Utc>) -> Res
 	let after = read(&mut tx, &games, now).await?;
 	plan.compare(&before, &after);
 	plan.code = plan.holds().then(|| code(now, game_feed_repo::READING, ENGINE_VERSION, &goes));
+	let newest: Option<i64> = sqlx::query_scalar("SELECT MAX(response_id) FROM game_feed_response").fetch_one(&mut *tx).await?;
+	plan.basis = Basis {
+		goes,
+		newest: newest.unwrap_or_default(),
+		games,
+		reading: before,
+	};
 	tx.rollback().await?;
 	Ok(plan)
 }
@@ -451,6 +812,20 @@ async fn records(conn: &mut SqliteConnection) -> Result<Records, VoiceError> {
 	)
 	.fetch_one(&mut *conn)
 	.await?;
+	let keys: Vec<String> = sqlx::query_scalar(
+		"SELECT 'recording ' || subject_id || ' ' || note_id FROM voice_note WHERE of_kind = 'game'
+		 UNION ALL SELECT 'bite ' || subject_id || ' ' || note_id FROM game_bite
+		 UNION ALL SELECT 'match ' || COALESCE(MAX(match_id), 0) FROM bite_match
+		 UNION ALL SELECT 'mapping ' || COALESCE(MAX(mapping_id), 0) FROM bite_mapping
+		 ORDER BY 1",
+	)
+	.fetch_all(&mut *conn)
+	.await?;
+	let mut which = Sha256::new();
+	for key in keys {
+		which.update(key);
+		which.update([0]);
+	}
 	let by_kind = sqlx::query_as("SELECT of_kind, COUNT(*) FROM voice_note GROUP BY of_kind ORDER BY of_kind")
 		.fetch_all(&mut *conn)
 		.await?;
@@ -463,6 +838,7 @@ async fn records(conn: &mut SqliteConnection) -> Result<Records, VoiceError> {
 		mappings: row.try_get("mappings")?,
 		deleted_game_recordings: row.try_get("deleted_game_recordings")?,
 		by_kind,
+		which: hex::encode(which.finalize()),
 	})
 }
 
@@ -496,23 +872,26 @@ async fn keep_newest_by(conn: &mut SqliteConnection, game: &str, at: &str) -> Re
 }
 
 /// Every body that would go, in order.
-async fn goes(conn: &mut SqliteConnection) -> Result<Vec<String>, VoiceError> {
+async fn goes(conn: &mut SqliteConnection) -> Result<Vec<(String, i64)>, VoiceError> {
 	Ok(
-		sqlx::query_scalar("SELECT sha256 FROM game_feed_body WHERE sha256 NOT IN (SELECT sha256 FROM temp.prune_keep) ORDER BY sha256")
-			.fetch_all(&mut *conn)
-			.await?,
+		sqlx::query_as(
+			"SELECT b.sha256, COALESCE((SELECT r.size FROM game_feed_response r WHERE r.sha256 = b.sha256 LIMIT 1), 0) FROM game_feed_body b
+			 WHERE b.sha256 NOT IN (SELECT sha256 FROM temp.prune_keep) ORDER BY b.sha256",
+		)
+		.fetch_all(&mut *conn)
+		.await?,
 	)
 }
 
 /// The name of the list `goes` as of `now`, under the versions of the reading
 /// and of the engine that decided it.
-fn code(now: DateTime<Utc>, reading: i64, engine: u32, goes: &[String]) -> String {
+fn code(now: DateTime<Utc>, reading: i64, engine: u32, goes: &[(String, i64)]) -> String {
 	let now = stamp(now);
 	let mut hash = Sha256::new();
 	hash.update(&now);
 	hash.update(reading.to_be_bytes());
 	hash.update(engine.to_be_bytes());
-	for body in goes {
+	for (body, _) in goes {
 		hash.update(body);
 	}
 	[now.as_str(), " ", hex::encode(hash.finalize()).as_str()].concat()
@@ -675,9 +1054,7 @@ impl Plan {
 		self.matches = matches.len();
 		self.unread = matches.iter().filter(|matched| matches!(matched.method, Method::NotAPlay | Method::NoScenario)).count();
 		self.placings = before.days.len();
-		self.differ = differing(&before.finals, &after.finals)
-			+ differing(&matches, &after.matches().collect::<Vec<_>>())
-			+ differing(&before.placings().collect::<Vec<_>>(), &after.placings().collect::<Vec<_>>());
+		self.differ = before.differs_from(after);
 	}
 }
 
@@ -692,13 +1069,13 @@ fn stamp(at: DateTime<Utc>) -> String {
 
 #[cfg(test)]
 mod tests {
-	use super::code;
+	use super::{code, LetGo};
 	use chrono::DateTime;
 
 	#[test]
 	fn a_code_is_of_its_time_its_versions_and_its_list() {
 		let at = |second| DateTime::from_timestamp(second, 0).unwrap();
-		let [a, b] = ["a", "b"].map(String::from);
+		let [a, b] = ["a", "b"].map(|body| (String::from(body), 1));
 		let first = code(at(1), 1, 1, &[a.clone(), b.clone()]);
 		assert_eq!(code(at(1), 1, 1, &[a.clone(), b.clone()]), first);
 		for other in [
@@ -709,5 +1086,27 @@ mod tests {
 		] {
 			assert_ne!(other.split_once(' ').unwrap().1, first.split_once(' ').unwrap().1);
 		}
+	}
+
+	#[test]
+	fn a_prune_is_whole_only_when_compared_and_the_same() {
+		let done = |stopped: Option<&str>, differ| LetGo {
+			stopped: stopped.map(String::from),
+			differ,
+			..LetGo::default()
+		};
+		assert!(done(None, Some(0)).whole().is_ok());
+		for not in [done(None, None), done(None, Some(1)), done(Some("a bite came"), None)] {
+			assert!(not.whole().is_err(), "{not}");
+		}
+	}
+
+	#[test]
+	fn a_prune_that_stopped_and_did_not_close_says_both() {
+		let mut done = LetGo::default();
+		done.also("a bite came");
+		assert_eq!(done.stopped.as_deref(), Some("a bite came"));
+		done.also("the database did not close");
+		assert_eq!(done.stopped.as_deref(), Some("a bite came; and the database did not close"));
 	}
 }

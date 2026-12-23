@@ -284,6 +284,13 @@ pub struct Config {
 	#[arg(long, default_value_t = false, conflicts_with_all = ["migrate", "job"], help_heading = "Game feed")]
 	pub game_feed_prune_plan: bool,
 
+	/// Let go of the one list `--game-feed-prune-plan` printed this code for,
+	/// `"<time> <hash>"`, then exit (`reconcile::prune::carry_out`,
+	/// paulgsc/server#1668). It deletes for good, on the owner's yes to that
+	/// list: it makes the list again, and refuses any other.
+	#[arg(long, value_name = "CODE", conflicts_with_all = ["migrate", "job", "game_feed_prune_plan"], help_heading = "Game feed")]
+	pub game_feed_prune: Option<String>,
+
 	/// Run one job that runs alone instead of serving (`job`, S15 #1280):
 	/// its own compose service on this image (`infra/compose/file_host.yml`),
 	/// serving only its `/metrics` and `/ready`.
