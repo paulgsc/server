@@ -22,16 +22,28 @@ socket:
 # was, a deleted account's rows included, and every transaction after it up
 # to the next is kept beside it, so any moment within the retention can be
 # restored (`litestream restore -timestamp` or `-txid`). A snapshot older
-# than the retention is deleted, with the transactions that lead up to the
-# next one; the newest is always kept. So a deleted account's rows leave the
-# replica one retention after the snapshot that last held them.
+# than the retention is deleted, and the transactions between it and the next
+# one when that one goes, a day later; the newest is always kept. So a
+# deleted account's rows leave the replica a day after the last snapshot that
+# held them does.
 #
 # A snapshot it was stopped while writing (.ltx.tmp) is not one of these and
 # never ages out: start.sh removes it at the next start.
 #
-# The numbers are policy, the owner's (C1623, agreed 2026-11-28): a snapshot
-# a day, kept 3 days. A migration's backup (its TXID) then restores for 3
-# days after it ran.
+# The numbers are policy, the owner's: a snapshot a day, kept 3 days (C1623,
+# agreed 2026-11-28), written as 71h since 2026-12-23: "yes, delete old backup
+# copies after 71 hours". Asked because of what 72h does. Snapshots are taken
+# at a daily pass, 00:00 UTC, and let go at it (and as Litestream starts), and
+# one taken a moment after it is a moment short of 72 hours three passes
+# later, so it stayed for a fourth day: now and then in 0.5.18, nearly always
+# in 0.5.21 (server#1691). At 71h the third pass lets it go. One taken more
+# than an hour after 00:00 UTC (the first of a new replica, or one that was
+# due while Litestream was down) still stays until the fourth.
+#
+# So what can be restored reaches back 3 days just before that pass, and 2
+# just after it. A migration's backup (its TXID) restores for about 2 days
+# after it ran at least: 47 hours if Litestream starts in the hour before
+# 00:00 UTC, less if a day's snapshot failed or was late (home off then).
 #
 # What it takes on disk, measured on 0.5.18 (2026-11-28): the first sync
 # writes the whole database once per level (level 0, gone after 5 minutes;
@@ -45,7 +57,7 @@ socket:
 # with Litestream has succeeded (2026-11-28); nothing prunes them.
 snapshot:
   interval: 24h
-  retention: 72h
+  retention: 71h
 
 dbs:
   - path: /app/dbs/hopium.db

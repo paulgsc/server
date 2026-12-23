@@ -257,6 +257,15 @@ jobs:
           image=$(jq -er '.services["litestream"].image' deploy/home/release.json)
           docker run --rm -v "$PWD/infra/litestream:/t:ro" --entrypoint sh "$image" /t/start.test.sh
 
+      # server#1691: Litestream restarted while the database is written, across
+      # a write-ahead log that starts over, leaves no row out of its replica.
+      # Run inside the very image home runs, by the digest release.json pins,
+      # so a pin that brings the loss back is red here.
+      - name: Prove Litestream loses nothing across a restart
+        run: |
+          image=$(jq -er '.services["litestream"].image' deploy/home/release.json)
+          docker run --rm -v "$PWD/infra/litestream:/t:ro" --entrypoint sh "$image" /t/restart.test.sh
+
       # CW5, CW6 (paulgsc/some-ui#2659): home's render worker, one pass at a
       # time with a fake recorder. Here for the same reason: required, on
       # every PR, and the worker is infra no other job runs.
