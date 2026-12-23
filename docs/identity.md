@@ -628,14 +628,21 @@ nowhere is marked as such and belongs to review.
    an hour after its own pass, as after a restart. The transactions written
    between it and the next snapshot go when that next one does. So a deleted
    account's rows are gone from the replica within 4 days of their deletion,
-   and a day more for each snapshot that was late or missed. A snapshot
-   Litestream was stopped while writing never ages out, so the ones a stop
-   leaves are removed as it next starts, or, if that fails, at a later start
-   (`infra/litestream/start.sh`, a discard site, #1675; the owner,
-   2026-12-23: "yes, delete the half-finished backup copies"). Of the copies
-   the server took of the whole database before that, to `backups/` (the
-   newest 5 kept, the
-   owner's count, 2026-11-10), the owner keeps the newest and removes the
+   and a day more for each snapshot that was late or missed. The exception, a
+   snapshot Litestream was stopped while writing, never ages out, so the ones
+   a stop leaves are removed as it next starts, or, if that fails, at a later
+   start (`infra/litestream/start.sh`, a discard site, #1675; the owner,
+   2026-12-23: "yes, delete the half-finished backup copies"). Since #1664 the
+   newest snapshot and what follows it are also on home's other disk
+   (docs/database-copy.md; the owner, 2026-12-23: "yes, set up the second copy
+   on the other disk"). An older copy there goes after the same 71 hours, once a
+   newer one is proven to restore and to hold every recording it does. While
+   that can't be shown it stays, or is set aside until a person lets it go, and
+   the owner is told of both. Deleting an account takes its recordings with no
+   receipt, so the copies from before it are set aside, and its rows are gone
+   from there once those are let go. Of the copies the
+   server took of the whole database before that, to `backups/` (the newest 5
+   kept, the owner's count, 2026-11-10), the owner keeps the newest and removes the
    other four by hand once the first deploy with Litestream has succeeded
    (2026-11-28); no run on home copies or prunes any more, so the one kept
    stays until the owner removes it. Whether it should first make a durable copy, or stay as it is on

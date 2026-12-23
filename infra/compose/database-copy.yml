@@ -1,0 +1,68 @@
+services:
+  # The second copy of home's database, on the computer's other disk
+  # (server#1664, part 2; docs/database-copy.md). The owner, 2026-12-23: "yes,
+  # set up the second copy on the other disk". Hourly it copies the finished
+  # files of Litestream's replica (infra/compose/litestream.yml); it never
+  # opens the database and tells Litestream nothing.
+  database-copy:
+    # Litestream's own image, by the same reference (`release::SAME_IMAGE`):
+    # what wrote the files is what says which make a whole copy.
+    image: ${IMAGE_DATABASE_COPY:?deploy/<role>/release.json sets it, so run compose through make up or make compose}
+    container_name: database-copy
+    # Who the kernel kills first when home runs out of memory: protected
+    # (docs/home-compute.md, "Who is killed first"): with the data disk gone,
+    # what it keeps is all there is.
+    oom_score_adj: -500
+    entrypoint: ['sh', '/usr/local/bin/copy.sh', '/app/dbs/litestream/hopium', '/copy', '/metrics']
+    command: []
+    # Root, since Docker makes a volume's folder root's, and nothing else of
+    # root's: every capability is dropped but reading files whoever owns them
+    # (Litestream's are uid 10000's), it has no network, and it can write to
+    # its two volumes alone.
+    user: '0:0'
+    cap_drop: [ALL]
+    cap_add: [DAC_READ_SEARCH]
+    security_opt: ['no-new-privileges:true']
+    read_only: true
+    network_mode: none
+    volumes:
+      # Read-only, for Litestream's files. The whole folder, not theirs alone:
+      # Docker makes a missing folder it binds, as root, and Litestream could
+      # then not write there.
+      - ${STORAGE:?set STORAGE in deploy/<role>/compose.sops.env}:/app/dbs:ro
+      - ${REPO_ROOT:?make sets REPO_ROOT, so run compose through make up or make compose}/infra/database-copy/copy.sh:/usr/local/bin/copy.sh:ro
+      - database_copy:/copy
+      - database_copy_metrics:/metrics
+    restart: unless-stopped
+    logging:
+      driver: json-file
+      options:
+        max-size: '10m'
+        max-file: '3'
+    # A backup's upkeep, outside the lane, as Litestream's
+    # (docs/home-compute.md, invariant 6), and at the same low weight, so
+    # interactive work's reads and writes go first (why 10: litestream.yml).
+    # A restore of a 1.4 GiB database, checked whole, peaked at 66 MiB
+    # (2026-12-23).
+    mem_limit: 512M
+    cpus: 0.5
+    blkio_config:
+      weight: 10
+    pids_limit: 50
+    deploy:
+      resources:
+        limits:
+          cpus: '0.5'
+          memory: 512M
+          pids: 50
+
+volumes:
+  # Where Docker keeps its own data: home's NVMe, not the data disk the
+  # database is on. copy.sh refuses if it is the same disk. Named, so that
+  # it is found by that name whatever the project is called, and no `docker
+  # system prune` of the Makefile's takes it (that leaves volumes).
+  database_copy:
+    name: home-database-copy
+  # One file of numbers, for node_exporter (infra/compose/monitoring.yml).
+  database_copy_metrics:
+    name: home-database-copy-metrics
