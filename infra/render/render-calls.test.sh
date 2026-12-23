@@ -38,6 +38,8 @@
 #   reads them, and the job is gone once it renders, fails or is let go;
 # - what a job needs is what its runs held, page cache left out, kept by kind
 #   and only ever raised (LA5, #1661);
+# - a job with no room for its need gives its turn to one waiting that has
+#   room for its own (LA6, #1661);
 # - a job a restart left keeps its id and its work, and runs first;
 # - a job left by RESTARTS restarts it did not ask for is taken as failed
 #   (#740); a TERM's restart is not counted;
@@ -127,13 +129,22 @@ whole "$SCRATCH/verb" "0 run"
   while :; do
     now=$(date +%s)
     whole "$SCRATCH/tick" "$now"
-    read -r n verb < "$SCRATCH/verb"
+    read -r n verb given < "$SCRATCH/verb"
     root=$(cat "$SCRATCH/root" 2> /dev/null) && [ -n "$root" ] && mkdir -p "$root/renders/call-worker" && {
       at=$now
       [ "$verb" = stale ] && verb=run at=$(( now - 60 ))
       if [ "$verb" != hold ]; then
         cat "$root/renders/call-worker/job" 2> /dev/null >> "$SCRATCH/saw" || echo none >> "$SCRATCH/saw"
-        printf 'verb=%s\nwhy=test\nstops=0\nstuck=false\nat=%s\n' "$verb" "$at" > "$root/renders/call-worker/.lane" &&
+        why=test room=
+        # `room <bytes>`: as the real lane, it runs a job whose need (its
+        # peak) fits, and says memory for one that does not (LA2).
+        if [ "$verb" = room ]; then
+          room=$given
+          peak=$(cat "$root/renders/call-worker/peak" 2> /dev/null || echo 6266192768)
+          if [ "$peak" -le "$room" ]; then verb=run why=clear; else verb=stop why=memory; fi
+          room="room=$room"
+        fi
+        printf 'verb=%s\nwhy=%s\nstops=0\nstuck=false\nat=%s\n%s\n' "$verb" "$why" "$at" "$room" > "$root/renders/call-worker/.lane" &&
           mv "$root/renders/call-worker/.lane" "$root/renders/call-worker/lane"
       fi
       whole "$SCRATCH/wrote" "$n"
@@ -858,6 +869,30 @@ wait "$PASS"
 STALE_AFTER=2
 check "and it resumes with the same bytes" test "$(video_of)" = "$REFERENCE"
 
+# The room a decision named goes with it (LA6): it stands as long as the
+# decision does, and a decision that names none is never given an older one's.
+room_read() {
+  (
+    LANE=$SCRATCH/room-read LAST_VERB='' LAST_WHY='' LAST_AT='' LAST_ROOM=''
+    lane_now() { echo "$clock"; }
+    clock=100
+    mkdir -p "$LANE"
+    printf 'verb=stop\nwhy=memory\nat=100\nroom=7\n' > "$LANE/lane"
+    read_lane
+    if [ "$1" = older ]; then
+      printf 'verb=stop\nwhy=memory\nat=100\n' > "$LANE/lane"
+    else
+      rm "$LANE/lane"
+    fi
+    [ "$1" = stale ] && clock=$(( 101 + STALE_AFTER ))
+    read_lane
+    echo "$LANE_WHY:$LANE_ROOM"
+  )
+}
+check "LA7: a decision not there for a moment keeps its room" test "$(room_read gone)" = memory:7
+check "LA7: until it is stale" test "$(room_read stale)" = stale:
+check "LA6: a decision that names no room is given no older one's" test "$(room_read older)" = memory:
+
 # A pause: frozen, then finished with the same bytes.
 fresh paused 2026-10-30
 echo 6 > "$FAKE/steps"
@@ -1054,6 +1089,98 @@ lane_says run
 wait "$PASS"
 FIRST_NEED=$GIB
 check "LA5: the call's need is still its own" need_is call $(( GIB * 7 / 4 ))
+use_job call
+
+# LA6: a job with no room gives its turn to one waiting that has room for its
+# own need, and is asked again next pass; one that no other can use keeps it.
+# Its kind's next episode is not asked in its place, nor takes its kept work,
+# however little work is allowed to wait.
+fresh turns 2026-10-30 2026-11-06
+WORK_MAX_MB=1
+mkdir -p "$ROOT/report-weeks" "$ROOT/renders/call-worker" "$ROOT/renders/report-worker" "$ROOT/renders/call-work/2026-10-30/steps"
+echo kept > "$ROOT/renders/call-work/2026-10-30/steps/said"
+head -c 2097152 /dev/zero > "$ROOT/renders/call-work/2026-10-30/steps/bulk"
+echo '{}' > "$ROOT/report-weeks/2026-W46.json"
+echo $(( 3 * GIB )) > "$ROOT/renders/call-worker/need"
+echo "$GIB" > "$ROOT/renders/report-worker/need"
+lane_says "room $(( 2 * GIB + BESIDE_BYTES ))"
+one_pass() {
+  local job
+  for job in call report; do run_job "$job"; done
+}
+one_pass > "$SCRATCH/pass.out" 2>&1 &
+PASS=$!
+check "LA6: the report renders though the call before it has no room" within test -e "$ROOT/renders/report/2026-W46/report.mp4"
+# Only where the turn was never given does the pass still wait.
+kill "$PASS" 2> /dev/null
+wait "$PASS" 2> /dev/null
+check "LA6: the call said why it gave its turn" grep -q "^the call of 2026-10-30 gives its turn" "$SCRATCH/pass.out"
+check "LA6: that is no failure, and leaves no attempt's log" \
+  test ! -e "$ROOT/renders/call-worker/2026-10-30.failed.log" -a ! -e "$ROOT/renders/call-worker/.2026-10-30.log"
+check "LA6: its kind's next was not asked in its place" bash -c '! grep -q 2026-11-06 "$1"' _ "$SCRATCH/pass.out"
+check "LA6: and it keeps its work" test -e "$ROOT/renders/call-work/2026-10-30/steps/said"
+one_pass > "$SCRATCH/pass.out" 2>&1 &
+PASS=$!
+within job_state_is waiting
+sleep 2
+check "with nothing left that fits, it keeps its place and waits" \
+  bash -c 'kill -0 "$1" && grep -qx kind=call "$2"' _ "$PASS" "$ROOT/renders/call-worker/job.state"
+check "and is not made without room" test "$(runs_of 2026-10-30)" -eq 0
+lane_says "room $(( 3 * GIB + BESIDE_BYTES ))"
+wait "$PASS"
+check "LA6: once there is room for it, it renders first" test -e "$ROOT/renders/call/2026-10-30/call.mp4"
+WORK_MAX_MB=4096
+use_job call
+
+# LA6: a conversation's video, never measured, does not hold back another's
+# podcast that has room: they are one kind and two needs.
+fresh turns-steps
+mkdir -p "$ROOT/conversation-renders" "$ROOT/renders/conversation-essay-worker"
+for step in a.talk.v1.video b.talk.v1.podcast; do
+  echo '{}' > "$ROOT/conversation-renders/$step.json"
+  echo kokoro > "$ROOT/conversation-renders/$step.voice"
+done
+touch -d '1 hour ago' "$ROOT/conversation-renders/a.talk.v1.video.json"
+echo "$GIB" > "$ROOT/renders/conversation-essay-worker/need.podcast"
+lane_says "room $(( 2 * GIB + BESIDE_BYTES ))"
+run_job conversation > "$SCRATCH/pass.out" 2>&1 &
+PASS=$!
+check "LA6: a podcast renders though the older video before it has no room" \
+  within test -e "$ROOT/renders/conversation-essay/b.talk.v1.podcast/podcast.wav"
+kill "$PASS" 2> /dev/null
+wait "$PASS" 2> /dev/null
+check "LA6: the video gave its turn" grep -q "^the conversation of a.talk.v1.video gives its turn" "$SCRATCH/pass.out"
+
+# LA6: with neither of a conversation's needs fitting, one of each gives, the
+# rest are not asked in its place, and past WORK_MAX_MB the first's kept work
+# stays though another gave after it.
+fresh turns-both
+mkdir -p "$ROOT/conversation-renders" "$ROOT/renders/conversation-essay-worker" "$ROOT/report-weeks" "$ROOT/renders/report-worker"
+age=9
+for step in a.talk.v1.video b.talk.v1.podcast c.talk.v1.video d.talk.v1.podcast; do
+  echo '{}' > "$ROOT/conversation-renders/$step.json"
+  echo kokoro > "$ROOT/conversation-renders/$step.voice"
+  touch -d "$age hours ago" "$ROOT/conversation-renders/$step.json"
+  age=$(( age - 1 ))
+done
+mkdir -p "$ROOT/renders/conversation-essay-work/a.talk.v1.video"
+head -c 2097152 /dev/zero > "$ROOT/renders/conversation-essay-work/a.talk.v1.video/bulk"
+echo $(( 3 * GIB )) > "$ROOT/renders/conversation-essay-worker/need.podcast"
+echo '{}' > "$ROOT/report-weeks/2026-W46.json"
+echo "$GIB" > "$ROOT/renders/report-worker/need"
+lane_says "room $(( 2 * GIB + BESIDE_BYTES ))"
+use_job conversation
+WORK_MAX_MB=1
+GAVE=()
+{ run_job conversation; prune_work conversation c.talk.v1.video; } > "$SCRATCH/pass.out" 2>&1 &
+PASS=$!
+within bash -c '! kill -0 "$1" 2> /dev/null' _ "$PASS"
+kill "$PASS" 2> /dev/null
+wait "$PASS" 2> /dev/null
+WORK_MAX_MB=4096
+check "LA6: one of each need gave its turn, and no other was asked" \
+  test "$(grep -o '^rendering the conversation of .*' "$SCRATCH/pass.out" | sed 's/.* //' | tr '\n' ' ')" = "a.talk.v1.video b.talk.v1.podcast "
+check "LA6: and the first's work is kept past the cap" test -e "$ROOT/renders/conversation-essay-work/a.talk.v1.video/bulk"
 use_job call
 
 # A week let go while it waits for room.

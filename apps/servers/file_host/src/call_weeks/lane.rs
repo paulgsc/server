@@ -7,7 +7,7 @@
 //!
 //! - **To the render worker:** the decision, written whole to
 //!   `renders/call-worker/lane` ([`DECISION`]) as `key=value` lines: `verb`,
-//!   `why`, `stops`, `stuck` and `at` (Unix seconds). A file older than
+//!   `why`, `stops`, `stuck`, `at` (Unix seconds) and `room` (LA6). A file older than
 //!   [`STALE_AFTER`], or none read yet, means stop (L4c reads it; LA7).
 //! - **To Prometheus:** the decision, every signal it read and whether each
 //!   could be read, and when it last wrote a decision
@@ -373,16 +373,27 @@ fn signals(now_ms: u64, meminfo: Option<&str>, pressure: Option<&str>, interacti
 	)
 }
 
+/// The bytes free above the floor, for the worker to see whether another
+/// waiting job has room when this one does not (LA6); `None` when free memory
+/// could not be read.
+fn room(signals: &Signals) -> Option<u64> {
+	signals.mem_available_bytes.map(|free| free.saturating_sub(POLICY.floor_bytes))
+}
+
 /// The decision as the render worker reads it.
-fn decision_text(decision: Decision, at: i64) -> String {
-	let mut text = String::with_capacity(64);
+fn decision_text(decision: Decision, room: Option<u64>, at: i64) -> String {
+	let mut text = String::with_capacity(96);
+	let room = room.map(|bytes| ("room", bytes.to_string()));
 	for (key, value) in [
 		("verb", decision.verb.name().to_owned()),
 		("why", decision.why.name().to_owned()),
 		("stops", decision.stops.to_string()),
 		("stuck", decision.stuck.to_string()),
 		("at", at.to_string()),
-	] {
+	]
+	.into_iter()
+	.chain(room)
+	{
 		text.push_str(key);
 		text.push('=');
 		text.push_str(&value);
@@ -444,8 +455,8 @@ struct Ticked {
 	/// Of each kind, whether interactive work was waiting this tick.
 	busy_by: ByKind<bool>,
 	batch_active: bool,
-	/// When the decision was written, or `None` when it could not be.
-	written_at: Option<i64>,
+	/// When the decision was written, or why it could not be.
+	written_at: Result<i64, std::io::ErrorKind>,
 }
 
 /// The lane between ticks.
@@ -475,7 +486,10 @@ impl Lane {
 		let (signals, readable) = signals(now_ms, meminfo.as_deref(), pressure.as_deref(), waiting, &batch);
 		let (state, decision) = ::lane::step(self.state, &signals, &POLICY);
 		self.state = state;
-		let written_at = write_whole(&paths.status, DECISION, &decision_text(decision, now)).await.ok().map(|()| now);
+		let written_at = write_whole(&paths.status, DECISION, &decision_text(decision, room(&signals), now))
+			.await
+			.map(|()| now)
+			.map_err(|err| err.kind());
 		Ticked {
 			decision,
 			signals,
@@ -499,7 +513,7 @@ pub fn spawn(state: &AppState) {
 		crate::metrics::lane::record_started(&POLICY, DECLARED_PEAK_BYTES);
 		let paths = Paths::server();
 		let mut lane = Lane::new();
-		let mut said: Option<(Verb, Why, bool, bool)> = None;
+		let mut said: Option<(Verb, Why, bool, Result<(), std::io::ErrorKind>)> = None;
 		let mut ticker = tokio::time::interval(TICK);
 		ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
 		loop {
@@ -512,7 +526,7 @@ pub fn spawn(state: &AppState) {
 					let done = lane.tick(&paths, &interactive, chrono::Utc::now().timestamp()).await;
 					crate::metrics::lane::record(&done.decision, &done.signals, &done.readable, done.idle, done.batch_active, done.written_at);
 					crate::metrics::lane::record_busy_by(done.busy_by);
-					let now = (done.decision.verb, done.decision.why, done.decision.stuck, done.written_at.is_some());
+					let now = (done.decision.verb, done.decision.why, done.decision.stuck, done.written_at.map(|_| ()));
 					if said != Some(now) {
 						log_change(&done);
 						said = Some(now);
@@ -524,13 +538,14 @@ pub fn spawn(state: &AppState) {
 }
 
 /// One line when the decision, whether it is stuck, or whether it could be
-/// written changes.
+/// written (and if not, why) changes.
 fn log_change(ticked: &Ticked) {
 	let (verb, why) = (ticked.decision.verb.name(), ticked.decision.why.name());
-	if ticked.written_at.is_none() {
+	if let Err(cause) = ticked.written_at {
 		warn!(
 			verb,
 			why,
+			%cause,
 			error = "storage",
 			"batch lane cannot write its decision; the render worker will treat it as stale"
 		);
@@ -711,9 +726,9 @@ mod tests {
 		let ticked = lane.tick(&paths, &Interactive::default(), 1_731_000_000).await;
 		assert_eq!(ticked.decision.verb, Verb::Stop, "room is held for the hold-down first");
 		assert_eq!(ticked.decision.why, Why::Settling);
-		assert_eq!(ticked.written_at, Some(1_731_000_000));
+		assert_eq!(ticked.written_at, Ok(1_731_000_000));
 		assert!(ticked.idle);
-		assert_eq!(decision_file(&paths), "verb=stop\nwhy=settling\nstops=0\nstuck=false\nat=1731000000\n");
+		assert_eq!(decision_file(&paths), "verb=stop\nwhy=settling\nstops=0\nstuck=false\nat=1731000000\nroom=10140516352\n");
 		assert!(!paths.status.join(".lane").exists(), "nothing half written is left behind");
 		assert!(!Batch::read(&paths.status, &paths.attempts).await.attempting, "its own file is not an attempt");
 	}
@@ -756,7 +771,7 @@ mod tests {
 		assert!(!ticked.readable.pressure && ticked.readable.meminfo);
 		std::fs::remove_dir_all(&paths.status).unwrap();
 		let ticked = lane.tick(&paths, &Interactive::default(), 2).await;
-		assert_eq!(ticked.written_at, None);
+		assert_eq!(ticked.written_at, Err(std::io::ErrorKind::NotFound), "and it says why");
 		assert!(!ticked.idle, "a status folder that cannot be listed is never idle");
 	}
 

@@ -43,7 +43,7 @@ pub fn record_started(policy: &Policy, declared_peak_bytes: u64) {
 /// One tick: the decision, the signals, and whether it was written. A
 /// signal that could not be read is `NaN`, a gap on the graph, and says so
 /// on `lane_signal_readable`.
-pub fn record(decision: &Decision, signals: &Signals, readable: &Readable, idle: bool, batch_active: bool, written_at: Option<i64>) {
+pub fn record(decision: &Decision, signals: &Signals, readable: &Readable, idle: bool, batch_active: bool, written_at: Result<i64, std::io::ErrorKind>) {
 	for verb in VERBS {
 		metrics::gauge!("lane_verb", "verb" => verb.name()).set(flag(verb == decision.verb));
 	}
@@ -68,7 +68,7 @@ pub fn record(decision: &Decision, signals: &Signals, readable: &Readable, idle:
 	] {
 		metrics::gauge!("lane_signal_readable", "signal" => signal).set(flag(ok));
 	}
-	if let Some(at) = written_at {
+	if let Ok(at) = written_at {
 		metrics::gauge!("lane_last_decision_timestamp_seconds").set(signed(at));
 	}
 }

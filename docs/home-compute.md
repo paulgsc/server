@@ -309,11 +309,15 @@ why=settling
 stops=0
 stuck=false
 at=1731000000
+room=6442450944
 ```
+
+`room` is `MemAvailable` above the floor in bytes, absent when it could not
+be read (LA6).
 
 `at` is Unix seconds. A decision older than **30 s**, or none read yet, means stop:
 the worker never runs on a lane that has stopped deciding. A look that finds
-no whole decision takes the last one read, until that one is 30 s old
+no whole decision takes the last one read, its room with it, until that one is 30 s old
 (**LA7**, #1661): on home's NTFS drive the file is at moments not there while
 the next is renamed over it, and each such moment used to kill the render in
 progress. The bound is the same as for a file left unchanged. Held by
@@ -394,7 +398,7 @@ point below with a fake lane and a recorder slow enough to be caught half
 way; CI runs it on every PR.
 
 - **A job** is one episode's attempt, from its first try until it renders,
-  fails or is let go. A week of the call that is a series of parts
+  fails, is let go or gives its turn (LA6). A week of the call that is a series of parts
   (some-ui#2918) is one job a part, keyed `<from>` for part 1 and
   `<from>-p<k>` after, so a part is admitted, paused, stopped and resumed
   from its own step cache on its own, never a whole week at once; the week's
@@ -418,6 +422,22 @@ way; CI runs it on every PR.
 - **It starts** only on a `run` written after its id was, so the lane has
   seen it and found room for its peak (LA2). None read yet, or the last
   one read more than 30 s from now either way, is stop (LA7).
+- **It gives its turn when it has no room and another does** (LA6, #1661). A
+  job the lane refuses for `memory` looks, at once and then each minute,
+  whether an episode waits whose own measured need (its kind's, a
+  conversation's by step) fits in the lane's `room`. If one does, it and those
+  of its need go back in line: its work is
+  kept, it is no failure, and the next pass asks it again. If none does, it keeps its place. One kind that
+  can't start so never holds up one that can. It is not starved by them: it is
+  asked in its old order on every pass, each turn it gives makes or fails one
+  episode, a made one is never made again and a failed one waits its hour, so
+  what can go before it is the episodes already waiting and the few a week
+  that arrive. A kind never measured is never given a turn this way, since
+  only the lane knows what it takes it for, but it does give its own. It is
+  asked again as a new job, under a new id: its counts of stops (LA4) and of
+  restarts it was left by (#740), its `yields` and its `ran` start again; its
+  work is not removed for `WORK_MAX_MB` meanwhile. Each
+  turn it gives is another episode's, so neither count is put off for good.
 - **It reads the decision every 2 s** while a job waits or runs.
   - `pause` freezes the recorder and every process under it (SIGSTOP; SIGCONT
     on `run`). The tree is read from `/proc`, not the process group:

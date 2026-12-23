@@ -164,6 +164,9 @@
 #   the same way, PAUSE_FAILS times at most. A yield is never a failure: no
 #   failed.log. A job that let go of its memory without the lane's stop is
 #   taken away and named again, so the lane checks room before it runs.
+# - **A turn** (LA6, #1661): a job with no room for its need gives its turn
+#   to one waiting that has room for its own, and is asked again on the next
+#   pass. With none to give it to, it waits, first in line.
 # - **Its need** (LA5, #1661): the most memory its runs really held, page
 #   cache left out, looked at every LANE_POLL while one runs and kept as the
 #   most its kind has ever needed, in <status>/need. A job is named beside its
@@ -330,6 +333,11 @@ max_minutes() {
     *) echo "$MAX_VIDEO_MINUTES" ;;
   esac
 }
+
+# The episode that gave its turn last (LA6), until it is asked again, by
+# `<job> <need>` (`need_of`): of each need one gives in a pass, and the rest of
+# that need are not asked.
+declare -A GAVE=()
 
 JOBS=(call preview rust-essay clip-walk cards-essay interview-essay report conversation asset)
 
@@ -950,30 +958,33 @@ lane_now() {
 }
 
 # The last whole decision `read_lane` read.
-LAST_VERB='' LAST_WHY='' LAST_AT=''
+LAST_VERB='' LAST_WHY='' LAST_AT='' LAST_ROOM=''
 
-# The lane's decision now, in LANE_VERB (run, pause or stop), LANE_WHY and
-# LANE_AT (Unix seconds; 0 when there is none). Stale either way, or a verb it
+# The lane's decision now, in LANE_VERB (run, pause or stop), LANE_WHY,
+# LANE_AT (Unix seconds; 0 when there is none) and LANE_ROOM (the bytes free
+# above its floor; empty when it says none). Stale either way, or a verb it
 # doesn't know: stop. A look that finds no whole decision (LA7, #1661: home's
 # drive is NTFS, where the file is at moments not there while file_host
 # renames the next one over it) is that decision's no more than the last one's
-# end: the last whole one read stands, until it is stale by its own time, as
-# it would had the file been left unchanged. With none read yet, stop.
+# end: the last whole one read stands, its room with it, until it is stale by
+# its own time, as it would had the file been left unchanged. With none read
+# yet, stop.
 read_lane() {
-  local text='' line verb='' why='' at='' now age
-  LANE_VERB=stop LANE_WHY=unknown LANE_AT=0
+  local text='' line verb='' why='' at='' room='' now age
+  LANE_VERB=stop LANE_WHY=unknown LANE_AT=0 LANE_ROOM=''
   { text=$(< "$LANE/lane"); } 2> /dev/null
   while IFS= read -r line; do
     case $line in
       verb=*) verb=${line#verb=} ;;
       why=*) why=${line#why=} ;;
       at=*) at=${line#at=} ;;
+      room=*) room=${line#room=} ;;
     esac
   done <<< "$text"
   if [ -n "$verb" ] && [ -n "$why" ] && [[ "$at" =~ ^[0-9]{1,12}$ ]]; then
-    LAST_VERB=$verb LAST_WHY=$why LAST_AT=$at
+    LAST_VERB=$verb LAST_WHY=$why LAST_AT=$at LAST_ROOM=$room
   elif [ -n "$LAST_AT" ]; then
-    verb=$LAST_VERB why=$LAST_WHY at=$LAST_AT
+    verb=$LAST_VERB why=$LAST_WHY at=$LAST_AT room=$LAST_ROOM
   else
     [ -e "$LANE/lane" ] || LANE_WHY=missing
     return 0
@@ -986,6 +997,7 @@ read_lane() {
   fi
   LANE_AT=$at
   LANE_WHY=$why
+  if [[ "$room" =~ ^[0-9]{1,18}$ ]]; then LANE_ROOM=$room; fi
   case $verb in
     run | pause) LANE_VERB=$verb ;;
   esac
@@ -1159,8 +1171,14 @@ holds_now() {
 # The file the job's need is kept in: its kind's, and for a conversation its
 # step's, since a podcast (audio alone) is no measure of a video's two cuts.
 need_file() {
-  case $JOB_KIND in
-    conversation) echo "need.${JOB_KEY##*.}" ;;
+  need_of "$JOB_KIND" "$JOB_KEY"
+}
+
+# `need_file`, for `job`'s `key`. Two of a kind with the same one have the same
+# need: where one has no room, nor has the other.
+need_of() {
+  case $1 in
+    conversation) echo "need.${2##*.}" ;;
     *) echo need ;;
   esac
 }
@@ -1285,9 +1303,35 @@ say() {
   echo "$1" | tee -a "$2"
 }
 
+# Whether an episode waits that has room now for its need (`room`, LANE_ROOM),
+# other than those with `job`'s `key`'s own need (`need_of`): it would be made
+# if it were asked instead. Its own subshell, since it looks through every
+# job's folders. One never measured is never said to fit: only the lane knows
+# what it takes that for.
+another_fits() (
+  local job=$1 room=$3 other each need
+  need=$(need_of "$1" "$2")
+  for other in "${JOBS[@]}"; do
+    use_job "$other"
+    for each in $(episodes "$other"); do
+      [ "$other $(need_of "$other" "$each")" != "$job $need" ] || continue
+      JOB_KIND=$other JOB_KEY=$each
+      kind_need && [ $(( KIND_NEED + BESIDE_BYTES )) -le "$room" ] || continue
+      made "$other" "$each" && continue
+      holds "$other" "$each" || continue
+      failed_recently "$other" "$each" && continue
+      return 0
+    done
+  done
+  return 1
+)
+
 # Waits until the lane admits the job: a run decision written after `asked`,
 # so the lane has seen the job and found room for its peak (LA2). False when
-# the episode is let go meanwhile (1), or its job can't be named again (3).
+# the episode is let go meanwhile (1), its job can't be named again (3), or it
+# gives its turn (4, LA6): the lane has no room for it, and another waiting
+# episode has room for its own need. That is looked for when the lane first
+# says so, then every EVERY seconds.
 #
 # With `afresh`, the job holds no memory though the lane may still count it
 # as running (it was killed by a restart, or failed of a pause, or its
@@ -1296,7 +1340,7 @@ say() {
 # written, then named again under the same id. Its count of stops starts
 # again (LA4); a stop the lane decided never takes this way.
 wait_for_room() {
-  local job=$1 key=$2 asked=$3 log=$4 afresh=${5:-0} said=''
+  local job=$1 key=$2 asked=$3 log=$4 afresh=${5:-0} said='' looked=0
   if [ "$afresh" -eq 1 ]; then
     rm -f "${LANE:?}/job"
     asked=$(date +%s)
@@ -1314,6 +1358,13 @@ wait_for_room() {
     if [ "$said" != "$LANE_VERB/$LANE_WHY" ]; then
       said="$LANE_VERB/$LANE_WHY"
       say "the $job of $key waits for room on home (the lane: $LANE_VERB, $LANE_WHY)" "$log"
+    fi
+    # `memory` is the lane's word on this job's own need only once it was
+    # written after the job was named.
+    if [ "$afresh" -eq 0 ] && [ "$LANE_WHY" = memory ] && [ "$LANE_AT" -gt "$asked" ] && [ -n "$LANE_ROOM" ] &&
+      [ $(( $(date +%s) - looked )) -ge "$EVERY" ]; then
+      looked=$(date +%s)
+      if another_fits "$job" "$key" "$LANE_ROOM"; then return 4; fi
     fi
     heartbeat
     beat
@@ -1402,7 +1453,8 @@ attempt() {
 }
 
 # Renders `key` of `job`: waits for room, runs, gives way and resumes as
-# the lane says, until it renders (0), fails (1), or is let go (2).
+# the lane says, until it renders (0), fails (1), is let go (2), or gives its
+# turn (3), its work kept.
 render_episode() {
   local job=$1 key=$2
   local log="$STATUS/.$key.log" made asked rev kept
@@ -1435,6 +1487,10 @@ render_episode() {
         echo "the job could not be written to $LANE" | tee -a "$log"
         end_job
         return 1 ;;
+      4)
+        say "the $job of $key gives its turn: home has no room for it now, and another has room for its own; its work is kept, and it is asked again next pass" "$log"
+        end_job
+        return 3 ;;
       *)
         end_job
         return 2 ;;
@@ -1517,15 +1573,23 @@ keep_cache_warnings() {
 # waiting episode's work goes too, each said as a cache warning in
 # work.cache.log (an episode's own warnings are rewritten after each attempt).
 # A job a restart left (job.state) keeps its work too: the lane holds it,
-# and it runs next.
+# and it runs next. So does one that gave its turn (GAVE), asked again next
+# pass.
 prune_work() {
-  local job=$1 current=$2 dir key held=
+  local job=$1 current=$2 dir key held= need
+  local -a keep=()
   if left_job && [ "$LEFT_KIND" = "$job" ]; then held=$LEFT_KEY; fi
   # A call's parts share their week's work folder, each in part-<k>.
   if [ "$job" = call ]; then
     current=$(week_of "$current")
     [ -z "$held" ] || held=$(week_of "$held")
   fi
+  for need in "${!GAVE[@]}"; do
+    [ "${need%% *}" = "$job" ] || continue
+    key=${GAVE[$need]}
+    [ "$job" != call ] || key=$(week_of "$key")
+    keep+=(-e "$key")
+  done
   for dir in "$WORK"/*/; do
     [ -d "$dir" ] || continue
     key=$(basename "$dir")
@@ -1536,7 +1600,7 @@ prune_work() {
     fi
   done
   while [ "$(du -sm "$WORK" 2>/dev/null | cut -f1)" -gt "$WORK_MAX_MB" ]; do
-    key=$(ls -1 "$WORK" | grep -vx -e "$current" -e "${held:-$current}" | sort | head -n1)
+    key=$(ls -1 "$WORK" | grep -vx -e "$current" -e "${held:-$current}" "${keep[@]}" | sort | head -n1)
     [ -n "$key" ] || break
     rm -rf "${WORK:?}/$key"
     echo "cache warning: removed the waiting work of $key: all of the $job's work passed the policy's $WORK_MAX_MB MB" |
@@ -1701,9 +1765,10 @@ failed_recently() {
   [ $(( $(date +%s) - when )) -lt "$RETRY_AFTER" ]
 }
 
-# `key` of `job`, unless it has its video or failed lately.
+# `key` of `job`, unless it has its video or failed lately. False only when it
+# gave its turn (LA6).
 render_one() {
-  local job=$1 key=$2 outcome
+  local job=$1 key=$2 outcome need
   if made "$job" "$key"; then
     # Present means done: an ask for an asset already made is over, and so
     # is a Run again's log moved aside.
@@ -1747,8 +1812,18 @@ render_one() {
   # after its wait for room: an input that changes while one runs is then a
   # change, and the refusal is not held. None before any attempt.
   HELD= ATTEMPT_FROM=0 ATTEMPT= ATTEMPT_EXIT=0
+  need="$job $(need_of "$job" "$key")"
+  [ "${GAVE[$need]:-}" != "$key" ] || unset 'GAVE[$need]'
   render_episode "$job" "$key"
   outcome=$?
+  # It gave its turn: it did not end, so its failed.log and a Run again's log
+  # stay as they are. What an attempt the lane stopped warned of is kept.
+  if [ "$outcome" -eq 3 ]; then
+    GAVE[$job $(need_of "$job" "$key")]=$key
+    [ -z "$ATTEMPT" ] || keep_cache_warnings "$key"
+    rm -f "${STATUS:?}/.$key.log"
+    return 1
+  fi
   keep_cache_warnings "$key"
   # Run again (file_host's `renders_again`) moved a failed log aside to
   # <key>.again.log, so this attempt was taken at once rather than
@@ -1811,7 +1886,8 @@ render_one() {
 
 # One pass of `job`: each of its episodes with no video, oldest first.
 run_job() {
-  local job=$1 key
+  local job=$1 key need
+  local -A gave=()
   use_job "$job"
   mkdir -p "$STATUS" && put last-pass "$(date +%s)"
   # A refusal outlives no failed.log: file_host removes a preview's when it
@@ -1821,7 +1897,11 @@ run_job() {
     [ -e "$refused" ] && [ ! -e "${refused%.refused}.failed.log" ] && rm -f "$refused"
   done
   for key in $(episodes "$job"); do
-    render_one "$job" "$key"
+    # One that gave its turn takes those of its own need with it: they have no
+    # room either, and would only take its place in line.
+    need=$(need_of "$job" "$key")
+    [ -z "${gave[$need]:-}" ] || continue
+    render_one "$job" "$key" || gave[$need]=1
   done
 }
 
