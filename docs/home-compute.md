@@ -309,7 +309,12 @@ at=1731000000
 ```
 
 `at` is Unix seconds. A decision older than **30 s**, or none, means stop:
-the worker never runs on a lane that has stopped deciding.
+the worker never runs on a lane that has stopped deciding. A look that finds
+no whole decision takes the last one read, until that one is 30 s old
+(**LA7**, #1661): on home's NTFS drive the file is at moments not there while
+the next is renamed over it, and each such moment used to kill the render in
+progress. The bound is the same as for a file left unchanged. Held by
+`render-calls.test.sh`'s LA7 cases.
 
 **Tolerance:** a pause lands within one lane tick (5 s) of interactive work
 starting, plus the worker's own read interval (2 s): within 7 s. Interactive work

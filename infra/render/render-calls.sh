@@ -936,24 +936,35 @@ lane_now() {
   date +%s
 }
 
+# The last whole decision `read_lane` read.
+LAST_VERB='' LAST_WHY='' LAST_AT=''
+
 # The lane's decision now, in LANE_VERB (run, pause or stop), LANE_WHY and
-# LANE_AT (Unix seconds; 0 when there is none). Missing, unreadable, stale
-# either way, or a verb it doesn't know: stop.
+# LANE_AT (Unix seconds; 0 when there is none). Stale either way, or a verb it
+# doesn't know: stop. A look that finds no whole decision (LA7, #1661: home's
+# drive is NTFS, where the file is at moments not there while file_host
+# renames the next one over it) is that decision's no more than the last one's
+# end: the last whole one read stands, until it is stale by its own time, as
+# it would had the file been left unchanged. With none read yet, stop.
 read_lane() {
-  local line verb='' why='' at='' now age
+  local text='' line verb='' why='' at='' now age
   LANE_VERB=stop LANE_WHY=unknown LANE_AT=0
-  if [ ! -r "$LANE/lane" ]; then
-    LANE_WHY=missing
-    return 0
-  fi
+  { text=$(< "$LANE/lane"); } 2> /dev/null
   while IFS= read -r line; do
     case $line in
       verb=*) verb=${line#verb=} ;;
       why=*) why=${line#why=} ;;
       at=*) at=${line#at=} ;;
     esac
-  done < "$LANE/lane"
-  [[ "$at" =~ ^[0-9]{1,12}$ ]] || return 0
+  done <<< "$text"
+  if [ -n "$verb" ] && [ -n "$why" ] && [[ "$at" =~ ^[0-9]{1,12}$ ]]; then
+    LAST_VERB=$verb LAST_WHY=$why LAST_AT=$at
+  elif [ -n "$LAST_AT" ]; then
+    verb=$LAST_VERB why=$LAST_WHY at=$LAST_AT
+  else
+    [ -e "$LANE/lane" ] || LANE_WHY=missing
+    return 0
+  fi
   now=$(lane_now)
   age=$(( now - at ))
   if [ "${age#-}" -gt "$STALE_AFTER" ]; then
