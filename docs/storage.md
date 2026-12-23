@@ -24,7 +24,9 @@ The one SQLite file `file_host` opens (`DATABASE_URL`; on home
   SQLite's `dbstat` table. A page's unused space counts toward its b-tree,
   because the file holds it. The schema table's own b-tree is
   `sqlite_schema`. These plus the free pages are the whole file, and
-  `storage_repo`'s `dbstat_is_in_this_build` test checks that they add up.
+  `storage_repo`'s `dbstat_is_in_this_build` test checks that they add up. So
+  the largest is not read: its bytes are the file's less the free pages and
+  every other b-tree (SZ2, below).
 - **The database** (`kind` `database`): `page_count × page_size`, the file's
   length. Growth and runway are read from this.
 - **The WAL** (`kind` `wal`): the `-wal` file's length when the sample is
@@ -54,9 +56,9 @@ in free disk and a shorter runway, while the database's own rows stay the same.
   of the server already ran out of time on today ("The budget", below). So a restart never samples a day twice (the primary key `(day, kind, name)` and the
   in-transaction check in `storage_repo::record` refuse it anyway), and a host
   that was down at any given hour still samples that day. Daily, because the
-  windows are measured in days, and about 80 rows a day (a few MB a year)
+  windows are measured in days, and about 280 rows a day (some 10 MB a year)
   keeps all of the history. Hourly at most, because the issue says so: a
-  sample costs a full read of the file.
+  sample reads every page of every b-tree but the largest.
 - **The windows, every hour** (`storage::refresh_figures`). After each check
   the server reads the newest set and the oldest set inside each window, so a
   restart republishes the figures without sampling again. That is three range
@@ -64,15 +66,41 @@ in free disk and a shorter runway, while the database's own rows stay the same.
 
 ## What the daily pass costs (RE7)
 
-RE7: idle maintenance has its own budget. A pass reads every page of the file
-once, so its cost scales with the file's size, not with what changed.
+RE7: idle maintenance has its own budget. A pass reads every page of every
+b-tree but the largest, so its cost scales with what the rest hold.
+
+**The largest b-tree is never read** (SZ2). Every page of the file belongs to
+one b-tree or is free, so the largest one's bytes are what the others leave:
+the file's length, less the free pages, less every b-tree read. The largest is
+the newest set's (`storage_repo::largest_btree`); with no set held yet, all of
+them are read. On home that is `game_feed_body`: on 2026-12-12 it held
+11.0 GiB, the next eleven together about 40 MiB and every other under 1 MiB,
+and it was 99.7% of the week's growth. The figure is right to the page but for
+two things: what another b-tree gains or frees while the pass runs is off
+here by as much, and past 1 GiB it counts the one page SQLite leaves unused
+for its locks.
+
+If the largest changes name (a migration that renames it), or another table
+becomes the slow one before a day is stored, the pass reads a giant again and
+every day runs out of time, since only a stored set says which is largest.
+`storage_sample_failing` says so, and the cost is one pass a day that runs to
+the deadline and at most one b-tree past it (SZ1), never one an hour. A
+migration that renames the largest table changes this rule with it.
+
+Which one was worked out rather than read is not in the set: it is the
+largest of the set before, and a pass that works one out logs its name at
+`info`.
 
 **Measured.** The epic's recon (#541) measured `dbstat` at about 356 ms per GB,
-warm, on a throwaway database built from all migrations. This implementation
-was measured on 2026-10-29: a release build reading a 1.09 GB file (1 GiB of
-1 MiB blobs, plus 200,000 small rows and an index), warm, took 270 to 340 ms
-for the whole pass. The 10 s header read took about 0.15 ms. Cold, a pass is
-bound by how fast the disk reads the whole file once.
+warm, and a release build on 2026-10-29 at 270 to 340 ms for a 1.09 GB file.
+Cold, on home's NTFS drive, it is far slower: 5 to 22 minutes for
+`game_feed_body` alone in December 2026, which is what outgrew the deadline
+(#1665). The rest is not timed on home yet. Its pages lie scattered between
+the feed's bodies, so a cold read may cost a seek a page, far slower for each
+byte than the bodies; what is known is that all of it and 11 GiB of bodies
+were read inside 5 minutes on 2026-12-12.
+`storage_sample_last_pass_duration_seconds` says what it takes. The 10 s
+header read took about 0.15 ms.
 
 **The budget:**
 
@@ -96,10 +124,7 @@ bound by how fast the disk reads the whole file once.
   steps, the waker's pattern, and once more before the write: a pass past it
   stops, writes nothing, and sets `storage_sample_failing` to 1. A step that
   started in time can run past the deadline by its own read time, which is at
-  most the largest b-tree's; the pass then
-  writes nothing. At the warm rate, 5 minutes covers roughly
-  800 GB. Cold, at 100 MB/s, it covers about 30 GB, which is near where
-  `voice_note`'s migration says the audio moves out (about 20 GB). The STORAGE
+  most the second largest b-tree's; the pass then writes nothing. The STORAGE
   row draws the last pass against the deadline, so a pass nearing its bound
   shows there before it fails.
 - **It fails nothing else.** A failed check, whether storage, filesystem or
@@ -149,7 +174,7 @@ SQLite datasource (the epic decided against one).
 | `storage_sample_pass_deadline_seconds` | once | `PASS_DEADLINE`. |
 
 Labels are a kind and a table's or index's name. The schema bounds them
-(about 80), and they are never anything a person wrote. A table dropped by a
+(about 280), and they are never anything a person wrote. A table dropped by a
 migration keeps its last series until the restart that deploys the migration.
 
 ## `dbstat` in this build
