@@ -106,11 +106,16 @@ says what holds it, or **Planned** with its issue where nothing does yet.
    there), the same folder giving the same answer (`reason=recorder`), held
    until what the hold sums changes (the render and speaker images, the
    worker, the recorders' flags, the brand files, the episode's own files); any other failure of it
-   (a crash, which exits 1 too) keeps the hour. Only the last attempt's own refusal
+   (a crash, which exits 1 too) keeps the hour. So is an input its recorder
+   does not take (RF2, #1661: `isn't a cards essay:`, `can't make a call:` and
+   the like, a pure reading of the file, `REFUSED_INPUT`): retried hourly, one
+   such essay stood at the head of the line for days and held every kind
+   behind it. What home hands beside an input and the recorder can't use (a
+   take, a snip) is not this, and keeps the hour. Only the last attempt's own refusal
    counts: an earlier attempt of the same job refused is not what a later
    one failed of. Every other
    failure may clear on its own and is tried again an hour after it.
-   Held by `render-calls.test.sh`'s refusal cases (RF1, #928; #975).
+   Held by `render-calls.test.sh`'s refusal cases (RF1, #928; #975; RF2).
 8. **Every failure is counted, once, where it happens, and reaches the
    owner.** However deep the step, a failure is one increase of
    `failures_total{process,step}` and one `error!` line, made together by
@@ -346,7 +351,10 @@ that, and that wait is not interactive work.
 Free memory needed to start a render is the floor plus the peak, 7.84 GiB
 with the declared one. A box that never has that free never starts a
 render, and says so: the lane's reason stays `memory`, the LANE row shows
-how long, and `CallRenderOverdue` fires on the week left waiting.
+how long, `LaneNoRoom` says it by name after 3 hours, and the waiting kind's
+`*RenderOverdue` fires where it has one (a preview, a clip's walk, a
+conversation and an asset have none, so for them `LaneNoRoom` is the only
+one).
 
 ### What it says
 
@@ -365,6 +373,10 @@ how long, and `CallRenderOverdue` fires on the week left waiting.
   - `LaneStale`: no decision written for over a minute, held a minute (one
     never written included).
   - `LaneStuck`: the job in progress is stuck (LA4).
+  - `LaneNoRoom` (**LA8**, #1661): a job named for 3 hours in which the lane
+    let nothing run, nine ticks in ten for `memory`. It says what a start needs.
+    `LaneStuck` counts stops of a job that ran, so one that never starts was
+    said only by its kind's `*RenderOverdue`, which can't say why.
   - `LaneSignalsUnreadable`: a signal unreadable for 5 minutes, named. Every
     `unknown` decision comes from one, so a kernel without PSI is heard
     here.
@@ -503,10 +515,11 @@ way; CI runs it on every PR.
   kind does not start (#1671). A need that can't be read writes none. A spike
   shorter than 2 s can be missed: the floor is what it lands in, and past it
   LA3 stops the job.
-- **A failure is tried again an hour later; a refusal by the policy once
+- **A failure is tried again an hour later; a refusal by the policy or the recorder once
   what it was refused for changes** (invariant 7). A refusal keeps
   `<key>.refused` beside its `failed.log`: its reason (`too-long` with the
-  minutes and the cap, `too-large` with the MB and the cap, or `overflow`
+  minutes and the cap, `too-large` with the MB and the cap, `recorder` for
+  an input its recorder does not take (RF2), or `overflow`
   with the scenes past the frame, at most twelve by id, and how many; the
   recorder's numbers and ids, never its words) and `held`, one sum, taken before
   each attempt, of every flag the recorder is handed (the job's caps among

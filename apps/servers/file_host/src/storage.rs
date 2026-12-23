@@ -12,8 +12,9 @@
 //!   so a restart may try once more. Any other failure may clear on its own,
 //!   and the next hour tries again.
 //! - **Bounded, and it yields.** [`check_once`] reads one b-tree at a time
-//!   from `dbstat`, each on a connection taken from the pool and handed back,
-//!   and stops between any two, or before the write, at the shutdown token
+//!   from `dbstat`, all but the largest (whose bytes are what the others
+//!   leave of the file, #1665), each on a connection taken from the pool and
+//!   handed back, and stops between any two, or before the write, at the shutdown token
 //!   or [`PASS_DEADLINE`].
 //!   A stopped or failed pass writes nothing. A failure is logged and
 //!   counted (`storage_sample_failing`, 1 until a day is sampled) and fails
@@ -131,6 +132,10 @@ const fn failing(result: &Result<Checked, PassError>) -> bool {
 /// Sample today unless `storage_sample` already holds it, or `tried` says
 /// today's pass already ran out of time.
 ///
+/// The largest b-tree of the newest set held is not read: its bytes are the
+/// file's less the free pages and every b-tree read. With no set held yet,
+/// every b-tree is read.
+///
 /// `now` names the day and stamps the set. Reads one b-tree per step, each
 /// on its own pooled connection, checking `cancel` and `deadline` between
 /// steps and before the write, so a step is the most the pass outlasts
@@ -159,9 +164,12 @@ async fn pass(db: &SqlitePool, now: DateTime<Utc>, deadline: Duration, cancel: &
 	let day = now.date_naive().to_string();
 	let sampled_at = now.to_rfc3339_opts(SecondsFormat::Millis, true);
 	let started = Instant::now();
-	let btrees = storage_repo::btrees(&mut *db.acquire().await?).await?;
+	let mut btrees = storage_repo::btrees(&mut *db.acquire().await?).await?;
+	// The largest in the newest set is not read: it is what the rest leave.
+	let largest = storage_repo::largest_btree(&mut *db.acquire().await?).await?;
+	let unread = largest.and_then(|largest| btrees.iter().position(|(_, name)| *name == largest)).map(|at| btrees.remove(at));
 	let of = btrees.len();
-	let mut sizes = Vec::with_capacity(of + 3);
+	let mut sizes = Vec::with_capacity(of + 4);
 	for (kind, name) in btrees {
 		if let Some(stop) = stop(cancel, started, deadline, sizes.len(), of) {
 			return stop;
@@ -172,6 +180,11 @@ async fn pass(db: &SqlitePool, now: DateTime<Utc>, deadline: Duration, cancel: &
 	}
 
 	let footprint = storage_repo::footprint(&mut *db.acquire().await?).await?;
+	if let Some((kind, name)) = unread {
+		let bytes = storage_repo::remainder(&footprint, &sizes);
+		info!(name, bytes, "the largest b-tree was worked out from the rest, not read");
+		sizes.push(Size { kind, name, bytes });
+	}
 	sizes.push(Size::whole(Kind::Database, footprint.database_bytes));
 	if !footprint.file.is_empty() {
 		sizes.push(Size::whole(Kind::Wal, saturating(wal_bytes(&footprint.file)?)));
@@ -366,6 +379,39 @@ mod tests {
 			check_once(&pool, now, DEADLINE, &CancellationToken::new(), &mut Tried::default()).await.unwrap(),
 			Checked::Sampled(_)
 		));
+	}
+
+	/// SZ2: the largest b-tree of the newest set is never read again, so what
+	/// it grows by costs the pass nothing, and its bytes are still exact.
+	#[tokio::test]
+	async fn the_largest_b_tree_is_measured_without_reading_it() {
+		let dir = tempfile::tempdir().unwrap();
+		let pool = open(&dir.path().join("home.db")).await;
+		let cancel = CancellationToken::new();
+		// How many b-trees a pass would read: one out of time says so first.
+		let to_read = |at: &'static str| {
+			let pool = pool.clone();
+			async move {
+				match check_once(&pool, utc(at), Duration::ZERO, &CancellationToken::new(), &mut Tried::default()).await {
+					Err(PassError::Deadline { measured: 0, of }) => of,
+					other => panic!("{other:?}"),
+				}
+			}
+		};
+		let bodies = "INSERT INTO game_feed_body (sha256, body) SELECT lower(hex(randomblob(32))), randomblob(400000) FROM (VALUES (1), (2), (3), (4), (5))";
+		sqlx::query(bodies).execute(&pool).await.unwrap();
+		let every = to_read("2026-12-23T00:40:00Z").await;
+		check_once(&pool, utc("2026-12-23T00:40:00Z"), DEADLINE, &cancel, &mut Tried::default()).await.unwrap();
+
+		sqlx::query(bodies).execute(&pool).await.unwrap();
+		assert_eq!(to_read("2026-12-24T00:40:00Z").await, every - 1);
+		check_once(&pool, utc("2026-12-24T00:40:00Z"), DEADLINE, &cancel, &mut Tried::default()).await.unwrap();
+
+		let (before, after) = (rows(&pool, "2026-12-23").await, rows(&pool, "2026-12-24").await);
+		assert_eq!(before.len(), after.len(), "every b-tree is in both sets");
+		let body = after.iter().find(|(_, name, _)| name == "game_feed_body").unwrap();
+		let read = storage_repo::btree_bytes(&mut pool.acquire().await.unwrap(), "game_feed_body").await.unwrap();
+		assert_eq!((body.0.as_str(), body.2), ("table", read));
 	}
 
 	/// SZ1: a pass out of time is not tried again that UTC day, though every
