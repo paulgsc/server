@@ -1183,7 +1183,8 @@ nowhere is marked as such and belongs to review.
       `mailbox_outgoing` that the mailbox took, and the decisions and scouts
       files only Drive held that the routine put back in `brief` once
       (`mailbox_item`; the mailbox's MB2 backfill, which it takes only under a
-      name dated before 2026-11-04, paulgsc/some-ui#2393). The index is a view of those records, not a record
+      name dated before 2026-11-04, paulgsc/some-ui#2393), and the outcomes and
+      applications the mail pass read (`mailbox_item`, folder `outcome`). The index is a view of those records, not a record
       (owner, 2026-10-31,
       https://github.com/paulgsc/server/issues/509#issuecomment-6547096403):
       no table here holds it, not `mailbox_outgoing`, `mailbox_handed` or
@@ -1199,8 +1200,16 @@ nowhere is marked as such and belongs to review.
       each track's free slots, the files no digest has read with the event
       and scout ids in them already taken in, each voice note still waited
       on by its file name, the phone's id for it and its newest transcript's
-      name and hash, and the fingerprints already picked or named. No file's
-      body beyond those fields, no note's words, and nothing that is or
+      name and hash, the fingerprints already picked or named, and
+      `applications` (paulgsc/some-ui#4295; the owner's yes of 2026-12-23), so
+      no routine needs a decisions file the mailbox has archived: for the last
+      150 days, each pick taken (its digest day, id, fingerprint, company,
+      title and place, the decision that stands and what its debrief said came
+      of it), each outcome recorded on the phone and the answer that stands
+      for each next step; for good, the id of each outcome read from mail that
+      was taken back; and how the scores did, as counts by track and tenth,
+      with no job named. No file's body beyond those fields, no note's words,
+      no reason for a no, and nothing that is or
       points at audio; the mailbox refuses a body that carries audio or a
       Drive link. It is put only when something it counts has arrived or an
       open pick has lapsed since the last one the mailbox answered, never
@@ -1314,7 +1323,12 @@ nowhere is marked as such and belongs to review.
     `the_due_query_reads_only_what_arrived_after_the_mark`,
     `the_jobs_index_counts_what_the_mailbox_took_and_its_time_is_the_newest_of_those`,
     `the_reflections_index_counts_what_the_mailbox_took_and_its_time_is_the_newest_of_those`
+    `the_jobs_index_counts_the_mail_pass_outcomes_and_applications_alone`
     and `a_note_set_aside_leaves_what_the_routines_read`;
+    `mailbox::index::applications`'s
+    `the_lists_go_back_a_hundred_and_fifty_days_and_no_further`,
+    `none_of_the_owners_words_are_sent_nor_why_they_said_no` and
+    `an_entry_the_mailbox_would_refuse_is_left_out_and_its_file_named`;
     `mailbox::index`'s
     `the_same_rows_give_the_same_bytes_in_a_fixed_order`,
     `a_waiting_note_carries_its_id_and_its_newest_transcript_and_a_done_one_is_gone`,

@@ -13,7 +13,8 @@
 //! digest home kept from `brief`, every decisions file, scouts file and Jobs
 //! note's transcript the mailbox took from home as home filed it, and every
 //! decisions or scouts file only Drive held that the routine put back in `brief` once
-//! (the backfill, below). No new table: those are home's own rows.
+//! (the backfill, below); and every outcome and application the mail pass read
+//! that home kept from `outcome`. No new table: those are home's own rows.
 //!
 //! **A view, not a record** (owner, 2026-10-31, paulgsc/server#509). Home
 //! recomputes the index from records it keeps, so it keeps no copy of it:
@@ -35,7 +36,8 @@
 //!
 //! **Deterministic.** [`jobs_index`] is a pure function of those rows, the
 //! day and `asOf`: the same rows give the same bytes, and on any day from
-//! `day` through `validThrough` they give the same bytes except `day`. Every
+//! `day` through `validThrough` they give the same bytes except `day` and what
+//! ages out of `applications`, which waits for the next index. Every
 //! list is in a fixed order (by name, or by digest day as the queue is), and
 //! the body is written from structs whose fields serialise in declaration
 //! order.
@@ -60,7 +62,9 @@
 //! **What it carries, and what it never does.** File names, pick ids,
 //! fingerprints, postings' titles, companies and links, event and scout ids,
 //! note ids, and transcripts' names and hashes: what the routine needs to
-//! know what to read, never a file's contents beyond those fields. Nothing
+//! know what to read, and what became of the owner's applications
+//! ([`applications`], none of their words); never a file's contents beyond
+//! those fields. Nothing
 //! in it is audio or points at audio: a note is named by its file name and
 //! the phone's id, and its transcript by its name in the mailbox
 //! (docs/identity.md invariant 19).
@@ -95,6 +99,7 @@ use std::sync::{Mutex, PoisonError};
 
 use super::pass::{Failure, Outcome, MAILBOX_BODY_CEILING};
 
+mod applications;
 pub mod call;
 pub mod interview;
 pub mod reflections;
@@ -241,9 +246,10 @@ struct ScoutsFile {
 	notes: BTreeMap<String, String>,
 }
 
-/// A real `YYYY-MM-DD`.
+/// A real `YYYY-MM-DD`, in digits as the mailbox reads one.
 fn is_day(text: &str) -> bool {
-	text.len() == 10 && NaiveDate::parse_from_str(text, "%Y-%m-%d").is_ok()
+	let digits = |(at, byte): (usize, u8)| if at == 4 || at == 7 { byte == b'-' } else { byte.is_ascii_digit() };
+	text.len() == 10 && text.bytes().enumerate().all(digits) && NaiveDate::parse_from_str(text, "%Y-%m-%d").is_ok()
 }
 
 fn digest_of(file: &HeldFile) -> Option<DigestFile> {
@@ -412,6 +418,7 @@ struct JobsIndex<'a> {
 	new: New,
 	notes: Vec<Note>,
 	picked: Vec<String>,
+	applications: applications::Applications,
 }
 
 /// `day` plus `days`, as `YYYY-MM-DD`; `None` for a day that does not read.
@@ -443,6 +450,12 @@ fn standing(stands: Option<&DecidedPick>, digest_day: &str, today: &str) -> Stan
 	}
 }
 
+/// JD1: whether a newer file's `decision` of a pick stands over the one
+/// `held` from an older: always, but for an `untouched` over a decided one.
+fn stands_over(decision: &str, held: &str) -> bool {
+	decision != "untouched" || held == "untouched"
+}
+
 /// What [`queue_of`] gives on a day.
 struct QueueOn {
 	open: Vec<OpenPick>,
@@ -468,11 +481,9 @@ fn queue_of(digests: &[&DigestFile], decisions: &[&DecisionsFile], today: &str) 
 	for file in by_share {
 		for pick in &file.picks {
 			let key = (pick.day.as_str(), pick.pick_id.as_str());
-			// JD1: it stands only while no file decided the pick.
-			if pick.decision == "untouched" && stands.get(&key).is_some_and(|held| held.decision != "untouched") {
-				continue;
+			if stands.get(&key).is_none_or(|held| stands_over(&pick.decision, &held.decision)) {
+				stands.insert(key, pick);
 			}
-			stands.insert(key, pick);
 		}
 	}
 	let recorded: HashSet<(&str, &str)> = digests
@@ -720,6 +731,7 @@ fn computed_index(inputs: &JobsInputs, day: &str, as_of: Option<&str>) -> (Vec<u
 		decisions,
 		scouts,
 		transcripts: inputs.transcripts.clone(),
+		mail: inputs.mail.clone(),
 		..JobsInputs::default()
 	};
 	let read = read_all(inputs);
@@ -745,6 +757,7 @@ fn computed_index(inputs: &JobsInputs, day: &str, as_of: Option<&str>) -> (Vec<u
 		new: whats_new(&read),
 		notes: waiting_notes(&read, &inputs.transcripts),
 		picked: picked_of(&read),
+		applications: applications::applications_of(inputs, day),
 	};
 	let mut body = Vec::new();
 	// Writing these structs to a `Vec` cannot fail: every key is a string.
@@ -1083,6 +1096,7 @@ mod tests {
 			"\"new\"",
 			"\"notes\"",
 			"\"picked\"",
+			"\"applications\"",
 		]
 		.into_iter()
 		.collect();
@@ -1396,7 +1410,10 @@ mod tests {
 				"schema": "some-ui.routine-index/1", "routine": "jobs", "day": "2026-10-31", "validThrough": null, "asOf": null,
 				"from": { "digests": [], "decisions": [], "scout": [], "backfill": [] }, "skipped": [],
 				"queue": { "open": [], "lapsed": [], "free": { "software": 3, "adjacent": 2 } },
-				"new": { "decisions": [], "scout": [] }, "notes": [], "picked": []
+				"new": { "decisions": [], "scout": [] }, "notes": [], "picked": [],
+				"applications": {
+					"since": "2026-06-03", "unread": [], "picks": [], "outcomes": [], "answers": [], "takenBack": [], "calibration": []
+				}
 			})
 		);
 	}
@@ -1423,10 +1440,12 @@ mod tests {
 		let lapsed = index(&held, "2026-10-21");
 		assert_eq!(ids(&lapsed["queue"]["lapsed"]), ["sw-0001"]);
 		assert_eq!(lapsed["validThrough"], "2026-10-22", "now 10-20's, which lapses on 10-23");
-		// Each day through validThrough gives the same index but its `day`.
+		// Each day through validThrough gives the same index but its `day` and
+		// the first day `applications` covers, which follows it.
 		let through = |day: &str| {
 			let mut value = index(&held, day);
 			value["day"] = Value::Null;
+			value["applications"]["since"] = Value::Null;
 			value
 		};
 		assert_eq!(through("2026-10-21"), through("2026-10-22"));
