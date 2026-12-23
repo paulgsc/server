@@ -467,7 +467,7 @@ way; CI runs it on every PR.
   kind does not start (#1671). A need that can't be read writes none. A spike
   shorter than 2 s can be missed: the floor is what it lands in, and past it
   LA3 stops the job.
-- **A failure is tried again an hour later; a refusal by the policy once
+- **A failure is tried again an hour later; a refusal by the policy or the recorder once
   what it was refused for changes** (invariant 7). A refusal keeps
   `<key>.refused` beside its `failed.log`: its reason (`too-long` with the
   minutes and the cap, `too-large` with the MB and the cap, `recorder` for

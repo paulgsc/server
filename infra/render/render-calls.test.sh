@@ -1863,6 +1863,8 @@ check "RF2: and is not asked again while it is the same week" test "$(wc -l < "$
 for words in "/cards-essays/zfs-2026-11-02.json isn't a cards essay:" "/weeks/2026-11-06.json isn't a week of the call:" \
   "/essays/2026-w46/essay.json isn't a Rust Rounds essay:" "/interview-essays/2026-w47/essay.json isn't an interview essay:" \
   "/report-weeks/2026-W46.json isn't home's weeks:" "The report of 2026-W46 can't be drawn:" \
+  "/conversation-renders/a.t.v1.podcast.json isn't a stage home handed the job" "/conversation-renders/a.t.v1.podcast.json holds no conversation home keeps:" \
+  "/conversation-renders/a.t.v1.podcast.json: the conversation has no topic" "the conversation has no version 2" \
   "/essays/2026-w46/essay.json is no essay: its schema is neither some-ui.rust-essay/1 nor some-ui.interview-essay/1" \
   "/weeks/2026-11-06.json can't make a call:" "The stage's week can't make a call:" \
   "The stage's essay can't make a video:" "The stage's report can't make a video:"; do

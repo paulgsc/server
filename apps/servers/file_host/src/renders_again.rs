@@ -23,7 +23,7 @@
 //!
 //! - **[`Asset::Video`]**, for a row on Couldn't finish:
 //!   - a failure the render policy refused (`too-long`, `too-large`,
-//!     `overflow`) would come out the same (invariant 7): `409`, with its
+//!     `overflow`), or whose input the recorder refused (`recorder`), would come out the same (invariant 7): `409`, with its
 //!     reason; the worker tries it again by itself once what it was refused
 //!     for changes;
 //!   - a cards essay home refused for its media is looked at again as home

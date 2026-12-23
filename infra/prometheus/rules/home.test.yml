@@ -1448,7 +1448,7 @@ tests:
         exp_alerts:
           - exp_labels:
               objective: CR1
-              says: "A conversation essay's podcast or video failed to render: renders/conversation-essay-worker/<subject>.<conversation>.v<n>.<stage>.failed.log on home's database drive has the whole attempt (a voice home runs no speaker for is named there). It is tried again hourly."
+              says: "A conversation essay's podcast or video failed to render: renders/conversation-essay-worker/<subject>.<conversation>.v<n>.<stage>.failed.log on home's database drive has the whole attempt (a voice home runs no speaker for is named there). It is tried again hourly, or, no input its recorder takes, once that changes."
       - eval_time: 45m
         alertname: ConversationRendersFailing
         exp_alerts: []
