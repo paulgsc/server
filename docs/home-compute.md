@@ -104,11 +104,15 @@ says what holds it, or **Planned** with its issue where nothing does yet.
    there), the same folder giving the same answer (`reason=recorder`), held
    until what the hold sums changes (the render and speaker images, the
    worker, the recorders' flags, the brand files, the episode's own files); any other failure of it
-   (a crash, which exits 1 too) keeps the hour. Only the last attempt's own refusal
+   (a crash, which exits 1 too) keeps the hour. So is an input its recorder
+   does not take (RF2, #1661: `isn't a cards essay:`, `can't make a call:` and
+   the like, a pure reading of the file, `REFUSED_INPUT`): retried hourly, one
+   such essay stood at the head of the line for days and held every kind
+   behind it. Only the last attempt's own refusal
    counts: an earlier attempt of the same job refused is not what a later
    one failed of. Every other
    failure may clear on its own and is tried again an hour after it.
-   Held by `render-calls.test.sh`'s refusal cases (RF1, #928; #975).
+   Held by `render-calls.test.sh`'s refusal cases (RF1, #928; #975; RF2).
 8. **Every failure is counted, once, where it happens, and reaches the
    owner.** However deep the step, a failure is one increase of
    `failures_total{process,step}` and one `error!` line, made together by
