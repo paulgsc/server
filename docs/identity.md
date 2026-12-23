@@ -2343,9 +2343,15 @@ nowhere is marked as such and belongs to review.
     sends it home (paulgsc/some-ui ST9, #2257): every event of every sitting,
     as the phone recorded it, checked and re-serialised (the sitting opened
     or closed, a screen entered or left, by the phone's name for it, the page
-    hidden or shown), the sitting's kind (`record`, `watch`, `shape`,
-    `finish`), which every event of a sitting carries alike, its type, when
-    the phone recorded it and when it reached home. `studio_friction` keeps a
+    hidden or shown), the kind of the screen it happened on (`record`,
+    `watch`, `shape`, `finish`), its type, when
+    the phone recorded it and when it reached home. A sitting that moves from
+    one kind to another has events of both, and is listed by its first's
+    (SK1, #1670; until then every event had to carry the sitting's first kind,
+    and home refused the rest). The kind is one of the same four values and
+    says no more of the owner than the sitting's screen events do; any other
+    screen (Start, Done, History) is logged as `record`.
+    `studio_friction` keeps a
     friction report for a sitting: how it went (`smooth`, `some_snags`,
     `rough`), the cause chosen or said (at most
     `studio_log_repo::MAX_CAUSE_CHARS` characters, one line, possibly typed by
@@ -2365,7 +2371,7 @@ nowhere is marked as such and belongs to review.
     either holds a row, rather than dropping the record.
     *Enforced by* `studio_log_repo`'s `the_tables_hold_exactly_their_described_columns`,
     `an_event_is_stored_once_and_never_replaced`,
-    `a_report_is_stored_once_and_never_replaced` (an `UPDATE` is refused),
+    `a_sitting_may_move_between_kinds`, `a_report_is_stored_once_and_never_replaced` (an `UPDATE` is refused),
     `the_migration_round_trips_and_refuses_to_drop_a_record` and
     `the_record_leaves_with_the_account`, and `handlers::studio_log`'s
     `refusals_name_their_fields_and_records_stay_apart` and
