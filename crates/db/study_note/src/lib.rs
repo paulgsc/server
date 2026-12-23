@@ -24,12 +24,16 @@
 
 use curriculum_repo::content_hash;
 use serde::Serialize;
+use serde_json::value::RawValue;
 use sqlx::SqliteConnection;
 
 /// The most bytes one note's body may hold. An answer's note runs to a few
 /// hundred bytes and a typed answer to a few KB; a soundbite's record is
 /// smaller still.
 pub const BODY_CEILING: usize = 64 * 1024;
+
+/// The most notes [`soundbites`] answers: the newest to reach home.
+pub const NOTES_LISTED: i64 = 1_000;
 
 /// The longest id the phone gives a note: a UUID is 36.
 const MAX_ID_CHARS: usize = 64;
@@ -82,6 +86,13 @@ pub struct Note {
 	pub size: i64,
 	/// Lowercase hex SHA-256 over those bytes.
 	pub sha256: String,
+}
+
+/// A note read back: its id and its body, byte for byte as home keeps it.
+#[derive(Debug, Serialize)]
+pub struct ReadNote {
+	pub id: String,
+	pub note: Box<RawValue>,
 }
 
 /// What a put did.
@@ -226,9 +237,41 @@ pub async fn put(conn: &mut SqliteConnection, subject: &str, kind: &str, id: &st
 	Ok((Change::Added, note))
 }
 
+/// `subject`'s soundbite notes, the newest [`NOTES_LISTED`] to reach home,
+/// newest first.
+///
+/// A note stays when its recording is deleted for good, and nothing here says
+/// so: that is `voice_repo`'s to answer, by the same id. Only a soundbite's: no screen of the phone shows a `LeetType` answer's
+/// note, so nothing reads one back.
+///
+/// # Errors
+/// Any `sqlx` failure, or a stored body that is no JSON, which [`put`] never
+/// stores.
+pub async fn soundbites(conn: &mut SqliteConnection, subject: &str) -> Result<Vec<ReadNote>, sqlx::Error> {
+	let kind = Kind::Soundbite.as_str();
+	let rows = sqlx::query!(
+		"SELECT note_id, body FROM study_note
+		 WHERE subject_id = ?1 AND kind = ?2
+		 ORDER BY stored_at DESC, note_id
+		 LIMIT ?3",
+		subject,
+		kind,
+		NOTES_LISTED
+	)
+	.fetch_all(&mut *conn)
+	.await?;
+	rows
+		.into_iter()
+		.map(|row| {
+			let note = RawValue::from_string(row.body).map_err(|err| sqlx::Error::Decode(Box::new(err)))?;
+			Ok(ReadNote { id: row.note_id, note })
+		})
+		.collect()
+}
+
 #[cfg(test)]
 mod tests {
-	use super::{put, validate, Change, Kind, NoteError, BODY_CEILING};
+	use super::{put, soundbites, validate, Change, Kind, NoteError, BODY_CEILING};
 	use sqlx::{sqlite::SqlitePoolOptions, SqlitePool};
 
 	static MIGRATOR: sqlx::migrate::Migrator = sqlx::migrate!("../../../migrations");
@@ -303,6 +346,20 @@ mod tests {
 
 		let update = sqlx::query("UPDATE study_note SET body = '{}'").execute(&pool).await;
 		assert!(update.unwrap_err().to_string().contains("append-only"), "no row is ever updated");
+	}
+
+	/// Soundbite notes read back byte for byte, newest first, only to their
+	/// subject, and never an answer's note.
+	#[tokio::test]
+	async fn soundbite_notes_read_back_verbatim_and_only_to_their_subject() {
+		let pool = pool().await;
+		write(&pool, A, "soundbite", "b1", br#"{ "id":"b1", "bytes": 1 }"#, T0).await.unwrap();
+		write(&pool, A, "soundbite", "b2", br#"{"id":"b2"}"#, T1).await.unwrap();
+		write(&pool, A, "leetype", "n1", ANSWER, T1).await.unwrap();
+		write(&pool, B, "soundbite", "b3", br#"{"id":"b3"}"#, T1).await.unwrap();
+		let read = soundbites(&mut pool.acquire().await.unwrap(), A).await.unwrap();
+		let read: Vec<(&str, &str)> = read.iter().map(|note| (note.id.as_str(), note.note.get())).collect();
+		assert_eq!(read, [("b2", r#"{"id":"b2"}"#), ("b1", r#"{ "id":"b1", "bytes": 1 }"#)]);
 	}
 
 	#[tokio::test]
