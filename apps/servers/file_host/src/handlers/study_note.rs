@@ -18,7 +18,7 @@
 //! **No other writer.** [`put_note`] is the only caller of
 //! `study_note_repo::put`; nothing writes the record in the background.
 
-use crate::subject::SubjectId;
+use crate::subject::{Paired, SubjectId};
 use crate::FileHostError;
 use axum::{
 	body::Bytes,
@@ -28,7 +28,7 @@ use axum::{
 use chrono::{SecondsFormat, Utc};
 use serde::Serialize;
 use sqlx::SqlitePool;
-use study_note_repo::{Note, NoteError, REWRITTEN};
+use study_note_repo::{Note, NoteError, ReadNote, REWRITTEN};
 use tracing::instrument;
 
 /// `PUT /study-notes/:kind/:id`
@@ -39,6 +39,27 @@ pub(crate) struct NoteWritten {
 	/// The note as home holds it, its SHA-256 included, which the phone
 	/// compares with what it sent before it counts the note as home's.
 	pub note: Note,
+}
+
+/// `GET /study-notes/soundbite`
+#[derive(Debug, Serialize)]
+pub(crate) struct SoundbiteNotes {
+	/// The newest to reach home first, at most `study_note_repo::NOTES_LISTED`.
+	pub notes: Vec<ReadNote>,
+}
+
+/// `GET /study-notes/soundbite`: what a phone of the caller's noted beside
+/// each soundbite, for another of their phones to show.
+///
+/// # Errors
+/// 401 without a session, 403 for a browser's, and 500 for a storage
+/// failure.
+#[axum::debug_handler(state = crate::AppState)]
+#[instrument(name = "study_note_soundbites", skip_all, fields(otel.kind = "server"))]
+pub(crate) async fn get_soundbites(paired: Paired, State(db): State<SqlitePool>) -> Result<Json<SoundbiteNotes>, FileHostError> {
+	let mut conn = db.acquire().await?;
+	let notes = study_note_repo::soundbites(&mut conn, paired.subject.as_str()).await?;
+	Ok(Json(SoundbiteNotes { notes }))
 }
 
 fn now() -> String {
@@ -174,7 +195,7 @@ mod tests {
 		let state = state().await;
 		let phone = session(&state, A, Carrier::Bearer).await;
 		let app = app(state);
-		assert_eq!(module().descriptors().count(), 1);
+		assert_eq!(module().descriptors().count(), 2);
 		assert_eq!(put(&app, NOTE, None, ANSWER).await.0, StatusCode::UNAUTHORIZED);
 		let request = Request::builder()
 			.method(Method::PUT)
@@ -219,6 +240,41 @@ mod tests {
 			.await
 			.unwrap();
 		assert_eq!(body, ANSWER);
+	}
+
+	/// docs/identity.md invariant 30: a soundbite's note reads back as sent
+	/// to another of the owner's paired phones; an answer's note, a browser
+	/// and another subject read none.
+	#[tokio::test]
+	async fn soundbite_notes_read_back_to_the_owners_phones_only() {
+		const PATH: &str = "/study-notes/soundbite";
+		const BITE: &str = r#"{"id":"b1","context":{"source":"direct"}}"#;
+		let state = state().await;
+		let one = session(&state, A, Carrier::Bearer).await;
+		let two = session(&state, A, Carrier::Bearer).await;
+		let browser = session(&state, A, Carrier::Cookie).await;
+		let theirs = session(&state, B, Carrier::Bearer).await;
+		let app = app(state);
+		assert_eq!(put(&app, "/study-notes/soundbite/b1", Some(&one), BITE).await.0, StatusCode::OK);
+		assert_eq!(put(&app, NOTE, Some(&one), ANSWER).await.0, StatusCode::OK);
+		let get = |auth: Option<(HeaderName, String)>| {
+			let mut request = Request::builder().uri(PATH);
+			if let Some((name, value)) = auth {
+				request = request.header(name, value);
+			}
+			let app = app.clone();
+			async move {
+				let response = app.oneshot(request.body(Body::empty()).unwrap()).await.unwrap();
+				let status = response.status();
+				let bytes = axum::body::to_bytes(response.into_body(), usize::MAX).await.unwrap();
+				(status, serde_json::from_slice::<Value>(&bytes).unwrap())
+			}
+		};
+		let bite: Value = serde_json::from_str(BITE).unwrap();
+		assert_eq!(get(Some(two)).await, (StatusCode::OK, json!({ "notes": [{ "id": "b1", "note": bite }] })));
+		assert_eq!(get(Some(theirs)).await, (StatusCode::OK, json!({ "notes": [] })));
+		assert_eq!(get(Some(browser)).await.0, StatusCode::FORBIDDEN);
+		assert_eq!(get(None).await.0, StatusCode::UNAUTHORIZED);
 	}
 
 	/// A note that breaks a rule is a 422 naming each field, other bytes under

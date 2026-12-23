@@ -2,11 +2,17 @@
 //! through the Jobs mailbox, other than the Jobs digests (`routes::jobs`).
 //!
 //! ```text
-//! GET /routine/files  → { files, runs, at }: the reflections routine's
-//!                       newest word sets and dramas home holds, newest
-//!                       first, at most 20, and its newest runs, at most 31
+//! GET /routine/files  → { files, runs, opened, asked, at }: the reflections
+//!                       routine's newest word sets and dramas home holds,
+//!                       newest first, at most 20, and its newest runs, at
+//!                       most 31; which of `files` any of the caller's phones
+//!                       opened, each `<folder>/<name>`; and the stamp of
+//!                       their newest ask for a next scene, or null
 //! PUT /routine/opened → { change }: which of its lessons the phone opened,
 //!                       names only, filed for the mailbox
+//! GET /routine/reflections → { reflections }: the caller's written
+//!                       reflections, newest first, at most 1,000, each as
+//!                       the phone sent it; a paired phone's only
 //! PUT /routine/reflections/:id → { change, reflection }: a written
 //!                       reflection, kept on home and filed for the mailbox
 //! PUT /routine/prompts/:stamp → { change, prompt }: the next scene's
@@ -15,7 +21,8 @@
 //!
 //! **Trust model:** a subject route, as `routes::jobs`: a request without a
 //! session is `401`, and a write from an untrusted origin `403`. The
-//! `mailbox` poller is the files' one writer. The writes here are a filing
+//! `mailbox` poller is the files' one writer. The reflections read back only
+//! to a paired phone (`Paired`): a browser's session is `403` there. The writes here are a filing
 //! for home's outbox (docs/identity.md invariant 19) and the owner's written
 //! reflections, append-only (invariant 29), and drama prompts, append-only
 //! (invariant 31), each filed for the outbox too.
@@ -45,6 +52,7 @@ where
 	let table = RouteTable::new()
 		.get("/routine/files", handlers::get_files)
 		.put("/routine/opened", handlers::put_opened)
+		.get("/routine/reflections", handlers::get_reflections)
 		.put("/routine/reflections/:id", handlers::put_reflection)
 		.put("/routine/prompts/:stamp", handlers::put_prompt);
 	Module::versioned("routine", table).with_cors(cors)

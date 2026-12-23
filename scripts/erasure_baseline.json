@@ -924,9 +924,6 @@
   },
   "apps/servers/file_host/src/handlers/routine.rs": {
     "clippy::disallowed_methods": {
-      "fn get": {
-        "(status, serde_json::from_slice(&bytes).unwrap_or(Value::Null))": 1
-      },
       "fn put": {
         "(status, serde_json::from_slice(&bytes).unwrap_or(Value::Null))": 1
       },
