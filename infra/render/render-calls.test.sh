@@ -33,8 +33,10 @@
 # - a stop kills them, keeps the work and the job's id, and the render
 #   resumes from its kept steps, with the same bytes as one never stopped;
 # - an attempt that fails after a pause is run again, not failed;
-# - the job, its state and its measured peak are written where the lane
+# - the job, its state and its need are written where the lane
 #   reads them, and the job is gone once it renders, fails or is let go;
+# - what a job needs is what its runs held, page cache left out, kept by kind
+#   and only ever raised (LA5, #1661);
 # - a job a restart left keeps its id and its work, and runs first;
 # - a job left by RESTARTS restarts it did not ask for is taken as failed
 #   (#740); a TERM's restart is not counted;
@@ -83,7 +85,23 @@ RETRY_AFTER=0
 TMP_BASE=$SCRATCH/tmp
 CGROUP=$SCRATCH/cgroup
 mkdir -p "$CGROUP"
-echo 3000000000 > "$CGROUP/memory.peak"
+# The render container's memory as cgroup v2 says it, at the most a render
+# can show: 4 GiB held, its cap, of which 1.5 GiB is the render's own and the
+# rest page cache (both file lists) and slab the kernel takes back at once.
+# memory.peak is there and at the cap, as home's is after a few renders.
+GIB=$(( 1024 * 1024 * 1024 ))
+cgroup_holds() {
+  echo $(( 4 * GIB )) > "$CGROUP/memory.peak"
+  echo $(( 4 * GIB )) > "$CGROUP/.current" && mv "$CGROUP/.current" "$CGROUP/memory.current"
+  printf 'anon %s\nfile %s\ninactive_file %s\nactive_file %s\nslab_reclaimable %s\n' \
+    "$1" "$(( 4 * GIB - $1 ))" "$(( 2 * GIB ))" "$(( 4 * GIB - 2 * GIB - $1 - 4096 ))" 4096 \
+    > "$CGROUP/.stat" && mv "$CGROUP/.stat" "$CGROUP/memory.stat"
+}
+OWN=$(( 3 * GIB / 2 ))
+# The 30-day measurement a kind starts from is a case's own (below).
+HOME_FIRST_NEED=${FIRST_NEED:-1507999744}
+FIRST_NEED=$(( GIB ))
+cgroup_holds "$OWN"
 
 # Written whole, so a reader never sees a half-written file.
 whole() {
@@ -776,7 +794,12 @@ check "the render starts once the lane says run" test "$(runs_of 2026-10-30)" -e
 check "the job it ran under is the one the lane was shown" test "$(cat "$FAKE/seen-job")" = "$waiting_id"
 check "a rendered job is no longer named" test ! -e "$ROOT/renders/call-worker/job" -a ! -e "$ROOT/renders/call-worker/job.state"
 check "how long it rendered is kept for the next one's bar" grep -qx '[0-9]\+' "$ROOT/renders/call-worker/took"
-check "its measured peak is the container's and what runs beside it" test "$(cat "$ROOT/renders/call-worker/peak")" -eq $(( 3000000000 + BESIDE_BYTES ))
+check "LA5: its need is what it held, page cache left out, and what runs beside it" test "$(cat "$ROOT/renders/call-worker/peak" 2> /dev/null || echo 0)" -eq $(( OWN + BESIDE_BYTES ))
+# Home as it was on 2026-12-23 (#1661): 6.1 GiB available, a 2 GiB floor
+# (`call_weeks::lane::POLICY`). Counted with its page cache, this render asked
+# for 7.8 GiB and home could never start another.
+check "LA5: so home's 6.1 GiB is room for the next one above the floor" \
+  test $(( $(cat "$ROOT/renders/call-worker/peak" 2> /dev/null || echo $(( 99 * GIB ))) + 2 * GIB )) -le $(( 61 * GIB / 10 ))
 
 # A run decision written before the job was is not the lane's word on it.
 fresh unseen 2026-10-30
@@ -925,16 +948,84 @@ PAUSE_FAILS=3
 check "past the cap a failure after a pause is a failure" test -e "$ROOT/renders/call-worker/2026-10-30.failed.log"
 check "and is not run again" test "$(runs_of 2026-10-30)" -eq 1
 
-# A failed job is over; a peak that can't be read is not written.
+# A failed job is over; a need that can't be read is not written.
 fresh failed-job 2026-10-30
 touch "$FAKE/fail-2026-10-30"
-mv "$CGROUP/memory.peak" "$CGROUP/peak.away"
+mv "$CGROUP/memory.stat" "$CGROUP/stat.away"
 pass
 check "a failed job is no longer named" test ! -e "$ROOT/renders/call-worker/job" -a ! -e "$ROOT/renders/call-worker/job.state"
 rm "$FAKE/fail-2026-10-30"
 pass
-check "an unreadable memory.peak writes no peak" test ! -e "$ROOT/renders/call-worker/peak"
-mv "$CGROUP/peak.away" "$CGROUP/memory.peak"
+check "an unreadable memory.stat measures nothing" test ! -e "$ROOT/renders/call-worker/need"
+mv "$CGROUP/stat.away" "$CGROUP/memory.stat"
+
+# LA5: a kind's need is its own, and only grows. The most of a run is kept,
+# not its last look, and a run the lane stopped counts too.
+fresh need-grows 2026-10-30
+echo 2 > "$FAKE/steps"
+echo 1 > "$FAKE/hold-at"
+need_is() {
+  [ "$(cat "$ROOT/renders/$1-worker/need" 2> /dev/null)" = "$2" ]
+}
+peak_is() {
+  [ "$(cat "$ROOT/renders/call-worker/peak" 2> /dev/null)" = "$(( $1 + BESIDE_BYTES ))" ]
+}
+pass_behind
+check "the recorder reaches its first step" within has_steps 1
+cgroup_holds $(( GIB * 7 / 4 ))
+sleep 0.5
+lane_says stop
+check "LA5: a run the lane stopped says what it held" within need_is call $(( GIB * 7 / 4 ))
+check "LA5: and the lane reads it before that job starts again" within peak_is $(( GIB * 7 / 4 ))
+cgroup_holds "$OWN"
+rm "$FAKE/hold-at"
+lane_says run
+wait "$PASS"
+check "LA5: a run over kept steps, that took less, does not lower it" need_is call $(( GIB * 7 / 4 ))
+
+# LA5: a kind is never admitted on another's need. One home measured before
+# this worker did starts from that; one it never did is named with no peak, so
+# the lane takes the declared one.
+mkdir -p "$ROOT/report-weeks" "$ROOT/previews"
+echo '{}' > "$ROOT/report-weeks/2026-W46.json"
+echo '{}' > "$ROOT/previews/conference-call-20261108T090000Z.json"
+lane_says stop
+run_job preview > "$SCRATCH/pass.out" 2>&1 &
+PASS=$!
+check "a preview waits for room" within job_state_is waiting
+check "LA5: a kind never measured is named with no peak, never the call's" test ! -e "$ROOT/renders/call-worker/peak"
+lane_says run
+wait "$PASS"
+check "LA5: and once rendered has its own need" need_is preview "$OWN"
+# One that ends early, or is a conversation's lighter step, is no measure of
+# what the kind takes: the declared peak stands.
+rm "$ROOT/renders/preview-worker/need"
+touch "$FAKE/no-sample"
+echo '{}' > "$ROOT/previews/conference-call-20261108T091000Z.json"
+run_job preview > "$SCRATCH/pass.out" 2>&1
+check "LA5: a first run that failed says no need" test ! -e "$ROOT/renders/preview-worker/need"
+rm "$FAKE/no-sample"
+use_job conversation
+JOB_KIND=conversation JOB_KEY=subject-a.talk.v1.podcast JOB_NEED=$GIB JOB_WHOLE=1
+mkdir -p "$STATUS"
+first_need
+JOB_KEY=subject-a.talk.v1.video
+check "LA5: a conversation's podcast says nothing of its video's need" bash -c '! "$@"' _ test -e "$STATUS/need"
+check "LA5: which stays unmeasured" test "$(kind_need && echo measured)" = ""
+use_job call
+lane_says stop
+FIRST_NEED=$HOME_FIRST_NEED
+run_job report > "$SCRATCH/pass.out" 2>&1 &
+PASS=$!
+check "a report waits for room" within job_state_is waiting
+check "LA5: its first job here is named with what home measured" peak_is "$HOME_FIRST_NEED"
+check "LA5: which home's 6.1 GiB has room for, so a first job starts" \
+  test $(( $(cat "$ROOT/renders/call-worker/peak" 2> /dev/null || echo $(( 99 * GIB ))) + 2 * GIB )) -le $(( 61 * GIB / 10 ))
+lane_says run
+wait "$PASS"
+FIRST_NEED=$GIB
+check "LA5: the call's need is still its own" need_is call $(( GIB * 7 / 4 ))
+use_job call
 
 # A week let go while it waits for room.
 fresh let-go-waiting 2026-10-30
