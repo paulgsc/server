@@ -1,13 +1,13 @@
 {
-  "serial": 397,
-  "server_commit": "0a77c2013fffb5f97a60749b6ebdecf4bb5a022e",
+  "serial": 398,
+  "server_commit": "471636865b618bb3c76cb18cafe4ff74949c3bcd",
   "services": {
     "blackbox-exporter": {"image": "prom/blackbox-exporter:v0@sha256:ea1c7aa3ef3f307cd03e85f34abb604478ccb90b567fc690da0cd9776da76b13"},
     "cadvisor": {"image": "gcr.io/cadvisor/cadvisor:v0.55.1@sha256:3de2bd5203120b866d74a9b283b2ffb8ec382fbf9dc321814700c6ea6f44ec57"},
     "dashboard-builder": {"image": "pgathondu/dashboard-builder:aa1897c46a1d5e7c6cdcccedf5917000e8cdb510@sha256:2230b7468fec766b553bc37366200797cad149bf08da034b5d6c07b578f9d3cd"},
-    "file-host": {"image": "pgathondu/server:586234bfdb9613057cfa198b1b1e472ea17c2841@sha256:e71040ecc8e8b748c0261d8a29de99041197e2fc3726206f54dc037644649a5e"},
-    "file-host-migrate": {"image": "pgathondu/server:586234bfdb9613057cfa198b1b1e472ea17c2841@sha256:e71040ecc8e8b748c0261d8a29de99041197e2fc3726206f54dc037644649a5e"},
-    "file-host-renders-intake": {"image": "pgathondu/server:586234bfdb9613057cfa198b1b1e472ea17c2841@sha256:e71040ecc8e8b748c0261d8a29de99041197e2fc3726206f54dc037644649a5e"},
+    "file-host": {"image": "pgathondu/server:2f136c12472b1a0f8dc05e5effb605467b12baa6@sha256:c5df304e8934875b8cbf568fae82ace39810519f894c18f33e0dc4a82e7d3a39"},
+    "file-host-migrate": {"image": "pgathondu/server:2f136c12472b1a0f8dc05e5effb605467b12baa6@sha256:c5df304e8934875b8cbf568fae82ace39810519f894c18f33e0dc4a82e7d3a39"},
+    "file-host-renders-intake": {"image": "pgathondu/server:2f136c12472b1a0f8dc05e5effb605467b12baa6@sha256:c5df304e8934875b8cbf568fae82ace39810519f894c18f33e0dc4a82e7d3a39"},
     "grafana": {"image": "grafana/grafana-oss:13.0.2@sha256:5dad0df181cb644a14e13617b913b261a54f7d4fd4510721dba420929f35bea2"},
     "kokoro": {"image": "pgathondu/kokoro:aa1897c46a1d5e7c6cdcccedf5917000e8cdb510@sha256:75a91b8c1d41539e5c3def4ca0b6edec64b2d022153b84a5febd5ab8f84c3d9c"},
     "litestream": {"image": "litestream/litestream:0.5@sha256:513bff62a88fc0c86c73d27333c41c54c89fe890a7c32a551600adff9309b11b"},
@@ -21,7 +21,7 @@
     "redis": {"image": "redis:8.10@sha256:1f88291b4c57bdf249f02eb085a8669889b2d2954e91d4de5118a5da6b78dd53"},
     "redis-exporter": {"image": "oliver006/redis_exporter:v1.97.0@sha256:f5f903fbe77571d455ede0453b084d6840bc62fc105efac001034421cab83b99"},
     "redisinsight": {"image": "redislabs/redisinsight:3.8@sha256:b5e19ee240abef6edb435871b90ff8a210995422e8e018ab61c0339d318a1f84"},
-    "render": {"image": "pgathondu/render:799f6e1c53dcbe33bb6638096c669b072e43b9b7@sha256:6bf0c829d8b59bd437fd0be271344c6da9dc3029cc4441ffe190bc267a201616"},
+    "render": {"image": "pgathondu/render:df123d2648931647a4ec98d33210722603816d1b@sha256:396daa017acb16d5f0d84bc3a55e16b3400181f30d67e43d72342b577d740886"},
     "resume-render": {"image": "pgathondu/resume-render:cd0f342f239a0ea658a8e8254e67fd362548ac76@sha256:8b424970a66c40e99d9b8bfc968fda62b04dfe49484aa5050f15229c098cd29b"},
     "rust-runner": {"image": "pgathondu/rust-runner:aa1897c46a1d5e7c6cdcccedf5917000e8cdb510@sha256:86a9b9cb067a584f7b03436852904d6097a42ce67720223b4bd16b38f8b1a9e4"},
     "www": {"image": "pgathondu/www:0.1.91@sha256:2d99d4b53451ce9b538451a632d3fd4d1ab6369cc60f8f5b02ded4dfa0d0b34f"}
