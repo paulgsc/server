@@ -335,6 +335,8 @@ async fn places(conn: &mut SqliteConnection, subject: &str, from: &str, to: &str
 mod tests {
 	use super::{day_edges, median, IsoWeek};
 
+	static MIGRATOR: sqlx::migrate::Migrator = sqlx::migrate!("../../../migrations");
+
 	/// "Bounded", above: each day is a range of the index, whatever this
 	/// `SQLite`'s planner would rather do.
 	#[tokio::test]
@@ -344,7 +346,7 @@ mod tests {
 		let sql = &source[from..from + source[from..].find("\"#,").unwrap()];
 		assert!(sql.contains("json_each(?2)") && sql.ends_with("ORDER BY pipeline, affordance, surface"), "{sql}");
 		let pool = sqlx::sqlite::SqlitePoolOptions::new().max_connections(1).connect("sqlite::memory:").await.unwrap();
-		sqlx::migrate!("../../../migrations").run(&pool).await.unwrap();
+		MIGRATOR.run(&pool).await.unwrap();
 		// Safe: `sql` is cut from this file.
 		let plan: Vec<(i64, i64, i64, String)> = sqlx::query_as(sqlx::AssertSqlSafe(["EXPLAIN QUERY PLAN ", sql].concat()))
 			.bind("p")
