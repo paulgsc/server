@@ -44,8 +44,16 @@ const PREFIX: &str = "IMAGE_";
 /// built against (C1620), and each job that runs alone
 /// (`file_host::job`, S15 #1280) runs it too, so no job reads a schema its
 /// migrate step did not apply. `release_lock.py` follows them from the same
-/// changesets; [`role_problems`] refuses a release where they differ.
-pub(crate) const SAME_IMAGE: [(&str, &str); 2] = [("file-host-migrate", "file-host"), ("file-host-renders-intake", "file-host")];
+/// changesets. The second copy of the database (`database-copy`, #1664) runs
+/// `litestream`'s, so what wrote the files says which make a whole copy;
+/// that image is not built here, and the two are refreshed together.
+/// [`role_problems`] refuses a release where any pair differs.
+pub(crate) const SAME_IMAGE: [(&str, &str); 4] = [
+	("file-host-migrate", "file-host"),
+	("file-host-renders-intake", "file-host"),
+	("file-host-backup-watch", "file-host"),
+	("database-copy", "litestream"),
+];
 
 /// One `${IMAGE_<SERVICE>:?message}`, the only shape an `image:` may take.
 static IMAGE_LINE: LazyLock<Regex> = LazyLock::new(|| crate::dotenv::regex(r"^\$\{(IMAGE_[A-Z0-9_]+):\?[^}]*\}$"));

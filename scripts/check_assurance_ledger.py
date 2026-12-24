@@ -119,6 +119,10 @@ NOT_BACKGROUND: dict[str, tuple[int, str]] = {
 # Real background tasks the ledger has not placed yet: warned, not failed
 # (see the docstring). Each says what some-ui's ledger needs.
 KNOWN_UNPLACED: dict[str, str] = {
+	"apps/servers/file_host/src/backup_watch.rs": (
+		"the watcher of the database's backup (#1664), run as file-host-backup-watch. some-ui's BK2 names it "
+		"once it is on main (a path there before it exists here fails every server PR): then delete this entry"
+	),
 	"apps/servers/file_host/src/metrics/periodic.rs": (
 		"the 10 s operational-gauge sweep (connections, pool, rate limiter, storage footprint). No family "
 		"covers it: some-ui's ledger needs a placement the owner chooses (a family whose paths include "

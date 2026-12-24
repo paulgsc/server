@@ -235,7 +235,7 @@ jobs:
       - name: Prove the alert rules fire (promtool)
         run: >-
           docker run --rm -v "$PWD/infra/prometheus:/prometheus-config:ro" -w /prometheus-config/rules
-          --entrypoint promtool prom/prometheus:v3.5.0 test rules home.test.yml home-backup.test.yml slack-red.test.yml
+          --entrypoint promtool prom/prometheus:v3.5.0 test rules home.test.yml home-unanswered.test.yml home-backup.test.yml home-copy.test.yml slack-red.test.yml
 
       # Home's dashboard-builder compiles every dashboard at each deploy, and
       # a dashboard that does not compile rolls the whole release back
@@ -265,6 +265,15 @@ jobs:
         run: |
           image=$(jq -er '.services["litestream"].image' deploy/home/release.json)
           docker run --rm -v "$PWD/infra/litestream:/t:ro" --entrypoint sh "$image" /t/restart.test.sh
+
+      # server#1664: the second copy of the database restores to the last row,
+      # and nothing that goes wrong, an empty new database included, touches
+      # it. Run inside the very image home runs.
+      - name: Prove the second copy of the database
+        run: |
+          image=$(jq -er '.services["database-copy"].image' deploy/home/release.json)
+          docker run --rm --read-only --tmpfs /work:exec -e TMPDIR=/work \
+            -v "$PWD/infra/database-copy:/t:ro" --entrypoint sh "$image" /t/copy.test.sh
 
       # CW5, CW6 (paulgsc/some-ui#2659): home's render worker, one pass at a
       # time with a fake recorder. Here for the same reason: required, on

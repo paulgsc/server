@@ -59,16 +59,13 @@ pub fn spawn(state: AppState, rate_limiter: Arc<HttpLimiter>, freshness: Duratio
 					crate::metrics::pool::record(&state.core.shared_db);
 					crate::storage::refresh_footprint(&state.core.shared_db).await;
 					crate::handlers::readiness::refresh_gauges(&state).await;
-					// Home's on-demand deploy and the migration backups
-					// (`metrics::deploy`): two small files and one directory.
+					// Home's on-demand deploy (`metrics::deploy`): two small files.
 					let folder = std::path::Path::new(crate::deploy::FOLDER);
-					let backups = crate::migrate::backups_held(&state.core.config.database_url);
 					crate::metrics::deploy::record_state(
 						&mut deploy_last,
 						&crate::deploy::read_recorded(folder),
 						&crate::deploy::marker_since(folder),
 						chrono::Utc::now().timestamp(),
-						backups,
 					);
 					// The ringer's failure totals (server#1584): one small file.
 					crate::metrics::deploy::record_ringer(

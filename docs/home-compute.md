@@ -94,6 +94,12 @@ says what holds it, or **Planned** with its issue where nothing does yet.
    10 <any image> true` before the first deploy with it. Which of these
    home has is not recorded in this repository. The owner's, 2026-11-29: "go ahead and
    implement the recommended fixes" (raised on #1277; C1625).
+   The copy of that backup on the other disk (`database-copy`, #1664) is the
+   same upkeep, at the same weight: a few small files an hour, and once a
+   day a whole snapshot, a restore to prove it, and one of the oldest before
+   it goes. If it waited for room, the only copy off the data disk could be
+   days old. The owner's, 2026-12-23: "yes, set up the second copy on the
+   other disk".
 7. **Nothing does work it does not need: a failure that would come out the
    same is not tried again.** A video the render policy refused (too long,
    too large, or scenes past the frame, #975: the recorder's own refusal,
@@ -216,7 +222,7 @@ that adds it.
 
 | Class | Services | What it means today |
 |---|---|---|
-| **Protected** | `file-host`, `file-host-migrate`, `litestream`, `nats`, `redis`, `prometheus`, `grafana`, `node_exporter`, `cadvisor` | Home's state, and the path that tells the owner what happened: Prometheus evaluates the alerts, Grafana delivers them, node_exporter and cAdvisor count the kills. `litestream` replicates file_host's database to its backup, and `file-host-migrate` is file-host's own migrate step, a one-shot run before it on every `up` (C1620). Killed last. |
+| **Protected** | `file-host`, `file-host-migrate`, `litestream`, `file-host-backup-watch`, `database-copy`, `nats`, `redis`, `prometheus`, `grafana`, `node_exporter`, `cadvisor` | Home's state, and the path that tells the owner what happened: Prometheus evaluates the alerts, Grafana delivers them, node_exporter and cAdvisor count the kills. `litestream` replicates file_host's database to its backup, `database-copy` copies that to the other disk (docs/database-copy.md), and `file-host-migrate` is file-host's own migrate step, a one-shot run before it on every `up` (C1620). Killed last. |
 | **Interactive** | `rust-runner`, `orchestrator`, `www`, `resume-render`, `home-deploy`, `home-ringer`, `file-host-renders-intake` | Short work someone may be waiting on. The default. `www` serves every page of the web app and each call it proxies to file_host while someone is on it; `resume-render` renders a résumé while the owner waits, and does nothing between. Anything that runs inside `file-host` takes its class and adds no service: the voice-note transcriber, which would be interactive on its own, and every worker loop file_host still runs. A job that has left it (`file_host --job`, S15 #1280) is its own service and is Interactive: `file-host-renders-intake`, which reads what `paulgsc/testing` holds for the render worker and says what to render, never renders. `home-deploy` is a host systemd unit, not a container (`nix/modules/home-deploy.nix`): it runs for minutes, only when a client needs a newer server (README.md, "Deploying to home"), and a client is waiting on it. `home-ringer` is a host systemd unit too (`nix/modules/home-ringer.nix`, server#1584): one fire of the Rust Rounds on-call routine when a `rust-` ask is due, seconds at most, ticked when file_host's marker changes and every minute; the owner is waiting on the answer. |
 | **Tooling** | `metabase`, `redisinsight`, `dashboard-builder`, `redis-exporter`, `nats-exporter`, `process-exporter`, `blackbox-exporter` | For looking at home; nothing is owed by them. |
 | **Batch**, the lowest | `render`, `kokoro` | Long work with deadlines in days, and nobody waiting by the minute. Killed first. `render` and `kokoro` take a quarter of the default CPU weight (`cpu_shares: 256`), so any other service gets the CPU first when it is contended. |
@@ -677,11 +683,13 @@ How much to reserve for them is decided with the refusal below, from home's
 published facts.
 
 It warns and never refuses. **Planned** (#709): a refusal, once home's
-facts are published nightly (part 1). The caps total 25.88 GiB (www's
+facts are published nightly (part 1). The caps total 26.50 GiB (www's
 256 MiB and resume-render's 1 GiB joined with R8, #853; Litestream's
 1 GiB and `file-host-migrate`'s 1 GiB with C1620, though the step has
 exited before `file-host` starts; `file-host-renders-intake`'s 256 MiB with
-S15, #1280); `ollama`'s 8 GiB left with it (#705, D3).
+S15, #1280; with #1664, `database-copy`'s 512 MiB and
+`file-host-backup-watch`'s 128 MiB, of which it uses about 16); `ollama`'s
+8 GiB left with it (#705, D3).
 
 ## What a kill costs
 

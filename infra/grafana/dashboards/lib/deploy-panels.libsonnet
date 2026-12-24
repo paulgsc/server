@@ -9,8 +9,9 @@
 //
 // The footprint is what this pattern costs: the clients' asks (compat
 // checks, by answer), the pulls they caused (each one request against
-// Docker Hub's anonymous limit of 100 per 6 h) and their bytes, and the
-// migration backups a deploy leaves on the database's disk.
+// Docker Hub's anonymous limit of 100 per 6 h) and their bytes.
+//
+// And the age of the backup of home's database, which STORAGE shows beside it.
 
 local ds = { type: 'prometheus', uid: 'prometheus' };
 
@@ -41,6 +42,9 @@ local stat(title, description, target, unit, steps, mappings=[], decimals=null) 
 };
 
 local informational = [{ color: 'blue', value: null }];
+
+// What a figure that must never read as fine reads when nothing measured it.
+local unmeasured = [{ type: 'value', options: { '-1': { text: 'NOT MEASURED', color: 'red' } } }];
 
 local series(title, description, targets, unit) = {
   title: title,
@@ -120,23 +124,6 @@ local series(title, description, targets, unit) = {
     [{ color: 'green', value: null }, { color: 'orange', value: 600 }, { color: 'red', value: 1800 }],
   ),
 
-  backups: stat(
-    'BACKUPS',
-    'Migration backups held in ${STORAGE}/backups: one per start that applied a migration, the newest 5 kept (apps/servers/file_host/src/migrate.rs).',
-    { expr: 'migration_backups' },
-    'none',
-    [{ color: 'green', value: null }, { color: 'orange', value: 6 }],
-    decimals=0,
-  ),
-
-  backupBytes: stat(
-    'BACKUP BYTES',
-    "What the migration backups take on the database's disk: up to five whole copies of it.",
-    { expr: 'migration_backup_bytes' },
-    'bytes',
-    informational,
-  ),
-
   asks: series(
     'Compat asks per day, by answer',
     "What clients asked GET /compat, by home's answer: none (served), wanted (a deploy asked for), in_flight, cooldown, unavailable, refused, client_behind, cannot_request.",
@@ -162,21 +149,23 @@ local series(title, description, targets, unit) = {
     'none',
   ),
 
+  // The backup (server#1664): red past DatabaseBackupStale's 50 minutes, and
+  // red, not grey, when nothing says, since that is how a backup that
+  // stopped looks too (DatabaseBackupUnknown).
+  backupAge: stat(
+    'BACKUP AGE',
+    "How long since the backup of home's database (Litestream's replica, on the same disk) last held its newest transaction, asked every minute. Red past 50 minutes, and when nothing has confirmed it for 6 hours.",
+    { expr: '(time() - max(max_over_time(database_backup_current_timestamp_seconds[6h]))) or vector(-1)' },
+    's',
+    [{ color: 'green', value: null }, { color: 'orange', value: 1800 }, { color: 'red', value: 3000 }],
+    mappings=unmeasured,
+    decimals=0,
+  ),
+
   pulledBytes: series(
     'Bytes pulled, cumulative',
     'What the pulls fetched: the size of each new image, added when a pull brought one.',
     [{ expr: 'home_deploy_pulled_bytes', legendFormat: 'pulled', refId: 'A' }],
-    'bytes',
-  ),
-
-  backupFootprint: series(
-    'Backups against the disk',
-    "The migration backups' bytes, where they go in 30 days at the last week's rate (predict_linear), and free disk on the database's filesystem.",
-    [
-      { expr: 'migration_backup_bytes', legendFormat: 'backups', refId: 'A' },
-      { expr: 'predict_linear(migration_backup_bytes[7d], 30 * 86400)', legendFormat: 'backups in 30 d, projected', refId: 'B' },
-      { expr: 'storage_sample_bytes{kind="disk_free"}', legendFormat: 'disk free', refId: 'C' },
-    ],
     'bytes',
   ),
 }

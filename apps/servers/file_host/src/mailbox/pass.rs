@@ -5541,6 +5541,80 @@ mod tests {
 		assert_eq!(index["new"]["decisions"], serde_json::json!([{ "name": "decisions-2026-10-23.json", "repeats": [] }]));
 	}
 
+	/// #1702: of two Jobs notes a file names, the owner deletes one before
+	/// anything is filed of it, which is never waited for, and one whose
+	/// transcript the mailbox took, which is still to be read; and that delete
+	/// puts the index once more.
+	#[tokio::test]
+	async fn a_jobs_note_deleted_before_anything_was_filed_is_waited_for_no_more() {
+		let (pool, fake) = (pool().await, Fake::default());
+		let body = serde_json::json!({
+			"schema": "some-ui.job-decisions/1", "sharedAt": "2026-10-23T14:00:00Z", "disagreements": [], "outcomes": [],
+			"picks": [{
+				"day": "2026-10-22", "pickId": "sw-0001", "fingerprint": "acme|sw-0001|remote", "id": "ev-1",
+				"decision": "taken", "voice": ["words.webm", "lost.webm"], "debrief": null, "fit": [],
+			}],
+			"notes": { "words.webm": "words", "lost.webm": "lost" },
+		})
+		.to_string();
+		filed_as(&pool, "decisions-2026-10-23.json", body.as_bytes()).await;
+		for note in ["words", "lost"] {
+			sqlx::query(
+				"INSERT INTO voice_note (subject_id, note_id, of_kind, of_ref, recorded_at, content_type, size, sha256, stored_at)
+				 VALUES (?1, ?2, 'jobs', 'sw-0001', '2026-10-23T13:00:00.000Z', 'audio/webm', 1, 's', 'now')",
+			)
+			.bind(OWNER)
+			.bind(note)
+			.execute(&pool)
+			.await
+			.unwrap();
+		}
+		heard(&pool, "words", "ggml-small-q5_1.bin", "maybe said").await;
+		sqlx::query(
+			"INSERT INTO voice_transcript (subject_id, note_id, model, engine, attempt, outcome, took_ms, heard_at)
+			 VALUES (?1, 'lost', 'ggml-small-q5_1.bin', 'whisper.cpp', 1, 'failed', 10, '2026-10-23T13:05:00.000Z')",
+		)
+		.bind(OWNER)
+		.execute(&pool)
+		.await
+		.unwrap();
+		for (note, verdict, speech_ms) in [("words", "garbled", Some(400)), ("lost", "failed", None)] {
+			sqlx::query(
+				"INSERT INTO voice_transcript_verdict (subject_id, note_id, model, attempt, rule, verdict, reasons, speech_ms, judged_at)
+				 VALUES (?1, ?2, 'ggml-small-q5_1.bin', 1, 'heard-1', ?3, '', ?4, '2026-10-23T13:06:00.000Z')",
+			)
+			.bind(OWNER)
+			.bind(note)
+			.bind(verdict)
+			.bind(speech_ms)
+			.execute(&pool)
+			.await
+			.unwrap();
+		}
+		let delete = |note: &'static str, at: &'static str| {
+			let pool = pool.clone();
+			async move {
+				let mut tx = pool.begin().await.unwrap();
+				let deleted = voice_repo::delete::delete(&mut tx, OWNER, note, voice_repo::delete::SWITCHED_ON, at).await.unwrap();
+				assert!(matches!(deleted, voice_repo::delete::Deleted::Gone(_)), "{deleted:?}");
+				tx.commit().await.unwrap();
+			}
+		};
+		delete("lost", "2026-10-23T14:55:00.000Z").await;
+		pass(&pool, &fake).await.unwrap();
+		let notes = last_put(&fake)["notes"].clone();
+		assert_eq!(notes.as_array().unwrap().len(), 1, "nothing is waited for that will not come: {notes}");
+		assert_eq!(
+			(&notes[0]["note"], &notes[0]["transcript"]["name"]),
+			(&serde_json::json!("words"), &serde_json::json!("transcript-words-1.json"))
+		);
+
+		delete("words", "2026-10-23T15:05:00.000Z").await;
+		assert_eq!(pass_at(&pool, &fake, "2026-10-23T15:15:00.000Z").await.unwrap().indexed, ["added"]);
+		assert_eq!(last_put(&fake)["notes"], notes, "its words are still to be read");
+		assert!(pass_at(&pool, &fake, "2026-10-23T15:30:00.000Z").await.unwrap().indexed.is_empty(), "and then it holds");
+	}
+
 	#[tokio::test]
 	async fn a_file_the_mailbox_turned_down_is_not_counted() {
 		let (pool, fake) = (pool().await, Fake::default());

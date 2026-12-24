@@ -1,0 +1,176 @@
+# promtool test rules home-copy.test.yml: home.yml's database-copy group. Its
+# own file for its pace: its alerts wait hours (home-backup.test.yml).
+rule_files:
+  - home.yml
+evaluation_interval: 5m
+tests:
+  - name: a copy every hour is quiet (BK3)
+    interval: 5m
+    input_series:
+      - series: 'database_copy_timestamp_seconds{job="node_exporter"}'
+        values: '0x11 3600x11 7200x11 10800x11 14400x11 18000x11 21600x11 25200x11 28800x11 32400x11 36000x11 39600x11'
+      - series: 'node_boot_time_seconds{job="node_exporter"}'
+        values: '-900000x143'
+    alert_rule_test:
+      - eval_time: 1h
+        alertname: DatabaseCopyStale
+        exp_alerts: []
+      - eval_time: 1h
+        alertname: DatabaseCopyMissing
+        exp_alerts: []
+      - eval_time: 6h
+        alertname: DatabaseCopyStale
+        exp_alerts: []
+      - eval_time: 6h
+        alertname: DatabaseCopyMissing
+        exp_alerts: []
+      - eval_time: 11h
+        alertname: DatabaseCopyStale
+        exp_alerts: []
+      - eval_time: 11h
+        alertname: DatabaseCopyMissing
+        exp_alerts: []
+  - name: a copy that stops is told once it is 3 hours old, and clears with the next (BK3)
+    interval: 5m
+    input_series:
+      - series: 'database_copy_timestamp_seconds{job="node_exporter"}'
+        values: '0x59 18000x24'
+      - series: 'node_boot_time_seconds{job="node_exporter"}'
+        values: '-900000x83'
+    alert_rule_test:
+      - eval_time: 3h
+        alertname: DatabaseCopyStale
+        exp_alerts: []
+      - eval_time: 3h10m
+        alertname: DatabaseCopyStale
+        exp_alerts:
+          - exp_labels:
+              objective: BK3
+              says: "The second copy of home's database, on the other disk, is over 3 hours old, was not proven for 50 hours, or its time is wrong. The last one proven to restore is untouched. `docker logs --tail 20 database-copy` on home says why."
+      - eval_time: 4h50m
+        alertname: DatabaseCopyStale
+        exp_alerts:
+          - exp_labels:
+              objective: BK3
+              says: "The second copy of home's database, on the other disk, is over 3 hours old, was not proven for 50 hours, or its time is wrong. The last one proven to restore is untouched. `docker logs --tail 20 database-copy` on home says why."
+      - eval_time: 5h5m
+        alertname: DatabaseCopyStale
+        exp_alerts: []
+  - name: home off for a day is not told in the two hours a new copy may take (BK3)
+    interval: 5m
+    input_series:
+      - series: 'database_copy_timestamp_seconds{job="node_exporter"}'
+        values: '-86400x20 6300x20'
+      - series: 'node_boot_time_seconds{job="node_exporter"}'
+        values: '-60x40'
+    alert_rule_test:
+      - eval_time: 30m
+        alertname: DatabaseCopyStale
+        exp_alerts: []
+      - eval_time: 1h40m
+        alertname: DatabaseCopyStale
+        exp_alerts: []
+      - eval_time: 2h30m
+        alertname: DatabaseCopyStale
+        exp_alerts: []
+  - name: home off for a day with no copy after it is told (BK3)
+    interval: 5m
+    input_series:
+      - series: 'database_copy_timestamp_seconds{job="node_exporter"}'
+        values: '-86400x40'
+      - series: 'node_boot_time_seconds{job="node_exporter"}'
+        values: '-60x40'
+    alert_rule_test:
+      - eval_time: 1h55m
+        alertname: DatabaseCopyStale
+        exp_alerts: []
+      - eval_time: 2h10m
+        alertname: DatabaseCopyStale
+        exp_alerts:
+          - exp_labels:
+              objective: BK3
+              says: "The second copy of home's database, on the other disk, is over 3 hours old, was not proven for 50 hours, or its time is wrong. The last one proven to restore is untouched. `docker logs --tail 20 database-copy` on home says why."
+  - name: no boot time to read hides nothing (BK3)
+    interval: 5m
+    input_series:
+      - series: 'database_copy_timestamp_seconds{job="node_exporter"}'
+        values: '0x59'
+    alert_rule_test:
+      - eval_time: 3h10m
+        alertname: DatabaseCopyStale
+        exp_alerts:
+          - exp_labels:
+              objective: BK3
+              says: "The second copy of home's database, on the other disk, is over 3 hours old, was not proven for 50 hours, or its time is wrong. The last one proven to restore is untouched. `docker logs --tail 20 database-copy` on home says why."
+  - name: no copy at all is told after 3 hours, and only as that (BK3)
+    interval: 5m
+    input_series:
+      - series: 'node_boot_time_seconds{job="node_exporter"}'
+        values: '-900000x140'
+    alert_rule_test:
+      - eval_time: 2h50m
+        alertname: DatabaseCopyMissing
+        exp_alerts: []
+      - eval_time: 3h5m
+        alertname: DatabaseCopyMissing
+        exp_alerts:
+          - exp_labels:
+              objective: BK3
+              says: "Nothing says there is a second copy of home's database on the other disk, for 3 hours now. `docker logs --tail 20 database-copy` on home says why."
+      - eval_time: 11h
+        alertname: DatabaseCopyStale
+        exp_alerts: []
+  - name: a copy whose time is still to come is told, whatever the boot (BK3)
+    interval: 5m
+    input_series:
+      - series: 'database_copy_timestamp_seconds{job="node_exporter"}'
+        values: '2592000x30'
+      - series: 'node_boot_time_seconds{job="node_exporter"}'
+        values: '-60x30'
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: DatabaseCopyStale
+        exp_alerts:
+          - exp_labels:
+              objective: BK3
+              says: "The second copy of home's database, on the other disk, is over 3 hours old, was not proven for 50 hours, or its time is wrong. The last one proven to restore is untouched. `docker logs --tail 20 database-copy` on home says why."
+  - name: a copy that keeps up while none was proven for two days is told (BK3)
+    interval: 5m
+    input_series:
+      - series: 'database_copy_timestamp_seconds{job="node_exporter"}'
+        values: '0+300x650'
+      - series: 'database_copy_proven_timestamp_seconds{job="node_exporter"}'
+        values: '0x650'
+      - series: 'node_boot_time_seconds{job="node_exporter"}'
+        values: '-86400x650'
+    alert_rule_test:
+      - eval_time: 49h
+        alertname: DatabaseCopyStale
+        exp_alerts: []
+      - eval_time: 52h
+        alertname: DatabaseCopyStale
+        exp_alerts:
+          - exp_labels:
+              objective: BK3
+              says: "The second copy of home's database, on the other disk, is over 3 hours old, was not proven for 50 hours, or its time is wrong. The last one proven to restore is untouched. `docker logs --tail 20 database-copy` on home says why."
+  - name: each copy set aside is told by name until it is let go (BK3)
+    interval: 5m
+    input_series:
+      - series: 'database_copy_aside{job="node_exporter", copy="before-a"}'
+        values: '1x20 _x20'
+      - series: 'database_copy_aside{job="node_exporter", copy="before-b"}'
+        values: '_x11 1x30'
+    alert_rule_test:
+      - eval_time: 50m
+        alertname: DatabaseCopyAside
+        exp_alerts:
+          - exp_labels: {objective: BK3, job: node_exporter, copy: before-a, says: "An older copy of home's database, before-a, holds something the database no longer has, or can't be read. An account was deleted, home began again, or an older backup was put back. It is kept on the other disk until you remove it. If you miss nothing, run on home: docker exec database-copy rm -r /copy/before-a. If this is a surprise, keep it: docs/database-copy.md says how to restore it."}
+      - eval_time: 80m
+        alertname: DatabaseCopyAside
+        exp_alerts:
+          - exp_labels: {objective: BK3, job: node_exporter, copy: before-a, says: "An older copy of home's database, before-a, holds something the database no longer has, or can't be read. An account was deleted, home began again, or an older backup was put back. It is kept on the other disk until you remove it. If you miss nothing, run on home: docker exec database-copy rm -r /copy/before-a. If this is a surprise, keep it: docs/database-copy.md says how to restore it."}
+          - exp_labels: {objective: BK3, job: node_exporter, copy: before-b, says: "An older copy of home's database, before-b, holds something the database no longer has, or can't be read. An account was deleted, home began again, or an older backup was put back. It is kept on the other disk until you remove it. If you miss nothing, run on home: docker exec database-copy rm -r /copy/before-b. If this is a surprise, keep it: docs/database-copy.md says how to restore it."}
+      - eval_time: 130m
+        alertname: DatabaseCopyAside
+        exp_alerts:
+          - exp_labels: {objective: BK3, job: node_exporter, copy: before-b, says: "An older copy of home's database, before-b, holds something the database no longer has, or can't be read. An account was deleted, home began again, or an older backup was put back. It is kept on the other disk until you remove it. If you miss nothing, run on home: docker exec database-copy rm -r /copy/before-b. If this is a surprise, keep it: docs/database-copy.md says how to restore it."}
