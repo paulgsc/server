@@ -1072,7 +1072,7 @@ forward migrations in a custom source to end in `.sql`, so stage the `.up.sql`
 half of each pair before applying it:
 
 ```sh
-cargo install sqlx-cli --no-default-features --features sqlite
+cargo install sqlx-cli --version 0.9.1 --locked --no-default-features --features sqlite
 
 # One database, one workspace migration history.
 rm -rf /tmp/hopium-migrations && mkdir -p /tmp/hopium-migrations
