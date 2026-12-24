@@ -1,0 +1,180 @@
+#!/usr/bin/env python3
+"""Which slow tests a pull request can change the answer of (server#1741).
+
+`test.yml` runs two tests that take minutes, and that few changes can touch.
+TESTS says, for each, what it reads of this repository. A pull request that
+changes none of it skips the test:
+
+    python3 scripts/test_inputs.py --changed <base>   # `<test>=true|false`, one a line
+    python3 scripts/test_inputs.py --stage <test> <folder>
+    python3 scripts/test_inputs.py --self-test
+
+**The list can't fall behind in silence.** The test runs in what `--stage`
+writes: a folder that holds what TESTS names and nothing else. A test that
+comes to read another file does not find it there, and fails on the pull
+request that makes it so (which changes the test, so it runs). It must
+therefore never take a missing file for an answer.
+
+`deploy/home/release.json` changes with every release, so a test names the
+services whose image it reads. In the staged copy every service still stands
+by its name, and any other's image reads "not declared in test_inputs.py".
+Adding or removing a service counts as a change for each test that reads it.
+
+This script, `test.yml` and a rename count too, by both names. A base that
+can't be read fails the job, and the tests never read as skipped. Stdlib only.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+from dataclasses import dataclass
+from pathlib import Path
+
+REPO_ROOT = Path(__file__).resolve().parent.parent
+RELEASE = "deploy/home/release.json"
+# How the tests are run: a change to either runs them all.
+ALWAYS = ("scripts/test_inputs.py", ".github/workflows/test.yml")
+UNDECLARED = "not declared in test_inputs.py"
+
+
+@dataclass(frozen=True)
+class Inputs:
+    """What a test reads: files, folders (ending in `/`), and the release's images of `services`."""
+
+    paths: tuple[str, ...]
+    services: tuple[str, ...]
+
+
+TESTS = {
+    # infra/database-copy/run-tests.sh, in the image home runs. It writes its
+    # own Litestream config and its own small schema.
+    "database_copy": Inputs(("infra/database-copy/",), ("database-copy",)),
+    # infra/render/render-calls.test.sh. Its last cases read how home pins the
+    # render and its speaker.
+    "render_worker": Inputs(("infra/render/", "infra/compose/call-render.yml", "infra/docker/Dockerfile.kokoro"), ("render",)),
+}
+
+
+def reads(test: Inputs, path: str) -> bool:
+    return any(path.startswith(mine) if mine.endswith("/") else path == mine for mine in test.paths)
+
+
+def declared(test: Inputs, release: dict) -> dict:
+    """The release as `test` is given it: every service's name, and the images it declares."""
+    services = {name: entry if name in test.services else {"image": UNDECLARED} for name, entry in release["services"].items()}
+    return {"services": services}
+
+
+def touched(test: Inputs, changed: list[str], before: dict | None, after: dict | None) -> bool:
+    """Whether a change to the files `changed`, and from one release to another, can change what `test` says."""
+    if any(path in ALWAYS or reads(test, path) for path in changed):
+        return True
+    if before is None or after is None:
+        return before is not after
+    return declared(test, before) != declared(test, after)
+
+
+def git(*command: str) -> str:
+    return subprocess.run(["git", *command], cwd=REPO_ROOT, check=True, capture_output=True, text=True).stdout
+
+
+def release_at(commit: str) -> dict | None:
+    if not git("ls-tree", "--name-only", commit, "--", RELEASE).strip():
+        return None
+    return json.loads(git("show", f"{commit}:{RELEASE}"))
+
+
+def render(release: dict) -> str:
+    """One service a line, as release_lock.py writes it."""
+    lines = [f"    {json.dumps(name)}: {json.dumps(entry)}" for name, entry in release["services"].items()]
+    return '{\n  "services": {\n' + ",\n".join(lines) + "\n  }\n}\n"
+
+
+def stage(name: str, folder: Path, root: Path = REPO_ROOT) -> None:
+    test = TESTS[name]
+    for mine in test.paths:
+        source, target = root / mine, folder / mine
+        target.parent.mkdir(parents=True, exist_ok=True)
+        if mine.endswith("/"):
+            shutil.copytree(source, target)
+        else:
+            shutil.copy2(source, target)
+    (folder / RELEASE).parent.mkdir(parents=True, exist_ok=True)
+    (folder / RELEASE).write_text(render(declared(test, json.loads((root / RELEASE).read_text()))))
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
+    parser.add_argument("--changed", metavar="BASE")
+    parser.add_argument("--stage", nargs=2, metavar=("TEST", "FOLDER"))
+    parser.add_argument("--self-test", action="store_true")
+    args = parser.parse_args()
+    if args.self_test:
+        return 0 if unittest.main(argv=[sys.argv[0]], exit=False).result.wasSuccessful() else 1
+    if args.stage:
+        stage(args.stage[0], Path(args.stage[1]))
+        return 0
+    if not args.changed:
+        parser.error("say what to do")
+    changed = git("diff", "--no-renames", "--name-only", "-z", args.changed, "HEAD").split("\0")
+    before, after = release_at(args.changed), release_at("HEAD")
+    for name, test in TESTS.items():
+        print(f"{name}={str(touched(test, changed, before, after)).lower()}")
+    return 0
+
+
+class Tests(unittest.TestCase):
+    RELEASE = {"serial": 1, "services": {"database-copy": {"image": "l:1"}, "render": {"image": "r:1"}, "redis": {"image": "d:1"}}}
+
+    def asked(self, changed: list[str], after: dict | None = None) -> set[str]:
+        return {name for name, test in TESTS.items() if touched(test, changed, self.RELEASE, after or self.RELEASE)}
+
+    def moved(self, **images: str) -> dict:
+        services = {**self.RELEASE["services"], **{name.replace("_", "-"): {"image": image} for name, image in images.items()}}
+        return {"serial": 2, "services": services}
+
+    def test_a_change_runs_the_tests_that_read_it_and_no_other(self) -> None:
+        self.assertEqual(self.asked(["README.md", "apps/x.rs", "infra/database-copy.md", ""]), set())
+        self.assertEqual(self.asked(["infra/database-copy/copy.test/days.sh"]), {"database_copy"})
+        self.assertEqual(self.asked(["infra/render/render-calls.sh"]), {"render_worker"})
+        self.assertEqual(self.asked(["infra/docker/Dockerfile.kokoro"]), {"render_worker"})
+        for path in ALWAYS:
+            self.assertEqual(self.asked([path]), set(TESTS), path)
+
+    def test_a_release_runs_the_tests_of_the_images_it_moves(self) -> None:
+        self.assertEqual(self.asked([RELEASE], self.moved(redis="d:2")), set())
+        self.assertEqual(self.asked([RELEASE], self.moved(database_copy="l:2")), {"database_copy"})
+        self.assertEqual(self.asked([RELEASE], self.moved(render="r:2")), {"render_worker"})
+        self.assertEqual(self.asked([RELEASE], self.moved(call_stage="s:1")), set(TESTS), "a service more")
+        self.assertTrue(touched(TESTS["render_worker"], [], None, self.RELEASE))
+
+    def test_the_stage_holds_what_is_declared_and_nothing_else(self) -> None:
+        for name, test in TESTS.items():
+            with tempfile.TemporaryDirectory() as scratch:
+                stage(name, Path(scratch))
+                staged = [str(path.relative_to(scratch)) for path in Path(scratch).rglob("*") if path.is_file()]
+                self.assertTrue(all(path == RELEASE or reads(test, path) for path in staged), staged)
+                for mine in test.paths:
+                    self.assertTrue((Path(scratch) / mine).exists(), mine)
+                services = json.loads((Path(scratch) / RELEASE).read_text())["services"]
+                self.assertEqual({one for one, entry in services.items() if entry["image"] != UNDECLARED}, set(test.services))
+
+    def test_the_workflow_runs_each_from_its_stage_and_only_when_asked(self) -> None:
+        text = (REPO_ROOT / ALWAYS[1]).read_text()
+        for name in TESTS:
+            self.assertIn(f"      {name}: ${{{{ steps.slow.outputs.{name} }}}}\n", text)
+            job = text.split(f"\n  {name}_ci:\n", 1)[1].split("\n\n  ", 1)[0]
+            self.assertIn("    needs: determine_jobs\n", job)
+            self.assertIn(f"    if: needs.determine_jobs.outputs.{name} == 'true'\n", job)
+            self.assertIn(f'--stage {name} "$RUNNER_TEMP/stage"\n', job)
+            self.assertIn("working-directory: ${{ runner.temp }}/stage\n", job)
+
+
+if __name__ == "__main__":
+    sys.exit(main())

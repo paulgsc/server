@@ -38,6 +38,25 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v4
+        with:
+          # The base too: the merge commit's first parent.
+          fetch-depth: 2
+
+      # What each slow test reads, and whether this changes it (server#1741).
+      # A release has no base, and runs them.
+      - name: Detect changes to what the slow tests read
+        id: slow
+        env:
+          PULL_REQUEST: ${{ github.event_name == 'pull_request' }}
+        run: |
+          set -euo pipefail
+          python3 scripts/test_inputs.py --self-test
+          if [ "$PULL_REQUEST" = true ]; then
+            asked=$(python3 scripts/test_inputs.py --changed HEAD^1)
+          else
+            asked=$'database_copy=true\nrender_worker=true'
+          fi
+          echo "$asked" | tee -a "$GITHUB_OUTPUT"
 
       - name: Detect Rust-related changes
         id: rust
@@ -84,6 +103,8 @@ jobs:
       rust: ${{ steps.rust.outputs.diff != '' }}
       format: ${{ steps.format.outputs.diff != '' }}
       infra: ${{ steps.infra.outputs.diff != '' }}
+      database_copy: ${{ steps.slow.outputs.database_copy }}
+      render_worker: ${{ steps.slow.outputs.render_worker }}
 
   rust_ci:
     runs-on: ubuntu-latest
@@ -266,19 +287,41 @@ jobs:
           image=$(jq -er '.services["litestream"].image' deploy/home/release.json)
           docker run --rm -v "$PWD/infra/litestream:/t:ro" --entrypoint sh "$image" /t/restart.test.sh
 
-      # server#1664: the second copy of the database restores to the last row,
-      # and nothing that goes wrong, an empty new database included, touches
-      # it. Run inside the very image home runs.
+  # server#1664: the second copy of the database restores to the last row, and
+  # nothing that goes wrong, an empty new database included, touches it. Run
+  # inside the very image home runs, its parts side by side, and only when
+  # something it reads changes (scripts/test_inputs.py, server#1741): the test
+  # is given those files alone, so one more that it reads fails here.
+  database_copy_ci:
+    name: Second copy of the database
+    runs-on: ubuntu-latest
+    needs: determine_jobs
+    if: needs.determine_jobs.outputs.database_copy == 'true'
+    steps:
+      - uses: actions/checkout@v5
+      - name: Stage what the test reads
+        run: python3 scripts/test_inputs.py --stage database_copy "$RUNNER_TEMP/stage"
       - name: Prove the second copy of the database
+        working-directory: ${{ runner.temp }}/stage
         run: |
+          set -euo pipefail
           image=$(jq -er '.services["database-copy"].image' deploy/home/release.json)
-          docker run --rm --read-only --tmpfs /work:exec -e TMPDIR=/work \
-            -v "$PWD/infra/database-copy:/t:ro" --entrypoint sh "$image" /t/copy.test.sh
+          docker pull --quiet "$image"
+          infra/database-copy/run-tests.sh "$image"
 
-      # CW5, CW6 (paulgsc/some-ui#2659): home's render worker, one pass at a
-      # time with a fake recorder. Here for the same reason: required, on
-      # every PR, and the worker is infra no other job runs.
+  # CW5, CW6 (paulgsc/some-ui#2659): home's render worker, one pass at a time
+  # with a fake recorder. Run and staged as the job above, for the same reason.
+  render_worker_ci:
+    name: Render worker
+    runs-on: ubuntu-latest
+    needs: determine_jobs
+    if: needs.determine_jobs.outputs.render_worker == 'true'
+    steps:
+      - uses: actions/checkout@v5
+      - name: Stage what the test reads
+        run: python3 scripts/test_inputs.py --stage render_worker "$RUNNER_TEMP/stage"
       - name: Prove the render worker's guarantees
+        working-directory: ${{ runner.temp }}/stage
         run: bash infra/render/render-calls.test.sh
 
   # GitHub starts no `workflow_run` when a run whose actor is github-actions[bot] finishes (a pull
@@ -287,7 +330,7 @@ jobs:
   # and on a fork's head, whose token cannot dispatch (the sweep judges those).
   tell_gate:
     name: Tell PR gate
-    needs: [determine_jobs, rust_ci, infra_ci, metric_contract_ci]
+    needs: [determine_jobs, rust_ci, infra_ci, metric_contract_ci, database_copy_ci, render_worker_ci]
     if: always() && github.event_name == 'pull_request' && github.actor == 'github-actions[bot]' && github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ubuntu-latest
     permissions:
