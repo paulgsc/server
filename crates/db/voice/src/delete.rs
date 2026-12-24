@@ -583,17 +583,21 @@ mod tests {
 		pool
 	}
 
-	async fn run(pool: &SqlitePool, statement: &str, subject: &str, id: &str) {
+	async fn run(pool: &SqlitePool, statement: &'static str, subject: &str, id: &str) {
 		sqlx::query(statement).bind(subject).bind(id).execute(pool).await.unwrap();
 	}
 
 	async fn note(pool: &SqlitePool, subject: &str, id: &str, of: &str) {
-		let insert = String::from(
+		sqlx::query(
 			"INSERT INTO voice_note (subject_id, note_id, of_kind, of_ref, recorded_at, content_type, size, sha256, stored_at)
-			 VALUES (?1, ?2, '",
-		) + of
-			+ "', 'build-journal-ep04:s3:2', '2026-11-01T10:00:00.000Z', 'audio/webm', 120, 's', '2026-11-01T10:05:00.000Z')";
-		run(pool, &insert, subject, id).await;
+			 VALUES (?1, ?2, ?3, 'build-journal-ep04:s3:2', '2026-11-01T10:00:00.000Z', 'audio/webm', 120, 's', '2026-11-01T10:05:00.000Z')",
+		)
+		.bind(subject)
+		.bind(id)
+		.bind(of)
+		.execute(pool)
+		.await
+		.unwrap();
 		run(pool, "INSERT INTO voice_note_audio (subject_id, note_id, body) VALUES (?1, ?2, x'00')", subject, id).await;
 	}
 
@@ -614,13 +618,16 @@ mod tests {
 		}
 	}
 
-	async fn rows(pool: &SqlitePool, table: &str, subject: &str, id: &str) -> i64 {
-		sqlx::query_scalar(&(String::from("SELECT COUNT(*) FROM ") + table + " WHERE subject_id = ?1 AND note_id = ?2"))
-			.bind(subject)
-			.bind(id)
-			.fetch_one(pool)
-			.await
-			.unwrap()
+	async fn rows(pool: &SqlitePool, table: &'static str, subject: &str, id: &str) -> i64 {
+		// Safe: `'static`, so `table` is a name this file writes.
+		sqlx::query_scalar(sqlx::AssertSqlSafe(
+			String::from("SELECT COUNT(*) FROM ") + table + " WHERE subject_id = ?1 AND note_id = ?2",
+		))
+		.bind(subject)
+		.bind(id)
+		.fetch_one(pool)
+		.await
+		.unwrap()
 	}
 
 	async fn gone(pool: &SqlitePool, subject: &str, id: &str, on: &[Deletable]) -> Deleted {

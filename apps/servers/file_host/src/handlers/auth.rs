@@ -669,7 +669,7 @@ pub(crate) async fn delete_subject(auth: &AuthContext, subject: &str) -> Result<
 	for (table, _) in SUBJECT_SCOPED_TABLES {
 		// Table names come from a constant list, never from a request.
 		let statement = String::from("DELETE FROM ") + table + " WHERE subject_id = ?1";
-		sqlx::query(&statement).bind(subject).execute(&mut *tx).await?;
+		sqlx::query(sqlx::AssertSqlSafe(statement)).bind(subject).execute(&mut *tx).await?;
 	}
 	tx.commit().await?;
 	// The ring marker named the subject's Rust Rounds asks by stamp; written
@@ -783,8 +783,9 @@ mod tests {
 	}
 
 	/// How many rows `table` holds for `subject`.
-	async fn rows_of(pool: &SqlitePool, table: &str, subject: &str) -> i64 {
-		sqlx::query_scalar(&(String::from("SELECT COUNT(*) FROM ") + table + " WHERE subject_id = ?1"))
+	async fn rows_of(pool: &SqlitePool, table: &'static str, subject: &str) -> i64 {
+		// Safe: `'static`, so `table` is a name this file writes.
+		sqlx::query_scalar(sqlx::AssertSqlSafe(String::from("SELECT COUNT(*) FROM ") + table + " WHERE subject_id = ?1"))
 			.bind(subject)
 			.fetch_one(pool)
 			.await
@@ -1746,7 +1747,7 @@ mod tests {
 				.await
 				.unwrap();
 			for statement in OTHER_SCOPED_ROWS {
-				sqlx::query(statement).bind(subject).execute(&pool).await.unwrap();
+				sqlx::query(*statement).bind(subject).execute(&pool).await.unwrap();
 			}
 		}
 
@@ -1765,7 +1766,8 @@ mod tests {
 		assert!(set_cookie.unwrap().contains("Max-Age=0"));
 
 		for (table, _) in SUBJECT_SCOPED_TABLES {
-			let mine: i64 = sqlx::query_scalar(&(String::from("SELECT COUNT(*) FROM ") + table + " WHERE subject_id = ?1"))
+			// Safe: `table` is from the constant list.
+			let mine: i64 = sqlx::query_scalar(sqlx::AssertSqlSafe(String::from("SELECT COUNT(*) FROM ") + table + " WHERE subject_id = ?1"))
 				.bind(my_subject.as_str().unwrap())
 				.fetch_one(&pool)
 				.await

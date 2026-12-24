@@ -1047,7 +1047,7 @@ mod tests {
 
 	/// What a prune would let go read both ways, after `cut` takes more from
 	/// what stays: how many matches were read, and how many readings differ.
-	async fn read_without(db: &SqlitePool, now: DateTime<Utc>, cut: &str) -> (usize, usize) {
+	async fn read_without(db: &SqlitePool, now: DateTime<Utc>, cut: &'static str) -> (usize, usize) {
 		let mut conn = db.acquire().await.unwrap();
 		let mut tx = sqlx::Connection::begin(&mut *conn).await.unwrap();
 		let mut plan = super::prune::Plan::default();
@@ -1221,17 +1221,19 @@ mod tests {
 	async fn a_list_with_anything_not_kept_has_no_code() {
 		let row = "DELETE FROM game_feed_state WHERE response_id = 5;";
 		let body = "DELETE FROM game_feed_body WHERE sha256 = (SELECT sha256 FROM game_feed_response WHERE response_id = 5);";
-		let both = [row, body].concat();
-		let older = String::from("PRAGMA ignore_check_constraints = ON; UPDATE game_feed_state SET reading = reading - 1 WHERE response_id = 5;");
-		let older_alone = [older.as_str(), body].concat();
+		let both = "DELETE FROM game_feed_state WHERE response_id = 5; \
+			DELETE FROM game_feed_body WHERE sha256 = (SELECT sha256 FROM game_feed_response WHERE response_id = 5);";
+		let older = "PRAGMA ignore_check_constraints = ON; UPDATE game_feed_state SET reading = reading - 1 WHERE response_id = 5;";
+		let older_alone = "PRAGMA ignore_check_constraints = ON; UPDATE game_feed_state SET reading = reading - 1 WHERE response_id = 5; \
+			DELETE FROM game_feed_body WHERE sha256 = (SELECT sha256 FROM game_feed_response WHERE response_id = 5);";
 		for (broken, proof, holds) in [
 			(body, (145, 144, 0, 0, false), true),
 			(row, (145, 145, 1, 0, false), false),
-			(both.as_str(), (145, 144, 1, 0, false), false),
+			(both, (145, 144, 1, 0, false), false),
 			("UPDATE game_feed_state SET down = 9 WHERE response_id = 5;", (145, 145, 0, 1, false), false),
 			// An older reading's row is enough only once the body is gone.
-			(older.as_str(), (145, 145, 1, 0, false), false),
-			(older_alone.as_str(), (145, 144, 0, 0, false), true),
+			(older, (145, 145, 1, 0, false), false),
+			(older_alone, (145, 144, 0, 0, false), true),
 			("UPDATE game_feed_play SET text = 'x' WHERE row_id = 1;", (145, 145, 0, 0, true), false),
 			("UPDATE game_feed_play SET seen_at = 'then' WHERE row_id = 1;", (145, 145, 0, 0, true), false),
 			// Told only from a later answer than the one that first had it.

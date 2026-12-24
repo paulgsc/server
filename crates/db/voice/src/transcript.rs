@@ -979,7 +979,8 @@ mod tests {
 		let sql = &source[from..to];
 		assert!(sql.contains("CASE WHEN n.of_kind = ?5 THEN ?4 ELSE ?1 END") && sql.ends_with("LIMIT ?3"), "{sql}");
 		let pool = pool().await;
-		let plan: Vec<(i64, i64, i64, String)> = sqlx::query_as(&["EXPLAIN QUERY PLAN ", sql].concat())
+		// Safe: `sql` is cut from this file.
+		let plan: Vec<(i64, i64, i64, String)> = sqlx::query_as(sqlx::AssertSqlSafe(["EXPLAIN QUERY PLAN ", sql].concat()))
 			.bind("p")
 			.bind(3_i64)
 			.bind(20_i64)

@@ -1155,13 +1155,16 @@ mod tests {
 			(B, "2026-w46", json!([take(1, "b-1", "2026-11-12T10:00:00.000Z", 1)])),
 		] {
 			let table = if id == "2026-w44" { "rust_week_final" } else { "rust_week_draft" };
-			sqlx::query(&(String::from("INSERT INTO ") + table + " (subject_id, week_id, sent_at, body, received_at) VALUES (?1, ?2, 'then', ?3, 'then')"))
-				.bind(subject)
-				.bind(id)
-				.bind(send(id, opening))
-				.execute(&mut *conn)
-				.await
-				.unwrap();
+			// Safe: `table` is one of the two above.
+			sqlx::query(sqlx::AssertSqlSafe(
+				String::from("INSERT INTO ") + table + " (subject_id, week_id, sent_at, body, received_at) VALUES (?1, ?2, 'then', ?3, 'then')",
+			))
+			.bind(subject)
+			.bind(id)
+			.bind(send(id, opening))
+			.execute(&mut *conn)
+			.await
+			.unwrap();
 		}
 		// w44 is final, and a draft beside it, were one ever there, is not read.
 		sqlx::query("INSERT INTO rust_week_draft (subject_id, week_id, sent_at, body, received_at) VALUES (?1, '2026-w44', 'then', ?2, 'then')")
@@ -1440,7 +1443,7 @@ mod tests {
 		let pool = SqlitePoolOptions::new().max_connections(1).connect("sqlite::memory:").await.unwrap();
 		let ups = || MIGRATOR.iter().filter(|migration| migration.migration_type.is_up_migration());
 		for migration in ups().filter(|migration| migration.version < RR22) {
-			sqlx::raw_sql(&migration.sql).execute(&pool).await.unwrap();
+			sqlx::raw_sql(migration.sql.clone()).execute(&pool).await.unwrap();
 		}
 		sqlx::query("INSERT INTO account (subject_id, user_handle) VALUES (?1, ?1)")
 			.bind(A)
@@ -1458,7 +1461,7 @@ mod tests {
 		.await
 		.unwrap();
 		for migration in ups().filter(|migration| migration.version >= RR22) {
-			sqlx::raw_sql(&migration.sql).execute(&pool).await.unwrap();
+			sqlx::raw_sql(migration.sql.clone()).execute(&pool).await.unwrap();
 		}
 		let week = week();
 		let mut conn = pool.acquire().await.unwrap();
@@ -1556,7 +1559,11 @@ mod tests {
 		}
 		sqlx::query("DELETE FROM account WHERE subject_id = ?1").bind(A).execute(&mut *conn).await.unwrap();
 		for table in ["rust_week_sent", "rust_week_draft", "rust_week_final", "rust_week_paste"] {
-			let left: i64 = sqlx::query_scalar(&(String::from("SELECT COUNT(*) FROM ") + table)).fetch_one(&mut *conn).await.unwrap();
+			// Safe: `table` is from the list above.
+			let left: i64 = sqlx::query_scalar(sqlx::AssertSqlSafe(String::from("SELECT COUNT(*) FROM ") + table))
+				.fetch_one(&mut *conn)
+				.await
+				.unwrap();
 			assert_eq!(left, 0, "{table}");
 		}
 	}

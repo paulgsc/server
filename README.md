@@ -80,7 +80,7 @@ duplicate of it.
 ## Requirements
 * Rust (latest stable) and Cargo
 * [`sqlx-cli`](https://crates.io/crates/sqlx-cli) (`cargo install sqlx-cli
-  --version 0.7.4 --locked --no-default-features --features sqlite`, matching
+  --version 0.9.1 --locked --no-default-features --features sqlite`, matching
   the version CI installs) — needed to create/migrate the database and run
   `cargo sqlx prepare`
 * [`sops`](https://github.com/getsops/sops) 3.9 or later, and a key

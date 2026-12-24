@@ -131,7 +131,7 @@ mod tests {
 		pool
 	}
 
-	async fn exec(pool: &SqlitePool, sql: &str, binds: &[&str]) {
+	async fn exec(pool: &SqlitePool, sql: &'static str, binds: &[&str]) {
 		let mut query = sqlx::query(sql);
 		for bind in binds {
 			query = query.bind(*bind);

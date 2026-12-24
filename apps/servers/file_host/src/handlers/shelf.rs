@@ -528,7 +528,8 @@ mod tests {
 			let columns: Vec<String> = sqlx::query_scalar("SELECT name FROM pragma_table_info(?)").bind(&table).fetch_all(pool).await.unwrap();
 			let row: Vec<String> = columns.iter().map(|column| String::from("quote(\"") + column + "\")").collect();
 			let query = String::from("SELECT COALESCE(group_concat(r, char(10)), '') FROM (SELECT ") + &row.join(" || ',' || ") + " AS r FROM \"" + &table + "\" ORDER BY 1)";
-			let rows: String = sqlx::query_scalar(&query).fetch_one(pool).await.unwrap();
+			// Safe: the names are this test database's own schema, which the migrations wrote.
+			let rows: String = sqlx::query_scalar(sqlx::AssertSqlSafe(query)).fetch_one(pool).await.unwrap();
 			rendered.insert(table, rows);
 		}
 		rendered

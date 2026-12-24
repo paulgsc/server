@@ -16,7 +16,7 @@ chrono = { workspace = true }
 rand = "0.9.2"
 serde = { workspace = true, features = ["derive"] }
 serde_json = { workspace = true }
-sqlx = { workspace = true, features = ["runtime-tokio-native-tls", "sqlite", "uuid", "time"] }
+sqlx = { workspace = true, features = ["runtime-tokio", "sqlite", "uuid", "time"] }
 
 [dev-dependencies]
 tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }

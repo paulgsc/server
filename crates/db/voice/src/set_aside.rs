@@ -169,8 +169,12 @@ mod tests {
 		set_aside(&mut conn, subject, id, at, NOW).await.unwrap()
 	}
 
-	async fn rows(pool: &SqlitePool, table: &str) -> i64 {
-		sqlx::query_scalar(&(String::from("SELECT COUNT(*) FROM ") + table)).fetch_one(pool).await.unwrap()
+	async fn rows(pool: &SqlitePool, table: &'static str) -> i64 {
+		// Safe: `'static`, so `table` is a name this file writes.
+		sqlx::query_scalar(sqlx::AssertSqlSafe(String::from("SELECT COUNT(*) FROM ") + table))
+			.fetch_one(pool)
+			.await
+			.unwrap()
 	}
 
 	#[test]

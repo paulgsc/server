@@ -3677,7 +3677,8 @@ mod tests {
 		let waiting = mailbox_repo::unfiled_transcripts(&mut pool.acquire().await.unwrap(), OWNER, 10).await.unwrap();
 		assert_eq!(waiting.len(), 1);
 		for table in ["voice_transcript_word", "voice_transcript", "voice_note_audio", "voice_note"] {
-			sqlx::query(&(String::from("DELETE FROM ") + table + " WHERE subject_id = ?1 AND note_id = 'n1'"))
+			// Safe: `table` is from the list above.
+			sqlx::query(sqlx::AssertSqlSafe(String::from("DELETE FROM ") + table + " WHERE subject_id = ?1 AND note_id = 'n1'"))
 				.bind(OWNER)
 				.execute(&pool)
 				.await

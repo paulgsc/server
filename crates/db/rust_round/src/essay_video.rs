@@ -491,10 +491,11 @@ mod tests {
 		assert_eq!(let_go(&mut conn, kind, ME).await.unwrap(), [WEEK]);
 		assert!(!withdraw(&mut conn, kind, ME, WEEK, "note-1", 5, "t").await.unwrap(), "let go already");
 		for table in tables(kind) {
+			// Safe, both: `table` is from a constant list.
 			let update = String::from("UPDATE ") + table + " SET youtube_id = 'bbbbbbbbbbb'";
-			assert!(sqlx::query(&update).execute(&mut *conn).await.is_err(), "{table} UPDATE");
+			assert!(sqlx::query(sqlx::AssertSqlSafe(update)).execute(&mut *conn).await.is_err(), "{table} UPDATE");
 			let delete = String::from("DELETE FROM ") + table;
-			assert!(sqlx::query(&delete).execute(&mut *conn).await.is_err(), "{table} DELETE");
+			assert!(sqlx::query(sqlx::AssertSqlSafe(delete)).execute(&mut *conn).await.is_err(), "{table} DELETE");
 		}
 
 		sqlx::query("DELETE FROM account WHERE subject_id = ?1").bind(ME).execute(&mut *conn).await.unwrap();
@@ -537,10 +538,13 @@ mod tests {
 			[(WEEK, "note-1", 1234), ("2026-w47", "note-3", 0)]
 		);
 		assert!(
-			sqlx::query(&(String::from("INSERT INTO ") + tables(kind)[1] + " VALUES ('me', '2026-w48', 'video', 'take-deleted', NULL, NULL, 0, 't')"))
-				.execute(&mut *conn)
-				.await
-				.is_err(),
+			// Safe: `tables` gives constants.
+			sqlx::query(sqlx::AssertSqlSafe(
+				String::from("INSERT INTO ") + tables(kind)[1] + " VALUES ('me', '2026-w48', 'video', 'take-deleted', NULL, NULL, 0, 't')"
+			))
+			.execute(&mut *conn)
+			.await
+			.is_err(),
 			"a withdrawal names its take"
 		);
 	}

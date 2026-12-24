@@ -205,7 +205,7 @@ migration keeps its last series until the restart that deploys the migration.
 
 `dbstat` is an SQLite virtual table that exists only when SQLite is compiled
 with `SQLITE_ENABLE_DBSTAT_VTAB`. sqlx's `sqlite` feature builds
-`libsqlite3-sys` (0.30.1) with its bundled SQLite, and that crate's
+`libsqlite3-sys` (0.40.0) with its bundled SQLite, and that crate's
 `build.rs` sets the flag. The release image builds from the same lockfile,
 so it links the same SQLite. This was verified on this build by
 `storage_repo`'s `dbstat_is_in_this_build` test, which also checks that the
@@ -235,13 +235,30 @@ deployment's Litestream from its own replica. No
 path opens a database or `-wal` that a client, an upload or another host
 supplied.
 
-This invariant carries `deny.toml`'s ignore of RUSTSEC-2026-0459 (#764). The
-bundled SQLite 3.46.0 above predates 3.54.0, and a crafted database and
-`-wal` pair can make it return uninitialized memory. No sqlx release yet
-reaches the `libsqlite3-sys` that fixes it. A change that opens a database
-someone else supplied, such as an import of a client's file or an uploaded
-backup, breaks this invariant. It must first remove that ignore, which needs
-the sqlx upgrade.
+This invariant carried `deny.toml`'s ignore of RUSTSEC-2026-0459 (#764) until
+the bundled SQLite passed 3.54.0 (#1744), so no advisory rests on it now. It
+stays the rule: a crafted database reaches far more of SQLite than one it
+wrote, so a change that opens one someone else supplied, such as an import of
+a client's file or an uploaded backup, is raised first.
+
+## Checkpoints, and who makes them
+
+Two processes checkpoint home's database: Litestream, which starts the log
+over itself, and file_host, through SQLite's automatic checkpoints. Below
+SQLite 3.51.3 that could corrupt it: a checkpoint that starts just as another
+connection starts the log over can make a later one skip part of a
+transaction ([SQLite's "WAL-Reset Bug"](https://sqlite.org/wal.html), #1744).
+Both sides have the fix now: file_host builds 3.54.1 (`storage_repo`'s
+`this_sqlite_has_the_fix_for_the_wal_reset_bug` holds it to 3.51.3 or later),
+and Litestream 0.5.21's binary carries 3.53.0. SQLite does not say whether one
+fixed side is enough, so a move of either keeps both at 3.51.3 or later. That
+includes any other program that writes `hopium.db`.
+
+**Still add no checkpoint of our own while Litestream runs.** The reason left
+is not corruption. Litestream holds a read lock so that others do not start
+the log over, and one that gets in between
+[makes it miss writes and take a whole new snapshot](https://litestream.io/tips/),
+which is the size of the database again.
 
 ## Deliberately not measured
 

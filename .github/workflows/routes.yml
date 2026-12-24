@@ -106,7 +106,7 @@ jobs:
       # `dump-routes` links the whole crate. Same setup as test.yml, for the
       # same reasons: pinned, locked, never cached.
       - name: Install sqlx-cli
-        run: cargo install sqlx-cli --version 0.8.6 --locked --no-default-features --features sqlite
+        run: cargo install sqlx-cli --version 0.9.1 --locked --no-default-features --features sqlite
 
       - name: Create the database and run every crate's migrations
         run: |
