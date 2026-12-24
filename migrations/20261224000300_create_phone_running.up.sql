@@ -14,8 +14,8 @@
 --                 commit's time, counts by names home lists, and whether it
 --                 has room. Never a word, id or title of a record, an
 --                 error's text or the phone's model.
---   changed_on -- the UTC day `body` last changed. Never when
---                 the phone told it.
+--   changed_on -- the UTC day `body` last changed: the day
+--                 of the last telling that differed, never the time.
 CREATE TABLE phone_running (
     subject_id TEXT NOT NULL,
     pairing_id BLOB NOT NULL,

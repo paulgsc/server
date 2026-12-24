@@ -3578,12 +3578,13 @@ the way `CLAUDE.md`'s "Drift is loud" asks.
       studies, a few rows each; past 64 MiB of them the owner is told
       (`storage::CEILINGS`) and nothing goes.
     - **What home does not take stays on the phone, and is said.** When home
-      answers `409` or `422`, the phone keeps its own copy, stops sending that
-      body, and sends again only if the note changes, or once home runs
-      another version (its contract epoch). A note at its last revision
-      answers `409` again, which costs one request for each change. It is
-      said in Settings, where the phone shows what home hasn't taken. No
-      answer, a `401`, a `429` and a `5xx` are tried again on the next run.
+      answers `409` or `422`, the phone (paulgsc/some-ui#4398, the first to
+      send any) keeps its own copy, stops sending that body, and sends
+      again only if the note changes, or once home runs another version
+      (its contract epoch). A note at its last revision answers `409` again,
+      which costs one request for each change. It is said in Settings, where
+      the phone shows what home hasn't taken. No answer, a `401`, a `429` and
+      a `5xx` are tried again on the next run.
     - **A body home holds is answered again.** The same body as the newest
       revision is a `200` with that revision, `unchanged`, however many
       revisions the note has. So a phone about to let an old note go can send
@@ -3622,21 +3623,24 @@ the way `CLAUDE.md`'s "Drift is loud" asks.
     nothing of when the app was used); how many records of each kind wait
     to be sent or were refused, and which kinds it could not count; how full
     the app's own store is, and which of its stores refused a write; which
-    permissions are off; and how many requests failed, by kind of failure.
+    permissions are off; and how many failures the app has counted since it
+    began counting, by kind (a plugin's or a store's as much as a request's).
     Every name is one of a closed list in `handlers::phone`. One home doesn't
     know (a phone newer than home) is left out and counted, never kept, and
     any other field, at any depth, refuses the report. So it holds no word,
-    id or title of a record, no error's text, no device model, and nothing of when
-    the phone told it.
-    It is no timeline: the report before is not kept, `changed_on` is a UTC
-    day, moved only when what home keeps of the report differs, and it is its own table so that
-    invariant 10 stands. Nor is it an identity (invariant 4): which phone it
-    is about is read off the token, and nothing in it is believed for
-    anything but showing it. The owner reads it in `GET /auth/phones`, a
+    id or title of a record, no error's text, no device model, and never
+    the time the phone told it, only the day it last changed.
+    It is no timeline: the report before is not kept, `changed_on` is the UTC
+    day of the last telling that changed what home keeps, and it is its own
+    table so that invariant 10 stands. Nor is it an identity (invariant 4):
+    which phone it is about is read off the token, and nothing in it is
+    believed for anything but showing it. The owner reads it in `GET /auth/phones`, a
     browser's passkey session only. The row leaves with the pairing, however
     that ends, and with the account, each by a trigger. The handler logs
     nothing of it (invariant 6).
-    *Enforced by* `handlers::phone`'s
+    *Enforced by* `file_host::privacy`'s
+    `the_auth_tables_hold_exactly_their_listed_columns` (a new column fails it
+    until someone says what it tells the server); `handlers::phone`'s
     `a_report_that_holds_anything_else_is_refused`,
     `a_name_home_does_not_list_is_left_out_and_counted`,
     `a_phones_report_is_kept_beside_its_pairing_and_written_over` and

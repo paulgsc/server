@@ -4,8 +4,9 @@
 //! **What it holds of the person:** nothing they said or did. The app's
 //! build, and counts by names from the code: how many records of each kind
 //! wait or were refused, which stores refused a write, which permissions are
-//! off, how requests failed. [`parse`] refuses any other field, so a word, an
-//! id or a title has nowhere to go (docs/identity.md invariant 44).
+//! off, how many failures the app has counted. [`parse`] refuses any other
+//! field, so a word, an id or a title has nowhere to go (docs/identity.md
+//! invariant 44).
 //!
 //! **A name home doesn't list is left out, not refused:** a phone newer than
 //! home is when its report matters most. `leftOut` counts them, so the report
@@ -37,10 +38,13 @@ const MAX_NAME_CHARS: usize = 40;
 const MAX_COUNT: u32 = 1_000_000;
 const MAX_USED_PERCENT: u32 = 1_000;
 
-/// What a phone keeps to send home: `HOME_KINDS`' keys (paulgsc/some-ui
-/// `apps/www/src/lib/home-link/kinds.ts`) but `voiceNotes`, which is counted
-/// by what each was said for ([`is_kind`]), and `hunches`, the shop's that
-/// wait for `POST /phrases/lookup`, which that table does not name.
+/// What a phone may count as waiting or refused. That is `HOME_KINDS`' keys
+/// (paulgsc/some-ui `apps/www/src/lib/home-link/kinds.ts`) but `voiceNotes`,
+/// which is counted by what each was said for ([`is_kind`]), plus two that
+/// table lacks: `sessionNotes`, which joins it with paulgsc/some-ui#4398, and
+/// `hunches`, the shop's that wait for `POST /phrases/lookup`. No phone
+/// reports `conversations`, `feedVideos` or `ideaLists`, of which it keeps
+/// none of its own, or `routineOpened`, which it can't tell home took.
 const KINDS: [&str; 28] = [
 	"aph",
 	"appEvents",
@@ -94,7 +98,9 @@ const NOT_KEPT: [&str; 14] = [
 /// The permissions the owner can turn off; the rest come with the install.
 const PERMISSIONS: [&str; 4] = ["microphone", "nearby", "notifications", "usage"];
 
-/// How a request failed (`IntentErrorKind`), never its words.
+/// The kinds of failure the app counts (`IntentErrorKind`), never a failure's
+/// words: every one it reports, a plugin's or a store's as much as a
+/// request's, as a running total since it began counting.
 const FAILURES: [&str; 4] = ["rejected", "unavailable", "unknown", "unreachable"];
 
 /// Whether `name` is a kind of record a phone sends home: one of [`KINDS`],
