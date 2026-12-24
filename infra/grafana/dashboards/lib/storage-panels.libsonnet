@@ -156,7 +156,7 @@ local bars(title, description, target, unit) = {
 
   failing: stat(
     'FAILING',
-    'Whether the last hourly check failed: 0 is healthy. A failed or timed-out pass writes nothing and the next hour tries again; the log says why.',
+    "Whether today's measuring failed: 0 is healthy. A failed pass writes nothing. One out of time waits for the next UTC day or a restart, any other for the next hour; the log says why.",
     { expr: 'storage_sample_failing' },
     'none',
     [{ color: 'green', value: null }, { color: 'red', value: 1 }],
@@ -189,14 +189,14 @@ local bars(title, description, target, unit) = {
 
   largest: bars(
     'Largest tables and indexes',
-    'Bytes each b-tree holds at the newest daily sample, overflow pages included (dbstat).',
+    'Bytes each b-tree holds at the newest daily sample, overflow pages included. The largest is the file less everything else.',
     { expr: 'topk(12, storage_sample_bytes{kind=~"table|index"})' },
     'bytes',
   ),
 
   passCost: series(
     'Daily pass, its cost against its bound',
-    'How long the last sampling pass took, against the deadline it stops at. It reads every page once, about 0.3 s per GB warm (docs/storage.md).',
+    'How long the last sampling pass took, against the deadline it stops at. It reads every table and index but the largest, whose size is what the others leave (docs/storage.md).',
     [
       { expr: 'storage_sample_last_pass_duration_seconds', legendFormat: 'last pass', refId: 'A' },
       { expr: 'storage_sample_pass_deadline_seconds', legendFormat: 'deadline', refId: 'B' },

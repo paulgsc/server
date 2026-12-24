@@ -7,7 +7,9 @@
 //! - **Measured, a b-tree at a time.** [`btrees`] lists every table and index
 //!   the file holds, and [`btree_bytes`] reads one of them from `SQLite`'s
 //!   `dbstat` table, so the caller can stop between any two (a deadline, a
-//!   shutdown) and let other work have the pool in between. [`footprint`]
+//!   shutdown) and let other work have the pool in between. The largest one
+//!   is not read: it is what the others leave ([`largest_btree`],
+//!   [`remainder`]). [`footprint`]
 //!   reads the file's size and its free pages from the header.
 //! - **One row set per UTC day, append-only.** [`record`] writes a day's set
 //!   in one transaction, or nothing if that day is already held, so a restart
@@ -152,6 +154,37 @@ pub async fn btree_bytes(conn: &mut SqliteConnection, name: &str) -> Result<i64,
 		.bind(name)
 		.fetch_one(&mut *conn)
 		.await
+}
+
+/// The table or index that held the most bytes in the newest set, or `None`
+/// while home holds no set.
+///
+/// The one b-tree a pass need not read: every page of the file is a b-tree's
+/// or free, so its bytes are the file's less the free pages and every other
+/// b-tree ([`remainder`]). A range read of one set on the primary key.
+///
+/// # Errors
+/// Any `sqlx` failure.
+pub async fn largest_btree(conn: &mut SqliteConnection) -> Result<Option<String>, sqlx::Error> {
+	sqlx::query_scalar(
+		"SELECT name FROM storage_sample WHERE day = (SELECT MAX(day) FROM storage_sample) AND kind IN ('table', 'index')
+		 ORDER BY bytes DESC, name LIMIT 1",
+	)
+	.fetch_optional(&mut *conn)
+	.await
+}
+
+/// The bytes of the one b-tree `others` leaves out: the file's, less its free
+/// pages and `others`' bytes.
+///
+/// To the page on a file nothing wrote to since `others` were read, but for
+/// the one page `SQLite` leaves unused past 1 GiB for its locks, which no
+/// b-tree owns and is counted here. What the others gained or freed since they
+/// were read is off by as much.
+#[must_use]
+pub fn remainder(footprint: &Footprint, others: &[Size]) -> i64 {
+	let read: i64 = others.iter().map(|size| size.bytes).sum();
+	(footprint.database_bytes - footprint.freelist_bytes - read).max(0)
 }
 
 /// Whether home already holds a set for `day` (`YYYY-MM-DD`, UTC).
@@ -384,7 +417,7 @@ fn runway(newest: &[Size], bytes_per_day: Option<f64>) -> Runway {
 
 #[cfg(test)]
 mod tests {
-	use super::{btree_bytes, btrees, day_sizes, figures, footprint, holds_day, record, Change, Kind, Runway, Size, SCHEMA_TABLE};
+	use super::{btree_bytes, btrees, day_sizes, figures, footprint, holds_day, largest_btree, record, remainder, Change, Kind, Runway, Size, SCHEMA_TABLE};
 	use sqlx::{sqlite::SqlitePoolOptions, SqlitePool};
 
 	static MIGRATOR: sqlx::migrate::Migrator = sqlx::migrate!("../../../migrations");
@@ -442,6 +475,48 @@ mod tests {
 		let footprint = footprint(&mut conn).await.unwrap();
 		assert_eq!(total + footprint.freelist_bytes, footprint.database_bytes);
 		assert_eq!(btree_bytes(&mut conn, "no_such_table").await.unwrap(), 0);
+	}
+
+	/// SZ2: whichever b-tree is left unread, the rest give its bytes exactly,
+	/// overflow pages and free pages included.
+	#[tokio::test]
+	async fn the_b_tree_left_out_is_what_the_others_leave() {
+		let pool = pool().await;
+		let mut conn = pool.acquire().await.unwrap();
+		for sql in [
+			"CREATE TABLE bodies (body BLOB NOT NULL)",
+			"INSERT INTO bodies SELECT randomblob(200000) FROM (VALUES (1), (2), (3), (4), (5))",
+			"CREATE TABLE gone AS SELECT randomblob(100000) AS body",
+			"DROP TABLE gone",
+		] {
+			sqlx::query(sql).execute(&mut *conn).await.unwrap();
+		}
+		let mut sizes = Vec::new();
+		for (kind, name) in btrees(&mut conn).await.unwrap() {
+			let bytes = btree_bytes(&mut conn, &name).await.unwrap();
+			sizes.push(Size { kind, name, bytes });
+		}
+		let footprint = footprint(&mut conn).await.unwrap();
+		assert!(footprint.freelist_bytes > 0, "the dropped table left free pages");
+		for at in 0..sizes.len() {
+			let mut others = sizes.clone();
+			let left_out = others.remove(at);
+			assert_eq!(remainder(&footprint, &others), left_out.bytes, "{}", left_out.name);
+		}
+	}
+
+	#[tokio::test]
+	async fn the_largest_is_the_newest_sets_own() {
+		let pool = pool().await;
+		let mut conn = pool.acquire().await.unwrap();
+		assert_eq!(largest_btree(&mut conn).await.unwrap(), None);
+		for (day, voice, jobs) in [("2026-10-28", 900, 100), ("2026-10-29", 900, 2_000)] {
+			record(&mut conn, day, &at(day), &set(1_000_000, 5_000_000, &[("voice_note", voice), ("jobs", jobs)]))
+				.await
+				.unwrap();
+		}
+		// Neither the older set's, nor the file or the free disk.
+		assert_eq!(largest_btree(&mut conn).await.unwrap().as_deref(), Some("jobs"));
 	}
 
 	#[tokio::test]

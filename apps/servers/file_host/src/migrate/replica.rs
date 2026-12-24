@@ -704,12 +704,14 @@ mod tests {
 			}
 		});
 		let replica = replica(dir.path(), &[]);
-		let _copy = writing(&replica, 1500);
+		let copy = writing(&replica, 1500);
 		let refused = sealed(&socket, Path::new("/app/dbs/hopium.db"), &replica, Duration::from_millis(1500)).await.unwrap_err();
 		assert!(refused.why.contains("still replicating") && refused.writing, "{refused:?}");
 		assert!(kept.try_recv().is_ok(), "Litestream took the request");
 
 		// The same held wait with nothing written: a socket that deadlocked.
+		// The writer first runs out, which takes longer on a busy machine.
+		copy.await.unwrap();
 		let refused = sealed(&socket, Path::new("/app/dbs/hopium.db"), &replica, Duration::from_millis(1500)).await.unwrap_err();
 		assert!(refused.why.contains("nothing in the replica changed") && !refused.writing, "{refused:?}");
 	}

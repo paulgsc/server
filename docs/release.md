@@ -44,16 +44,22 @@ per CLAUDE.md, "Drift is loud, not silent".
 - **RL4. Bytes, not names.** A reference CI writes always carries its digest.
   A tag alone can move under a release. A service that runs another's image
   runs it by the same reference: `file-host-migrate`, file_host's migrate
-  step, is `file-host`'s (C1620). `release_lock.py` follows both from the
-  same changesets, and `envctl check` refuses a release where they differ
-  (`release::SAME_IMAGE`).
+  step, is `file-host`'s (C1620), and `database-copy` is `litestream`'s
+  (#1664). `release_lock.py` follows the first from the same changesets and
+  refreshes the second with it, and `envctl check` refuses a release where
+  they differ (`release::SAME_IMAGE`).
 - **RL5. Held entries do not move.** An entry in `HELD` keeps whatever main
   says. `file-host` was freed by R4 (#793), which pinned it by digest once
   the deploy applies whole releases; www and resume-render, held since R8
   (#853), were freed on 2026-11-20 (C740) once their images wrote the labels
   RL7 needs. An entry the
   release does not follow keeps whatever main says, and a third-party entry
-  moves only by RL8.
+  moves only by RL8, or by hand when home needs a version now: a reviewed
+  change like any other, made with `release_lock.py`'s own
+  `refresh_third_party` for that name (and any that runs its image, RL4) and
+  no other, which says what was wrong and what was tried on the new image
+  (Litestream 0.5.21, #1691: the refresh would have come up to 30 days later,
+  and moved every other image with it).
 - **RL6. No approval of its own.** Forming the set adds no human step
   (C119). Each image keeps the one approval it has where it is published, and
   the release pull request auto-merges once its checks pass. **Planned:**
@@ -224,7 +230,7 @@ the image's `record:essay`, which tells the kinds apart by the essay's
 schema, so, as the call's series is, it is no edge yet: until home's release
 pins a render image whose `record:essay` reads `some-ui.interview-essay/1`,
 an interview essay given fails to render (`InterviewEssayRenderFailed`) and
-is tried again hourly. A
+is held until the image or the essay changes (RF2). A
 call's part let go is marked `<key>.let-go` in `call-weeks` (some-ui#2918),
 also without a raise: only server's `render-calls.sh` reads it, never the
 image. What the call's series needs of the image (`render call-parts`, and

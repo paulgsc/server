@@ -446,7 +446,7 @@ local count(title, description, expr, steps) =
 
   laneMemory: {
     title: 'Free memory against what a render needs',
-    description: "MemAvailable, home-wide, against the floor (what must stay free beyond batch work: 2 GiB) and the floor plus the render's peak (what must be free for a render to start). The peak is the one the render worker measured last, or the declared ceiling (the batch containers' caps less what the speaker keeps between renders) until it measures one.",
+    description: "MemAvailable, home-wide, against the floor (what must stay free beyond batch work: 2 GiB) and the floor plus the render's peak (what must be free for a render to start). The peak is the most the waiting job's kind was measured to need, page cache left out (LA5), or the declared ceiling (the batch containers' caps less what the speaker keeps between renders) for a kind never measured.",
     type: 'timeseries',
     datasource: ds,
     targets: [

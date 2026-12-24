@@ -23,8 +23,9 @@
 //!   progress, named by its id ([`Signals::batch_job`]), and from
 //!   [`Policy::stuck_after`] in a row the decision says it is stuck, so a job
 //!   that never fits is reported, never retried silently. A tick with another
-//!   id, or none, starts the count again, so one job's stops are never
-//!   another's, and an idle lane is never called stuck.
+//!   id starts the count at what that job brings
+//!   ([`Signals::batch_stops`]), and one with none at zero, so one job's stops
+//!   are never another's, and an idle lane is never called stuck.
 
 use std::cmp::Ordering;
 use std::num::NonZeroU32;
@@ -46,6 +47,11 @@ pub struct Signals {
 	/// (evacuations) until the job finishes or is given up. `None` when no
 	/// job is in progress. LA4 counts stops against this id alone.
 	pub batch_job: Option<u64>,
+	/// The stops the job in progress was already counted under an earlier id
+	/// of its own: one that gave its turn is named again under a new id. LA4
+	/// counts on from it when it first sees the job, and never reads it again
+	/// while the job goes on.
+	pub batch_stops: u32,
 	/// The most a batch job may take: its peak as measured on earlier runs,
 	/// or, before any run has been measured, the ceiling the caller declares
 	/// for it (its containers' memory caps). `None` only when the caller has
@@ -199,7 +205,11 @@ pub fn step(state: State, signals: &Signals, policy: &Policy) -> (State, Decisio
 	// and its memory is already in what is free. Anything else (no job, or
 	// a job not seen before) is a start, which needs room for its peak.
 	let continuing = signals.batch_job.is_some() && signals.batch_job == state.job;
-	let mut stops = if continuing { state.stops } else { 0 };
+	let mut stops = match signals.batch_job {
+		Some(_) if continuing => state.stops,
+		Some(_) => signals.batch_stops,
+		None => 0,
+	};
 	let (verb, why, room_since_ms) = match state.verb {
 		Verb::Run | Verb::Pause => match (shortage(signals, policy), room_for_peak(signals, policy)) {
 			(Some(why), _) => (Verb::Stop, why, None),

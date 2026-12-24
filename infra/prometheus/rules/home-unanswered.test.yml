@@ -1,0 +1,160 @@
+# promtool test rules home-unanswered.test.yml: home.yml's SentUnanswered,
+# whose days are too long to step through at home.test.yml's 15 s. Time starts
+# on a Thursday at 00:00 UTC, so Mondays at 17:00 are 113 h, 281 h and 449 h.
+rule_files:
+  - home.yml
+evaluation_interval: 15m
+tests:
+  - name: one three days old with no answer is told once, then on Mondays while it waits (MI9)
+    # Waiting since 1800 s, so three days is 72.5 h. It is answered at 300 h.
+    interval: 15m
+    input_series:
+      - series: 'unanswered_since_timestamp_seconds{job="file_host", kind="take made ready for pickup"}'
+        values: '0 1800+0x1198 0+0x900'
+    alert_rule_test:
+      - eval_time: 0h
+        alertname: SentUnanswered
+        exp_alerts: []
+      - eval_time: 72h
+        alertname: SentUnanswered
+        exp_alerts: []
+      - eval_time: 73h
+        alertname: SentUnanswered
+        exp_alerts:
+          - exp_labels:
+              job: file_host
+              kind: take made ready for pickup
+              objective: MI9
+              says: "Something you sent has had no answer for three days or more: a take made ready for pickup. You're told again on Mondays while one waits."
+      - eval_time: 75h
+        alertname: SentUnanswered
+        exp_alerts: []
+      - eval_time: 112h
+        alertname: SentUnanswered
+        exp_alerts: []
+      - eval_time: 113h
+        alertname: SentUnanswered
+        exp_alerts:
+          - exp_labels:
+              job: file_host
+              kind: take made ready for pickup
+              objective: MI9
+              says: "Something you sent has had no answer for three days or more: a take made ready for pickup. You're told again on Mondays while one waits."
+      - eval_time: 114h
+        alertname: SentUnanswered
+        exp_alerts: []
+      - eval_time: 281h
+        alertname: SentUnanswered
+        exp_alerts:
+          - exp_labels:
+              job: file_host
+              kind: take made ready for pickup
+              objective: MI9
+              says: "Something you sent has had no answer for three days or more: a take made ready for pickup. You're told again on Mondays while one waits."
+      - eval_time: 282h
+        alertname: SentUnanswered
+        exp_alerts: []
+      - eval_time: 449h
+        alertname: SentUnanswered
+        exp_alerts: []
+
+  - name: one that waited behind an older one is told by the next Monday, not on its own day (MI9)
+    # The first, waiting since 1800 s, is answered at 90 h. The next, since
+    # 25 h, is then the oldest, and at 98 h three days old.
+    interval: 15m
+    input_series:
+      - series: 'unanswered_since_timestamp_seconds{job="file_host", kind="take made ready for pickup"}'
+        values: '0 1800+0x358 90000+0x800'
+    alert_rule_test:
+      - eval_time: 73h
+        alertname: SentUnanswered
+        exp_alerts:
+          - exp_labels:
+              job: file_host
+              kind: take made ready for pickup
+              objective: MI9
+              says: "Something you sent has had no answer for three days or more: a take made ready for pickup. You're told again on Mondays while one waits."
+      - eval_time: 91h
+        alertname: SentUnanswered
+        exp_alerts: []
+      - eval_time: 98h
+        alertname: SentUnanswered
+        exp_alerts: []
+      - eval_time: 99h
+        alertname: SentUnanswered
+        exp_alerts: []
+      - eval_time: 113h
+        alertname: SentUnanswered
+        exp_alerts:
+          - exp_labels:
+              job: file_host
+              kind: take made ready for pickup
+              objective: MI9
+              says: "Something you sent has had no answer for three days or more: a take made ready for pickup. You're told again on Mondays while one waits."
+      - eval_time: 150h
+        alertname: SentUnanswered
+        exp_alerts: []
+      - eval_time: 281h
+        alertname: SentUnanswered
+        exp_alerts:
+          - exp_labels:
+              job: file_host
+              kind: take made ready for pickup
+              objective: MI9
+              says: "Something you sent has had no answer for three days or more: a take made ready for pickup. You're told again on Mondays while one waits."
+
+  - name: a second kind that gets there within the week is told on the Monday with the first (MI9)
+    # The reflection, since 10 h, is three days old at 82 h.
+    interval: 15m
+    input_series:
+      - series: 'unanswered_since_timestamp_seconds{job="file_host", kind="take made ready for pickup"}'
+        values: '0 1800+0x800'
+      - series: 'unanswered_since_timestamp_seconds{job="file_host", kind="written reflection"}'
+        values: '0 36000+0x800'
+    alert_rule_test:
+      - eval_time: 73h
+        alertname: SentUnanswered
+        exp_alerts:
+          - exp_labels:
+              job: file_host
+              kind: take made ready for pickup
+              objective: MI9
+              says: "Something you sent has had no answer for three days or more: a take made ready for pickup. You're told again on Mondays while one waits."
+      - eval_time: 83h
+        alertname: SentUnanswered
+        exp_alerts: []
+      - eval_time: 113h
+        alertname: SentUnanswered
+        exp_alerts:
+          - exp_labels:
+              job: file_host
+              kind: take made ready for pickup
+              objective: MI9
+              says: "Something you sent has had no answer for three days or more: a take made ready for pickup. You're told again on Mondays while one waits."
+          - exp_labels:
+              job: file_host
+              kind: written reflection
+              objective: MI9
+              says: "Something you sent has had no answer for three days or more: a written reflection. You're told again on Mondays while one waits."
+      - eval_time: 114h
+        alertname: SentUnanswered
+        exp_alerts: []
+
+  - name: one already past three days when home first says so is still told (MI9)
+    # Home was not running while it aged: its first sample is at day five.
+    interval: 15m
+    input_series:
+      - series: 'unanswered_since_timestamp_seconds{job="file_host", kind="written reflection"}'
+        values: '_x481 1800+0x100'
+    alert_rule_test:
+      - eval_time: 121h
+        alertname: SentUnanswered
+        exp_alerts:
+          - exp_labels:
+              job: file_host
+              kind: written reflection
+              objective: MI9
+              says: "Something you sent has had no answer for three days or more: a written reflection. You're told again on Mondays while one waits."
+      - eval_time: 123h
+        alertname: SentUnanswered
+        exp_alerts: []

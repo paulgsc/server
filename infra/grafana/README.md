@@ -62,10 +62,10 @@ Two paths reach the owner, both through the Slack contact point in
 - **What home owes and did not do** (AS7, #525): a stopped mailbox poller,
   nudge waker or game feed, a watcher whose stamp is gone, a watcher whose
   every pass fails (the voice-note transcriber's too), a routine run that
-  never came, file_host not answering, and a host that has stopped answering
+  never came, something the owner sent a routine left three days with no answer (`SentUnanswered`), file_host not answering, and a host that has stopped answering
   one of home's workers (`OutboundNoAnswer`) or keeps refusing the game feed
   (`OutboundRefused`), both from the OUTBOUND series. Prometheus evaluates
-  `infra/prometheus/rules/home.yml`, which `rules/home.test.yml` proves with
+  `infra/prometheus/rules/home.yml`, which `rules/home*.test.yml` prove with
   `promtool test rules` in CI. Prometheus has no Alertmanager, so
   `provisioning/alerting/home-alerts.yml` reads what fires from `ALERTS`
   and sends one message per alert.

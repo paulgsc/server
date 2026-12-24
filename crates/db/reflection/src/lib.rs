@@ -36,6 +36,9 @@ pub const BODY_CEILING: usize = 64 * 1024;
 /// `REFLECTION_TEXT_MAX`).
 pub const MAX_TEXT_CHARS: usize = 10_000;
 
+/// The most reflections [`reflections`] answers: the newest.
+pub const REFLECTIONS_LISTED: i64 = 1_000;
+
 /// The most characters of the phone's id for a reflection.
 const MAX_ID_CHARS: usize = 64;
 
@@ -277,9 +280,39 @@ pub async fn put_reflection(conn: &mut SqliteConnection, subject: &str, id: &str
 	Ok((Change::Added, reflection))
 }
 
+/// The newest [`REFLECTIONS_LISTED`] of `subject`'s reflections, newest
+/// first, each as the phone keeps it.
+///
+/// # Errors
+/// Any `sqlx` failure.
+pub async fn reflections(conn: &mut SqliteConnection, subject: &str) -> Result<Vec<Reflection>, sqlx::Error> {
+	let rows = sqlx::query!(
+		"SELECT reflection_id, session_id, at, at_ms, text FROM written_reflection
+		 WHERE subject_id = ?1
+		 ORDER BY at DESC, reflection_id
+		 LIMIT ?2",
+		subject,
+		REFLECTIONS_LISTED
+	)
+	.fetch_all(&mut *conn)
+	.await?;
+	Ok(
+		rows
+			.into_iter()
+			.map(|row| Reflection {
+				id: row.reflection_id,
+				session_id: row.session_id,
+				created_at: row.at,
+				at_ms: row.at_ms,
+				body: Written { kind: "text", text: row.text },
+			})
+			.collect(),
+	)
+}
+
 #[cfg(test)]
 mod tests {
-	use super::{parse, put_reflection, Change, ReflectionError, MAX_TEXT_CHARS};
+	use super::{parse, put_reflection, reflections, Change, ReflectionError, MAX_TEXT_CHARS, REFLECTIONS_LISTED};
 	use serde_json::{json, Value};
 	use sqlx::{sqlite::SqlitePoolOptions, SqlitePool};
 
@@ -315,6 +348,37 @@ mod tests {
 		let mut fields: Vec<&'static str> = parse(id, value.to_string().as_bytes()).unwrap_err().iter().map(|(field, _)| *field).collect();
 		fields.sort_unstable();
 		fields
+	}
+
+	/// A subject's reflections read back as the phone sent them, newest
+	/// first, the newest `REFLECTIONS_LISTED` of them, and nobody else's.
+	#[tokio::test]
+	async fn reflections_read_back_newest_first_and_only_to_their_subject() {
+		let pool = pool().await;
+		let (mut older, mut newer) = (typed("r1", "slow"), typed("r2", "better"));
+		older["createdAt"] = json!("2026-11-01T08:15:00.000Z");
+		newer["createdAt"] = json!("2026-11-02T08:15:00.000Z");
+		newer["atMs"] = Value::Null;
+		for value in [&older, &newer] {
+			put(&pool, A, value).await.unwrap();
+		}
+		put(&pool, B, &typed("r3", "theirs")).await.unwrap();
+		let mut conn = pool.acquire().await.unwrap();
+		let read = reflections(&mut conn, A).await.unwrap();
+		assert_eq!(serde_json::to_value(read).unwrap(), json!([newer, older]));
+		sqlx::query(
+			"WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < ?2)
+			 INSERT INTO written_reflection (subject_id, reflection_id, session_id, at, text, written_at)
+			 SELECT ?1, 'm' || i, 's', '2026-10-01T00:00:00.000Z', 't', 'now' FROM n",
+		)
+		.bind(A)
+		.bind(REFLECTIONS_LISTED)
+		.execute(&mut *conn)
+		.await
+		.unwrap();
+		let read = reflections(&mut conn, A).await.unwrap();
+		assert_eq!(i64::try_from(read.len()).unwrap(), REFLECTIONS_LISTED);
+		assert_eq!((read[0].id.as_str(), read[1].id.as_str()), ("r2", "r1"), "the oldest fall off, never the newest");
 	}
 
 	/// Down refuses while the table holds a row, and drops it once empty.

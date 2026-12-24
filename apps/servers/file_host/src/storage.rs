@@ -6,12 +6,18 @@
 //!   at once and then hourly. A check samples only when `storage_sample`
 //!   holds no set for today (UTC), so a restart never samples a day twice,
 //!   and a host that was down at any given hour still samples that day.
+//! - **A day out of time is not tried again.** A pass that ran past its
+//!   deadline would read as much again each hour for the same end (#1665), so
+//!   no later check of that UTC day reads ([`Tried`]). It is kept in memory,
+//!   so a restart may try once more. Any other failure may clear on its own,
+//!   and the next hour tries again.
 //! - **Bounded, and it yields.** [`check_once`] reads one b-tree at a time
-//!   from `dbstat`, each on a connection taken from the pool and handed back,
-//!   and stops between any two, or before the write, at the shutdown token
+//!   from `dbstat`, all but the largest (whose bytes are what the others
+//!   leave of the file, #1665), each on a connection taken from the pool and
+//!   handed back, and stops between any two, or before the write, at the shutdown token
 //!   or [`PASS_DEADLINE`].
-//!   A stopped or failed pass writes nothing; the next hour tries again. A
-//!   failure is logged and counted (`storage_sample_failing`) and fails
+//!   A stopped or failed pass writes nothing. A failure is logged and
+//!   counted (`storage_sample_failing`, 1 until a day is sampled) and fails
 //!   nothing else.
 //! - **The windows are read on the same hourly check** ([`storage_repo::figures`]:
 //!   three sets, whatever the history's length) and exported as gauges
@@ -22,7 +28,7 @@
 //!   length from one `stat`.
 
 use crate::AppState;
-use chrono::{DateTime, SecondsFormat, Utc};
+use chrono::{DateTime, NaiveDate, SecondsFormat, Utc};
 use sqlx::SqlitePool;
 use std::{ffi::OsString, time::Duration};
 use storage_repo::{Change, Kind, Size};
@@ -47,9 +53,17 @@ pub enum Checked {
 	Sampled(usize),
 	/// Today was already held: nothing read.
 	Held,
+	/// Today's pass already ran out of time in this run: nothing read, and
+	/// the day stays unsampled.
+	Spent,
 	/// Shutdown came mid-pass: nothing written.
 	Cancelled,
 }
+
+/// The last UTC day whose pass ran out of time in this run of `file_host`, so
+/// no later check of that day reads the b-trees again.
+#[derive(Debug, Default)]
+pub struct Tried(Option<NaiveDate>);
 
 /// Why a check wrote nothing.
 #[derive(Debug, thiserror::Error)]
@@ -73,6 +87,7 @@ pub fn spawn(state: &AppState) {
 		info!(interval_secs = CHECK_INTERVAL.as_secs(), "storage sampler started");
 		let mut ticker = tokio::time::interval(CHECK_INTERVAL);
 		ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+		let mut tried = Tried::default();
 		loop {
 			tokio::select! {
 				() = cancel.cancelled() => {
@@ -81,13 +96,14 @@ pub fn spawn(state: &AppState) {
 				}
 				_ = ticker.tick() => {
 					let started = Instant::now();
-					let result = check_once(&db, Utc::now(), PASS_DEADLINE, &cancel).await;
+					let result = check_once(&db, Utc::now(), PASS_DEADLINE, &cancel, &mut tried).await;
 					match &result {
 						Ok(Checked::Sampled(rows)) => {
 							crate::metrics::storage::record_pass_duration(started.elapsed());
 							info!(rows, elapsed_ms = started.elapsed().as_millis(), "home sampled what it keeps");
 						}
 						Ok(Checked::Held) => {}
+						Ok(Checked::Spent) => debug!("today's storage sample ran out of time earlier; not read again until tomorrow (UTC)"),
 						Ok(Checked::Cancelled) => {
 							info!("storage sample stopped for shutdown; nothing written");
 							return;
@@ -96,10 +112,10 @@ pub fn spawn(state: &AppState) {
 							if matches!(err, PassError::Deadline { .. }) {
 								crate::metrics::storage::record_pass_duration(started.elapsed());
 							}
-							error!(error = %err, "storage sample failed; nothing written, the next check tries again");
+							error!(error = %err, "storage sample failed; nothing written. One out of time waits for tomorrow (UTC), any other for the next hour");
 						}
 					}
-					crate::metrics::storage::record_failing(result.is_err());
+					crate::metrics::storage::record_failing(failing(&result));
 					refresh_figures(&db).await;
 				}
 			}
@@ -107,26 +123,53 @@ pub fn spawn(state: &AppState) {
 	});
 }
 
-/// Sample today unless `storage_sample` already holds it.
+/// Whether today is left unsampled by a failure: this check's own, or the
+/// pass that already ran out of time.
+const fn failing(result: &Result<Checked, PassError>) -> bool {
+	matches!(result, Err(_) | Ok(Checked::Spent))
+}
+
+/// Sample today unless `storage_sample` already holds it, or `tried` says
+/// today's pass already ran out of time.
+///
+/// The largest b-tree of the newest set held is not read: its bytes are the
+/// file's less the free pages and every b-tree read. With no set held yet,
+/// every b-tree is read.
 ///
 /// `now` names the day and stamps the set. Reads one b-tree per step, each
 /// on its own pooled connection, checking `cancel` and `deadline` between
 /// steps and before the write, so a step is the most the pass outlasts
-/// either by, and a pass that outlasts either writes nothing.
+/// either by, and a pass that outlasts either writes nothing. One that
+/// outlasts its deadline marks the day in `tried`.
 ///
 /// # Errors
 /// [`PassError`]; nothing is written then.
-pub async fn check_once(db: &SqlitePool, now: DateTime<Utc>, deadline: Duration, cancel: &CancellationToken) -> Result<Checked, PassError> {
-	let day = now.date_naive().to_string();
-	let sampled_at = now.to_rfc3339_opts(SecondsFormat::Millis, true);
-	if storage_repo::holds_day(&mut *db.acquire().await?, &day).await? {
+pub async fn check_once(db: &SqlitePool, now: DateTime<Utc>, deadline: Duration, cancel: &CancellationToken, tried: &mut Tried) -> Result<Checked, PassError> {
+	let today = now.date_naive();
+	if storage_repo::holds_day(&mut *db.acquire().await?, &today.to_string()).await? {
 		return Ok(Checked::Held);
 	}
+	if tried.0 == Some(today) {
+		return Ok(Checked::Spent);
+	}
+	let result = pass(db, now, deadline, cancel).await;
+	if matches!(result, Err(PassError::Deadline { .. })) {
+		tried.0 = Some(today);
+	}
+	result
+}
 
+/// Read the b-trees and write `now`'s day: [`check_once`]'s one pass.
+async fn pass(db: &SqlitePool, now: DateTime<Utc>, deadline: Duration, cancel: &CancellationToken) -> Result<Checked, PassError> {
+	let day = now.date_naive().to_string();
+	let sampled_at = now.to_rfc3339_opts(SecondsFormat::Millis, true);
 	let started = Instant::now();
-	let btrees = storage_repo::btrees(&mut *db.acquire().await?).await?;
+	let mut btrees = storage_repo::btrees(&mut *db.acquire().await?).await?;
+	// The largest in the newest set is not read: it is what the rest leave.
+	let largest = storage_repo::largest_btree(&mut *db.acquire().await?).await?;
+	let unread = largest.and_then(|largest| btrees.iter().position(|(_, name)| *name == largest)).map(|at| btrees.remove(at));
 	let of = btrees.len();
-	let mut sizes = Vec::with_capacity(of + 3);
+	let mut sizes = Vec::with_capacity(of + 4);
 	for (kind, name) in btrees {
 		if let Some(stop) = stop(cancel, started, deadline, sizes.len(), of) {
 			return stop;
@@ -137,6 +180,11 @@ pub async fn check_once(db: &SqlitePool, now: DateTime<Utc>, deadline: Duration,
 	}
 
 	let footprint = storage_repo::footprint(&mut *db.acquire().await?).await?;
+	if let Some((kind, name)) = unread {
+		let bytes = storage_repo::remainder(&footprint, &sizes);
+		info!(name, bytes, "the largest b-tree was worked out from the rest, not read");
+		sizes.push(Size { kind, name, bytes });
+	}
 	sizes.push(Size::whole(Kind::Database, footprint.database_bytes));
 	if !footprint.file.is_empty() {
 		sizes.push(Size::whole(Kind::Wal, saturating(wal_bytes(&footprint.file)?)));
@@ -234,7 +282,7 @@ fn saturating(bytes: u64) -> i64 {
 
 #[cfg(test)]
 mod tests {
-	use super::{check_once, Checked, PassError};
+	use super::{check_once, failing, Checked, PassError, Tried};
 	use chrono::{DateTime, Utc};
 	use sqlx::sqlite::SqlitePoolOptions;
 	use sqlx::SqlitePool;
@@ -272,7 +320,7 @@ mod tests {
 		let cancel = CancellationToken::new();
 
 		let pool = open(&path).await;
-		let first = check_once(&pool, utc("2026-10-29T03:00:00Z"), DEADLINE, &cancel).await.unwrap();
+		let first = check_once(&pool, utc("2026-10-29T03:00:00Z"), DEADLINE, &cancel, &mut Tried::default()).await.unwrap();
 		let Checked::Sampled(count) = first else { panic!("{first:?}") };
 		let set = rows(&pool, "2026-10-29").await;
 		assert_eq!(set.len(), count);
@@ -293,15 +341,21 @@ mod tests {
 		assert!(set.iter().find(|(k, _, _)| k == "disk_free").unwrap().2 > 0);
 
 		// The same day again, in this process and after a restart: nothing.
-		assert_eq!(check_once(&pool, utc("2026-10-29T04:00:00Z"), DEADLINE, &cancel).await.unwrap(), Checked::Held);
+		assert_eq!(
+			check_once(&pool, utc("2026-10-29T04:00:00Z"), DEADLINE, &cancel, &mut Tried::default()).await.unwrap(),
+			Checked::Held
+		);
 		pool.close().await;
 		let pool = open(&path).await;
-		assert_eq!(check_once(&pool, utc("2026-10-29T23:59:00Z"), DEADLINE, &cancel).await.unwrap(), Checked::Held);
+		assert_eq!(
+			check_once(&pool, utc("2026-10-29T23:59:00Z"), DEADLINE, &cancel, &mut Tried::default()).await.unwrap(),
+			Checked::Held
+		);
 		assert_eq!(rows(&pool, "2026-10-29").await.len(), count);
 
 		// The next day is a new set, whatever hour the host was up.
 		assert!(matches!(
-			check_once(&pool, utc("2026-10-30T17:00:00Z"), DEADLINE, &cancel).await.unwrap(),
+			check_once(&pool, utc("2026-10-30T17:00:00Z"), DEADLINE, &cancel, &mut Tried::default()).await.unwrap(),
 			Checked::Sampled(_)
 		));
 		let figures = storage_repo::figures(&mut pool.acquire().await.unwrap()).await.unwrap().unwrap();
@@ -315,13 +369,89 @@ mod tests {
 		let pool = open(&dir.path().join("home.db")).await;
 		let now = utc("2026-10-29T03:00:00Z");
 
-		let err = check_once(&pool, now, Duration::ZERO, &CancellationToken::new()).await.unwrap_err();
+		let err = check_once(&pool, now, Duration::ZERO, &CancellationToken::new(), &mut Tried::default()).await.unwrap_err();
 		assert!(matches!(err, PassError::Deadline { measured: 0, of } if of > 0), "{err}");
 		let cancel = CancellationToken::new();
 		cancel.cancel();
-		assert_eq!(check_once(&pool, now, DEADLINE, &cancel).await.unwrap(), Checked::Cancelled);
+		assert_eq!(check_once(&pool, now, DEADLINE, &cancel, &mut Tried::default()).await.unwrap(), Checked::Cancelled);
 		assert!(rows(&pool, "2026-10-29").await.is_empty());
-		assert!(matches!(check_once(&pool, now, DEADLINE, &CancellationToken::new()).await.unwrap(), Checked::Sampled(_)));
+		assert!(matches!(
+			check_once(&pool, now, DEADLINE, &CancellationToken::new(), &mut Tried::default()).await.unwrap(),
+			Checked::Sampled(_)
+		));
+	}
+
+	/// SZ2: the largest b-tree of the newest set is never read again, so what
+	/// it grows by costs the pass nothing, and its bytes are still exact.
+	#[tokio::test]
+	async fn the_largest_b_tree_is_measured_without_reading_it() {
+		let dir = tempfile::tempdir().unwrap();
+		let pool = open(&dir.path().join("home.db")).await;
+		let cancel = CancellationToken::new();
+		// How many b-trees a pass would read: one out of time says so first.
+		let to_read = |at: &'static str| {
+			let pool = pool.clone();
+			async move {
+				match check_once(&pool, utc(at), Duration::ZERO, &CancellationToken::new(), &mut Tried::default()).await {
+					Err(PassError::Deadline { measured: 0, of }) => of,
+					other => panic!("{other:?}"),
+				}
+			}
+		};
+		let bodies = "INSERT INTO game_feed_body (sha256, body) SELECT lower(hex(randomblob(32))), randomblob(400000) FROM (VALUES (1), (2), (3), (4), (5))";
+		sqlx::query(bodies).execute(&pool).await.unwrap();
+		let every = to_read("2026-12-23T00:40:00Z").await;
+		check_once(&pool, utc("2026-12-23T00:40:00Z"), DEADLINE, &cancel, &mut Tried::default()).await.unwrap();
+
+		sqlx::query(bodies).execute(&pool).await.unwrap();
+		assert_eq!(to_read("2026-12-24T00:40:00Z").await, every - 1);
+		check_once(&pool, utc("2026-12-24T00:40:00Z"), DEADLINE, &cancel, &mut Tried::default()).await.unwrap();
+
+		let (before, after) = (rows(&pool, "2026-12-23").await, rows(&pool, "2026-12-24").await);
+		assert_eq!(before.len(), after.len(), "every b-tree is in both sets");
+		let body = after.iter().find(|(_, name, _)| name == "game_feed_body").unwrap();
+		let read = storage_repo::btree_bytes(&mut pool.acquire().await.unwrap(), "game_feed_body").await.unwrap();
+		assert_eq!((body.0.as_str(), body.2), ("table", read));
+	}
+
+	/// SZ1: a pass out of time is not tried again that UTC day, though every
+	/// later hour could now succeed; the day reads as failing until one is
+	/// sampled, and the next UTC day has a pass of its own.
+	#[tokio::test]
+	async fn a_pass_out_of_time_is_not_tried_again_that_day() {
+		let dir = tempfile::tempdir().unwrap();
+		let pool = open(&dir.path().join("home.db")).await;
+		let cancel = CancellationToken::new();
+		let mut tried = Tried::default();
+		let first = utc("2026-12-23T00:40:00Z");
+		let out = check_once(&pool, first, Duration::ZERO, &cancel, &mut tried).await;
+		assert!(matches!(out, Err(PassError::Deadline { .. })) && failing(&out), "{out:?}");
+		for hour in 1..24 {
+			let again = check_once(&pool, first + chrono::TimeDelta::hours(hour), DEADLINE, &cancel, &mut tried).await;
+			assert!(matches!(again, Ok(Checked::Spent)) && failing(&again), "{hour}: {again:?}");
+		}
+		assert!(rows(&pool, "2026-12-23").await.is_empty());
+		let next = check_once(&pool, utc("2026-12-24T00:40:00Z"), DEADLINE, &cancel, &mut tried).await;
+		assert!(matches!(next, Ok(Checked::Sampled(_))) && !failing(&next), "{next:?}");
+	}
+
+	/// SZ1's other side: a failure that may clear on its own (here a write
+	/// refused) keeps its hourly try, and does not cost the day.
+	#[tokio::test]
+	async fn a_pass_that_could_not_write_is_tried_again_the_next_hour() {
+		let dir = tempfile::tempdir().unwrap();
+		let pool = open(&dir.path().join("home.db")).await;
+		let cancel = CancellationToken::new();
+		let mut tried = Tried::default();
+		sqlx::query("CREATE TRIGGER refuse BEFORE INSERT ON storage_sample BEGIN SELECT RAISE(ABORT, 'refused'); END")
+			.execute(&pool)
+			.await
+			.unwrap();
+		let refused = check_once(&pool, utc("2026-12-23T00:40:00Z"), DEADLINE, &cancel, &mut tried).await;
+		assert!(matches!(refused, Err(PassError::Storage(_))) && failing(&refused), "{refused:?}");
+		sqlx::query("DROP TRIGGER refuse").execute(&pool).await.unwrap();
+		let again = check_once(&pool, utc("2026-12-23T01:40:00Z"), DEADLINE, &cancel, &mut tried).await;
+		assert!(matches!(again, Ok(Checked::Sampled(_))), "{again:?}");
 	}
 
 	/// What `/metrics` renders after a sweep, two daily samples and a
@@ -338,7 +468,7 @@ mod tests {
 				let cancel = CancellationToken::new();
 				super::refresh_footprint(&pool).await;
 				for at in ["2026-10-28T03:00:00Z", "2026-10-29T03:00:00Z"] {
-					check_once(&pool, utc(at), DEADLINE, &cancel).await.unwrap();
+					check_once(&pool, utc(at), DEADLINE, &cancel, &mut Tried::default()).await.unwrap();
 				}
 				super::refresh_figures(&pool).await;
 			});

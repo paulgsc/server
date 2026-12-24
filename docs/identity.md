@@ -620,12 +620,30 @@ nowhere is marked as such and belongs to review.
    `infra/compose/litestream.yml`), which every migrating run requires
    caught up first (`file_host::migrate`, AS16 #563): a snapshot of the
    whole database a day, and every transaction between, each snapshot
-   deleted once it is older than the retention
-   (`infra/litestream/litestream.yml`, a discard site; 3 days, the owner's,
-   C1623). A deleted account's rows stay in the replica until the last
-   snapshot that held them has aged out. Of the copies the server took of
-   the whole database before that, to `backups/` (the newest 5 kept, the
-   owner's count, 2026-11-10), the owner keeps the newest and removes the
+   deleted at the first pass (daily at 00:00 UTC, and as Litestream starts)
+   that finds it older than the retention (`infra/litestream/litestream.yml`,
+   a discard site; 3 days, the owner's, C1623, set as 71 hours since
+   2026-12-23: "yes, delete old backup copies after 71 hours"). That is the
+   third daily pass after it was taken, or the fourth for one taken more than
+   an hour after its own pass, as after a restart. The transactions written
+   between it and the next snapshot go when that next one does. So a deleted
+   account's rows are gone from the replica within 4 days of their deletion,
+   and a day more for each snapshot that was late or missed. The exception, a
+   snapshot Litestream was stopped while writing, never ages out, so the ones
+   a stop leaves are removed as it next starts, or, if that fails, at a later
+   start (`infra/litestream/start.sh`, a discard site, #1675; the owner,
+   2026-12-23: "yes, delete the half-finished backup copies"). Since #1664 the
+   newest snapshot and what follows it are also on home's other disk
+   (docs/database-copy.md; the owner, 2026-12-23: "yes, set up the second copy
+   on the other disk"). An older copy there goes after the same 71 hours, once a
+   newer one is proven to restore and to hold every row it does of the
+   account's records; the last two proven stay however old. While
+   that can't be shown it stays, or is set aside until a person lets it go, and
+   the owner is told of both. Deleting an account takes its recordings with no
+   receipt, so the copies from before it are set aside, and its rows are gone
+   from there once those are let go. Of the copies the
+   server took of the whole database before that, to `backups/` (the newest 5
+   kept, the owner's count, 2026-11-10), the owner keeps the newest and removes the
    other four by hand once the first deploy with Litestream has succeeded
    (2026-11-28); no run on home copies or prunes any more, so the one kept
    stays until the owner removes it. Whether it should first make a durable copy, or stay as it is on
@@ -1108,6 +1126,10 @@ nowhere is marked as such and belongs to review.
       routine reads the newest list alone and each phone tells only its own;
       and home's time, nothing
       else (owner, 2026-10-24: the routine keeps three lessons not opened).
+      `GET /routine/files` answers which of the files it lists any of these
+      lists names, as `opened`, so each of the owner's phones marks what
+      either opened (HS5, paulgsc/some-ui#4050). Any session of the caller's
+      own reads it, a browser's too: `opened` is names only.
       The reflections route files each written reflection it keeps for the
       first time (invariant 29), in the transaction that keeps it, as
       `reflection-<id>.json` in `some-ui.reflection/1`: the reflection's id,
@@ -1174,7 +1196,9 @@ nowhere is marked as such and belongs to review.
       audio.
       The poller puts the Jobs index as `index-jobs-<stamp>.json` in
       `some-ui.routine-index/1` (paulgsc/server#509, HF7), computed from this
-      invariant's own tables and nothing else: the digests in `mailbox_item`,
+      invariant's own tables and the ids of the Jobs notes the owner deleted
+      (`voice_note_deletion`), which it waits for no more unless a transcript
+      was filed first (#1702), and nothing else: the digests in `mailbox_item`,
       the decisions and scouts files and Jobs notes' transcripts in
       `mailbox_outgoing` that the mailbox took, and the decisions and scouts
       files only Drive held that the routine put back in `brief` once
@@ -1198,8 +1222,8 @@ nowhere is marked as such and belongs to review.
       name and hash, and the fingerprints already picked or named. No file's
       body beyond those fields, no note's words, and nothing that is or
       points at audio; the mailbox refuses a body that carries audio or a
-      Drive link. It is put only when something it counts has arrived or an
-      open pick has lapsed since the last one the mailbox answered, never
+      Drive link. It is put only when something it counts has arrived, the
+      owner has deleted a Jobs note or an open pick has lapsed since the last one the mailbox answered, never
       for the day turning alone, so an idle pass puts none.
       The poller puts the reflections index as
       `index-reflections-<stamp>.json` in the same schema, a view of the same
@@ -2346,9 +2370,15 @@ nowhere is marked as such and belongs to review.
     sends it home (paulgsc/some-ui ST9, #2257): every event of every sitting,
     as the phone recorded it, checked and re-serialised (the sitting opened
     or closed, a screen entered or left, by the phone's name for it, the page
-    hidden or shown), the sitting's kind (`record`, `watch`, `shape`,
-    `finish`), which every event of a sitting carries alike, its type, when
-    the phone recorded it and when it reached home. `studio_friction` keeps a
+    hidden or shown), the kind of the screen it happened on (`record`,
+    `watch`, `shape`, `finish`), its type, when
+    the phone recorded it and when it reached home. A sitting that moves from
+    one kind to another has events of both, and is listed by its first's
+    (SK1, #1670; until then every event had to carry the sitting's first kind,
+    and home refused the rest). The kind is one of the same four values and
+    says no more of the owner than the sitting's screen events do; any other
+    screen (Start, Done, History) is logged as `record`.
+    `studio_friction` keeps a
     friction report for a sitting: how it went (`smooth`, `some_snags`,
     `rough`), the cause chosen or said (at most
     `studio_log_repo::MAX_CAUSE_CHARS` characters, one line, possibly typed by
@@ -2368,7 +2398,7 @@ nowhere is marked as such and belongs to review.
     either holds a row, rather than dropping the record.
     *Enforced by* `studio_log_repo`'s `the_tables_hold_exactly_their_described_columns`,
     `an_event_is_stored_once_and_never_replaced`,
-    `a_report_is_stored_once_and_never_replaced` (an `UPDATE` is refused),
+    `a_sitting_may_move_between_kinds`, `a_report_is_stored_once_and_never_replaced` (an `UPDATE` is refused),
     `the_migration_round_trips_and_refuses_to_drop_a_record` and
     `the_record_leaves_with_the_account`, and `handlers::studio_log`'s
     `refusals_name_their_fields_and_records_stay_apart` and
@@ -2595,9 +2625,14 @@ nowhere is marked as such and belongs to review.
     reflection under a held id is a `409`), and never deleted but with the
     account. It is written only by `PUT /routine/reflections/:id`, which
     refuses a spoken reflection (a voice note's, invariant 23) and the
-    one-tap answers by name, readable by no route (`GET /subjects/me/kept`
-    counts its rows and reads its earliest `at`, and nothing else of it,
-    invariant 33), and deleted with the
+    one-tap answers by name. It is read back only to its own subject's paired
+    phones, so each shows the same reflections (`GET /routine/reflections`; a
+    browser's session is a `403`)
+    (paulgsc/some-ui#4050, HS5; asked whether home may "let your own signed-in
+    phones read back your typed reflections and soundbite notes", the owner,
+    2026-12-23: "yes to both", this being one of two questions);
+    `GET /subjects/me/kept` counts its rows and reads its earliest `at`, and
+    nothing else of it (invariant 33). It is deleted with the
     account by both the sweep and the migration's trigger (invariant 12).
     Rolling back the migration that creates it fails once it holds a row,
     rather than dropping the record. The same route files what the
@@ -2611,15 +2646,17 @@ nowhere is marked as such and belongs to review.
     `a_reflection_is_stored_once_and_never_replaced` (an `UPDATE` is
     refused), `the_answer_is_the_reflection_as_the_phone_keeps_it`,
     `a_spoken_reflection_or_the_answers_are_refused_by_name`,
+    `reflections_read_back_newest_first_and_only_to_their_subject`,
     `the_migration_round_trips_and_refuses_to_drop_a_record` and
     `the_record_leaves_with_the_account`, and `handlers::routine`'s
-    `a_written_reflection_is_kept_once_and_filed_once_as_text` and
+    `a_written_reflection_is_kept_once_and_filed_once_as_text`,
+    `written_reflections_read_back_to_the_owners_phones_only` and
     `a_spoken_reflection_or_the_answers_are_refused_and_nothing_is_filed`.
     *Not enforced:* that nothing else writes the table, which
     `git grep -n written_reflection -- '*.rs'` shows today.
 
 30. **The owner's study notes are append-only, one per id, never parsed,
-    and never leave home.** `study_note` keeps the text the phone writes
+    and leave home only for the owner's own phones.** `study_note` keeps the text the phone writes
     beside a soundbite or a LeetType spoken answer, once the phone is paired
     (paulgsc/some-ui#2180, HF5; owner's decision D1 on
     paulgsc/some-ui#2174, and #1934's "never home" lane folded in): one kind
@@ -2643,8 +2680,16 @@ nowhere is marked as such and belongs to review.
     but with the account. It is written only by `PUT /study-notes/:kind/:id`,
     whose span skips its arguments and whose refusals name fields in fixed
     words, so nothing a note says (an answer can carry what the owner typed)
-    reaches a log line; it is readable by no route yet, and no file the
-    poller files reads it, so it never leaves home; and it is deleted with
+    reaches a log line; a soundbite's is read back only to its own subject's
+    paired phones (`GET /study-notes/soundbite`; a browser's session is a
+    `403`)
+    (paulgsc/some-ui#4050, HS5; asked whether home may "let your own signed-in
+    phones read back your typed reflections and soundbite notes", the owner,
+    2026-12-23: "yes to both", this being one of two questions);
+    a note stays when its recording is deleted for good (invariant 23), so
+    what shows one asks what became of the recording too;
+    a LeetType answer's is readable by no route, since no screen shows one;
+    no file the poller files reads either; and it is deleted with
     the account by both the sweep and the migration's trigger (invariant
     12). Rolling back the migration that creates it fails once it holds a
     row, rather than dropping the record.
@@ -2655,7 +2700,9 @@ nowhere is marked as such and belongs to review.
     `the_migration_round_trips_and_refuses_to_drop_a_record` and
     `the_record_leaves_with_the_account`, and `handlers::study_note`'s
     `refusals_name_their_fields_and_notes_stay_apart` (a refusal never quotes
-    the note) and `a_paired_phone_sends_a_note_home_once`.
+    the note), `a_paired_phone_sends_a_note_home_once` and
+    `soundbite_notes_read_back_to_the_owners_phones_only`, with
+    `study_note_repo`'s `soundbite_notes_read_back_verbatim_and_only_to_their_subject`.
     *Not enforced:* that nothing else writes or reads the table, which
     `git grep -n study_note -- '*.rs'` shows today and review keeps.
 
@@ -2681,7 +2728,11 @@ nowhere is marked as such and belongs to review.
     its text is readable by no route (`GET /subjects/me/kept` counts its
     rows and reads its earliest stamp, invariant 33; `GET
     /rust-weeks/:id/replies` answers the `ref` of the caller's own `reading`
-    asks of one week, below, and no `GET` answers anything else of a row:
+    asks of one week, below; `GET /routine/files` answers the stamp of the
+    caller's newest `drama-` prompt as `asked`, so either phone says when the
+    next scene was asked for (HS5, paulgsc/some-ui#4050; any session of the
+    caller's own reads it, a browser's too: a moment, no words); and no `GET`
+    answers anything else of a row:
     Claude's decision, 2026-12-22, paulgsc/some-ui#4156; before it no `GET`
     answered a row's contents), and
     deleted with the account by both the sweep and the migration's trigger
@@ -2752,6 +2803,8 @@ nowhere is marked as such and belongs to review.
     `an_answer_reads_as_its_name_says`, `a_weeks_replies_are_its_reading_asks_answered` and
     `the_ask_migration_round_trips_and_refuses_to_drop_an_ask`, `handlers::routine`'s
     `a_drama_prompt_is_kept_once_and_filed_once_as_text`,
+    `files_say_what_either_phone_opened_and_last_asked` (the stamp, never the
+    text),
     `a_prompt_the_mailbox_would_refuse_is_refused_and_nothing_is_filed`,
     `a_rust_ask_is_kept_once_and_filed_once` and
     `an_ask_home_would_not_keep_is_refused_and_nothing_is_filed` and
