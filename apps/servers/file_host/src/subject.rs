@@ -113,6 +113,10 @@ pub const SUBJECT_SCOPED_TABLES: &[(&str, &str)] = &[
 		"the owner's Korean record (paulgsc/some-ui#2100), every revision of every entry: the word sets they study on, each word's pace, each sentence's tally, the lens record, the practice record, the set left unfinished and their answers at a sitting's end, as the phone sent them, and when each revision was written; see docs/identity.md invariant 25",
 	),
 	(
+		"session_note",
+		"what the owner's phone noted around each study session (paulgsc/some-ui#4281), every revision of every note: each stop, when and how, the reason picked and how it ended, how a finished session was opened and picked up again, and the owner's answers at its end, each one of a fixed few, as the phone sent them, and when each revision was written; see docs/identity.md invariant 43",
+	),
+	(
 		"learner_shelf",
 		"items a learner generated and chose to keep (#387): key, content hash, when kept, and the body verbatim — nothing derived from play; see docs/identity.md",
 	),
@@ -209,7 +213,7 @@ pub const SUBJECT_SCOPED_TABLES: &[(&str, &str)] = &[
 	("sessions", "study sessions"),
 	(
 		"session_deletion",
-		"a receipt for each study session the owner deleted (paulgsc/server#1717): the session's id and when it was deleted, nothing of what was in it; see docs/identity.md invariant 43",
+		"a receipt for each study session the owner deleted (paulgsc/server#1717): the session's id and when it was deleted, nothing of what was in it; see docs/identity.md invariant 45",
 	),
 	(
 		"studio_friction",

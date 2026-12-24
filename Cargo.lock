@@ -1882,6 +1882,7 @@ dependencies = [
  "scenario_engine",
  "serde",
  "serde_json",
+ "session_note_repo",
  "session_repo",
  "sha2 0.10.9",
  "some-cache",
@@ -4910,6 +4911,18 @@ dependencies = [
  "proc-macro2",
  "quote",
  "syn 3.0.6",
+]
+
+[[package]]
+name = "session_note_repo"
+version = "0.0.0"
+dependencies = [
+ "chrono",
+ "curriculum_repo",
+ "serde",
+ "serde_json",
+ "sqlx",
+ "tokio",
 ]
 
 [[package]]

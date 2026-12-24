@@ -10,12 +10,12 @@
 -- transaction that deletes the session, and only for one that was there. It
 -- says that it went and when, and holds nothing of what was in it: no name, no
 -- activity, no scene, no time studied. How each block of it went stays in
--- activity_outcome, as before. Sessions deleted before this table
--- have none.
+-- activity_outcome, as before, and what the phone noted around it in
+-- session_note. Sessions deleted before this table have none.
 --
 -- It is a record, so it is APPEND-ONLY: a receipt is never updated (the
 -- trigger below aborts an UPDATE), and goes only with the account, as every
--- subject-scoped table does (docs/identity.md invariant 43).
+-- subject-scoped table does (docs/identity.md invariant 45).
 --
 -- Columns of `session_deletion`:
 --

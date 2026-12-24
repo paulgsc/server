@@ -36,6 +36,7 @@ pub(crate) mod routine;
 pub(crate) mod rust_rounds;
 pub(crate) mod rust_week_record;
 pub(crate) mod rust_work_spans;
+pub(crate) mod session_notes;
 pub(crate) mod shelf;
 pub(crate) mod signals;
 pub(crate) mod studio_log;

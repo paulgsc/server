@@ -150,6 +150,7 @@ lane = { workspace = true }
 pd_fill_repo = { workspace = true }
 jobs_repo = { workspace = true }
 korean_repo = { workspace = true }
+session_note_repo = { workspace = true }
 study_note_repo = { workspace = true }
 mailbox_kit = { workspace = true, features = ["reqwest-transport"] }
 mailbox_repo = { workspace = true }
