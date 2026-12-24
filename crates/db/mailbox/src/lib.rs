@@ -1993,6 +1993,9 @@ pub struct JobsInputs {
 	pub backfill_decisions: Vec<HeldFile>,
 	/// Every scouts file only Drive held, put back likewise (`scouts-*.json`).
 	pub backfill_scouts: Vec<HeldFile>,
+	/// Every outcome and application the mail pass read that home kept from
+	/// `outcome` (`outcome-*.json`, `applied-*.json`).
+	pub mail: Vec<HeldFile>,
 	/// Every Jobs voice note the owner deleted, by its id: a transcript not
 	/// filed before that never will be (paulgsc/server#1702).
 	pub deleted: Vec<String>,
@@ -2005,9 +2008,11 @@ pub struct JobsInputs {
 /// # Errors
 /// Any `sqlx` failure.
 pub async fn jobs_inputs(conn: &mut SqliteConnection, subject: &str) -> Result<JobsInputs, MailboxError> {
-	let digests = held_in_brief(conn, subject, "digest-").await?;
-	let backfill_decisions = held_in_brief(conn, subject, "decisions-").await?;
-	let backfill_scouts = held_in_brief(conn, subject, "scouts-").await?;
+	let digests = kept_items(conn, subject, "brief", "digest-").await?;
+	let backfill_decisions = kept_items(conn, subject, "brief", "decisions-").await?;
+	let backfill_scouts = kept_items(conn, subject, "brief", "scouts-").await?;
+	let mut mail = kept_items(conn, subject, "outcome", "applied-").await?;
+	mail.extend(kept_items(conn, subject, "outcome", "outcome-").await?);
 	let decisions = taken_files(conn, subject, "decisions").await?;
 	let scouts = taken_files(conn, subject, "scout").await?;
 	// `CROSS JOIN` holds SQLite to reading the transcripts first, then each
@@ -2049,19 +2054,20 @@ pub async fn jobs_inputs(conn: &mut SqliteConnection, subject: &str) -> Result<J
 		transcripts,
 		backfill_decisions,
 		backfill_scouts,
+		mail,
 		deleted,
 	})
 }
 
-/// `subject`'s files kept from `brief` whose names start with `prefix`
-/// (`digest-`, or a backfilled `decisions-` or `scouts-`), by name.
-async fn held_in_brief(conn: &mut SqliteConnection, subject: &str, prefix: &str) -> Result<Vec<HeldFile>, MailboxError> {
+/// `subject`'s files kept from `folder` whose names start with `prefix`, by name.
+async fn kept_items(conn: &mut SqliteConnection, subject: &str, folder: &str, prefix: &str) -> Result<Vec<HeldFile>, MailboxError> {
 	let files = sqlx::query_as!(
 		HeldFile,
 		"SELECT name, body FROM mailbox_item
-		 WHERE subject_id = ?1 AND folder = 'brief' AND substr(name, 1, length(?2)) = ?2 AND name GLOB '*.json'
+		 WHERE subject_id = ?1 AND folder = ?2 AND substr(name, 1, length(?3)) = ?3 AND name GLOB '*.json'
 		 ORDER BY name",
 		subject,
+		folder,
 		prefix
 	)
 	.fetch_all(&mut *conn)
@@ -2094,7 +2100,8 @@ async fn taken_files(conn: &mut SqliteConnection, subject: &str, folder: &str) -
 ///
 /// That is a digest it read (or a decisions or scouts file the routine's
 /// backfill put in `brief`; never another kind of file there, such as a
-/// list of the takes Drive holds, which the index does not count), or the mailbox's answer taking a decisions
+/// list of the takes Drive holds, which the index does not count), an outcome
+/// or application the mail pass read, the mailbox's answer taking a decisions
 /// file, a scouts file or a Jobs note's transcript home handed it, or the
 /// owner deleting a Jobs note. Every
 /// input [`jobs_inputs`] reads arrives with a time at least this, so an index
@@ -2107,6 +2114,9 @@ pub async fn jobs_as_of(conn: &mut SqliteConnection, subject: &str) -> Result<Op
 		r#"SELECT MAX(at) AS "at?: String" FROM (
 		     SELECT pulled_at AS at FROM mailbox_item WHERE subject_id = ?1 AND folder = 'brief'
 		       AND (substr(name, 1, 7) = 'digest-' OR substr(name, 1, 10) = 'decisions-' OR substr(name, 1, 7) = 'scouts-')
+		     UNION ALL
+		     SELECT pulled_at AS at FROM mailbox_item WHERE subject_id = ?1 AND folder = 'outcome'
+		       AND (substr(name, 1, 8) = 'outcome-' OR substr(name, 1, 8) = 'applied-')
 		     UNION ALL
 		     SELECT handed_at AS at FROM mailbox_handed
 		     WHERE subject_id = ?1 AND folder IN ('decisions', 'scout') AND answer IN ('added', 'unchanged')
@@ -3284,6 +3294,34 @@ mod tests {
 			jobs_as_of(&mut pool.acquire().await.unwrap(), A).await.unwrap().as_deref(),
 			Some("2026-11-01T09:30:00.000Z")
 		);
+	}
+
+	/// paulgsc/some-ui#4295: what the mail pass read of the owner's
+	/// applications is counted, and moves the index's time; a reply that
+	/// names no application and a step's settlement are not.
+	#[tokio::test]
+	async fn the_jobs_index_counts_the_mail_pass_outcomes_and_applications_alone() {
+		let pool = pool().await;
+		for (subject, name, seq, at) in [
+			(A, "outcome-mail-1.json", 1, "2026-12-08T09:00:00.000Z"),
+			(A, "applied-mail-2.json", 2, "2026-12-08T10:00:00.000Z"),
+			(A, "waiting-mail-3.json", 3, "2026-12-08T11:00:00.000Z"),
+			(A, "step-mail-3.json", 4, "2026-12-08T12:00:00.000Z"),
+			(B, "outcome-mail-5.json", 5, "2026-12-08T13:00:00.000Z"),
+		] {
+			let item = ItemIn {
+				folder: "outcome",
+				name,
+				seq,
+				sha256: name,
+				body: b"{}",
+			};
+			keep_item(&mut pool.acquire().await.unwrap(), subject, item, at).await.unwrap();
+		}
+		let mut conn = pool.acquire().await.unwrap();
+		let mail: Vec<String> = jobs_inputs(&mut conn, A).await.unwrap().mail.into_iter().map(|held| held.name).collect();
+		assert_eq!(mail, ["applied-mail-2.json", "outcome-mail-1.json"]);
+		assert_eq!(jobs_as_of(&mut conn, A).await.unwrap().as_deref(), Some("2026-12-08T10:00:00.000Z"));
 	}
 
 	/// A note for the reflections index's fixtures: `of_kind`'s, recorded at
