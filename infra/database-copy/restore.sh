@@ -5,7 +5,8 @@
 #   restore.sh <the copy's folder> <the file to write> [<one of its folders>]
 #
 # It takes the newest folder that restores and holds every row listed in the
-# newest proven one (rows.sql; or the receipt of a recording's deletion), and
+# newest proven one (rows.sql; or the receipt that a recording or a session was
+# deleted), and
 # everything in it. Then it warns of every other copy that lists a row this
 # lacks. If a
 # proven folder does not give that (a file from after the snapshot is

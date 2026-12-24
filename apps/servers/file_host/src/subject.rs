@@ -208,6 +208,10 @@ pub const SUBJECT_SCOPED_TABLES: &[(&str, &str)] = &[
 	),
 	("sessions", "study sessions"),
 	(
+		"session_deletion",
+		"a receipt for each study session the owner deleted (paulgsc/server#1717): the session's id and when it was deleted, nothing of what was in it; see docs/identity.md invariant 43",
+	),
+	(
 		"studio_friction",
 		"how each of the owner's Studio sittings went (paulgsc/some-ui ST9): smooth, some snags or rough, the cause chosen or said (at most 200 characters, possibly typed), the sitting and its kind, the shot it was on and a voice note's id, and when each was recorded and reached home; see docs/identity.md invariant 26",
 	),

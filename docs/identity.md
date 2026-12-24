@@ -198,7 +198,7 @@ above the button that deletes (invariant 22):
 
 | Kind | Tables |
 |---|---|
-| Sessions | `sessions` |
+| Study sessions, and a receipt for each one the owner deleted: which and when, no more (invariant 43) | `sessions`, `session_deletion` |
 | Saved shelf items | `learner_shelf` |
 | Reminders and progress | `activity_outcome`, `engagement_charge`, `engagement_gate`, `intervention_log`, `presence_leases`, `push_subscriptions` |
 | aph | `aph_entry`, `aph_settings` |
@@ -3500,6 +3500,27 @@ the way `CLAUDE.md`'s "Drift is loud" asks.
     no test or script checks: `git grep -nE '\$\.phone|it\.phone' --
     '*.rs' '*.sql'` shows today only `usage_is` and `body_is` checking that
     each is a word.
+
+43. **A deleted study session leaves a receipt that says which and when, and
+    no more.** `session_deletion` (paulgsc/server#1717)
+    keeps one for each session its owner deleted: its id, its subject and the
+    millisecond home deleted it. It never holds its name, activities, scenes or
+    time studied. The session's row goes, with its name, its activities as
+    planned and its scenes; how each block of it went stays in
+    `activity_outcome` under the session's id, as it did before there were
+    receipts (which activity, from when until when, the outcome:
+    docs/schema.md, invariant 6). It is new that home keeps that a
+    session was deleted, and when: without it a session deleted looks the same
+    as one lost, and the second copy of the database (docs/database-copy.md)
+    could not keep an older copy back for the one without doing so for the
+    other. It is written only by `session_repo`'s two deletes, in the
+    transaction that deletes the session, append-only (its trigger aborts an
+    `UPDATE`), read by nothing home serves, never logged, and gone only with
+    the account. Sessions deleted before it have none, and an account's
+    deletion takes sessions and receipts alike. *Enforced by* `session_repo`'s
+    `every_delete_leaves_a_receipt_and_only_for_what_went` and
+    `a_session_whose_receipt_cannot_be_written_stays`, and `lifecycle.rs`'s
+    `a_session_has_one_production_delete_which_leaves_its_receipt`.
 
 ## What is still exposed
 

@@ -18,7 +18,8 @@
 # A folder stays KEEP, the 71 hours the owner gave the backup itself, and the
 # last LAST proven ones stay however old. Then it goes, if the newest proven
 # one holds every row it does of the account's records that are only ever
-# added to (rows.sql), or the receipt of the recording's deletion. It is
+# added to, and every study session (rows.sql), or the receipt that the
+# recording or the session was deleted. It is
 # restored once more to see that. If a row is missing, or it can't be told,
 # the folder is set aside and stays until a person lets it go. So neither a
 # home that began again with an empty database nor an older backup put back

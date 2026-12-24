@@ -31,7 +31,11 @@ with the next hour.
   account's records that are only ever added to must be in the newest proven copy. That is every
   table with a `subject_id` that aborts an update (docs/schema.md, invariant 2), found in the
   database itself (`rows.sql`), so a new one is covered from its first day: recordings and what was
-  heard in them, reflections, notes, Clock's records, conversations, answers. A row about a
+  heard in them, reflections, notes, Clock's records, conversations, answers. Study sessions
+  (`sessions`) are held to it too, though they are rewritten in place: that each is there, not that
+  it is its newest version (paulgsc/server#1717). A session the owner deleted is accounted for by
+  its receipt in `session_deletion`, which says which and when and no more; a copy from before
+  home left those lists no session, so one lost from it is not noticed. A row about a
   recording is accounted for by the receipt that it was deleted, which every deletion leaves
   (`voice_repo::delete`: a take deleted from My data or from what needs attention, and an interview
   retake let go at the week's close). So nothing the owner or home deletes as it should keeps a copy
@@ -42,9 +46,10 @@ with the next hour.
   takes its records and their receipts, so it does that too: let that copy go for the deletion to be
   whole.
 - **What it does not compare:** what is rewritten in place or deleted by its owner, so has no one
-  right version (study sessions, a week's draft, the shelf); what is under no account (the game
+  right version (a week's draft, the shelf); what is under no account (the game
   feed, the call's weeks, cards essays' cut lists, the programs of Rust Rounds, home's own
-  settings); and what a row says, only that it is there. A receipt accounts for every row about that
+  settings); and what a row says, only that it is there. A session deleted, made anew under its id
+  and then lost is not missed: its receipt stands for it. A receipt accounts for every row about that
   recording, those a deletion leaves included. A row known by a number within something else (a
   revision, a conversation's event) that was lost, and whose number was given out again, is not
   missed. Whatever put an older database there lost other rows too, and one missed row is enough.
@@ -107,6 +112,9 @@ It holds a row home's database lacks, with no receipt that it was deleted. The a
   confirmed good and you miss nothing.
 - **A deploy just dropped or renamed one of those tables, or changed its key, its columns or its trigger:** its rows look lost. If
   the log names that table alone, let it go.
+- **It names only `sessions` or `session_deletion`, and home was rolled back past the version that
+  brought their receipts, or forward to it again:** the two versions list sessions differently, and
+  what you deleted between left no receipt. Let it go, if home still has the sessions you know of.
 - **It is a surprise:** restore it by its name, as below, and look.
 
 Let go of that one, by its name:
