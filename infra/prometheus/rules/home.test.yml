@@ -467,6 +467,67 @@ tests:
         alertname: GameFeedFailing
         exp_alerts: []
 
+  # #1665. promtool's clock starts at 0, so a sample taken at -176400 is 49
+  # hours old then and passes 50 at eval 1h, told once it has held an hour. A
+  # restart (no series for 10 minutes) neither starts the hour again nor
+  # resolves it; a day measured does. STORAGE's sampled
+  # panels (daily-sample.libsonnet) say nothing from the same age.
+  - name: a database unmeasured for over two days alerts until it is measured
+    interval: 5m
+    input_series:
+      - series: 'storage_sample_timestamp_seconds{job="file_host"}'
+        values: '-176400x14 _x2 -176400x9 _x2 -176400x2 9000x6'
+      - series: 'storage_sample_bytes{job="file_host",kind="table",name="game_feed_body"}'
+        values: '7x37'
+    alert_rule_test:
+      - eval_time: 2h
+        alertname: StorageSampleStale
+        exp_alerts: []
+      - eval_time: 2h5m
+        alertname: StorageSampleStale
+        exp_alerts:
+          - exp_labels:
+              objective: KP11
+              says: "Home has not measured its database for over two days, so STORAGE says no growth, runway or table sizes: file-host-server's log says why (storage sample failed)."
+      - eval_time: 2h15m
+        alertname: StorageSampleStale
+        exp_alerts:
+          - exp_labels:
+              objective: KP11
+              says: "Home has not measured its database for over two days, so STORAGE says no growth, runway or table sizes: file-host-server's log says why (storage sample failed)."
+      - eval_time: 2h45m
+        alertname: StorageSampleStale
+        exp_alerts: []
+    promql_expr_test:
+      - expr: (storage_sample_bytes) and on() (time() - max(storage_sample_timestamp_seconds)) <= 180000
+        eval_time: 1h
+        exp_samples:
+          - labels: 'storage_sample_bytes{job="file_host",kind="table",name="game_feed_body"}'
+            value: 7
+      - expr: (storage_sample_bytes) and on() (time() - max(storage_sample_timestamp_seconds)) <= 180000
+        eval_time: 1h5m
+        exp_samples: []
+      - expr: (storage_sample_bytes) and on() (time() - max(storage_sample_timestamp_seconds)) <= 180000
+        eval_time: 2h45m
+        exp_samples:
+          - labels: 'storage_sample_bytes{job="file_host",kind="table",name="game_feed_body"}'
+            value: 7
+
+  # The machine slept through a day: the sample is past 50 hours old when it
+  # wakes, and measured within the hour.
+  - name: one unmeasured day and a late check do not alert
+    interval: 5m
+    input_series:
+      - series: 'storage_sample_timestamp_seconds{job="file_host"}'
+        values: '-200000x10 3300x12'
+    alert_rule_test:
+      - eval_time: 50m
+        alertname: StorageSampleStale
+        exp_alerts: []
+      - eval_time: 1h30m
+        alertname: StorageSampleStale
+        exp_alerts: []
+
   # paulgsc/some-ui#3329: asleep between games the worker still wakes and
   # stamps every 5 s, so GameFeedStale means a stopped worker, never a
   # sleeping scoreboard; one asleep whose stamp stops is still stale.
