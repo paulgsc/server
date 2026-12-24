@@ -265,10 +265,10 @@ jobs:
       - name: Install Rust
         # The one pin, rust-toolchain.toml (S7, #487), its components included.
         run: rustup toolchain install
-      - name: A deploy that does not come up ready rolls back
-        run: cargo test -q -p envctl --bin envctl 'deploy::'
-      - name: Nothing home runs calls python
-        run: cargo test -q -p envctl --test home_runs_no_python
+      # All of envctl's, which rust_ci leaves out (scripts/test_inputs.py,
+      # #1748): they read the whole of home's setup, release.json included.
+      - name: envctl's tests, with those two
+        run: cargo test -q -p envctl
       # CI's half of home's release (R2, #789; docs/release.md): each run
       # reconciles it with what is published, idempotent and order-free, by
       # digest, never moving a held or unfollowed entry.

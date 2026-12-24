@@ -54,34 +54,9 @@ jobs:
           if [ "$PULL_REQUEST" = true ]; then
             asked=$(python3 scripts/test_inputs.py --changed HEAD^1)
           else
-            asked=$'database_copy=true\nrender_worker=true'
+            asked=$'database_copy=true\nrender_worker=true\nrust=true'
           fi
           echo "$asked" | tee -a "$GITHUB_OUTPUT"
-
-      - name: Detect Rust-related changes
-        id: rust
-        uses: technote-space/get-diff-action@v6
-        with:
-          PATTERNS: |
-            Cargo.toml
-            Cargo.lock
-            **/Cargo.toml
-            **/*.rs
-            apps/**
-            crates/**
-            fixtures/**
-            .cargo/**
-            rust-toolchain
-            rust-toolchain.toml
-            # Their io.paulgsc.* labels are held equal to Rust constants by
-            # file_host's, orchestrator's and rust_runner's tests (R3, #790).
-            infra/docker/Dockerfile.server
-            infra/docker/Dockerfile.orchestrator
-            infra/docker/Dockerfile.rust-runner
-            # file_host's lifecycle tests run it on home's schema.
-            infra/database-copy/rows.sql
-            !**.md
-            !**.mdx
 
       - name: Detect Formatting-related changes
         id: format
@@ -102,7 +77,7 @@ jobs:
             scripts/check_scrape_inventory.py
 
     outputs:
-      rust: ${{ steps.rust.outputs.diff != '' }}
+      rust: ${{ steps.slow.outputs.rust }}
       format: ${{ steps.format.outputs.diff != '' }}
       infra: ${{ steps.infra.outputs.diff != '' }}
       database_copy: ${{ steps.slow.outputs.database_copy }}
@@ -118,6 +93,10 @@ jobs:
       - uses: actions/checkout@v5
         with:
           submodules: recursive
+      # Only what it declares stays (scripts/test_inputs.py, #1748), so a test
+      # that comes to read another file fails here, on the change that did it.
+      - name: Leave only what the Rust tests are said to read
+        run: python3 scripts/test_inputs.py --strip rust
       - name: Install Rust
         # The one pin, rust-toolchain.toml (S7, #487), its components included.
         run: rustup toolchain install
@@ -178,7 +157,8 @@ jobs:
         run: cargo check --workspace
 
       - name: Run tests
-        run: cargo test --workspace --verbose
+        # envctl's run on every pull request (lint.yml, `Deploy script`).
+        run: cargo test --workspace --exclude envctl --verbose
 
   infra_ci:
     runs-on: ubuntu-latest
