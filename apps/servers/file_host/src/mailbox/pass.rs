@@ -104,6 +104,9 @@
 //! ([`mailbox_repo::unanswered_archives`]): a stored file is due no more, so
 //! the listing would never find it again. So a pass with nothing to do
 //! makes no request for any of these folders.
+//!
+//! Last, a take whose pickup left the mailbox a day ago with no answer goes
+//! back to `cooking` ([`put_back`], paulgsc/server#1706).
 
 use crate::auth::DeletionLock;
 use crate::failure::{self, Failure as Counted, Step};
@@ -451,6 +454,8 @@ pub enum Phase {
 	Asks,
 	/// Archiving what is old.
 	Archive,
+	/// Moving back the takes no run picked up.
+	PutBack,
 }
 
 impl Phase {
@@ -463,6 +468,7 @@ impl Phase {
 			Self::Index => "index",
 			Self::Asks => "asks",
 			Self::Archive => "archive",
+			Self::PutBack => "put back",
 		}
 	}
 }
@@ -554,7 +560,8 @@ fn before(now: &str, back: std::time::Duration) -> Option<String> {
 /// index if what it counts moved since `last_index` (making
 /// each of the newest Rust Rounds and interview weeks past its deadline
 /// final first, `index::rust` and `index::interview`), then, with
-/// `archiving`, answers the routine's asks and archives what is old.
+/// `archiving`, answers the routine's asks and archives what is old, then
+/// moves back each take whose pickup went unanswered ([`put_back`]).
 ///
 /// The phases are independent: a failure ends its own phase, and the pass
 /// reports every phase that failed. `settle` is how long a `LeetType`
@@ -653,6 +660,15 @@ pub async fn run_once<T: MailboxTransport>(
 		Some(archiving) if !outcome.no_account => archive_old(db, archiving, subject, deletion, now, &mut outcome).await,
 		_ => Ok(()),
 	};
+	// Only once this pass went through every answer it found: one still
+	// waiting in the mailbox may be the take's. One home refused, as its bytes
+	// don't check out, counts as none: made ready again, a take the routine
+	// has filed is answered with the same issue.
+	let back = if inbound.is_ok() && !outcome.no_account && !outcome.more {
+		put_back(db, subject, deletion, now).await
+	} else {
+		Ok(())
+	};
 	let failures: Vec<(Phase, Failure)> = [
 		(Phase::Inbound, inbound),
 		(Phase::Filing, filing),
@@ -660,6 +676,7 @@ pub async fn run_once<T: MailboxTransport>(
 		(Phase::Index, index),
 		(Phase::Asks, asks),
 		(Phase::Archive, old),
+		(Phase::PutBack, back),
 	]
 	.into_iter()
 	.filter_map(|(phase, result)| result.err().map(|failure| (phase, failure)))
@@ -1363,6 +1380,42 @@ async fn archive_one<T: MailboxTransport>(
 	ask_archive(db, archiving, subject, deletion, now, folder, item).await.map(Some)
 }
 
+/// How long after the mailbox let a pickup go home still waits for a run's
+/// answer: one that read it just before may be at work, and a day is well
+/// past the longest run.
+const ANSWER_GRACE: std::time::Duration = std::time::Duration::from_secs(24 * 60 * 60);
+
+/// Moves each take whose pickup left the mailbox unanswered back to cooking,
+/// at most [`ITEMS_PER_PASS`], so it stops saying it is ready for a pickup no
+/// run can see (paulgsc/server#1706, docs/conveyor.md). One the owner moved
+/// since it was read is left where they put it.
+async fn put_back(db: &SqlitePool, subject: &str, deletion: &DeletionLock, now: &(impl Fn() -> String + Sync)) -> Result<(), Failure> {
+	let Some(before) = before(&now(), ANSWER_GRACE) else {
+		return Ok(());
+	};
+	let takes = {
+		let mut conn = db.acquire().await.map_err(Failure::Storage)?;
+		mailbox_repo::unpicked(&mut conn, subject, &before, i64::from(ITEMS_PER_PASS)).await.map_err(storage)?
+	};
+	for take in takes {
+		let _hold = deletion.hold().await;
+		let mut tx = db.begin_with("BEGIN IMMEDIATE").await.map_err(Failure::Storage)?;
+		voice_repo::conveyor::put_back(&mut tx, subject, &take.note_id, take.seq, &now())
+			.await
+			.map_err(|err| storage(conveyor_failed(err)))?;
+		tx.commit().await.map_err(Failure::Storage)?;
+	}
+	Ok(())
+}
+
+/// A conveyor write's failure, as the mailbox's.
+fn conveyor_failed(err: voice_repo::VoiceError) -> mailbox_repo::MailboxError {
+	match err {
+		voice_repo::VoiceError::Storage(err) => mailbox_repo::MailboxError::Storage(err),
+		other => mailbox_repo::MailboxError::Storage(sqlx::Error::Protocol(other.to_string())),
+	}
+}
+
 /// The folders whose archive answers home records (`mailbox_archive_answer`):
 /// a written reflection's, a drama prompt's, an episode note's, a pickup's and its answer's, which home lists only while one is due, so a stored one whose ask heard no answer
 /// would never be listed again.
@@ -1515,10 +1568,7 @@ async fn keep(db: &SqlitePool, deletion: &DeletionLock, subject: &str, item: Ite
 	if let (Change::Added, Some(picked)) = (change, &picked) {
 		voice_repo::conveyor::pick_up(&mut tx, subject, &picked.note, (picked.seq, &picked.issue), now)
 			.await
-			.map_err(|err| match err {
-				voice_repo::VoiceError::Storage(err) => mailbox_repo::MailboxError::Storage(err),
-				other => mailbox_repo::MailboxError::Storage(sqlx::Error::Protocol(other.to_string())),
-			})?;
+			.map_err(conveyor_failed)?;
 	}
 	tx.commit().await?;
 	if let (Change::Added, Some(what)) = (change, unread) {
@@ -4444,6 +4494,8 @@ mod tests {
 		/// An archive asked for fails to reach the mailbox (`Reach::Never`),
 		/// or is done and its answer lost (`Reach::AnswerLost`).
 		deletes_reach: Mutex<Option<Reach>>,
+		/// Home's own listings and reads fail to reach the mailbox.
+		reads_fail: Mutex<bool>,
 		/// Every request, as `<METHOD> <path>`, either token's.
 		seen: Mutex<Vec<String>>,
 		/// Home's memory of each routine's last index, kept across passes.
@@ -4540,6 +4592,9 @@ mod tests {
 						.any(|read| path.starts_with(read)),
 					"home's token: {path}"
 				);
+				if *self.reads_fail.lock().unwrap() {
+					return Err("connection refused");
+				}
 			} else {
 				assert_eq!(request.token.expose(), "archive-token");
 				assert!(!path.starts_with("/v1/index/"), "archiving never walks home's index: {path}");
@@ -4614,6 +4669,10 @@ mod tests {
 	}
 
 	async fn archive_pass_ending(pool: &SqlitePool, vault: &Vault) -> Result<Outcome, super::PassError> {
+		vault_pass_at(pool, vault, "2026-10-23T15:00:00.000Z").await
+	}
+
+	async fn vault_pass_at(pool: &SqlitePool, vault: &Vault, now: &str) -> Result<Outcome, super::PassError> {
 		let home = Mailbox::new(BASE, Token::new(String::from("home-token")), vault).unwrap();
 		let archive = Mailbox::new(BASE, Token::new(String::from("archive-token")), vault).unwrap();
 		let archiving = super::Archiving {
@@ -4621,7 +4680,7 @@ mod tests {
 			after_days: 90,
 		};
 		run_once(pool, &home, Some(&archiving), OWNER, &DeletionLock::default(), SETTLE, &vault.last_index, &|| {
-			String::from("2026-10-23T15:00:00.000Z")
+			String::from(now)
 		})
 		.await
 	}
@@ -5347,6 +5406,95 @@ mod tests {
 			!requests.iter().any(|path| path.contains(" /v1/picked/items?after=0&limit=50")),
 			"with no listing: {requests:?}"
 		);
+	}
+
+	/// paulgsc/server#1706: a take no run picked up while the mailbox held its
+	/// pickup goes back to cooking by home's own marked move, a day after the
+	/// pickup went; one answered, or moved on by the owner, stays.
+	#[tokio::test]
+	async fn a_take_no_run_picked_up_goes_back_to_cooking_a_day_after_its_pickup_went() {
+		let (pool, vault) = (pool().await, Vault::default());
+		for (note, seq) in [("t1", 1), ("t2", 2), ("t3", 3), ("aside", 4)] {
+			studio_take_on_conveyor(&pool, note).await;
+			moved(&pool, note, (1, "in-the-oven", "ready-for-pickup"), Some(r#"["hook"]"#), None).await;
+			pickup_handed(&pool, &vault, &(String::from("pickup-") + note + "-1.json"), seq, FORTY_DAYS).await;
+		}
+		answer_kept(&pool, &vault, "picked-t2-1.json", 5, FORTY_DAYS).await;
+		moved(&pool, "t3", (2, "ready-for-pickup", "canned"), None, None).await;
+		sqlx::query("INSERT INTO voice_note_set_aside (subject_id, note_id, set_aside_at, stored_at) VALUES (?1, 'aside', 'now', 'now')")
+			.bind(OWNER)
+			.execute(&pool)
+			.await
+			.unwrap();
+		archive_pass(&pool, &vault).await;
+		let went: Vec<String> = sqlx::query_scalar("SELECT answered_at FROM mailbox_archive_answer WHERE folder = 'pickup'")
+			.fetch_all(&pool)
+			.await
+			.unwrap();
+		assert_eq!(went.len(), 4, "every pickup has gone");
+		let station = |note: &'static str| {
+			let pool = &pool;
+			async move { voice_repo::conveyor::station(&mut pool.acquire().await.unwrap(), OWNER, note).await.unwrap() }
+		};
+		assert_eq!(station("t1").await.unwrap().seq, 1, "a run may still answer it");
+
+		let at = |back: std::time::Duration| {
+			let gone = chrono::DateTime::parse_from_rfc3339(&went[0]).unwrap();
+			(gone + back).to_utc().to_rfc3339_opts(chrono::SecondsFormat::Millis, true)
+		};
+		let (early, day) = (at(super::ANSWER_GRACE.saturating_sub(std::time::Duration::from_millis(1))), at(super::ANSWER_GRACE));
+		super::put_back(&pool, OWNER, &DeletionLock::default(), &|| early.clone()).await.unwrap();
+		assert_eq!(station("t1").await.unwrap().seq, 1, "nor a moment before the day is up");
+		for _ in 0..2 {
+			super::put_back(&pool, OWNER, &DeletionLock::default(), &|| day.clone()).await.unwrap();
+			let t1 = station("t1").await.unwrap();
+			let newest = t1.history.last().unwrap();
+			assert_eq!((t1.station.as_str(), t1.seq, newest.unpicked, &newest.at), ("cooking", 2, true, &day));
+			assert_eq!((t1.labels, newest.comment.as_deref()), (vec![String::from("hook")], None), "the owner's labels stay");
+		}
+		assert_eq!((station("t2").await.unwrap().seq, station("t3").await.unwrap().seq), (1, 2));
+		assert_eq!(take_now(&pool, "aside").await.0, 1, "off the conveyor, nothing moves it");
+
+		// Made ready again it is a new pickup, and nothing has let that go.
+		moved(&pool, "t1", (3, "cooking", "ready-for-pickup"), None, None).await;
+		super::put_back(&pool, OWNER, &DeletionLock::default(), &|| day.clone()).await.unwrap();
+		assert_eq!(station("t1").await.unwrap().seq, 3);
+	}
+
+	/// The pass itself moves a take back, and only once it has read every
+	/// answer the mailbox holds: not when its read failed, nor when a full page
+	/// of other answers left the take's own unread.
+	#[tokio::test]
+	async fn a_pass_moves_a_take_back_only_once_it_has_read_every_answer() {
+		const DAY_AFTER: &str = "2026-10-24T15:00:00.000Z";
+		let ready = || async {
+			let (pool, vault) = (pool().await, Vault::default());
+			studio_take_on_conveyor(&pool, "t1").await;
+			moved(&pool, "t1", (1, "in-the-oven", "ready-for-pickup"), None, None).await;
+			pickup_handed(&pool, &vault, "pickup-t1-1.json", 1, FORTY_DAYS).await;
+			assert_eq!(archive_pass(&pool, &vault).await.archived, ["archived"]);
+			(pool, vault)
+		};
+
+		let (pool, vault) = ready().await;
+		*vault.reads_fail.lock().unwrap() = true;
+		assert!(vault_pass_at(&pool, &vault, DAY_AFTER).await.is_err());
+		assert_eq!(take_now(&pool, "t1").await.0, 1, "its answer may be there, unread");
+		*vault.reads_fail.lock().unwrap() = false;
+		vault_pass_at(&pool, &vault, DAY_AFTER).await.unwrap();
+		let (seq, station, ..) = take_now(&pool, "t1").await;
+		assert_eq!((seq, station.as_str()), (2, "cooking"));
+
+		let (pool, vault) = ready().await;
+		for n in 0..i64::from(ITEMS_PER_PASS) {
+			vault.add("picked", 10 + n, &mailbox_repo::picked_name("other", n + 1), "{}", DAY_AFTER);
+		}
+		let (name, body) = picked("t1", 1, "paulgsc/some-ui#1");
+		vault.add("picked", 90, &name, &body, DAY_AFTER);
+		assert!(vault_pass_at(&pool, &vault, DAY_AFTER).await.unwrap().more);
+		assert_eq!(take_now(&pool, "t1").await.0, 1, "its answer is still to be read");
+		vault_pass_at(&pool, &vault, DAY_AFTER).await.unwrap();
+		assert_eq!(take_now(&pool, "t1").await.1, "picked-up");
 	}
 
 	fn session_file(title: &str) -> String {

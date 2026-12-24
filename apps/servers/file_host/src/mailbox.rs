@@ -41,7 +41,9 @@
 //!   account unless `MAILBOX_SUBJECT` names another ([`pass_subject`]), and
 //!   writes only `mailbox_item`, through [`pass::run_once`], and, for an
 //!   answer to a pickup, the take's `picked-up` move
-//!   (`voice_repo::conveyor::pick_up`), and, for an application, an outcome,
+//!   (`voice_repo::conveyor::pick_up`), and, for a pickup no run answered
+//!   before it left the mailbox, the take's move back to `cooking`
+//!   (`voice_repo::conveyor::put_back`), and, for an application, an outcome,
 //!   a reply waiting on the owner or a step settled the Jobs routine read in
 //!   mail, the Jobs record's `applied`, `outcome`, `mail-waiting` or
 //!   `step-settled` event with

@@ -1824,7 +1824,10 @@ nowhere is marked as such and belongs to review.
     clock: docs/conveyor.md), and its span skips every argument, and by the
     mailbox poller's `picked-up` move when the routine answers a pickup
     (`voice_repo::conveyor::pick_up`, the same `advance` from the ready move
-    the answer names by number, at home's clock; invariant 19). A take's
+    the answer names by number, at home's clock; invariant 19) or its move
+    back to `cooking` when none did before the pickup left the mailbox
+    (`voice_repo::conveyor::put_back`, paulgsc/server#1706), the one move
+    marked `unpicked`. A take's
     labels leave home in its pickup; its comments never do. A take named
     as an idea's answer, or let go of, after it moved is off the conveyor:
     no station lists it and it reads and moves as not held, its moves kept.
@@ -1909,8 +1912,8 @@ nowhere is marked as such and belongs to review.
     `recorded_at`, `stored_at`, `size`, duration, set-aside time, the words
     `GET /voice-notes/:id/heard` would answer (the same choice of hearing),
     what became of it (its receipt, if any), whether home holds its
-    recording and Drive lists it, its conveyor `station`, `stationAt` and
-    `stationSeq` (from `studio_take_move` and `idea_answer`; null off the
+    recording and Drive lists it, its conveyor `station`, `stationAt`,
+    `stationSeq` and `stationUnpicked` (from `studio_take_move` and `idea_answer`; null off the
     conveyor, docs/conveyor.md), and its `about` (`voice_repo::about`: what
     its `ref` names; for a game bite, the game's name from its newest
     summary, the bite's described fields and its newest matched play; for an
