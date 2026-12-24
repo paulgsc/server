@@ -242,10 +242,10 @@ The answers kept before the table are read back by the feed's own worker
 (`game_feed::back`), 10 at each wake: about 4 MB each 5 s, so some 9 hours for
 the 56,000 home held on 2026-12-23. It waits while a chosen game is within an
 hour of its kickoff or in play, while the feed is paused, in a wake that
-fetched, and while the WAL is over 64 MiB. It keeps no place: after a restart
-it looks again from the first answer, 1,000 ids a wake, and reads only what has
-no row. When it has read them all it logs `every answer kept before is read
-back`.
+fetched, and while the WAL's log is over 64 MiB (`storage::wal_log_past`: the
+file's length does not say it). It keeps no place: after a restart it looks
+again from the first answer, 1,000 ids a wake, and reads only what has no row.
+When it has read them all it logs `every answer kept before is read back`.
 
 **Bounded:** about 6 MB for what home held, then a few MB a season for one
 team. Its ceiling is 64 MiB (`storage::CEILINGS`); past it the owner is told
@@ -276,6 +276,17 @@ It reads some 18 GB beside the server, so four things hold when it is run:
   no list. To stop it sooner, on the host: `sudo pkill -f -- --game-feed-prune-plan`.
   Ctrl-C may leave it running in the container, and the name `file_host` is the
   live server's too. Stopping it is safe at any moment.
+
+**The WAL's size here is what its log holds, not the file's length:** Litestream
+starts the log over inside the file and lets the file keep up to some 500 MB, so
+one large write leaves `hopium.db-wal`, and `sqlite_wal_bytes`, long for good.
+So for both conditions above use this instead. It prints what the log holds, in
+pages of 4 KB: 64 MB is about 16,000 of them,
+256 MB about 62,000.
+
+```sh
+docker exec file-host-server od -An -tu4 -j16 -N4 /app/dbs/hopium.db-shm
+```
 
 Measured on 2026-12-24 on 18 GB of made-up answers with 168 bites, in a 4 GB
 limit and beside about 1 MB/s of other writes: 4 minutes, 76 MB of memory of
