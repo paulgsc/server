@@ -1377,9 +1377,12 @@ nowhere is marked as such and belongs to review.
     not the record (owner, 2026-10-23). With `MAILBOX_ARCHIVE_TOKEN` (the
     Worker's `archive` role, a token apart from `MAILBOX_TOKEN`), each pass
     of `file_host`'s `mailbox` poller takes the files live in any folder for
-    long enough, at most `ITEMS_PER_PASS` of them, in every folder but
-    `index` and `outcome` (`mailbox::pass::ARCHIVES`; an outcome read in mail
-    stays live in the mailbox until archiving it is decided). Long
+    long enough, at most `ITEMS_PER_PASS` of them, in every folder but five
+    (`mailbox::pass::ARCHIVES`): `index`, a view home computes again; `outcome`,
+    read in mail, which stays live in the mailbox until archiving it is
+    decided; `snips`, which home keeps no copy of (paulgsc/some-ui C946); and
+    the deploy relay's `deploy` and `deployed`, which are envctl's, not
+    `file_host`'s. Long
     enough is 30 days, the mailbox's own floor, for what the owner said or
     wrote (`transcript`, `reflection`, `prompt`, `pickup` and
     its answer in `picked`; the owner, 2026-12-23, paulgsc/server#850), and
@@ -1393,7 +1396,7 @@ nowhere is marked as such and belongs to review.
     so the mailbox drops nothing but the bytes home holds. A file home could
     not store (other bytes already under its name, no account) is never asked
     for, and neither is a file from a folder home reads (`brief`, `scene`,
-    `drama`, `run`, `leetype`) that `mailbox_item` does not hold, so the phone never loses one
+    `drama`, `run`, `leetype`, `picked`) that `mailbox_item` does not hold, so the phone never loses one
     to the archive. A written reflection, a drama prompt, a note on
     an episode or a pickup is archived the same way, with two differences that keep a pass
     with nothing to do from asking anything of its folder: the poller lists
