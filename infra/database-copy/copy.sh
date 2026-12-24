@@ -95,17 +95,25 @@ plan() {
 	return 1
 }
 
+# Whether the file "$1" may be the whole database: a snapshot is, and what
+# Litestream writes after a restart or a VACUUM, or when another database was put
+# under it. A file ends with an index of its pages, the index's size in bytes, and
+# 16 bytes more. A page takes three bytes or more there, however little room its
+# content takes, so a whole database is never missed. One that can't be read may
+# be one.
+may_be_whole() {
+	pages=$(od -A n -j 12 -N 4 -t u4 --endian=big "$1") &&
+		index=$(tail -c 24 "$1" | od -A n -N 8 -t u8 --endian=big) &&
+		[ "$index" -gt 0 ] && [ "$index" -lt $((pages * 3)) ] || return 0
+	return 1
+}
+
 # Whether the backup plainly goes on from the folder "$1": every file the folder
-# took is there and the same, by its size and its first bytes, which say when it
-# was written; and nothing new could be the whole database again. Litestream
-# lets the files of level 0 go within minutes, once merged; the others stay as
-# long as the snapshot before them.
-#
-# It writes the whole database once more after a restart or a VACUUM, and just
-# so when another database was put under it. A file ends with an index of its
-# pages, the index's size in bytes, and 16 bytes more. A page takes three bytes
-# or more there, however little room its content takes, so a whole database is
-# never missed.
+# took is there and the same, and nothing new may be the whole database again.
+# Those that may be are the same by their size and first bytes, which say when
+# they were written: read whole each hour, they would keep both disks busy for
+# minutes. Litestream lets the files of level 0 go within minutes, once merged;
+# the others stay as long as the snapshot before them.
 goes_on() {
 	# Closed for good once its rows were listed.
 	[ ! -e "$1/last" ] || return 1
@@ -113,15 +121,14 @@ goes_on() {
 	while read -r one bytes; do
 		theirs=$replica/ltx/$one
 		case $one in 0/*) [ -e "$theirs" ] || continue ;; esac
-		[ "$(size "$theirs" 2>/dev/null)" = "$bytes" ] && cmp -s -n 4096 "$1/ltx/$one" "$theirs" || return 1
+		first=$bytes
+		! may_be_whole "$1/ltx/$one" || first=4096
+		[ "$(size "$theirs" 2>/dev/null)" = "$bytes" ] && cmp -s -n "$first" "$1/ltx/$one" "$theirs" || return 1
 	done <"$copy/took"
 	# With no snapshot yet, there is nothing to keep apart.
 	[ -e "$1/ltx/9/$snapshot" ] || return 0
 	while read -r level name _; do
-		[ ! -e "$1/ltx/$level/$name" ] || continue
-		pages=$(od -A n -j 12 -N 4 -t u4 --endian=big "$replica/ltx/$level/$name") &&
-			index=$(tail -c 24 "$replica/ltx/$level/$name" | od -A n -N 8 -t u8 --endian=big) &&
-			[ "$index" -gt 0 ] && [ "$index" -lt $((pages * 3)) ] || return 1
+		[ -e "$1/ltx/$level/$name" ] || ! may_be_whole "$replica/ltx/$level/$name" || return 1
 	done <"$copy/wanted"
 }
 
@@ -263,7 +270,7 @@ tidy() {
 			continue
 		fi
 		if [ -s "$copy/lacks" ]; then
-			why="holds rows that the database does not"
+			why="holds rows that ${newest##*/} does not, and no receipt says they were deleted"
 		elif [ "$seen" = 0 ]; then
 			if [ "$(of "$old")" \< "$stays" ] && [ ! "${name%%-*}" \> "$until" ]; then
 				let_go "$old" || return 1
@@ -406,7 +413,7 @@ tell() {
 			echo "# TYPE database_copy_proven_timestamp_seconds gauge"
 			echo "database_copy_proven_timestamp_seconds $proven"
 		fi
-		echo "# HELP database_copy_aside A copy that holds what the database does not, kept until a person lets it go."
+		echo "# HELP database_copy_aside A copy that holds what the newest proven one did not, or that could not be restored to see, kept until a person lets it go."
 		echo "# TYPE database_copy_aside gauge"
 		for one in "$copy"/before-*; do
 			[ ! -e "$one" ] || echo "database_copy_aside{copy=\"${one##*/}\"} 1"

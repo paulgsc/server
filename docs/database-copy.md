@@ -57,6 +57,8 @@ with the next hour.
   a `VACUUM` or a restart does: Litestream (0.5.21) writes the whole database once more, in one file.
   So `copy.sh` does not try to tell them apart. A folder takes only what plainly goes on from it:
   every file it took is still in the backup and the same, and no new one could be a whole database.
+  Files are compared whole each hour, but for a snapshot or a whole database: those by their size and
+  first 4 KiB, since reading them whole would keep both disks busy for minutes.
   Anything else, for whatever reason, begins a new folder of the same snapshot (`…-02`), with hard
   links to the files the two share. Where nothing was wrong that costs a restore, and room only for
   what is new. A file is linked only if it is the same as the backup's, compared whole, so one
@@ -68,9 +70,10 @@ with the next hour.
 - **Inside a folder nothing is removed or written over,** and a linked file is the same bytes in each
   folder that has it: every file arrives under another name and is moved in. A damaged snapshot, a
   file missing, no room, a list it can't read: the last proven one stays as it was.
-- **A damaged backup is not copied into what is good.** What came before the damage stays restorable. What
-  comes after it is not until the backup is right again or takes its next snapshot, and
-  `DatabaseCopyStale` tells after 3 hours.
+- **Damage in the backup spoils nothing that was good.** What came before it stays restorable. A file cut
+  short, or with its first bytes gone, begins a new folder, which does not prove: `DatabaseCopyStale`
+  tells after 3 hours, and once the backup is right the copy goes on. Damage inside a file
+  can go unseen for longer (below).
 - **It never fills the disk home runs from.** `LIMIT`, 60 GiB, bounds what the copies take: about
   four whole ones of 6 GB each on 2026-12-23, and what is written in between; a file that folders share
   counts once. Each time Litestream writes the whole database again, the day takes as much again, and
@@ -101,6 +104,25 @@ What it can't see:
   Litestream was writing the whole database. Until then its smallest files are not merged, and it
   lets those go soon after, so none is missed.
 - A row deleted by hand from the database in use, that came after its folder was proven.
+- Damage inside a file, its size as it was:
+  - **In a file not copied yet,** it goes unseen, unless the header is gone. A snapshot or a whole database
+    then begins a folder that does not restore, three times, and `DatabaseCopyStale` tells after 3
+    hours; put right in the backup, it is not tried again until the next folder, with the next daily
+    snapshot at the latest. Any other file joins the folder: every hour says that the copy holds
+    everything, while nothing from that file on can be restored, and what came between the folder's proof
+    and that file only by hand ("The hours in between", below). It is seen in the hour after the backup
+    is right again, and all is restorable then; or else when the folder is closed and does not restore,
+    up to about a day later.
+  - **In a file of the folder in use,** it is seen within the hour, on either disk, but for a snapshot's or a
+    whole database's past its first 4 KiB. One of those that goes bad on the copy's own disk is seen when
+    the folder is closed and does not restore, up to about a day later. Until then what came before that
+    file is what can be restored, by hand for what came after the proof; if it is the snapshot, only
+    the days before.
+  - **In a folder that was closed and listed,** it is never seen. Only restoring that folder shows it.
+- A folder dated in the future, by a clock that was ahead, is not held against another until its date.
+  From then until the next daily snapshot nothing is copied, and `DatabaseCopyStale` tells;
+  `restore.sh` gives that older one, with a WARNING; and the copies made since are then set aside, as
+  below.
 
 README.md's steps for putting an older backup back move the `-wal` away and set every copy aside
 first, so nothing goes.
@@ -132,8 +154,8 @@ name, so that a new one fits. Or raise `LIMIT` in `copy.sh` if the disk has the 
 
 ## When a copy was set aside
 
-It holds a row home's database lacks, with no receipt that it was deleted, or it could not be
-restored in three tries to see that. The alert names it, and `docker logs database-copy` says of
+It holds a row that the newest proven copy lacks, with no receipt that it was deleted, or it could not
+be restored in three tries to see that. The alert names it, and `docker logs database-copy` says of
 which records, and how many.
 
 - **You deleted an account:** let it go, and the deletion is whole.
@@ -147,6 +169,9 @@ which records, and how many.
 - **Home was just rolled back to a version from before divisions, and forward again:** that one copies
   into the day's first folder, so it can hold rows the next one was proven without. They are in the
   newest one all the same. Let it go once `restore.sh` gives them back.
+- **Home's clock was wrong for a while, and then set right:** a copy is held against one that is dated later
+  but is older, so it holds rows that one never had. Nothing is lost. Let it go
+  once `restore.sh`, with no name, gives a copy that lacks nothing of it.
 - **It is a surprise:** restore it by its name, as below, and look.
 
 Let go of that one, by its name:
