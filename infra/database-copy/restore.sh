@@ -47,6 +47,11 @@ end() {
 	for other in "$copy"/2* "$copy"/before-*; do
 		# Nothing by that name; one that can't be read is still told.
 		case $other in *'*') continue ;; esac
+		# Only by the lists' older names (rows.sql).
+		if [ "${other##*/}" != "$folder" ] && [ ! -e "$other/rows2" ] && [ ! -e "$other/last2" ] && { [ -e "$other/rows" ] || [ -e "$other/last" ]; }; then
+			say "WARNING: what ${other##*/} holds was listed by another version of these scripts, which this one can't read, so nothing says whether this has it. Look at it before you use this"
+			continue
+		fi
 		case ${other##*/} in
 		"$folder") ;;
 		before-*) [ -e "$other/last2" ] || unlisted "${other##*/}" ;;
@@ -80,7 +85,7 @@ for folder in $folders; do
 		fi
 	done
 	if take "$folder" "" "$must"; then
-		[ "$must" != /dev/null ] || say "NOTE: $folder was not proven, and no older one looked at was, so nothing says what it should hold"
+		[ "$must" != /dev/null ] || say "NOTE: $folder was not proven by this version of these scripts, and no older one looked at was, so nothing says what it should hold"
 		end "all that $folder holds, the last of it from $(find "$copy/$folder/ltx" -type f -printf '%TY-%Tm-%TdT%TH:%TM:%.2TS UTC\n' | sort | tail -n 1)"
 	fi
 	say "$folder does not restore whole, or lacks what one that was proven holds"

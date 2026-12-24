@@ -273,7 +273,8 @@ tidy() {
 			fi
 			continue
 		else
-			why="could not be restored to see all it holds. Of the rows listed when it was proven, if any, none is missing"
+			why="could not be restored to see all it holds, and no list this version reads says what it held"
+			[ ! -e "$old/rows2" ] || why="could not be restored to see all it holds. Of the rows listed when it was proven, none is missing"
 		fi
 		to=before-$name
 		while [ -e "$copy/$to" ]; do to=$to-again; done

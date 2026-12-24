@@ -225,10 +225,32 @@ sed 's/^[^\t]*\t\["session_deletion"/-\t["session_deletion"/; /\["sessions"/d' "
 grep -q '^-.*"session_deletion"' "$copy/$(proven)/rows" || fail "that list has no receipt, so this case proves nothing"
 rm "$copy/$(proven)/rows2"
 cp "$copy/$(proven)/rows" "$copy/$(proven)/last"
+another=$(proven)
 back "proven by another version"
 says "all that .* holds"
 hour && hour || fail "proven by another version, the hours after"
-grep -q '"sessions"' "$copy/$(proven)/rows2" && [ -z "$(aside)" ] || fail "it was not proven again with a list of its own: $(aside)"
+grep -q '"sessions"' "$copy/$(proven)/rows2" && [ "$(folders)" = "$another" ] && [ -z "$(aside)" ] || fail "it was not proven again with a list of its own: $(folders) $(aside)"
+# And one that is closed: restore.sh says that it can't read that list, and it is
+# listed again and goes as any other.
+another_snapshot
+export TEST_KEEP=1000
+hour && hour || fail "a day after another version's"
+[ "$(proven | wc -l)" = 2 ] && [ -e "$copy/$another/last2" ] || fail "that one did not stay: $(folders)"
+rm "$copy/$another/rows2" "$copy/$another/last2" "$copy/$another/listed2"
+back "a day after another version's"
+says "WARNING: what $another holds was listed by another version"
+# A newer one, too, when the older is what is restored.
+newer=$(folders | tail -n 1)
+mv "$copy/$newer/rows2" "$copy/$newer/rows"
+rm -f "$dir/back.db"
+sh "$here/restore.sh" "$copy" "$dir/back.db" "$another" >"$dir/said" 2>&1 || fail "the older one does not restore by its name"
+says "WARNING: what $newer holds was listed by another version"
+mv "$copy/$newer/rows" "$copy/$newer/rows2"
+hour || fail "a day after another version's, listed again"
+[ -e "$copy/$another/last2" ] && [ -z "$(aside)" ] || fail "that one was not listed again: $(folders) $(aside)"
+back "a day after another version's, listed again"
+grep -q "WARNING" "$dir/said" && fail "it warns of one that it listed"
+unset TEST_KEEP
 
 # A removal cut off half way is finished, and is no loss.
 mkdir -p "$copy/gone-20200101T000000Z-1-1/ltx/9"
@@ -1119,7 +1141,7 @@ for n in 1 2; do
 	[ -d "$copy/$day" ] || fail "an older one was set aside at the first failure"
 done
 hour || fail "an older one that is damaged"
-says "could not be restored to see all it holds. Of the rows listed when it was proven, if any, none is missing"
+says "could not be restored to see all it holds. Of the rows listed when it was proven, none is missing"
 [ "$(aside)" = "before-$day
 before-$day-again" ] || fail "a damaged older one went: $(folders) $(aside)"
 rm -r "${copy:?}/before-$day" "${copy:?}/before-$day-again"

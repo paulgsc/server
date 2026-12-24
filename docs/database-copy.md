@@ -74,10 +74,13 @@ with the next hour.
 - **No version reads the lists of another that says other things in them** (`rows.sql`): they get other
   names, as when study sessions came (`rows2`, `last2`, `listed2`, for `rows`, `last`, `listed`). The old
   ones are left where they are, unread, and go with their folder; a version put back still has them.
-  In the first hours the folder in use is proven again, and the closed ones are listed again. None goes
-  until two snapshots are proven with the new lists, so the oldest stay about a day longer: some five or
-  six whole ones of 6 GB (2026-12-23), within `LIMIT`, unless Litestream wrote the whole database again
-  on several of those days. If there is no room before then, see "no room", below.
+  In the first hours the folder in use is proven again, and the closed ones are listed again; a row
+  lost in those hours, that came after the folder before was closed, is not noticed. None goes until
+  two snapshots are proven with the new lists, so the oldest stay some hours longer, a day at most as a
+  rule: about four whole ones of 6 GB (2026-12-23), well within `LIMIT`, unless Litestream wrote the
+  whole database again many times in those days. If there is no room before then, see "no room",
+  below. One already set aside is not listed again: `restore.sh` gives a WARNING that it can't read
+  that one's list.
 - **Inside a folder nothing is removed or written over,** and a linked file is the same bytes in each
   folder that has it: every file arrives under another name and is moved in. A damaged snapshot, a
   file missing, no room, a list it can't read: the last proven one stays as it was.
@@ -169,10 +172,12 @@ tells within about 3 hours (`DatabaseCopyMissing`, if none was ever proven). `me
 **"no room":** `docker exec database-copy sh -c 'du -sh /copy/*; ls /copy/*/proven'` shows what
 takes it, and which are proven. Let go of one set aside, as below. If proving failed for days,
 copies never proven can fill it: put right what the log says, then let go of the oldest of those, by
-name, so that a new one fits. Or raise `LIMIT` in `copy.sh` if the disk has the room. Just after a
-version that gave the lists other names, this is no fault of the disk or the backup: the log says
-"no room: it needs …" each hour, `DatabaseCopyStale` tells after 3 hours, and what was copied stays. But it
-does not pass by itself, since nothing goes until a second snapshot is proven: raise `LIMIT`.
+name, so that a new one fits. Or raise `LIMIT` in `copy.sh` if the disk has the room.
+The log's line gives both bounds: if what is free is what is short, free some, since `LIMIT` changes
+nothing then. Just after a version that gave the lists other names, copies stay longer, so `LIMIT` can be
+reached with nothing wrong: the log says "no room: it needs …" each hour, `DatabaseCopyStale` tells after 3
+hours, and what was copied stays. That does not pass by itself before a second snapshot is proven, and
+with no room none is: raise `LIMIT`.
 
 ## When a copy was set aside
 
@@ -189,8 +194,8 @@ which records, and how many.
   receipts:** a session you deleted then left none. Let it go, if home still has the sessions you
   know of.
 - **It could not be restored to see all it holds:** the backup was damaged for a while, or this disk is
-  failing. Of the rows listed when it was proven, if any, none is missing; what came after that is
-  not known. Look when you can, before you let it go: restore it by its name, as below.
+  failing. If the log says so, none of the rows listed when it was proven is missing; what came after
+  that is not known. Look when you can, before you let it go: restore it by its name, as below.
 - **Home was just rolled back to a version from before divisions, and forward again:** that one copies
   into the day's first folder, so it can hold rows the next one was proven without. They are in the
   newest one all the same. Let it go once `restore.sh` gives them back.
@@ -208,24 +213,38 @@ docker exec database-copy rm -r /copy/before-...
 ## Restoring from it
 
 When the data disk is lost, or its files are. Mount a disk where the old one was (`/mnt/storage` on
-home on 2026-12-23), and from the checkout on home:
+home on 2026-12-23), and from the checkout on home (the scripts are those the container ran, not the
+checkout's, which may be of another version: one can't read the lists of another, and may give an emptier
+copy without a WARNING):
 
 ```sh
 docker stop file-host litestream file-host-backup-watch database-copy
 storage=/mnt/storage/...   # the folder the database is in: STORAGE in deploy/home/compose.sops.env
 sudo mkdir -p "$storage" && sudo chown 10000:10001 "$storage"
-image=$(jq -r '.services["database-copy"].image' deploy/home/release.json)
+image=$(docker inspect -f '{{.Config.Image}}' database-copy)
+scripts=$(docker inspect -f '{{range .Mounts}}{{if eq .Destination "/database-copy"}}{{.Source}}{{end}}{{end}}' database-copy)
+ls "$scripts/restore.sh"
 docker run --rm --user 10000:10001 --entrypoint sh \
   -v home-database-copy:/copy:ro -v "$storage":/out \
-  -v "$PWD/infra/database-copy:/database-copy:ro" \
+  -v "$scripts:/database-copy:ro" \
   "$image" /database-copy/restore.sh /copy /out/restored.db
+```
+
+If the container is gone, or `ls` finds nothing, take both from the release home ran, before `docker run`:
+
+```sh
+release=~/.local/state/server-deploy/releases/$(jq -r .commit ~/.local/state/server-deploy/applied.json)
+image=$(jq -r '.services["database-copy"].image' "$release/deploy/home/release.json")
+scripts=$release/infra/database-copy
 ```
 
 It writes `restored.db` in that folder, checks it whole, and says what came out: which copy and from
 when, how many recordings and the newest one's time, and which other copies there are. It takes the
 newest that restores and lacks no row the newest proven one had, proven itself or not. **If it says
 WARNING, another copy holds rows this one lacks:** home may have begun again before the disk was
-lost. Restore that one instead, to another file: add its name at the end. No WARNING says nothing of
+lost. Restore that one instead, to another file: add its name at the end. If it says instead that it
+can't read what another holds, that one is no better for being named: keep this one, restore the other
+beside it by its name, and compare how many recordings each has and the newest one's time. No WARNING says nothing of
 a copy that was never proven, nor of what a proven one took in after its proof: it only lists those
 copies.
 
