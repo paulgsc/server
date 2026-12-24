@@ -17,8 +17,8 @@ with the next hour.
 2. Those not yet held are copied to the volume `home-database-copy`, into a folder for the
    newest of Litestream's daily snapshots.
 3. A new snapshot, so about once a day, is **proven**: the whole of it is restored to a file,
-   SQLite checks that, and the recordings in it are listed by id.
-4. A folder over 71 hours old goes, if the newest proven one holds every recording it does. It is
+   SQLite checks that, and its rows are listed.
+4. A folder over 71 hours old goes, if the newest proven one holds every row it does. It is
    restored once more to see that. If not, it is **set aside**.
 
 ## Invariants
@@ -27,16 +27,29 @@ with the next hour.
 - **A folder stays 71 hours,** as the backup's own snapshots do (`infra/litestream/litestream.yml`;
   the owner, 2026-12-23: "yes, delete old backup copies after 71 hours"). So rows leave here as
   they leave the replica (docs/identity.md, invariant 9), and a mistake can be undone for as long.
-- **Past that, no recording goes with it.** Every recording in it, by id, must be in the newest
-  proven copy, or the receipt that it was deleted, which every deletion leaves
+- **Past that, no recording and no written record goes with it.** Every row it holds of the
+  account's records that are only ever added to must be in the newest proven copy. That is every
+  table with a `subject_id` that aborts an update (docs/schema.md, invariant 2), found in the
+  database itself (`rows.sql`), so a new one is covered from its first day: recordings and what was
+  heard in them, reflections, notes, Clock's records, conversations, answers. A row about a
+  recording is accounted for by the receipt that it was deleted, which every deletion leaves
   (`voice_repo::delete`: a take deleted from My data or from what needs attention, and an interview
-  retake let go at the week's close, the only two that take audio). So nothing the owner or home
-  deletes as it should keeps a copy back. If one is missing with no receipt (home began again with
-  an empty database, or an older backup was put back), or it can't be told because the folder no
-  longer restores, it is set aside (`before-…`) and stays until a person lets it go (the owner,
+  retake let go at the week's close). So nothing the owner or home deletes as it should keeps a copy
+  back. If a row is missing with no receipt (home began again with an empty database, or an older
+  backup was put back), or it can't be told because the folder did not restore in three tries,
+  proven or not, it is set aside (`before-…`) and stays until a person lets it go (the owner,
   2026-12-23: "yes, keep the previous copy until I remove it", server#1664). Deleting an account
-  takes its recordings and their receipts, so it does that too: let that copy go for the deletion to
-  be whole.
+  takes its records and their receipts, so it does that too: let that copy go for the deletion to be
+  whole.
+- **What it does not compare:** what is rewritten in place or deleted by its owner, so has no one
+  right version (study sessions, a week's draft, the shelf); what is under no account (the game
+  feed, the call's weeks, cards essays' cut lists, the programs of Rust Rounds, home's own
+  settings); and what a row says, only that it is there. A receipt accounts for every row about that
+  recording, those a deletion leaves included. A row known by a number within something else (a
+  revision, a conversation's event) that was lost, and whose number was given out again, is not
+  missed. Whatever put an older database there lost other rows too, and one missed row is enough.
+- **The last two proven stay, however old.** While Litestream takes no new snapshot, none follows
+  the last, and it is proven once.
 - **Inside a folder nothing is removed or written over.** A damaged snapshot, a file missing, no
   room, a list it can't read: the last proven one stays as it was.
 - **It never fills the disk home runs from.** `LIMIT`, 60 GiB, bounds what the copies take: about
@@ -53,11 +66,11 @@ with the next hour.
   home's word, not on this copy's. Decided with the session coordinating
   paulgsc/some-ui#4193, 2026-12-23.
 
-What it can't see: a recording that came after its day's folder was last looked at, and was gone
-again, with no receipt, before the next look. A folder is looked at when it is proven, about once a
-day, or later if that failed, and when it goes. In practice that is an older backup put back by
-hand, which lacks the hours, or days if none could be proven, before it. README.md's steps for that
-set every copy aside first, so nothing goes.
+What it can't see: a row that came after its day's folder was last looked at, and was gone again,
+with no receipt, before the next look. A folder is looked at when it is proven, about once a day, or
+later if that failed, and when it goes. In practice that is an older backup put back by hand, which
+lacks the hours, or days if none could be proven, before it. README.md's steps for that set every
+copy aside first, so nothing goes.
 
 Held by `infra/database-copy/copy.test.sh`, which CI runs in the image home runs.
 
@@ -65,13 +78,19 @@ Held by `infra/database-copy/copy.test.sh`, which CI runs in the image home runs
 
 | Alert | When |
 |---|---|
-| `DatabaseCopyStale` | for 3 hours no proven copy has held what the backup did, none was proven for 2 days, or one past its time could not be looked at |
+| `DatabaseCopyStale` | for 3 hours no proven copy has held what the backup did, none was proven for 50 hours, or one past its time could not be looked at |
 | `DatabaseCopyMissing` | nothing has said there is one for 3 hours |
 | `DatabaseCopyAside` | a copy was set aside, until it is let go; one alert for each |
 
 `docker logs database-copy` gives the reason, hour by hour. Whether the backup it copies keeps up
 with the database is another question: `DatabaseBackupStale`'s, once #1688 is deployed.
 STORAGE's last row shows the copy's age, when it was last proven, and what it takes.
+
+**Killed for memory** (512 MiB; a 9.1 GiB database took 90 on 2026-12-24): the log says `Killed` and
+"it does not restore … try 1 of 3", or stops in the middle; `docker inspect -f
+'{{.State.OOMKilled}}' database-copy` may say `true`. Nothing is removed, and `DatabaseCopyStale`
+tells within about 3 hours (`DatabaseCopyMissing`, if none was ever proven). `mem_limit` in
+`infra/compose/database-copy.yml` is what to raise.
 
 **"no room":** `docker exec database-copy sh -c 'du -sh /copy/*; ls /copy/*/proven'` shows what
 takes it, and which are proven. Let go of one set aside, as below. If proving failed for days,
@@ -80,11 +99,14 @@ name, so that a new one fits. Or raise `LIMIT` in `copy.sh` if the disk has the 
 
 ## When a copy was set aside
 
-It holds a recording home's database lacks, with no receipt that it was deleted. The alert names it.
+It holds a row home's database lacks, with no receipt that it was deleted. The alert names it, and
+`docker logs database-copy` says of which records, and how many.
 
 - **You deleted an account:** let it go, and the deletion is whole.
 - **You put a backup back, or began again, on purpose:** let it go once the database home has now is
   confirmed good and you miss nothing.
+- **A deploy just dropped or renamed one of those tables, or changed its key, its columns or its trigger:** its rows look lost. If
+  the log names that table alone, let it go.
 - **It is a surprise:** restore it by its name, as below, and look.
 
 Let go of that one, by its name:
@@ -105,15 +127,17 @@ sudo mkdir -p "$storage" && sudo chown 10000:10001 "$storage"
 image=$(jq -r '.services["database-copy"].image' deploy/home/release.json)
 docker run --rm --user 10000:10001 --entrypoint sh \
   -v home-database-copy:/copy:ro -v "$storage":/out \
-  -v "$PWD/infra/database-copy/restore.sh:/restore.sh:ro" \
-  "$image" /restore.sh /copy /out/restored.db
+  -v "$PWD/infra/database-copy:/database-copy:ro" \
+  "$image" /database-copy/restore.sh /copy /out/restored.db
 ```
 
-It writes `restored.db` in that folder, checks it whole, and says what came out: which copy and
-from when, how many recordings and the newest one's time, and which other copies there are. It
-takes the newest that restores and lacks no recording the newest proven one had, proven itself or
-not. **If it says WARNING, another copy holds recordings this one lacks:** home may have begun again
-before the disk was lost. Restore that one instead, to another file: add its name at the end.
+It writes `restored.db` in that folder, checks it whole, and says what came out: which copy and from
+when, how many recordings and the newest one's time, and which other copies there are. It takes the
+newest that restores and lacks no row the newest proven one had, proven itself or not. **If it says
+WARNING, another copy holds rows this one lacks:** home may have begun again before the disk was
+lost. Restore that one instead, to another file: add its name at the end. No WARNING says nothing of
+a copy that was never proven, nor of what a proven one took in after its proof: it only lists those
+copies.
 
 Put `restored.db` in place as README.md, "Deploying to home", does with one restored from the
 replica: move aside the old `hopium.db`, its `-wal` and `-shm`, **and** `litestream/` and

@@ -48,10 +48,10 @@ local stat(title, description, expr, unit, steps, mappings=[]) = {
 
   proven: stat(
     'LAST RESTORE THAT WORKED',
-    "How long since a restore from the second copy came out whole. One is tried of each daily snapshot. Red past 2 days, and when none ever has.",
+    "How long since a restore from the second copy came out whole. One is tried of each daily snapshot. Red past 50 hours, and when none ever has.",
     '(time() - max(database_copy_proven_timestamp_seconds)) or vector(-1)',
     's',
-    [{ color: 'green', value: null }, { color: 'orange', value: 90000 }, { color: 'red', value: 172800 }],
+    [{ color: 'green', value: null }, { color: 'orange', value: 90000 }, { color: 'red', value: 180000 }],
     unmeasured,
   ),
 

@@ -508,6 +508,46 @@ async fn a_table_rebuilt_without_its_trigger_fails_the_lifecycle_check() {
 	assert!(problems.iter().any(|problem| problem.starts_with("made_up has no lifecycle")), "{problems:#?}");
 }
 
+/// The second copy of the database holds an older copy back while the newest
+/// lacks one of its rows (`infra/database-copy`, #1710). It asks the database
+/// itself which tables that goes for, so its question must find every
+/// append-only table of the account's and no other, and each `SELECT` it
+/// makes must run on this schema.
+#[tokio::test]
+async fn the_second_copy_compares_every_append_only_table_of_the_accounts() {
+	const ROWS: &str = include_str!("../../../../infra/database-copy/rows.sql");
+	let pool = migrated().await;
+	let mut asked: Vec<String> = sqlx::query_scalar(ROWS).fetch_all(&pool).await.unwrap();
+	let how_many = asked.pop().unwrap();
+	assert_eq!(
+		sqlx::query_scalar::<_, String>(&how_many).fetch_one(&pool).await.unwrap(),
+		"~0",
+		"the last says how many rows there are"
+	);
+	let table_of = |ask: &str| ask.rsplit('"').nth(1).unwrap().to_owned();
+	let compared: BTreeSet<String> = asked.iter().map(|ask| table_of(ask)).collect();
+	let expected: BTreeSet<String> = SUBJECT_SCOPED_TABLES
+		.iter()
+		.filter(|(table, _)| lifecycle_of(table) == Some(AppendOnly))
+		.map(|(table, _)| (*table).to_owned())
+		.collect();
+	assert_eq!(compared, expected);
+	for ask in &asked {
+		sqlx::query(ask).fetch_all(&pool).await.unwrap();
+		assert_eq!(how_many.matches(&["\"", &table_of(ask), "\""].concat()).count(), 1, "{ask} is counted once");
+	}
+	// A row production code deletes from one is accounted for only by the
+	// receipt of the note it is about.
+	for (_, _, table, ..) in APPEND_ONLY_REWRITES {
+		if let Some(ask) = asked.iter().find(|ask| table_of(ask) == *table) {
+			assert!(
+				ask.contains("json_array(subject_id, note_id)"),
+				"{table}'s rows are deleted and no receipt says why: the second copy would hold every older copy back"
+			);
+		}
+	}
+}
+
 #[test]
 fn the_trigger_rule_accepts_only_an_unconditional_abort_of_every_update() {
 	let holds = [

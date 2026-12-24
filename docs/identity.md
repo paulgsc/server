@@ -636,7 +636,8 @@ nowhere is marked as such and belongs to review.
    newest snapshot and what follows it are also on home's other disk
    (docs/database-copy.md; the owner, 2026-12-23: "yes, set up the second copy
    on the other disk"). An older copy there goes after the same 71 hours, once a
-   newer one is proven to restore and to hold every recording it does. While
+   newer one is proven to restore and to hold every row it does of the
+   account's records; the last two proven stay however old. While
    that can't be shown it stays, or is set aside until a person lets it go, and
    the owner is told of both. Deleting an account takes its recordings with no
    receipt, so the copies from before it are set aside, and its rows are gone
