@@ -1,0 +1,3184 @@
+[
+  {
+    "name": "nothing played",
+    "puts": [],
+    "answer": { "cards": [], "notes": [], "pastes": [] }
+  },
+  {
+    "name": "a sitting left with no card played",
+    "puts": [
+      {
+        "schema": "some-ui.rust-round-log/1",
+        "id": "a1",
+        "startedAt": "2026-10-30T08:00:00.000Z",
+        "cards": [],
+        "pinned": [{ "round": "indexing-01", "card": "a" }],
+        "fromMyDesk": [],
+        "tutorGuessedWrong": []
+      }
+    ],
+    "answer": { "cards": [], "notes": [], "pastes": [] }
+  },
+  {
+    "name": "a card played twice in one sitting, the later first in the list",
+    "puts": [
+      {
+        "schema": "some-ui.rust-round-log/1",
+        "id": "a1",
+        "startedAt": "2026-10-30T08:00:00.000Z",
+        "cards": [
+          {
+            "round": "indexing-01",
+            "card": "a",
+            "at": "2026-10-30T08:09:00.000Z",
+            "picked": null,
+            "note": null,
+            "refines": null,
+            "skipped": false,
+            "rustc": null
+          },
+          {
+            "round": "indexing-01",
+            "card": "a",
+            "at": "2026-10-30T08:02:00.000Z",
+            "picked": null,
+            "note": null,
+            "refines": null,
+            "skipped": false,
+            "rustc": null
+          }
+        ],
+        "pinned": [],
+        "fromMyDesk": [],
+        "tutorGuessedWrong": []
+      }
+    ],
+    "answer": {
+      "cards": [
+        {
+          "round": "indexing-01",
+          "card": "a",
+          "lastAt": "2026-10-30T08:09:00.000Z"
+        }
+      ],
+      "notes": [],
+      "pastes": []
+    }
+  },
+  {
+    "name": "one card on two phones, the older sitting reaching home last",
+    "puts": [
+      {
+        "schema": "some-ui.rust-round-log/1",
+        "id": "b1",
+        "startedAt": "2026-10-30T09:00:00.000Z",
+        "cards": [
+          {
+            "round": "indexing-01",
+            "card": "a",
+            "at": "2026-10-30T09:01:00.000Z",
+            "picked": null,
+            "note": null,
+            "refines": null,
+            "skipped": false,
+            "rustc": null
+          }
+        ],
+        "pinned": [],
+        "fromMyDesk": [],
+        "tutorGuessedWrong": []
+      },
+      {
+        "schema": "some-ui.rust-round-log/1",
+        "id": "a1",
+        "startedAt": "2026-10-30T08:00:00.000Z",
+        "cards": [
+          {
+            "round": "indexing-01",
+            "card": "a",
+            "at": "2026-10-30T08:01:00.000Z",
+            "picked": null,
+            "note": null,
+            "refines": null,
+            "skipped": false,
+            "rustc": null
+          }
+        ],
+        "pinned": [],
+        "fromMyDesk": [],
+        "tutorGuessedWrong": []
+      }
+    ],
+    "answer": {
+      "cards": [
+        {
+          "round": "indexing-01",
+          "card": "a",
+          "lastAt": "2026-10-30T09:01:00.000Z"
+        }
+      ],
+      "notes": [],
+      "pastes": []
+    }
+  },
+  {
+    "name": "a sitting that grew, each version sent",
+    "puts": [
+      {
+        "schema": "some-ui.rust-round-log/1",
+        "id": "a1",
+        "startedAt": "2026-10-30T08:00:00.000Z",
+        "cards": [
+          {
+            "round": "indexing-01",
+            "card": "a",
+            "at": "2026-10-30T08:01:00.000Z",
+            "picked": null,
+            "note": "note-0001",
+            "refines": null,
+            "skipped": false,
+            "rustc": null
+          }
+        ],
+        "pinned": [],
+        "fromMyDesk": [],
+        "tutorGuessedWrong": []
+      },
+      {
+        "schema": "some-ui.rust-round-log/1",
+        "id": "a1",
+        "startedAt": "2026-10-30T08:00:00.000Z",
+        "cards": [
+          {
+            "round": "indexing-01",
+            "card": "a",
+            "at": "2026-10-30T08:01:00.000Z",
+            "picked": null,
+            "note": "note-0001",
+            "refines": null,
+            "skipped": false,
+            "rustc": null
+          },
+          {
+            "round": "indexing-01",
+            "card": "b",
+            "at": "2026-10-30T08:04:00.000Z",
+            "picked": null,
+            "note": null,
+            "refines": null,
+            "skipped": false,
+            "rustc": null
+          }
+        ],
+        "pinned": [],
+        "fromMyDesk": [],
+        "tutorGuessedWrong": []
+      }
+    ],
+    "answer": {
+      "cards": [
+        {
+          "round": "indexing-01",
+          "card": "a",
+          "lastAt": "2026-10-30T08:01:00.000Z"
+        },
+        {
+          "round": "indexing-01",
+          "card": "b",
+          "lastAt": "2026-10-30T08:04:00.000Z"
+        }
+      ],
+      "notes": ["note-0001"],
+      "pastes": []
+    }
+  },
+  {
+    "name": "a card skipped counts as played",
+    "puts": [
+      {
+        "schema": "some-ui.rust-round-log/1",
+        "id": "a1",
+        "startedAt": "2026-10-30T08:00:00.000Z",
+        "cards": [
+          {
+            "round": "indexing-01",
+            "card": "c",
+            "at": "2026-10-30T08:03:00.000Z",
+            "picked": null,
+            "note": null,
+            "refines": null,
+            "skipped": true,
+            "rustc": null
+          }
+        ],
+        "pinned": [],
+        "fromMyDesk": [],
+        "tutorGuessedWrong": []
+      }
+    ],
+    "answer": {
+      "cards": [
+        {
+          "round": "indexing-01",
+          "card": "c",
+          "lastAt": "2026-10-30T08:03:00.000Z"
+        }
+      ],
+      "notes": [],
+      "pastes": []
+    }
+  },
+  {
+    "name": "a note refined: both takes are named, once each",
+    "puts": [
+      {
+        "schema": "some-ui.rust-round-log/1",
+        "id": "a1",
+        "startedAt": "2026-10-30T08:00:00.000Z",
+        "cards": [
+          {
+            "round": "indexing-01",
+            "card": "a",
+            "at": "2026-10-30T08:01:00.000Z",
+            "picked": null,
+            "note": "note-0001",
+            "refines": null,
+            "skipped": false,
+            "rustc": null
+          }
+        ],
+        "pinned": [],
+        "fromMyDesk": [],
+        "tutorGuessedWrong": []
+      },
+      {
+        "schema": "some-ui.rust-round-log/1",
+        "id": "a2",
+        "startedAt": "2026-10-30T08:30:00.000Z",
+        "cards": [
+          {
+            "round": "indexing-02",
+            "card": "r",
+            "at": "2026-10-30T08:31:00.000Z",
+            "picked": null,
+            "note": "note-0002",
+            "refines": "note-0001",
+            "skipped": false,
+            "rustc": null
+          }
+        ],
+        "pinned": [],
+        "fromMyDesk": [],
+        "tutorGuessedWrong": []
+      }
+    ],
+    "answer": {
+      "cards": [
+        {
+          "round": "indexing-01",
+          "card": "a",
+          "lastAt": "2026-10-30T08:01:00.000Z"
+        },
+        {
+          "round": "indexing-02",
+          "card": "r",
+          "lastAt": "2026-10-30T08:31:00.000Z"
+        }
+      ],
+      "notes": ["note-0001", "note-0002"],
+      "pastes": []
+    }
+  },
+  {
+    "name": "errors pasted from the desk, one said about and one not",
+    "puts": [
+      {
+        "schema": "some-ui.rust-round-log/1",
+        "id": "a1",
+        "startedAt": "2026-10-30T08:00:00.000Z",
+        "cards": [],
+        "pinned": [],
+        "fromMyDesk": [
+          {
+            "at": "2026-10-30T08:05:00.000Z",
+            "pasted": "error[E0502]",
+            "note": "note-desk"
+          },
+          {
+            "at": "2026-10-30T08:06:00.000Z",
+            "pasted": "error[E0382]",
+            "note": null
+          }
+        ],
+        "tutorGuessedWrong": []
+      }
+    ],
+    "answer": {
+      "cards": [],
+      "notes": ["note-desk"],
+      "pastes": ["2026-10-30T08:05:00.000Z", "2026-10-30T08:06:00.000Z"]
+    }
+  },
+  {
+    "name": "the same card name in two rounds is two cards",
+    "puts": [
+      {
+        "schema": "some-ui.rust-round-log/1",
+        "id": "a1",
+        "startedAt": "2026-10-30T08:00:00.000Z",
+        "cards": [
+          {
+            "round": "indexing-01",
+            "card": "a",
+            "at": "2026-10-30T08:01:00.000Z",
+            "picked": null,
+            "note": null,
+            "refines": null,
+            "skipped": false,
+            "rustc": null
+          },
+          {
+            "round": "borrowing-01",
+            "card": "a",
+            "at": "2026-10-30T08:02:00.000Z",
+            "picked": null,
+            "note": null,
+            "refines": null,
+            "skipped": false,
+            "rustc": null
+          }
+        ],
+        "pinned": [],
+        "fromMyDesk": [],
+        "tutorGuessedWrong": []
+      }
+    ],
+    "answer": {
+      "cards": [
+        {
+          "round": "borrowing-01",
+          "card": "a",
+          "lastAt": "2026-10-30T08:02:00.000Z"
+        },
+        {
+          "round": "indexing-01",
+          "card": "a",
+          "lastAt": "2026-10-30T08:01:00.000Z"
+        }
+      ],
+      "notes": [],
+      "pastes": []
+    }
+  },
+  {
+    "name": "made up, 1",
+    "puts": [
+      {
+        "schema": "some-ui.rust-round-log/1",
+        "id": "a-0",
+        "startedAt": "2026-11-06T03:53:00.000Z",
+        "cards": [
+          {
+            "round": "indexing-02",
+            "card": "d",
+            "at": "2026-11-06T03:53:00.000Z",
+            "picked": null,
+            "note": "note-0",
+            "refines": "note-5",
+            "skipped": false,
+            "rustc": null
+          },
+          {
+            "round": "indexing-02",
+            "card": "b",
+            "at": "2026-11-06T03:54:00.000Z",
+            "picked": null,
+            "note": "note-4",
+            "refines": null,
+            "skipped": false,
+            "rustc": null
+          },
+          {
+            "round": "borrowing-01",
+            "card": "b",
+            "at": "2026-11-06T03:55:00.000Z",
+            "picked": null,
+            "note": null,
+            "refines": null,
+            "skipped": false,
+            "rustc": null
+          },
+          {
+            "round": "indexing-02",
+            "card": "d",
+            "at": "2026-11-06T03:56:00.000Z",
+            "picked": null,
+            "note": "note-6",
+            "refines": "note-0",
+            "skipped": false,
+            "rustc": null
+          }
+        ],
+        "pinned": [],
+        "fromMyDesk": [
+          {
+            "at": "2026-11-06T04:03:00.000Z",
+            "pasted": "error[E0502]",
+            "note": "note-6"
+          }
+        ],
+        "tutorGuessedWrong": []
+      },
+      {
+        "schema": "some-ui.rust-round-log/1",
+        "id": "a-1",
+        "startedAt": "2026-10-31T00:51:00.000Z",
+        "cards": [
+          {
+            "round": "borrowing-01",
+            "card": "d",
+            "at": "2026-10-31T00:51:00.000Z",
+            "picked": null,
+            "note": "note-11",
+            "refines": "note-2",
+            "skipped": false,
+            "rustc": null
+          },
+          {
+            "round": "indexing-01",
+            "card": "b",
+            "at": "2026-10-31T00:52:00.000Z",
+            "picked": null,
+            "note": null,
+            "refines": null,
+            "skipped": false,
+            "rustc": null
+          },
+          {
+            "round": "indexing-02",
+            "card": "c",
+            "at": "2026-10-31T00:53:00.000Z",
+            "picked": null,
+            "note": null,
+            "refines": "note-11",
+            "skipped": false,
+            "rustc": null
+          },
+          {
+            "round": "borrowing-01",
+            "card": "a",
+            "at": "2026-10-31T00:54:00.000Z",
+            "picked": null,
+            "note": "note-3",
+            "refines": null,
+            "skipped": false,
+            "rustc": null
+          },
+          {
+            "round": "indexing-01",
+            "card": "b",
+            "at": "2026-10-31T00:55:00.000Z",
+            "picked": null,
+            "note": "note-11",
+            "refines": null,
+            "skipped": true,
+            "rustc": null
+          },
+          {
+            "round": "indexing-02",
+            "card": "b",
+            "at": "2026-10-31T00:56:00.000Z",
+            "picked": null,
+            "note": "note-7",
+            "refines": null,
+            "skipped": false,
+            "rustc": null
+          }
+        ],
+        "pinned": [],
+        "fromMyDesk": [
+          {
+            "at": "2026-10-31T01:01:00.000Z",
+            "pasted": "error[E0502]",
+            "note": null
+          },
+          {
+            "at": "2026-10-31T01:02:00.000Z",
+            "pasted": "error[E0502]",
+            "note": "note-11"
+          }
+        ],
+        "tutorGuessedWrong": []
+      }
+    ],
+    "answer": {
+      "cards": [
+        {
+          "round": "borrowing-01",
+          "card": "a",
+          "lastAt": "2026-10-31T00:54:00.000Z"
+        },
+        {
+          "round": "borrowing-01",
+          "card": "b",
+          "lastAt": "2026-11-06T03:55:00.000Z"
+        },
+        {
+          "round": "borrowing-01",
+          "card": "d",
+          "lastAt": "2026-10-31T00:51:00.000Z"
+        },
+        {
+          "round": "indexing-01",
+          "card": "b",
+          "lastAt": "2026-10-31T00:55:00.000Z"
+        },
+        {
+          "round": "indexing-02",
+          "card": "b",
+          "lastAt": "2026-11-06T03:54:00.000Z"
+        },
+        {
+          "round": "indexing-02",
+          "card": "c",
+          "lastAt": "2026-10-31T00:53:00.000Z"
+        },
+        {
+          "round": "indexing-02",
+          "card": "d",
+          "lastAt": "2026-11-06T03:56:00.000Z"
+        }
+      ],
+      "notes": [
+        "note-0",
+        "note-11",
+        "note-2",
+        "note-3",
+        "note-4",
+        "note-5",
+        "note-6",
+        "note-7"
+      ],
+      "pastes": [
+        "2026-10-31T01:01:00.000Z",
+        "2026-10-31T01:02:00.000Z",
+        "2026-11-06T04:03:00.000Z"
+      ]
+    }
+  },
+  {
+    "name": "made up, 2",
+    "puts": [
+      {
+        "schema": "some-ui.rust-round-log/1",
+        "id": "b-0",
+        "startedAt": "2026-11-04T15:18:00.000Z",
+        "cards": [
+          {
+            "round": "indexing-02",
+            "card": "d",
+            "at": "2026-11-04T15:18:00.000Z",
+            "picked": null,
+            "note": null,
+            "refines": null,
+            "skipped": false,
+            "rustc": null
+          }
+        ],
+        "pinned": [],
+        "fromMyDesk": [],
+        "tutorGuessedWrong": []
+      },
+      {
+        "schema": "some-ui.rust-round-log/1",
+        "id": "b-0",
+        "startedAt": "2026-11-04T15:18:00.000Z",
+        "cards": [
+          {
+            "round": "indexing-02",
+            "card": "d",
+            "at": "2026-11-04T15:18:00.000Z",
+            "picked": null,
+            "note": null,
+            "refines": null,
+            "skipped": false,
+            "rustc": null
+          },
+          {
+            "round": "borrowing-01",
+            "card": "a",
+            "at": "2026-11-04T15:19:00.000Z",
+            "picked": null,
+            "note": "note-1",
+            "refines": null,
+            "skipped": false,
+            "rustc": null
+          }
+        ],
+        "pinned": [],
+        "fromMyDesk": [
+          {
+            "at": "2026-11-04T15:28:00.000Z",
+            "pasted": "error[E0502]",
+            "note": null
+          }
+        ],
+        "tutorGuessedWrong": []
+      },
+      {
+        "schema": "some-ui.rust-round-log/1",
+        "id": "b-1",
+        "startedAt": "2026-11-04T14:03:00.000Z",
+        "cards": [
+          {
+            "round": "indexing-02",
+            "card": "b",
+            "at": "2026-11-04T14:03:00.000Z",
+            "picked": null,
+            "note": "note-4",
+            "refines": "note-0",
+            "skipped": false,
+            "rustc": null
+          },
+          {
+            "round": "indexing-02",
+            "card": "a",
+            "at": "2026-11-04T14:04:00.000Z",
+            "picked": null,
+            "note": "note-7",
+            "refines": "note-6",
+            "skipped": true,
+            "rustc": null
+          }
+        ],
+        "pinned": [],
+        "fromMyDesk": [],
+        "tutorGuessedWrong": []
+      },
+      {
+        "schema": "some-ui.rust-round-log/1",
+        "id": "b-1",
+        "startedAt": "2026-11-04T14:03:00.000Z",
+        "cards": [
+          {
+            "round": "indexing-02",
+            "card": "b",
+            "at": "2026-11-04T14:03:00.000Z",
+            "picked": null,
+            "note": "note-4",
+            "refines": "note-0",
+            "skipped": false,
+            "rustc": null
+          },
+          {
+            "round": "indexing-02",
+            "card": "a",
+            "at": "2026-11-04T14:04:00.000Z",
+            "picked": null,
+            "note": "note-7",
+            "refines": "note-6",
+            "skipped": true,
+            "rustc": null
+          },
+          {
+            "round": "indexing-01",
+            "card": "c",
+            "at": "2026-11-04T14:05:00.000Z",
+            "picked": null,
+            "note": "note-6",
+            "refines": "note-1",
+            "skipped": false,
+            "rustc": null
+          }
+        ],
+        "pinned": [],
+        "fromMyDesk": [
+          {
+            "at": "2026-11-04T14:13:00.000Z",
+            "pasted": "error[E0502]",
+            "note": "note-1"
+          }
+        ],
+        "tutorGuessedWrong": []
+      },
+      {
+        "schema": "some-ui.rust-round-log/1",
+        "id": "b-2",
+        "startedAt": "2026-11-05T03:47:00.000Z",
+        "cards": [
+          {
+            "round": "indexing-02",
+            "card": "c",
+            "at": "2026-11-05T03:47:00.000Z",
+            "picked": null,
+            "note": "note-9",
+            "refines": null,
+            "skipped": false,
+            "rustc": null
+          },
+          {
+            "round": "indexing-01",
+            "card": "c",
+            "at": "2026-11-05T03:48:00.000Z",
+            "picked": null,
+            "note": null,
+            "refines": null,
+            "skipped": false,
+            "rustc": null
+          },
+          {
+            "round": "indexing-02",
+            "card": "d",
+            "at": "2026-11-05T03:49:00.000Z",
+            "picked": null,
+            "note": null,
+            "refines": "note-11",
+            "skipped": false,
+            "rustc": null
+          },
+          {
+            "round": "indexing-01",
+            "card": "b",
+            "at": "2026-11-05T03:50:00.000Z",
+            "picked": null,
+            "note": "note-4",
+            "refines": null,
+            "skipped": true,
+            "rustc": null
+          },
+          {
+            "round": "indexing-01",
+            "card": "c",
+            "at": "2026-11-05T03:51:00.000Z",
+            "picked": null,
+            "note": "note-7",
+            "refines": "note-8",
+            "skipped": true,
+            "rustc": null
+          },
+          {
+            "round": "indexing-01",
+            "card": "d",
+            "at": "2026-11-05T03:52:00.000Z",
+            "picked": null,
+            "note": null,
+            "refines": null,
+            "skipped": false,
+            "rustc": null
+          }
+        ],
+        "pinned": [],
+        "fromMyDesk": [
+          {
+            "at": "2026-11-05T03:57:00.000Z",
+            "pasted": "error[E0502]",
+            "note": "note-11"
+          }
+        ],
+        "tutorGuessedWrong": []
+      },
+      {
+        "schema": "some-ui.rust-round-log/1",
+        "id": "a-3",
+        "startedAt": "2026-10-31T21:17:00.000Z",
+        "cards": [
+          {
+            "round": "borrowing-01",
+            "card": "c",
+            "at": "2026-10-31T21:17:00.000Z",
+            "picked": null,
+            "note": "note-0",
+            "refines": null,
+            "skipped": true,
+            "rustc": null
+          },
+          {
+            "round": "borrowing-01",
+            "card": "d",
+            "at": "2026-10-31T21:18:00.000Z",
+            "picked": null,
+            "note": "note-10",
+            "refines": null,
+            "skipped": false,
+            "rustc": null
+          }
+        ],
+        "pinned": [],
+        "fromMyDesk": [],
+        "tutorGuessedWrong": []
+      },
+      {
+        "schema": "some-ui.rust-round-log/1",
+        "id": "a-3",
+        "startedAt": "2026-10-31T21:17:00.000Z",
+        "cards": [
+          {
+            "round": "borrowing-01",
+            "card": "c",
+            "at": "2026-10-31T21:17:00.000Z",
+            "picked": null,
+            "note": "note-0",
+            "refines": null,
+            "skipped": true,
+            "rustc": null
+          },
+          {
+            "round": "borrowing-01",
+            "card": "d",
+            "at": "2026-10-31T21:18:00.000Z",
+            "picked": null,
+            "note": "note-10",
+            "refines": null,
+            "skipped": false,
+            "rustc": null
+          },
+          {
+            "round": "indexing-02",
+            "card": "d",
+            "at": "2026-10-31T21:19:00.000Z",
+            "picked": null,
+            "note": "note-9",
+            "refines": null,
+            "skipped": false,
+            "rustc": null
+          },
+          {
+            "round": "indexing-01",
+            "card": "b",
+            "at": "2026-10-31T21:20:00.000Z",
+            "picked": null,
+            "note": null,
+            "refines": null,
+            "skipped": false,
+            "rustc": null
+          },
+          {
+            "round": "indexing-01",
+            "card": "d",
+            "at": "2026-10-31T21:21:00.000Z",
+            "picked": null,
+            "note": null,
+            "refines": null,
+            "skipped": false,
+            "rustc": null
+          },
+          {
+            "round": "indexing-02",
+            "card": "b",
+            "at": "2026-10-31T21:22:00.000Z",
+            "picked": null,
+            "note": null,
+            "refines": null,
+            "skipped": false,
+            "rustc": null
+          }
+        ],
+        "pinned": [],
+        "fromMyDesk": [
+          {
+            "at": "2026-10-31T21:27:00.000Z",
+            "pasted": "error[E0502]",
+            "note": "note-9"
+          },
+          {
+            "at": "2026-10-31T21:28:00.000Z",
+            "pasted": "error[E0502]",
+            "note": "note-2"
+          }
+        ],
+        "tutorGuessedWrong": []
+      },
+      {
+        "schema": "some-ui.rust-round-log/1",
+        "id": "b-4",
+        "startedAt": "2026-10-31T19:53:00.000Z",
+        "cards": [
+          {
+            "round": "indexing-02",
+            "card": "a",
+            "at": "2026-10-31T19:53:00.000Z",
+            "picked": null,
+            "note": null,
+            "refines": null,
+            "skipped": false,
+            "rustc": null
+          },
+          {
+            "round": "indexing-01",
+            "card": "c",
+            "at": "2026-10-31T19:54:00.000Z",
+            "picked": null,
+            "note": "note-1",
+            "refines": null,
+            "skipped": false,
+            "rustc": null
+          },
+          {
+            "round": "borrowing-01",
+            "card": "a",
+            "at": "2026-10-31T19:55:00.000Z",
+            "picked": null,
+            "note": "note-1",
+            "refines": "note-8",
+            "skipped": false,
+            "rustc": null
+          }
+        ],
+        "pinned": [],
+        "fromMyDesk": [
+          {
+            "at": "2026-10-31T20:03:00.000Z",
+            "pasted": "error[E0502]",
+            "note": "note-11"
+          },
+          {
+            "at": "2026-10-31T20:04:00.000Z",
+            "pasted": "error[E0502]",
+            "note": "note-11"
+          }
+        ],
+        "tutorGuessedWrong": []
+      },
+      {
+        "schema": "some-ui.rust-round-log/1",
+        "id": "a-5",
+        "startedAt": "2026-11-04T02:05:00.000Z",
+        "cards": [
+          {
+            "round": "indexing-01",
+            "card": "c",
+            "at": "2026-11-04T02:05:00.000Z",
+            "picked": null,
+            "note": "note-2",
+            "refines": null,
+            "skipped": true,
+            "rustc": null
+          },
+          {
+            "round": "indexing-01",
+            "card": "d",
+            "at": "2026-11-04T02:06:00.000Z",
+            "picked": null,
+            "note": "note-0",
+            "refines": "note-10",
+            "skipped": false,
+            "rustc": null
+          }
+        ],
+        "pinned": [],
+        "fromMyDesk": [
+          {
+            "at": "2026-11-04T02:15:00.000Z",
+            "pasted": "error[E0502]",
+            "note": null
+          },
+          {
+            "at": "2026-11-04T02:16:00.000Z",
+            "pasted": "error[E0502]",
+            "note": "note-0"
+          }
+        ],
+        "tutorGuessedWrong": []
+      }
+    ],
+    "answer": {
+      "cards": [
+        {
+          "round": "borrowing-01",
+          "card": "a",
+          "lastAt": "2026-11-04T15:19:00.000Z"
+        },
+        {
+          "round": "borrowing-01",
+          "card": "c",
+          "lastAt": "2026-10-31T21:17:00.000Z"
+        },
+        {
+          "round": "borrowing-01",
+          "card": "d",
+          "lastAt": "2026-10-31T21:18:00.000Z"
+        },
+        {
+          "round": "indexing-01",
+          "card": "b",
+          "lastAt": "2026-11-05T03:50:00.000Z"
+        },
+        {
+          "round": "indexing-01",
+          "card": "c",
+          "lastAt": "2026-11-05T03:51:00.000Z"
+        },
+        {
+          "round": "indexing-01",
+          "card": "d",
+          "lastAt": "2026-11-05T03:52:00.000Z"
+        },
+        {
+          "round": "indexing-02",
+          "card": "a",
+          "lastAt": "2026-11-04T14:04:00.000Z"
+        },
+        {
+          "round": "indexing-02",
+          "card": "b",
+          "lastAt": "2026-11-04T14:03:00.000Z"
+        },
+        {
+          "round": "indexing-02",
+          "card": "c",
+          "lastAt": "2026-11-05T03:47:00.000Z"
+        },
+        {
+          "round": "indexing-02",
+          "card": "d",
+          "lastAt": "2026-11-05T03:49:00.000Z"
+        }
+      ],
+      "notes": [
+        "note-0",
+        "note-1",
+        "note-10",
+        "note-11",
+        "note-2",
+        "note-4",
+        "note-6",
+        "note-7",
+        "note-8",
+        "note-9"
+      ],
+      "pastes": [
+        "2026-10-31T20:03:00.000Z",
+        "2026-10-31T20:04:00.000Z",
+        "2026-10-31T21:27:00.000Z",
+        "2026-10-31T21:28:00.000Z",
+        "2026-11-04T02:15:00.000Z",
+        "2026-11-04T02:16:00.000Z",
+        "2026-11-04T14:13:00.000Z",
+        "2026-11-04T15:28:00.000Z",
+        "2026-11-05T03:57:00.000Z"
+      ]
+    }
+  },
+  {
+    "name": "made up, 3",
+    "puts": [
+      {
+        "schema": "some-ui.rust-round-log/1",
+        "id": "b-0",
+        "startedAt": "2026-11-01T05:15:00.000Z",
+        "cards": [],
+        "pinned": [],
+        "fromMyDesk": [
+          {
+            "at": "2026-11-01T05:25:00.000Z",
+            "pasted": "error[E0502]",
+            "note": "note-5"
+          }
+        ],
+        "tutorGuessedWrong": []
+      },
+      {
+        "schema": "some-ui.rust-round-log/1",
+        "id": "b-1",
+        "startedAt": "2026-11-04T23:42:00.000Z",
+        "cards": [
+          {
+            "round": "borrowing-01",
+            "card": "d",
+            "at": "2026-11-04T23:42:00.000Z",
+            "picked": null,
+            "note": null,
+            "refines": null,
+            "skipped": true,
+            "rustc": null
+          },
+          {
+            "round": "borrowing-01",
+            "card": "d",
+            "at": "2026-11-04T23:43:00.000Z",
+            "picked": null,
+            "note": "note-9",
+            "refines": "note-0",
+            "skipped": false,
+            "rustc": null
+          },
+          {
+            "round": "indexing-01",
+            "card": "a",
+            "at": "2026-11-04T23:44:00.000Z",
+            "picked": null,
+            "note": null,
+            "refines": null,
+            "skipped": false,
+            "rustc": null
+          }
+        ],
+        "pinned": [],
+        "fromMyDesk": [],
+        "tutorGuessedWrong": []
+      },
+      {
+        "schema": "some-ui.rust-round-log/1",
+        "id": "b-1",
+        "startedAt": "2026-11-04T23:42:00.000Z",
+        "cards": [
+          {
+            "round": "borrowing-01",
+            "card": "d",
+            "at": "2026-11-04T23:42:00.000Z",
+            "picked": null,
+            "note": null,
+            "refines": null,
+            "skipped": true,
+            "rustc": null
+          },
+          {
+            "round": "borrowing-01",
+            "card": "d",
+            "at": "2026-11-04T23:43:00.000Z",
+            "picked": null,
+            "note": "note-9",
+            "refines": "note-0",
+            "skipped": false,
+            "rustc": null
+          },
+          {
+            "round": "indexing-01",
+            "card": "a",
+            "at": "2026-11-04T23:44:00.000Z",
+            "picked": null,
+            "note": null,
+            "refines": null,
+            "skipped": false,
+            "rustc": null
+          },
+          {
+            "round": "indexing-01",
+            "card": "d",
+            "at": "2026-11-04T23:45:00.000Z",
+            "picked": null,
+            "note": "note-4",
+            "refines": null,
+            "skipped": false,
+            "rustc": null
+          },
+          {
+            "round": "indexing-02",
+            "card": "a",
+            "at": "2026-11-04T23:46:00.000Z",
+            "picked": null,
+            "note": null,
+            "refines": null,
+            "skipped": false,
+            "rustc": null
+          }
+        ],
+        "pinned": [],
+        "fromMyDesk": [
+          {
+            "at": "2026-11-04T23:52:00.000Z",
+            "pasted": "error[E0502]",
+            "note": "note-7"
+          }
+        ],
+        "tutorGuessedWrong": []
+      },
+      {
+        "schema": "some-ui.rust-round-log/1",
+        "id": "a-2",
+        "startedAt": "2026-10-30T11:33:00.000Z",
+        "cards": [
+          {
+            "round": "indexing-01",
+            "card": "c",
+            "at": "2026-10-30T11:33:00.000Z",
+            "picked": null,
+            "note": "note-3",
+            "refines": null,
+            "skipped": false,
+            "rustc": null
+          },
+          {
+            "round": "indexing-02",
+            "card": "c",
+            "at": "2026-10-30T11:34:00.000Z",
+            "picked": null,
+            "note": "note-9",
+            "refines": "note-4",
+            "skipped": false,
+            "rustc": null
+          },
+          {
+            "round": "indexing-01",
+            "card": "c",
+            "at": "2026-10-30T11:35:00.000Z",
+            "picked": null,
+            "note": "note-11",
+            "refines": "note-11",
+            "skipped": false,
+            "rustc": null
+          }
+        ],
+        "pinned": [],
+        "fromMyDesk": [
+          {
+            "at": "2026-10-30T11:43:00.000Z",
+            "pasted": "error[E0502]",
+            "note": "note-3"
+          }
+        ],
+        "tutorGuessedWrong": []
+      },
+      {
+        "schema": "some-ui.rust-round-log/1",
+        "id": "a-3",
+        "startedAt": "2026-10-30T23:42:00.000Z",
+        "cards": [
+          {
+            "round": "indexing-01",
+            "card": "b",
+            "at": "2026-10-30T23:42:00.000Z",
+            "picked": null,
+            "note": "note-5",
+            "refines": null,
+            "skipped": false,
+            "rustc": null
+          }
+        ],
+        "pinned": [],
+        "fromMyDesk": [],
+        "tutorGuessedWrong": []
+      },
+      {
+        "schema": "some-ui.rust-round-log/1",
+        "id": "a-3",
+        "startedAt": "2026-10-30T23:42:00.000Z",
+        "cards": [
+          {
+            "round": "indexing-01",
+            "card": "b",
+            "at": "2026-10-30T23:42:00.000Z",
+            "picked": null,
+            "note": "note-5",
+            "refines": null,
+            "skipped": false,
+            "rustc": null
+          },
+          {
+            "round": "indexing-01",
+            "card": "d",
+            "at": "2026-10-30T23:43:00.000Z",
+            "picked": null,
+            "note": "note-11",
+            "refines": null,
+            "skipped": false,
+            "rustc": null
+          },
+          {
+            "round": "indexing-01",
+            "card": "c",
+            "at": "2026-10-30T23:44:00.000Z",
+            "picked": null,
+            "note": "note-11",
+            "refines": null,
+            "skipped": true,
+            "rustc": null
+          },
+          {
+            "round": "borrowing-01",
+            "card": "d",
+            "at": "2026-10-30T23:45:00.000Z",
+            "picked": null,
+            "note": "note-3",
+            "refines": "note-10",
+            "skipped": false,
+            "rustc": null
+          },
+          {
+            "round": "indexing-02",
+            "card": "d",
+            "at": "2026-10-30T23:46:00.000Z",
+            "picked": null,
+            "note": null,
+            "refines": "note-1",
+            "skipped": false,
+            "rustc": null
+          }
+        ],
+        "pinned": [],
+        "fromMyDesk": [],
+        "tutorGuessedWrong": []
+      },
+      {
+        "schema": "some-ui.rust-round-log/1",
+        "id": "a-4",
+        "startedAt": "2026-11-02T12:58:00.000Z",
+        "cards": [
+          {
+            "round": "borrowing-01",
+            "card": "d",
+            "at": "2026-11-02T12:58:00.000Z",
+            "picked": null,
+            "note": "note-8",
+            "refines": null,
+            "skipped": false,
+            "rustc": null
+          },
+          {
+            "round": "borrowing-01",
+            "card": "d",
+            "at": "2026-11-02T12:59:00.000Z",
+            "picked": null,
+            "note": "note-5",
+            "refines": null,
+            "skipped": false,
+            "rustc": null
+          },
+          {
+            "round": "indexing-01",
+            "card": "c",
+            "at": "2026-11-02T13:00:00.000Z",
+            "picked": null,
+            "note": "note-11",
+            "refines": null,
+            "skipped": true,
+            "rustc": null
+          },
+          {
+            "round": "indexing-01",
+            "card": "d",
+            "at": "2026-11-02T13:01:00.000Z",
+            "picked": null,
+            "note": null,
+            "refines": null,
+            "skipped": false,
+            "rustc": null
+          }
+        ],
+        "pinned": [],
+        "fromMyDesk": [
+          {
+            "at": "2026-11-02T13:08:00.000Z",
+            "pasted": "error[E0502]",
+            "note": "note-9"
+          }
+        ],
+        "tutorGuessedWrong": []
+      }
+    ],
+    "answer": {
+      "cards": [
+        {
+          "round": "borrowing-01",
+          "card": "d",
+          "lastAt": "2026-11-04T23:43:00.000Z"
+        },
+        {
+          "round": "indexing-01",
+          "card": "a",
+          "lastAt": "2026-11-04T23:44:00.000Z"
+        },
+        {
+          "round": "indexing-01",
+          "card": "b",
+          "lastAt": "2026-10-30T23:42:00.000Z"
+        },
+        {
+          "round": "indexing-01",
+          "card": "c",
+          "lastAt": "2026-11-02T13:00:00.000Z"
+        },
+        {
+          "round": "indexing-01",
+          "card": "d",
+          "lastAt": "2026-11-04T23:45:00.000Z"
+        },
+        {
+          "round": "indexing-02",
+          "card": "a",
+          "lastAt": "2026-11-04T23:46:00.000Z"
+        },
+        {
+          "round": "indexing-02",
+          "card": "c",
+          "lastAt": "2026-10-30T11:34:00.000Z"
+        },
+        {
+          "round": "indexing-02",
+          "card": "d",
+          "lastAt": "2026-10-30T23:46:00.000Z"
+        }
+      ],
+      "notes": [
+        "note-0",
+        "note-1",
+        "note-10",
+        "note-11",
+        "note-3",
+        "note-4",
+        "note-5",
+        "note-7",
+        "note-8",
+        "note-9"
+      ],
+      "pastes": [
+        "2026-10-30T11:43:00.000Z",
+        "2026-11-01T05:25:00.000Z",
+        "2026-11-02T13:08:00.000Z",
+        "2026-11-04T23:52:00.000Z"
+      ]
+    }
+  },
+  {
+    "name": "made up, 4",
+    "puts": [
+      {
+        "schema": "some-ui.rust-round-log/1",
+        "id": "a-0",
+        "startedAt": "2026-10-31T03:20:00.000Z",
+        "cards": [],
+        "pinned": [],
+        "fromMyDesk": [
+          {
+            "at": "2026-10-31T03:30:00.000Z",
+            "pasted": "error[E0502]",
+            "note": null
+          },
+          {
+            "at": "2026-10-31T03:31:00.000Z",
+            "pasted": "error[E0502]",
+            "note": "note-4"
+          }
+        ],
+        "tutorGuessedWrong": []
+      },
+      {
+        "schema": "some-ui.rust-round-log/1",
+        "id": "a-1",
+        "startedAt": "2026-10-30T18:27:00.000Z",
+        "cards": [],
+        "pinned": [],
+        "fromMyDesk": [],
+        "tutorGuessedWrong": []
+      },
+      {
+        "schema": "some-ui.rust-round-log/1",
+        "id": "a-2",
+        "startedAt": "2026-10-31T12:03:00.000Z",
+        "cards": [
+          {
+            "round": "indexing-02",
+            "card": "c",
+            "at": "2026-10-31T12:03:00.000Z",
+            "picked": null,
+            "note": null,
+            "refines": null,
+            "skipped": false,
+            "rustc": null
+          }
+        ],
+        "pinned": [],
+        "fromMyDesk": [
+          {
+            "at": "2026-10-31T12:13:00.000Z",
+            "pasted": "error[E0502]",
+            "note": "note-6"
+          }
+        ],
+        "tutorGuessedWrong": []
+      }
+    ],
+    "answer": {
+      "cards": [
+        {
+          "round": "indexing-02",
+          "card": "c",
+          "lastAt": "2026-10-31T12:03:00.000Z"
+        }
+      ],
+      "notes": ["note-4", "note-6"],
+      "pastes": [
+        "2026-10-31T03:30:00.000Z",
+        "2026-10-31T03:31:00.000Z",
+        "2026-10-31T12:13:00.000Z"
+      ]
+    }
+  },
+  {
+    "name": "made up, 5",
+    "puts": [
+      {
+        "schema": "some-ui.rust-round-log/1",
+        "id": "b-0",
+        "startedAt": "2026-11-04T06:07:00.000Z",
+        "cards": [
+          {
+            "round": "indexing-02",
+            "card": "d",
+            "at": "2026-11-04T06:07:00.000Z",
+            "picked": null,
+            "note": "note-11",
+            "refines": null,
+            "skipped": false,
+            "rustc": null
+          }
+        ],
+        "pinned": [],
+        "fromMyDesk": [],
+        "tutorGuessedWrong": []
+      },
+      {
+        "schema": "some-ui.rust-round-log/1",
+        "id": "b-0",
+        "startedAt": "2026-11-04T06:07:00.000Z",
+        "cards": [
+          {
+            "round": "indexing-02",
+            "card": "d",
+            "at": "2026-11-04T06:07:00.000Z",
+            "picked": null,
+            "note": "note-11",
+            "refines": null,
+            "skipped": false,
+            "rustc": null
+          },
+          {
+            "round": "borrowing-01",
+            "card": "a",
+            "at": "2026-11-04T06:08:00.000Z",
+            "picked": null,
+            "note": null,
+            "refines": null,
+            "skipped": false,
+            "rustc": null
+          },
+          {
+            "round": "borrowing-01",
+            "card": "c",
+            "at": "2026-11-04T06:09:00.000Z",
+            "picked": null,
+            "note": "note-11",
+            "refines": "note-7",
+            "skipped": false,
+            "rustc": null
+          }
+        ],
+        "pinned": [],
+        "fromMyDesk": [
+          {
+            "at": "2026-11-04T06:17:00.000Z",
+            "pasted": "error[E0502]",
+            "note": "note-10"
+          }
+        ],
+        "tutorGuessedWrong": []
+      }
+    ],
+    "answer": {
+      "cards": [
+        {
+          "round": "borrowing-01",
+          "card": "a",
+          "lastAt": "2026-11-04T06:08:00.000Z"
+        },
+        {
+          "round": "borrowing-01",
+          "card": "c",
+          "lastAt": "2026-11-04T06:09:00.000Z"
+        },
+        {
+          "round": "indexing-02",
+          "card": "d",
+          "lastAt": "2026-11-04T06:07:00.000Z"
+        }
+      ],
+      "notes": ["note-10", "note-11", "note-7"],
+      "pastes": ["2026-11-04T06:17:00.000Z"]
+    }
+  },
+  {
+    "name": "made up, 6",
+    "puts": [
+      {
+        "schema": "some-ui.rust-round-log/1",
+        "id": "b-0",
+        "startedAt": "2026-11-03T02:56:00.000Z",
+        "cards": [
+          {
+            "round": "indexing-01",
+            "card": "c",
+            "at": "2026-11-03T02:56:00.000Z",
+            "picked": null,
+            "note": "note-9",
+            "refines": "note-4",
+            "skipped": false,
+            "rustc": null
+          }
+        ],
+        "pinned": [],
+        "fromMyDesk": [
+          {
+            "at": "2026-11-03T03:06:00.000Z",
+            "pasted": "error[E0502]",
+            "note": null
+          },
+          {
+            "at": "2026-11-03T03:07:00.000Z",
+            "pasted": "error[E0502]",
+            "note": null
+          }
+        ],
+        "tutorGuessedWrong": []
+      },
+      {
+        "schema": "some-ui.rust-round-log/1",
+        "id": "b-1",
+        "startedAt": "2026-11-06T03:57:00.000Z",
+        "cards": [
+          {
+            "round": "indexing-02",
+            "card": "c",
+            "at": "2026-11-06T03:57:00.000Z",
+            "picked": null,
+            "note": "note-2",
+            "refines": null,
+            "skipped": false,
+            "rustc": null
+          }
+        ],
+        "pinned": [],
+        "fromMyDesk": [],
+        "tutorGuessedWrong": []
+      },
+      {
+        "schema": "some-ui.rust-round-log/1",
+        "id": "a-2",
+        "startedAt": "2026-11-05T14:54:00.000Z",
+        "cards": [
+          {
+            "round": "indexing-01",
+            "card": "c",
+            "at": "2026-11-05T14:54:00.000Z",
+            "picked": null,
+            "note": "note-9",
+            "refines": null,
+            "skipped": false,
+            "rustc": null
+          },
+          {
+            "round": "borrowing-01",
+            "card": "d",
+            "at": "2026-11-05T14:55:00.000Z",
+            "picked": null,
+            "note": "note-3",
+            "refines": null,
+            "skipped": false,
+            "rustc": null
+          },
+          {
+            "round": "borrowing-01",
+            "card": "a",
+            "at": "2026-11-05T14:56:00.000Z",
+            "picked": null,
+            "note": null,
+            "refines": null,
+            "skipped": true,
+            "rustc": null
+          }
+        ],
+        "pinned": [],
+        "fromMyDesk": [],
+        "tutorGuessedWrong": []
+      },
+      {
+        "schema": "some-ui.rust-round-log/1",
+        "id": "a-3",
+        "startedAt": "2026-11-01T03:02:00.000Z",
+        "cards": [],
+        "pinned": [],
+        "fromMyDesk": [],
+        "tutorGuessedWrong": []
+      }
+    ],
+    "answer": {
+      "cards": [
+        {
+          "round": "borrowing-01",
+          "card": "a",
+          "lastAt": "2026-11-05T14:56:00.000Z"
+        },
+        {
+          "round": "borrowing-01",
+          "card": "d",
+          "lastAt": "2026-11-05T14:55:00.000Z"
+        },
+        {
+          "round": "indexing-01",
+          "card": "c",
+          "lastAt": "2026-11-05T14:54:00.000Z"
+        },
+        {
+          "round": "indexing-02",
+          "card": "c",
+          "lastAt": "2026-11-06T03:57:00.000Z"
+        }
+      ],
+      "notes": ["note-2", "note-3", "note-4", "note-9"],
+      "pastes": ["2026-11-03T03:06:00.000Z", "2026-11-03T03:07:00.000Z"]
+    }
+  },
+  {
+    "name": "made up, 7",
+    "puts": [
+      {
+        "schema": "some-ui.rust-round-log/1",
+        "id": "a-0",
+        "startedAt": "2026-11-05T08:50:00.000Z",
+        "cards": [
+          {
+            "round": "indexing-02",
+            "card": "d",
+            "at": "2026-11-05T08:50:00.000Z",
+            "picked": null,
+            "note": "note-1",
+            "refines": null,
+            "skipped": false,
+            "rustc": null
+          },
+          {
+            "round": "indexing-02",
+            "card": "d",
+            "at": "2026-11-05T08:51:00.000Z",
+            "picked": null,
+            "note": "note-10",
+            "refines": null,
+            "skipped": true,
+            "rustc": null
+          },
+          {
+            "round": "borrowing-01",
+            "card": "c",
+            "at": "2026-11-05T08:52:00.000Z",
+            "picked": null,
+            "note": "note-8",
+            "refines": "note-8",
+            "skipped": true,
+            "rustc": null
+          },
+          {
+            "round": "indexing-01",
+            "card": "b",
+            "at": "2026-11-05T08:53:00.000Z",
+            "picked": null,
+            "note": "note-0",
+            "refines": null,
+            "skipped": false,
+            "rustc": null
+          },
+          {
+            "round": "indexing-01",
+            "card": "d",
+            "at": "2026-11-05T08:54:00.000Z",
+            "picked": null,
+            "note": "note-3",
+            "refines": null,
+            "skipped": false,
+            "rustc": null
+          }
+        ],
+        "pinned": [],
+        "fromMyDesk": [
+          {
+            "at": "2026-11-05T09:00:00.000Z",
+            "pasted": "error[E0502]",
+            "note": null
+          }
+        ],
+        "tutorGuessedWrong": []
+      },
+      {
+        "schema": "some-ui.rust-round-log/1",
+        "id": "b-1",
+        "startedAt": "2026-11-03T07:51:00.000Z",
+        "cards": [],
+        "pinned": [],
+        "fromMyDesk": [],
+        "tutorGuessedWrong": []
+      },
+      {
+        "schema": "some-ui.rust-round-log/1",
+        "id": "a-2",
+        "startedAt": "2026-11-06T06:32:00.000Z",
+        "cards": [
+          {
+            "round": "indexing-01",
+            "card": "a",
+            "at": "2026-11-06T06:32:00.000Z",
+            "picked": null,
+            "note": "note-9",
+            "refines": "note-1",
+            "skipped": false,
+            "rustc": null
+          }
+        ],
+        "pinned": [],
+        "fromMyDesk": [],
+        "tutorGuessedWrong": []
+      },
+      {
+        "schema": "some-ui.rust-round-log/1",
+        "id": "a-2",
+        "startedAt": "2026-11-06T06:32:00.000Z",
+        "cards": [
+          {
+            "round": "indexing-01",
+            "card": "a",
+            "at": "2026-11-06T06:32:00.000Z",
+            "picked": null,
+            "note": "note-9",
+            "refines": "note-1",
+            "skipped": false,
+            "rustc": null
+          },
+          {
+            "round": "borrowing-01",
+            "card": "c",
+            "at": "2026-11-06T06:33:00.000Z",
+            "picked": null,
+            "note": "note-6",
+            "refines": null,
+            "skipped": true,
+            "rustc": null
+          },
+          {
+            "round": "indexing-02",
+            "card": "a",
+            "at": "2026-11-06T06:34:00.000Z",
+            "picked": null,
+            "note": "note-3",
+            "refines": null,
+            "skipped": false,
+            "rustc": null
+          },
+          {
+            "round": "borrowing-01",
+            "card": "b",
+            "at": "2026-11-06T06:35:00.000Z",
+            "picked": null,
+            "note": "note-4",
+            "refines": "note-7",
+            "skipped": false,
+            "rustc": null
+          },
+          {
+            "round": "indexing-01",
+            "card": "c",
+            "at": "2026-11-06T06:36:00.000Z",
+            "picked": null,
+            "note": "note-3",
+            "refines": null,
+            "skipped": false,
+            "rustc": null
+          }
+        ],
+        "pinned": [],
+        "fromMyDesk": [
+          {
+            "at": "2026-11-06T06:42:00.000Z",
+            "pasted": "error[E0502]",
+            "note": null
+          },
+          {
+            "at": "2026-11-06T06:43:00.000Z",
+            "pasted": "error[E0502]",
+            "note": "note-2"
+          }
+        ],
+        "tutorGuessedWrong": []
+      },
+      {
+        "schema": "some-ui.rust-round-log/1",
+        "id": "b-3",
+        "startedAt": "2026-11-02T00:13:00.000Z",
+        "cards": [
+          {
+            "round": "indexing-01",
+            "card": "d",
+            "at": "2026-11-02T00:13:00.000Z",
+            "picked": null,
+            "note": "note-1",
+            "refines": null,
+            "skipped": false,
+            "rustc": null
+          }
+        ],
+        "pinned": [],
+        "fromMyDesk": [
+          {
+            "at": "2026-11-02T00:23:00.000Z",
+            "pasted": "error[E0502]",
+            "note": null
+          }
+        ],
+        "tutorGuessedWrong": []
+      },
+      {
+        "schema": "some-ui.rust-round-log/1",
+        "id": "a-4",
+        "startedAt": "2026-10-31T10:38:00.000Z",
+        "cards": [
+          {
+            "round": "borrowing-01",
+            "card": "c",
+            "at": "2026-10-31T10:38:00.000Z",
+            "picked": null,
+            "note": "note-7",
+            "refines": null,
+            "skipped": false,
+            "rustc": null
+          },
+          {
+            "round": "indexing-01",
+            "card": "b",
+            "at": "2026-10-31T10:39:00.000Z",
+            "picked": null,
+            "note": "note-10",
+            "refines": null,
+            "skipped": false,
+            "rustc": null
+          }
+        ],
+        "pinned": [],
+        "fromMyDesk": [],
+        "tutorGuessedWrong": []
+      },
+      {
+        "schema": "some-ui.rust-round-log/1",
+        "id": "a-4",
+        "startedAt": "2026-10-31T10:38:00.000Z",
+        "cards": [
+          {
+            "round": "borrowing-01",
+            "card": "c",
+            "at": "2026-10-31T10:38:00.000Z",
+            "picked": null,
+            "note": "note-7",
+            "refines": null,
+            "skipped": false,
+            "rustc": null
+          },
+          {
+            "round": "indexing-01",
+            "card": "b",
+            "at": "2026-10-31T10:39:00.000Z",
+            "picked": null,
+            "note": "note-10",
+            "refines": null,
+            "skipped": false,
+            "rustc": null
+          },
+          {
+            "round": "indexing-02",
+            "card": "d",
+            "at": "2026-10-31T10:40:00.000Z",
+            "picked": null,
+            "note": "note-5",
+            "refines": null,
+            "skipped": true,
+            "rustc": null
+          },
+          {
+            "round": "indexing-01",
+            "card": "b",
+            "at": "2026-10-31T10:41:00.000Z",
+            "picked": null,
+            "note": null,
+            "refines": null,
+            "skipped": false,
+            "rustc": null
+          }
+        ],
+        "pinned": [],
+        "fromMyDesk": [
+          {
+            "at": "2026-10-31T10:48:00.000Z",
+            "pasted": "error[E0502]",
+            "note": "note-5"
+          }
+        ],
+        "tutorGuessedWrong": []
+      }
+    ],
+    "answer": {
+      "cards": [
+        {
+          "round": "borrowing-01",
+          "card": "b",
+          "lastAt": "2026-11-06T06:35:00.000Z"
+        },
+        {
+          "round": "borrowing-01",
+          "card": "c",
+          "lastAt": "2026-11-06T06:33:00.000Z"
+        },
+        {
+          "round": "indexing-01",
+          "card": "a",
+          "lastAt": "2026-11-06T06:32:00.000Z"
+        },
+        {
+          "round": "indexing-01",
+          "card": "b",
+          "lastAt": "2026-11-05T08:53:00.000Z"
+        },
+        {
+          "round": "indexing-01",
+          "card": "c",
+          "lastAt": "2026-11-06T06:36:00.000Z"
+        },
+        {
+          "round": "indexing-01",
+          "card": "d",
+          "lastAt": "2026-11-05T08:54:00.000Z"
+        },
+        {
+          "round": "indexing-02",
+          "card": "a",
+          "lastAt": "2026-11-06T06:34:00.000Z"
+        },
+        {
+          "round": "indexing-02",
+          "card": "d",
+          "lastAt": "2026-11-05T08:51:00.000Z"
+        }
+      ],
+      "notes": [
+        "note-0",
+        "note-1",
+        "note-10",
+        "note-2",
+        "note-3",
+        "note-4",
+        "note-5",
+        "note-6",
+        "note-7",
+        "note-8",
+        "note-9"
+      ],
+      "pastes": [
+        "2026-10-31T10:48:00.000Z",
+        "2026-11-02T00:23:00.000Z",
+        "2026-11-05T09:00:00.000Z",
+        "2026-11-06T06:42:00.000Z",
+        "2026-11-06T06:43:00.000Z"
+      ]
+    }
+  },
+  {
+    "name": "made up, 8",
+    "puts": [
+      {
+        "schema": "some-ui.rust-round-log/1",
+        "id": "b-0",
+        "startedAt": "2026-10-30T13:15:00.000Z",
+        "cards": [
+          {
+            "round": "indexing-02",
+            "card": "b",
+            "at": "2026-10-30T13:15:00.000Z",
+            "picked": null,
+            "note": null,
+            "refines": null,
+            "skipped": false,
+            "rustc": null
+          },
+          {
+            "round": "indexing-01",
+            "card": "b",
+            "at": "2026-10-30T13:16:00.000Z",
+            "picked": null,
+            "note": null,
+            "refines": null,
+            "skipped": false,
+            "rustc": null
+          },
+          {
+            "round": "borrowing-01",
+            "card": "b",
+            "at": "2026-10-30T13:17:00.000Z",
+            "picked": null,
+            "note": "note-3",
+            "refines": null,
+            "skipped": true,
+            "rustc": null
+          }
+        ],
+        "pinned": [],
+        "fromMyDesk": [
+          {
+            "at": "2026-10-30T13:25:00.000Z",
+            "pasted": "error[E0502]",
+            "note": "note-4"
+          }
+        ],
+        "tutorGuessedWrong": []
+      },
+      {
+        "schema": "some-ui.rust-round-log/1",
+        "id": "a-1",
+        "startedAt": "2026-11-03T11:05:00.000Z",
+        "cards": [
+          {
+            "round": "indexing-01",
+            "card": "c",
+            "at": "2026-11-03T11:05:00.000Z",
+            "picked": null,
+            "note": null,
+            "refines": null,
+            "skipped": false,
+            "rustc": null
+          }
+        ],
+        "pinned": [],
+        "fromMyDesk": [],
+        "tutorGuessedWrong": []
+      },
+      {
+        "schema": "some-ui.rust-round-log/1",
+        "id": "a-1",
+        "startedAt": "2026-11-03T11:05:00.000Z",
+        "cards": [
+          {
+            "round": "indexing-01",
+            "card": "c",
+            "at": "2026-11-03T11:05:00.000Z",
+            "picked": null,
+            "note": null,
+            "refines": null,
+            "skipped": false,
+            "rustc": null
+          },
+          {
+            "round": "indexing-02",
+            "card": "a",
+            "at": "2026-11-03T11:06:00.000Z",
+            "picked": null,
+            "note": "note-7",
+            "refines": null,
+            "skipped": true,
+            "rustc": null
+          },
+          {
+            "round": "borrowing-01",
+            "card": "d",
+            "at": "2026-11-03T11:07:00.000Z",
+            "picked": null,
+            "note": null,
+            "refines": null,
+            "skipped": false,
+            "rustc": null
+          }
+        ],
+        "pinned": [],
+        "fromMyDesk": [
+          {
+            "at": "2026-11-03T11:15:00.000Z",
+            "pasted": "error[E0502]",
+            "note": null
+          }
+        ],
+        "tutorGuessedWrong": []
+      },
+      {
+        "schema": "some-ui.rust-round-log/1",
+        "id": "b-2",
+        "startedAt": "2026-11-03T09:39:00.000Z",
+        "cards": [
+          {
+            "round": "indexing-02",
+            "card": "c",
+            "at": "2026-11-03T09:39:00.000Z",
+            "picked": null,
+            "note": "note-0",
+            "refines": null,
+            "skipped": true,
+            "rustc": null
+          }
+        ],
+        "pinned": [],
+        "fromMyDesk": [],
+        "tutorGuessedWrong": []
+      },
+      {
+        "schema": "some-ui.rust-round-log/1",
+        "id": "b-2",
+        "startedAt": "2026-11-03T09:39:00.000Z",
+        "cards": [
+          {
+            "round": "indexing-02",
+            "card": "c",
+            "at": "2026-11-03T09:39:00.000Z",
+            "picked": null,
+            "note": "note-0",
+            "refines": null,
+            "skipped": true,
+            "rustc": null
+          },
+          {
+            "round": "indexing-01",
+            "card": "d",
+            "at": "2026-11-03T09:40:00.000Z",
+            "picked": null,
+            "note": "note-1",
+            "refines": null,
+            "skipped": false,
+            "rustc": null
+          },
+          {
+            "round": "borrowing-01",
+            "card": "b",
+            "at": "2026-11-03T09:41:00.000Z",
+            "picked": null,
+            "note": "note-2",
+            "refines": null,
+            "skipped": false,
+            "rustc": null
+          },
+          {
+            "round": "borrowing-01",
+            "card": "d",
+            "at": "2026-11-03T09:42:00.000Z",
+            "picked": null,
+            "note": "note-4",
+            "refines": null,
+            "skipped": false,
+            "rustc": null
+          },
+          {
+            "round": "indexing-02",
+            "card": "c",
+            "at": "2026-11-03T09:43:00.000Z",
+            "picked": null,
+            "note": "note-9",
+            "refines": "note-6",
+            "skipped": false,
+            "rustc": null
+          },
+          {
+            "round": "indexing-02",
+            "card": "d",
+            "at": "2026-11-03T09:44:00.000Z",
+            "picked": null,
+            "note": "note-7",
+            "refines": null,
+            "skipped": true,
+            "rustc": null
+          }
+        ],
+        "pinned": [],
+        "fromMyDesk": [
+          {
+            "at": "2026-11-03T09:49:00.000Z",
+            "pasted": "error[E0502]",
+            "note": "note-4"
+          }
+        ],
+        "tutorGuessedWrong": []
+      },
+      {
+        "schema": "some-ui.rust-round-log/1",
+        "id": "b-3",
+        "startedAt": "2026-11-02T10:29:00.000Z",
+        "cards": [
+          {
+            "round": "indexing-01",
+            "card": "b",
+            "at": "2026-11-02T10:29:00.000Z",
+            "picked": null,
+            "note": "note-5",
+            "refines": "note-1",
+            "skipped": true,
+            "rustc": null
+          }
+        ],
+        "pinned": [],
+        "fromMyDesk": [],
+        "tutorGuessedWrong": []
+      }
+    ],
+    "answer": {
+      "cards": [
+        {
+          "round": "borrowing-01",
+          "card": "b",
+          "lastAt": "2026-11-03T09:41:00.000Z"
+        },
+        {
+          "round": "borrowing-01",
+          "card": "d",
+          "lastAt": "2026-11-03T11:07:00.000Z"
+        },
+        {
+          "round": "indexing-01",
+          "card": "b",
+          "lastAt": "2026-11-02T10:29:00.000Z"
+        },
+        {
+          "round": "indexing-01",
+          "card": "c",
+          "lastAt": "2026-11-03T11:05:00.000Z"
+        },
+        {
+          "round": "indexing-01",
+          "card": "d",
+          "lastAt": "2026-11-03T09:40:00.000Z"
+        },
+        {
+          "round": "indexing-02",
+          "card": "a",
+          "lastAt": "2026-11-03T11:06:00.000Z"
+        },
+        {
+          "round": "indexing-02",
+          "card": "b",
+          "lastAt": "2026-10-30T13:15:00.000Z"
+        },
+        {
+          "round": "indexing-02",
+          "card": "c",
+          "lastAt": "2026-11-03T09:43:00.000Z"
+        },
+        {
+          "round": "indexing-02",
+          "card": "d",
+          "lastAt": "2026-11-03T09:44:00.000Z"
+        }
+      ],
+      "notes": [
+        "note-0",
+        "note-1",
+        "note-2",
+        "note-3",
+        "note-4",
+        "note-5",
+        "note-6",
+        "note-7",
+        "note-9"
+      ],
+      "pastes": [
+        "2026-10-30T13:25:00.000Z",
+        "2026-11-03T09:49:00.000Z",
+        "2026-11-03T11:15:00.000Z"
+      ]
+    }
+  },
+  {
+    "name": "made up, 9",
+    "puts": [
+      {
+        "schema": "some-ui.rust-round-log/1",
+        "id": "a-0",
+        "startedAt": "2026-11-01T02:12:00.000Z",
+        "cards": [
+          {
+            "round": "indexing-01",
+            "card": "b",
+            "at": "2026-11-01T02:12:00.000Z",
+            "picked": null,
+            "note": "note-0",
+            "refines": null,
+            "skipped": true,
+            "rustc": null
+          }
+        ],
+        "pinned": [],
+        "fromMyDesk": [],
+        "tutorGuessedWrong": []
+      },
+      {
+        "schema": "some-ui.rust-round-log/1",
+        "id": "a-0",
+        "startedAt": "2026-11-01T02:12:00.000Z",
+        "cards": [
+          {
+            "round": "indexing-01",
+            "card": "b",
+            "at": "2026-11-01T02:12:00.000Z",
+            "picked": null,
+            "note": "note-0",
+            "refines": null,
+            "skipped": true,
+            "rustc": null
+          },
+          {
+            "round": "indexing-02",
+            "card": "c",
+            "at": "2026-11-01T02:13:00.000Z",
+            "picked": null,
+            "note": "note-2",
+            "refines": null,
+            "skipped": false,
+            "rustc": null
+          }
+        ],
+        "pinned": [],
+        "fromMyDesk": [
+          {
+            "at": "2026-11-01T02:22:00.000Z",
+            "pasted": "error[E0502]",
+            "note": null
+          },
+          {
+            "at": "2026-11-01T02:23:00.000Z",
+            "pasted": "error[E0502]",
+            "note": "note-0"
+          }
+        ],
+        "tutorGuessedWrong": []
+      },
+      {
+        "schema": "some-ui.rust-round-log/1",
+        "id": "a-1",
+        "startedAt": "2026-10-30T11:24:00.000Z",
+        "cards": [
+          {
+            "round": "borrowing-01",
+            "card": "d",
+            "at": "2026-10-30T11:24:00.000Z",
+            "picked": null,
+            "note": null,
+            "refines": "note-5",
+            "skipped": false,
+            "rustc": null
+          },
+          {
+            "round": "indexing-01",
+            "card": "d",
+            "at": "2026-10-30T11:25:00.000Z",
+            "picked": null,
+            "note": "note-9",
+            "refines": null,
+            "skipped": true,
+            "rustc": null
+          }
+        ],
+        "pinned": [],
+        "fromMyDesk": [],
+        "tutorGuessedWrong": []
+      },
+      {
+        "schema": "some-ui.rust-round-log/1",
+        "id": "a-1",
+        "startedAt": "2026-10-30T11:24:00.000Z",
+        "cards": [
+          {
+            "round": "borrowing-01",
+            "card": "d",
+            "at": "2026-10-30T11:24:00.000Z",
+            "picked": null,
+            "note": null,
+            "refines": "note-5",
+            "skipped": false,
+            "rustc": null
+          },
+          {
+            "round": "indexing-01",
+            "card": "d",
+            "at": "2026-10-30T11:25:00.000Z",
+            "picked": null,
+            "note": "note-9",
+            "refines": null,
+            "skipped": true,
+            "rustc": null
+          },
+          {
+            "round": "indexing-02",
+            "card": "c",
+            "at": "2026-10-30T11:26:00.000Z",
+            "picked": null,
+            "note": "note-2",
+            "refines": null,
+            "skipped": false,
+            "rustc": null
+          }
+        ],
+        "pinned": [],
+        "fromMyDesk": [],
+        "tutorGuessedWrong": []
+      },
+      {
+        "schema": "some-ui.rust-round-log/1",
+        "id": "a-2",
+        "startedAt": "2026-11-04T19:12:00.000Z",
+        "cards": [
+          {
+            "round": "borrowing-01",
+            "card": "d",
+            "at": "2026-11-04T19:12:00.000Z",
+            "picked": null,
+            "note": "note-0",
+            "refines": "note-10",
+            "skipped": false,
+            "rustc": null
+          }
+        ],
+        "pinned": [],
+        "fromMyDesk": [],
+        "tutorGuessedWrong": []
+      },
+      {
+        "schema": "some-ui.rust-round-log/1",
+        "id": "a-2",
+        "startedAt": "2026-11-04T19:12:00.000Z",
+        "cards": [
+          {
+            "round": "borrowing-01",
+            "card": "d",
+            "at": "2026-11-04T19:12:00.000Z",
+            "picked": null,
+            "note": "note-0",
+            "refines": "note-10",
+            "skipped": false,
+            "rustc": null
+          },
+          {
+            "round": "borrowing-01",
+            "card": "a",
+            "at": "2026-11-04T19:13:00.000Z",
+            "picked": null,
+            "note": null,
+            "refines": null,
+            "skipped": false,
+            "rustc": null
+          },
+          {
+            "round": "indexing-02",
+            "card": "d",
+            "at": "2026-11-04T19:14:00.000Z",
+            "picked": null,
+            "note": "note-4",
+            "refines": null,
+            "skipped": false,
+            "rustc": null
+          }
+        ],
+        "pinned": [],
+        "fromMyDesk": [
+          {
+            "at": "2026-11-04T19:22:00.000Z",
+            "pasted": "error[E0502]",
+            "note": "note-9"
+          }
+        ],
+        "tutorGuessedWrong": []
+      },
+      {
+        "schema": "some-ui.rust-round-log/1",
+        "id": "b-3",
+        "startedAt": "2026-11-05T15:03:00.000Z",
+        "cards": [
+          {
+            "round": "indexing-01",
+            "card": "c",
+            "at": "2026-11-05T15:03:00.000Z",
+            "picked": null,
+            "note": "note-4",
+            "refines": null,
+            "skipped": false,
+            "rustc": null
+          },
+          {
+            "round": "indexing-01",
+            "card": "b",
+            "at": "2026-11-05T15:04:00.000Z",
+            "picked": null,
+            "note": "note-7",
+            "refines": null,
+            "skipped": false,
+            "rustc": null
+          },
+          {
+            "round": "indexing-02",
+            "card": "c",
+            "at": "2026-11-05T15:05:00.000Z",
+            "picked": null,
+            "note": "note-5",
+            "refines": null,
+            "skipped": false,
+            "rustc": null
+          },
+          {
+            "round": "indexing-02",
+            "card": "d",
+            "at": "2026-11-05T15:06:00.000Z",
+            "picked": null,
+            "note": "note-8",
+            "refines": "note-11",
+            "skipped": false,
+            "rustc": null
+          },
+          {
+            "round": "indexing-01",
+            "card": "a",
+            "at": "2026-11-05T15:07:00.000Z",
+            "picked": null,
+            "note": "note-4",
+            "refines": null,
+            "skipped": false,
+            "rustc": null
+          }
+        ],
+        "pinned": [],
+        "fromMyDesk": [
+          {
+            "at": "2026-11-05T15:13:00.000Z",
+            "pasted": "error[E0502]",
+            "note": "note-0"
+          }
+        ],
+        "tutorGuessedWrong": []
+      },
+      {
+        "schema": "some-ui.rust-round-log/1",
+        "id": "b-4",
+        "startedAt": "2026-11-04T20:50:00.000Z",
+        "cards": [
+          {
+            "round": "indexing-02",
+            "card": "b",
+            "at": "2026-11-04T20:50:00.000Z",
+            "picked": null,
+            "note": null,
+            "refines": null,
+            "skipped": true,
+            "rustc": null
+          },
+          {
+            "round": "indexing-01",
+            "card": "a",
+            "at": "2026-11-04T20:51:00.000Z",
+            "picked": null,
+            "note": "note-9",
+            "refines": "note-1",
+            "skipped": false,
+            "rustc": null
+          },
+          {
+            "round": "indexing-01",
+            "card": "b",
+            "at": "2026-11-04T20:52:00.000Z",
+            "picked": null,
+            "note": "note-10",
+            "refines": null,
+            "skipped": false,
+            "rustc": null
+          },
+          {
+            "round": "borrowing-01",
+            "card": "a",
+            "at": "2026-11-04T20:53:00.000Z",
+            "picked": null,
+            "note": "note-7",
+            "refines": null,
+            "skipped": false,
+            "rustc": null
+          }
+        ],
+        "pinned": [],
+        "fromMyDesk": [
+          {
+            "at": "2026-11-04T21:00:00.000Z",
+            "pasted": "error[E0502]",
+            "note": "note-2"
+          },
+          {
+            "at": "2026-11-04T21:01:00.000Z",
+            "pasted": "error[E0502]",
+            "note": null
+          }
+        ],
+        "tutorGuessedWrong": []
+      }
+    ],
+    "answer": {
+      "cards": [
+        {
+          "round": "borrowing-01",
+          "card": "a",
+          "lastAt": "2026-11-04T20:53:00.000Z"
+        },
+        {
+          "round": "borrowing-01",
+          "card": "d",
+          "lastAt": "2026-11-04T19:12:00.000Z"
+        },
+        {
+          "round": "indexing-01",
+          "card": "a",
+          "lastAt": "2026-11-05T15:07:00.000Z"
+        },
+        {
+          "round": "indexing-01",
+          "card": "b",
+          "lastAt": "2026-11-05T15:04:00.000Z"
+        },
+        {
+          "round": "indexing-01",
+          "card": "c",
+          "lastAt": "2026-11-05T15:03:00.000Z"
+        },
+        {
+          "round": "indexing-01",
+          "card": "d",
+          "lastAt": "2026-10-30T11:25:00.000Z"
+        },
+        {
+          "round": "indexing-02",
+          "card": "b",
+          "lastAt": "2026-11-04T20:50:00.000Z"
+        },
+        {
+          "round": "indexing-02",
+          "card": "c",
+          "lastAt": "2026-11-05T15:05:00.000Z"
+        },
+        {
+          "round": "indexing-02",
+          "card": "d",
+          "lastAt": "2026-11-05T15:06:00.000Z"
+        }
+      ],
+      "notes": [
+        "note-0",
+        "note-1",
+        "note-10",
+        "note-11",
+        "note-2",
+        "note-4",
+        "note-5",
+        "note-7",
+        "note-8",
+        "note-9"
+      ],
+      "pastes": [
+        "2026-11-01T02:22:00.000Z",
+        "2026-11-01T02:23:00.000Z",
+        "2026-11-04T19:22:00.000Z",
+        "2026-11-04T21:00:00.000Z",
+        "2026-11-04T21:01:00.000Z",
+        "2026-11-05T15:13:00.000Z"
+      ]
+    }
+  },
+  {
+    "name": "made up, 10",
+    "puts": [
+      {
+        "schema": "some-ui.rust-round-log/1",
+        "id": "a-0",
+        "startedAt": "2026-11-03T09:02:00.000Z",
+        "cards": [
+          {
+            "round": "indexing-01",
+            "card": "a",
+            "at": "2026-11-03T09:02:00.000Z",
+            "picked": null,
+            "note": null,
+            "refines": null,
+            "skipped": false,
+            "rustc": null
+          },
+          {
+            "round": "indexing-02",
+            "card": "c",
+            "at": "2026-11-03T09:03:00.000Z",
+            "picked": null,
+            "note": null,
+            "refines": null,
+            "skipped": false,
+            "rustc": null
+          },
+          {
+            "round": "indexing-02",
+            "card": "c",
+            "at": "2026-11-03T09:04:00.000Z",
+            "picked": null,
+            "note": "note-10",
+            "refines": null,
+            "skipped": false,
+            "rustc": null
+          }
+        ],
+        "pinned": [],
+        "fromMyDesk": [],
+        "tutorGuessedWrong": []
+      },
+      {
+        "schema": "some-ui.rust-round-log/1",
+        "id": "a-0",
+        "startedAt": "2026-11-03T09:02:00.000Z",
+        "cards": [
+          {
+            "round": "indexing-01",
+            "card": "a",
+            "at": "2026-11-03T09:02:00.000Z",
+            "picked": null,
+            "note": null,
+            "refines": null,
+            "skipped": false,
+            "rustc": null
+          },
+          {
+            "round": "indexing-02",
+            "card": "c",
+            "at": "2026-11-03T09:03:00.000Z",
+            "picked": null,
+            "note": null,
+            "refines": null,
+            "skipped": false,
+            "rustc": null
+          },
+          {
+            "round": "indexing-02",
+            "card": "c",
+            "at": "2026-11-03T09:04:00.000Z",
+            "picked": null,
+            "note": "note-10",
+            "refines": null,
+            "skipped": false,
+            "rustc": null
+          },
+          {
+            "round": "borrowing-01",
+            "card": "d",
+            "at": "2026-11-03T09:05:00.000Z",
+            "picked": null,
+            "note": null,
+            "refines": null,
+            "skipped": false,
+            "rustc": null
+          },
+          {
+            "round": "indexing-02",
+            "card": "c",
+            "at": "2026-11-03T09:06:00.000Z",
+            "picked": null,
+            "note": "note-4",
+            "refines": null,
+            "skipped": true,
+            "rustc": null
+          },
+          {
+            "round": "indexing-01",
+            "card": "c",
+            "at": "2026-11-03T09:07:00.000Z",
+            "picked": null,
+            "note": "note-7",
+            "refines": null,
+            "skipped": false,
+            "rustc": null
+          }
+        ],
+        "pinned": [],
+        "fromMyDesk": [
+          {
+            "at": "2026-11-03T09:12:00.000Z",
+            "pasted": "error[E0502]",
+            "note": "note-3"
+          }
+        ],
+        "tutorGuessedWrong": []
+      },
+      {
+        "schema": "some-ui.rust-round-log/1",
+        "id": "a-1",
+        "startedAt": "2026-11-05T16:54:00.000Z",
+        "cards": [
+          {
+            "round": "borrowing-01",
+            "card": "b",
+            "at": "2026-11-05T16:54:00.000Z",
+            "picked": null,
+            "note": "note-4",
+            "refines": null,
+            "skipped": false,
+            "rustc": null
+          }
+        ],
+        "pinned": [],
+        "fromMyDesk": [],
+        "tutorGuessedWrong": []
+      },
+      {
+        "schema": "some-ui.rust-round-log/1",
+        "id": "a-1",
+        "startedAt": "2026-11-05T16:54:00.000Z",
+        "cards": [
+          {
+            "round": "borrowing-01",
+            "card": "b",
+            "at": "2026-11-05T16:54:00.000Z",
+            "picked": null,
+            "note": "note-4",
+            "refines": null,
+            "skipped": false,
+            "rustc": null
+          },
+          {
+            "round": "indexing-02",
+            "card": "c",
+            "at": "2026-11-05T16:55:00.000Z",
+            "picked": null,
+            "note": "note-3",
+            "refines": null,
+            "skipped": false,
+            "rustc": null
+          },
+          {
+            "round": "borrowing-01",
+            "card": "b",
+            "at": "2026-11-05T16:56:00.000Z",
+            "picked": null,
+            "note": "note-3",
+            "refines": null,
+            "skipped": false,
+            "rustc": null
+          },
+          {
+            "round": "indexing-02",
+            "card": "c",
+            "at": "2026-11-05T16:57:00.000Z",
+            "picked": null,
+            "note": null,
+            "refines": null,
+            "skipped": false,
+            "rustc": null
+          },
+          {
+            "round": "indexing-01",
+            "card": "a",
+            "at": "2026-11-05T16:58:00.000Z",
+            "picked": null,
+            "note": null,
+            "refines": null,
+            "skipped": false,
+            "rustc": null
+          },
+          {
+            "round": "indexing-02",
+            "card": "d",
+            "at": "2026-11-05T16:59:00.000Z",
+            "picked": null,
+            "note": "note-1",
+            "refines": null,
+            "skipped": false,
+            "rustc": null
+          }
+        ],
+        "pinned": [],
+        "fromMyDesk": [],
+        "tutorGuessedWrong": []
+      },
+      {
+        "schema": "some-ui.rust-round-log/1",
+        "id": "b-2",
+        "startedAt": "2026-11-05T15:39:00.000Z",
+        "cards": [],
+        "pinned": [],
+        "fromMyDesk": [
+          {
+            "at": "2026-11-05T15:49:00.000Z",
+            "pasted": "error[E0502]",
+            "note": null
+          },
+          {
+            "at": "2026-11-05T15:50:00.000Z",
+            "pasted": "error[E0502]",
+            "note": "note-6"
+          }
+        ],
+        "tutorGuessedWrong": []
+      },
+      {
+        "schema": "some-ui.rust-round-log/1",
+        "id": "a-3",
+        "startedAt": "2026-11-04T18:36:00.000Z",
+        "cards": [
+          {
+            "round": "indexing-01",
+            "card": "a",
+            "at": "2026-11-04T18:36:00.000Z",
+            "picked": null,
+            "note": "note-6",
+            "refines": null,
+            "skipped": false,
+            "rustc": null
+          }
+        ],
+        "pinned": [],
+        "fromMyDesk": [],
+        "tutorGuessedWrong": []
+      },
+      {
+        "schema": "some-ui.rust-round-log/1",
+        "id": "a-3",
+        "startedAt": "2026-11-04T18:36:00.000Z",
+        "cards": [
+          {
+            "round": "indexing-01",
+            "card": "a",
+            "at": "2026-11-04T18:36:00.000Z",
+            "picked": null,
+            "note": "note-6",
+            "refines": null,
+            "skipped": false,
+            "rustc": null
+          },
+          {
+            "round": "indexing-01",
+            "card": "c",
+            "at": "2026-11-04T18:37:00.000Z",
+            "picked": null,
+            "note": "note-11",
+            "refines": null,
+            "skipped": false,
+            "rustc": null
+          },
+          {
+            "round": "borrowing-01",
+            "card": "c",
+            "at": "2026-11-04T18:38:00.000Z",
+            "picked": null,
+            "note": "note-1",
+            "refines": null,
+            "skipped": false,
+            "rustc": null
+          }
+        ],
+        "pinned": [],
+        "fromMyDesk": [
+          {
+            "at": "2026-11-04T18:46:00.000Z",
+            "pasted": "error[E0502]",
+            "note": "note-3"
+          }
+        ],
+        "tutorGuessedWrong": []
+      },
+      {
+        "schema": "some-ui.rust-round-log/1",
+        "id": "a-4",
+        "startedAt": "2026-10-30T17:04:00.000Z",
+        "cards": [
+          {
+            "round": "indexing-01",
+            "card": "b",
+            "at": "2026-10-30T17:04:00.000Z",
+            "picked": null,
+            "note": null,
+            "refines": null,
+            "skipped": false,
+            "rustc": null
+          },
+          {
+            "round": "indexing-01",
+            "card": "a",
+            "at": "2026-10-30T17:05:00.000Z",
+            "picked": null,
+            "note": "note-5",
+            "refines": null,
+            "skipped": false,
+            "rustc": null
+          },
+          {
+            "round": "borrowing-01",
+            "card": "a",
+            "at": "2026-10-30T17:06:00.000Z",
+            "picked": null,
+            "note": "note-10",
+            "refines": "note-4",
+            "skipped": false,
+            "rustc": null
+          }
+        ],
+        "pinned": [],
+        "fromMyDesk": [],
+        "tutorGuessedWrong": []
+      },
+      {
+        "schema": "some-ui.rust-round-log/1",
+        "id": "b-5",
+        "startedAt": "2026-11-02T00:25:00.000Z",
+        "cards": [],
+        "pinned": [],
+        "fromMyDesk": [],
+        "tutorGuessedWrong": []
+      }
+    ],
+    "answer": {
+      "cards": [
+        {
+          "round": "borrowing-01",
+          "card": "a",
+          "lastAt": "2026-10-30T17:06:00.000Z"
+        },
+        {
+          "round": "borrowing-01",
+          "card": "b",
+          "lastAt": "2026-11-05T16:56:00.000Z"
+        },
+        {
+          "round": "borrowing-01",
+          "card": "c",
+          "lastAt": "2026-11-04T18:38:00.000Z"
+        },
+        {
+          "round": "borrowing-01",
+          "card": "d",
+          "lastAt": "2026-11-03T09:05:00.000Z"
+        },
+        {
+          "round": "indexing-01",
+          "card": "a",
+          "lastAt": "2026-11-05T16:58:00.000Z"
+        },
+        {
+          "round": "indexing-01",
+          "card": "b",
+          "lastAt": "2026-10-30T17:04:00.000Z"
+        },
+        {
+          "round": "indexing-01",
+          "card": "c",
+          "lastAt": "2026-11-04T18:37:00.000Z"
+        },
+        {
+          "round": "indexing-02",
+          "card": "c",
+          "lastAt": "2026-11-05T16:57:00.000Z"
+        },
+        {
+          "round": "indexing-02",
+          "card": "d",
+          "lastAt": "2026-11-05T16:59:00.000Z"
+        }
+      ],
+      "notes": [
+        "note-1",
+        "note-10",
+        "note-11",
+        "note-3",
+        "note-4",
+        "note-5",
+        "note-6",
+        "note-7"
+      ],
+      "pastes": [
+        "2026-11-03T09:12:00.000Z",
+        "2026-11-04T18:46:00.000Z",
+        "2026-11-05T15:49:00.000Z",
+        "2026-11-05T15:50:00.000Z"
+      ]
+    }
+  }
+]
