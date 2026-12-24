@@ -686,7 +686,7 @@ mod tests {
 		pool
 	}
 
-	fn summary<'a>(body: &'a [u8], at: &'static str) -> Response<'a> {
+	fn summary<'a>(body: &'a [u8], at: &'a str) -> Response<'a> {
 		Response {
 			fetched: Fetched::Summary(GAME),
 			url: "https://site.api.espn.com/apis/site/v2/sports/football/nfl/summary?event=401873010",
@@ -1111,6 +1111,48 @@ mod tests {
 		assert_eq!(second, ReadBack { kept: 2, after: None });
 		assert_eq!(sqlx::query_as::<_, (i64, bool, Option<i64>)>(rows).fetch_all(&mut *conn).await.unwrap(), kept);
 		assert_eq!(read_states(&mut conn, 0, 2).await.unwrap(), ReadBack { kept: 0, after: None }, "each once");
+	}
+
+	/// The answer that first leaves a play out, and the one that lists it again,
+	/// are known by the play log, so the same ones are once the answers between
+	/// have gone.
+	#[tokio::test]
+	async fn the_proof_keeps_what_shows_a_play_withdrawn_after_others_have_gone() {
+		let pool = pool().await;
+		for (minute, listed) in [&[0][..], &[0, 1], &[0, 1, 2], &[0, 2], &[0, 2, 3], &[0, 1, 2, 3], &[0, 1, 2, 3, 4]]
+			.into_iter()
+			.enumerate()
+		{
+			let mut page: serde_json::Value = serde_json::from_slice(FINAL).unwrap();
+			let mut first = page["drives"]["previous"][0].clone();
+			let all: Vec<_> = page["drives"]["previous"]
+				.as_array()
+				.unwrap()
+				.iter()
+				.flat_map(|drive| drive["plays"].as_array().unwrap())
+				.collect();
+			first["plays"] = listed.iter().map(|play| all[*play].clone()).collect();
+			page["drives"]["previous"] = serde_json::Value::Array(vec![first]);
+			let at = ["2026-10-23T01:0", &minute.to_string(), ":00.000Z"].concat();
+			keep_one(&pool, &summary(page.to_string().as_bytes(), &at)).await;
+		}
+		let mut conn = pool.acquire().await.unwrap();
+		let shows: Vec<String> = sqlx::query_scalar("SELECT sha256 FROM game_feed_response WHERE response_id IN (4, 6) ORDER BY response_id")
+			.fetch_all(&mut *conn)
+			.await
+			.unwrap();
+		let proof = prove(&mut conn).await.unwrap();
+		assert!(proof.holds() && proof.in_part == shows, "{proof:?}");
+		sqlx::raw_sql(
+			"DROP TRIGGER game_feed_body_no_delete; PRAGMA foreign_keys = OFF;
+			 DELETE FROM game_feed_body WHERE sha256 IN (SELECT sha256 FROM game_feed_response WHERE response_id IN (2, 3, 5))",
+		)
+		.execute(&mut *conn)
+		.await
+		.unwrap();
+		let after = prove(&mut conn).await.unwrap();
+		assert_eq!((after.checked, after.holds()), (4, true), "{after:?}");
+		assert_eq!((after.in_part, after.unread), (proof.in_part, proof.unread));
 	}
 
 	/// A play revised and revised back is three rows: with the last one lost,

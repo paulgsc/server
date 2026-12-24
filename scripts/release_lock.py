@@ -12,6 +12,7 @@ with the right answer (docs/release.md, "Invariants").
     python3 scripts/release_lock.py                # reconcile deploy/home/release.json
     python3 scripts/release_lock.py --third-party  # refresh the third-party pins only
     python3 scripts/release_lock.py --third-party-due  # `due` or `not due`: git alone
+    python3 scripts/release_lock.py --leaves-open <sha>  # why the open release stays as it is, or nothing
     python3 scripts/release_lock.py --self-test
 
 Where "newest published" comes from, per followed service (`SOURCES`):
@@ -51,6 +52,14 @@ What it never does:
 - **Moves an entry backwards in serial**: `serial` rises once, from main's,
   when anything changes; `server_commit` is main's commit it formed on.
 
+**When what it formed waits** (`--leaves-open`, RL13, #1739). A release that
+differs from the one already proposed only in render (`WAITS`) does not
+replace one still in its checks, nor is it proposed while a server image is
+being published or another pull request is armed to merge. Nothing records
+the wait: the render is still Docker Hub's newest, so the run that any merge
+to main, the release's failed check or the publish's end starts reads it
+again (`leaves`, and release-lock.yml's `on:`).
+
 It prints one line per change for the release pull request. Exit status: 0,
 whether or not anything changed (the workflow reads the file); 2 when a
 source cannot be read, so the run fails loudly and the next one tries again.
@@ -61,15 +70,18 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import re
 import subprocess
 import sys
+import time
 import unittest
 import urllib.error
 import urllib.parse
 import urllib.request
 from collections.abc import Callable
 from dataclasses import dataclass
+from datetime import datetime, timezone
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
@@ -155,6 +167,19 @@ THIRD_PARTY = frozenset(
         "redisinsight",
     }
 )
+# What waits for a release already in its checks (RL13, #1739): some-ui
+# publishes render on nearly every merge, faster than the checks finish.
+WAITS = frozenset({"render"})
+RELEASE_BRANCH = "automation/release"
+# How long a release may be in its checks, a publish be running or a pull
+# request be armed before it is taken as stuck and no longer waited on. PR
+# gate fails a run an hour old.
+WAIT_LIMIT_SECONDS = 90 * 60
+# How long main must have been still before render alone is proposed: the next
+# pull request was armed 33 to 137 seconds after a merge (2026-12-24), later
+# than the merge's own run looks.
+SETTLE_SECONDS = 4 * 60
+PASSING = frozenset({"success", "skipped", "neutral"})
 # `[host[:port]/]path:tag[@digest]`; the tag is what follows the last colon
 # after the last slash, so a registry's port is never read as one.
 # How long a third-party digest stays before a refresh is due (C120's
@@ -375,6 +400,122 @@ def refresh_third_party(release: dict, world: World, server_commit: str, names: 
     return {"serial": int(release["serial"]) + 1, "server_commit": server_commit, "services": services}, said
 
 
+@dataclass(frozen=True)
+class Open:
+    """The open release pull request: its one commit, and its head's workflow runs."""
+
+    base: str  # the commit it was formed on
+    formed_at: float
+    release: dict
+    runs: list[dict]
+
+
+def moved(before: dict, after: dict) -> set[str]:
+    """The services whose image differs between two releases."""
+    old, new = before["services"], after["services"]
+    return {name for name in old.keys() | new.keys() if old.get(name) != new.get(name)}
+
+
+def failed(runs: list[dict]) -> bool:
+    """Whether any workflow's latest run ended without passing (one being re-run has not ended)."""
+    latest: dict[str, dict] = {}
+    for run in sorted(runs, key=lambda run: run["id"]):
+        latest[run["path"]] = run
+    return any(run["status"] == "completed" and run["conclusion"] not in PASSING for run in latest.values())
+
+
+# What `leaves` begins its reason with when the open release, if any, is to be
+# disarmed: it gives way to what it waits for.
+WAITING = "waiting: "
+# What `why_left` answers, with the seconds, when the run is to look again then.
+SETTLE = "settle: "
+
+
+def leaves(on_main: dict, formed: dict, main: str, opened: Open | None, ahead: str | None, now: float) -> str | None:
+    """Why the release just formed waits and what is proposed stays as it is; None to propose it (RL13).
+
+    `ahead` is what a release of render alone gives way to, if anything.
+    """
+    newer = moved(on_main if opened is None else opened.release, formed)
+    if not newer <= WAITS:
+        return None
+    if ahead and moved(on_main, formed) <= WAITS:
+        return WAITING + ahead
+    # main's ruleset merges only a branch that is up to date, so a release
+    # formed on an older main can never merge as it is.
+    if opened is None or opened.base != main:
+        return None
+    if failed(opened.runs):
+        return None if newer else "its checks failed and nothing newer is published: re-run them, or fix what failed"
+    # No run at all, or none that finishes: waiting would never end.
+    if not opened.runs or now - opened.formed_at > WAIT_LIMIT_SECONDS:
+        return None
+    if not newer:
+        return "it already names the newest of everything"
+    return f"it is in its checks and only {', '.join(sorted(newer))} is newer, which the next release takes once this one merges"
+
+
+def output(repo: Path, *command: str) -> str:
+    done = subprocess.run(command, cwd=repo, capture_output=True, text=True, check=False)
+    if done.returncode != 0:
+        raise Unreadable(f"{' '.join(command[:3])} failed: {done.stderr.strip()}")
+    return done.stdout
+
+
+def opened_at(repo: Path, head: str, slug: str) -> Open:
+    """The open release pull request's head, already fetched, and its runs (`gh`, the actions API)."""
+    base, stamp = output(repo, "git", "show", "-s", "--format=%P %ct", head).rsplit(" ", 1)
+    release = json.loads(output(repo, "git", "show", f"{head}:{RELEASE.relative_to(REPO_ROOT)}"))
+    runs = json.loads(output(repo, "gh", "api", f"repos/{slug}/actions/runs?head_sha={head}&per_page=100"))["workflow_runs"]
+    return Open(base, float(stamp), release, runs)
+
+
+def still_publishing(runs: list[dict], own: str, now: float) -> bool:
+    """Whether a server publish other than this run's own is unfinished, and not stuck."""
+    return any(
+        run["status"] != "completed" and str(run["id"]) != own and now - datetime.fromisoformat(run["created_at"]).timestamp() <= WAIT_LIMIT_SECONDS
+        for run in runs
+    )
+
+
+def armed(pulls: list[dict], now: float) -> int | None:
+    """An open pull request about to merge, other than the release, and not armed so long that it is stuck."""
+    for pull in pulls:
+        request = pull["autoMergeRequest"]
+        if request is None or pull["isDraft"] or pull["headRefName"] == RELEASE_BRANCH:
+            continue
+        if now - datetime.fromisoformat(request["enabledAt"]).timestamp() <= WAIT_LIMIT_SECONDS:
+            return pull["number"]
+    return None
+
+
+def gives_way_to(repo: Path, slug: str, now: float) -> str | None:
+    """What a release of render alone waits for: a server publish, or a pull request it would put behind main."""
+    publishes = json.loads(output(repo, "gh", "api", f"repos/{slug}/actions/workflows/publish-image-changesets.yml/runs?per_page=20"))["workflow_runs"]
+    if still_publishing(publishes, os.environ.get("GITHUB_RUN_ID", ""), now):
+        return "a server image is being published, and that run forms the release when it ends"
+    pulls = json.loads(output(repo, "gh", "pr", "list", "--repo", slug, "--base", "main", "--state", "open", "--limit", "100", "--json", "number,headRefName,isDraft,autoMergeRequest"))
+    number = armed(pulls, now)
+    return None if number is None else f"#{number} is armed to merge, and a release merging first would restart its checks"
+
+
+def settling(merged_at: float, now: float) -> int:
+    """Seconds left until main has been still long enough for the next pull request to be armed."""
+    return max(0, round(SETTLE_SECONDS - (now - merged_at)))
+
+
+def why_left(repo: Path, head: str, formed: dict) -> str | None:
+    slug, now = os.environ["GITHUB_REPOSITORY"], time.time()
+    on_main = json.loads(output(repo, "git", "show", f"HEAD:{RELEASE.relative_to(REPO_ROOT)}"))
+    # Read only for render alone, so a server release never waits on the answer.
+    alone = moved(on_main, formed) <= WAITS
+    ahead = gives_way_to(repo, slug, now) if alone else None
+    main_commit, merged_at = output(repo, "git", "show", "-s", "--format=%H %ct", "HEAD").split()
+    left = leaves(on_main, formed, main_commit, opened_at(repo, head, slug) if head else None, ahead, now)
+    wait = settling(float(merged_at), now) if alone else 0
+    return f"{SETTLE}{wait}" if left is None and wait else left
+
+
 def render(release: dict) -> str:
     """The release as R1 wrote it: one service per line, in name order."""
     services = release["services"]
@@ -392,6 +533,7 @@ def main() -> int:
     parser.add_argument("--release", type=Path, default=RELEASE)
     parser.add_argument("--third-party", action="store_true", help="refresh the third-party pins, and nothing else")
     parser.add_argument("--third-party-due", action="store_true", help="print `due` or `not due` for the third-party refresh, from git alone")
+    parser.add_argument("--leaves-open", metavar="SHA", help="print why the release just formed waits, or nothing when it is to be proposed; SHA is the open release pull request's head, empty when none is open")
     parser.add_argument("--self-test", action="store_true")
     args = parser.parse_args()
     if args.self_test:
@@ -401,6 +543,13 @@ def main() -> int:
         try:
             print("not due" if third_party_moved_since(REPO_ROOT, REFRESH_DAYS) else "due")
         except Unreadable as err:
+            print(f"release_lock: {err}", file=sys.stderr)
+            return 2
+        return 0
+    if args.leaves_open is not None:
+        try:
+            print(why_left(REPO_ROOT, args.leaves_open, json.loads(args.release.read_text())) or "")
+        except (Unreadable, KeyError, ValueError) as err:
             print(f"release_lock: {err}", file=sys.stderr)
             return 2
         return 0
@@ -613,6 +762,166 @@ class Tests(unittest.TestCase):
             # A hyphenated name, which the pattern escapes, counts.
             commit({"redis": {"image": f"redis:8.10@{DB}"}, "redis-exporter": {"image": f"oliver006/redis_exporter:v1@{DA}"}, "rust-runner": {"image": "pgathondu/rust-runner:b"}}, 2)
             self.assertTrue(third_party_moved_since(repo, 30, release), "redis-exporter moved 2 days ago: not due")
+
+    # RL13 (#1739). `now` is 1000 seconds, the open release formed at 0.
+    FOLLOWED = {"rust-runner": Changesets("rust-runner"), "render": Hub("pgathondu/render", COMMIT)}
+    CHECKING = [{"id": 1, "path": "lint.yml", "status": "completed", "conclusion": "success"}, {"id": 2, "path": "test.yml", "status": "in_progress", "conclusion": None}]
+    RED = [{"id": 1, "path": "lint.yml", "status": "completed", "conclusion": "failure"}]
+
+    def formed(self, release: dict, runner: tuple[str, str], render_: tuple[str, str]) -> dict:
+        seen = world({("pgathondu/rust-runner", runner[0]): runner[1]}, [changeset(runner[0], "rust-runner")], [A, B, C], {"pgathondu/render": [render_]})
+        return reconcile(release, seen, "m", self.FOLLOWED)[0]
+
+    def test_a_newer_render_alone_waits_for_the_release_in_checks_and_forms_the_next(self) -> None:
+        main = sample()
+        proposed = self.formed(main, (A, DA), (B, DB))
+        in_checks = Open("m1", 0, proposed, self.CHECKING)
+        later = self.formed(main, (A, DA), (C, DC))
+        self.assertIn("only render is newer", leaves(main, later, "m1", in_checks, None, 1000) or "")
+        # It merges: main is that release, nothing is open, and the render held forms the next.
+        after = self.formed(proposed, (A, DA), (C, DC))
+        self.assertEqual(moved(proposed, after), {"render"})
+        self.assertEqual(after["serial"], proposed["serial"] + 1)
+        self.assertIsNone(leaves(proposed, after, "m2", None, None, 1000))
+
+    def test_anything_but_render_replaces_the_release_in_checks_at_once(self) -> None:
+        main = sample()
+        in_checks = Open("m1", 0, self.formed(main, (A, DA), (B, DB)), self.CHECKING)
+        self.assertIsNone(leaves(main, self.formed(main, (C, DC), (B, DB)), "m1", in_checks, None, 1000))
+        self.assertIsNone(leaves(main, self.formed(main, (C, DC), (C, DC)), "m1", in_checks, "a publish", 1000), "even while another publishes")
+        # A server release open is never render alone, so a publish does not keep one that can't merge.
+        self.assertIsNone(leaves(main, self.formed(main, (A, DA), (C, DC)), "m2", in_checks, "a publish", 1000))
+        # RL8: an app move, render's included, replaces a third-party release not yet merged.
+        third_party = sample()
+        third_party["services"]["redis"]["image"] = f"redis:8.10@{DB}"
+        only_render = reconcile(main, world({}, [], [], {"pgathondu/render": [(C, DC)]}), "m", {"render": self.FOLLOWED["render"]})[0]
+        for ahead in (None, "a publish"):
+            self.assertIsNone(leaves(main, only_render, "m1", Open("m1", 0, third_party, self.CHECKING), ahead, 1000))
+
+    def test_a_release_that_cannot_merge_as_it_is_holds_nothing(self) -> None:
+        main = sample()
+        proposed, later = (self.formed(main, (A, DA), (tag, digest)) for tag, digest in ((B, DB), (C, DC)))
+        for why, opened, now in (
+            ("main moved, and the ruleset merges only an up-to-date branch", Open("m0", 0, proposed, self.CHECKING), 1000),
+            ("a check failed", Open("m1", 0, proposed, self.RED), 1000),
+            ("no check ever started", Open("m1", 0, proposed, []), 1000),
+            ("stuck past the limit", Open("m1", 0, proposed, self.CHECKING), WAIT_LIMIT_SECONDS + 1),
+        ):
+            self.assertIsNone(leaves(main, later, "m1", opened, None, now), why)
+
+    def test_a_failed_release_with_nothing_newer_is_not_formed_again(self) -> None:
+        """A failed check starts a run (release-lock.yml), so forming the same set again would loop."""
+        main = sample()
+        proposed = self.formed(main, (A, DA), (B, DB))
+        self.assertIn("checks failed", leaves(main, proposed, "m1", Open("m1", 0, proposed, self.RED), None, 1000) or "")
+        self.assertIsNotNone(leaves(main, proposed, "m1", Open("m1", 0, proposed, self.CHECKING), None, 1000), "nor one in its checks")
+
+    def test_a_check_being_re_run_has_not_failed(self) -> None:
+        again = {"id": 3, "path": "lint.yml", "status": "in_progress", "conclusion": None}
+        self.assertTrue(failed(self.RED))
+        self.assertFalse(failed([again, *self.RED]), "the latest run of each workflow counts")
+        self.assertTrue(failed([{**again, "status": "completed", "conclusion": "action_required"}]), "waiting on an approval")
+
+    def test_render_alone_gives_way_to_a_publish_and_to_an_armed_pull_request(self) -> None:
+        main = sample()
+        main["services"]["rust-runner"]["image"] = f"pgathondu/rust-runner:{A}@{DA}"
+        later = self.formed(main, (A, DA), (C, DC))
+        self.assertEqual(leaves(main, later, "m1", None, "a publish", 1000), WAITING + "a publish")
+        self.assertIsNone(leaves(main, later, "m1", None, None, 1000))
+        # One already open stays too, whatever its state, and is disarmed.
+        opened = Open("m0", 0, self.formed(main, (A, DA), (B, DB)), self.RED)
+        self.assertTrue((leaves(main, later, "m1", opened, "a publish", 1000) or "").startswith(WAITING))
+        run = {"id": 7, "status": "in_progress", "created_at": "1970-01-01T00:00:00Z"}
+        self.assertTrue(still_publishing([run], "8", 1000))
+        self.assertFalse(still_publishing([run], "7", 1000), "the publish that called this run has pushed its images")
+        self.assertFalse(still_publishing([run], "8", WAIT_LIMIT_SECONDS + 1), "stuck")
+        self.assertFalse(still_publishing([{**run, "status": "completed"}], "8", 1000))
+
+    def test_the_pull_request_given_way_to_is_armed_ready_and_not_stuck(self) -> None:
+        pull = {"number": 9, "headRefName": "claude/x", "isDraft": False, "autoMergeRequest": {"enabledAt": "1970-01-01T00:00:00Z"}}
+        self.assertEqual(armed([{**pull, "number": 8, "autoMergeRequest": None}, pull], 1000), 9)
+        self.assertIsNone(armed([{**pull, "isDraft": True}], 1000))
+        self.assertIsNone(armed([{**pull, "headRefName": RELEASE_BRANCH}], 1000), "never itself")
+        self.assertIsNone(armed([pull], WAIT_LIMIT_SECONDS + 1), "stuck")
+
+    def test_only_render_alone_reads_what_is_ahead_and_lets_main_settle(self) -> None:
+        from unittest import mock
+
+        main = sample()
+        now = time.time()
+        stamp = datetime.fromtimestamp(now, timezone.utc).isoformat()
+        pull = {"number": 9, "headRefName": "claude/x", "isDraft": False, "autoMergeRequest": {"enabledAt": stamp}}
+        publish = {"id": 7, "status": "in_progress", "created_at": stamp}
+
+        def answer(formed: dict, pulls: list[dict], publishes: list[dict], age: float) -> tuple[str | None, list[tuple[str, ...]]]:
+            asked: list[tuple[str, ...]] = []
+
+            def fake(_repo: Path, *command: str) -> str:
+                asked.append(command)
+                if command[:2] == ("gh", "pr"):
+                    return json.dumps(pulls)
+                if command[0] == "gh":
+                    return json.dumps({"workflow_runs": publishes})
+                return f"{A} {now - age}" if "-s" in command else render(main)
+
+            with mock.patch(f"{__name__}.output", fake), mock.patch.dict(os.environ, {"GITHUB_REPOSITORY": "o/r", "GITHUB_RUN_ID": "1"}):
+                return why_left(REPO_ROOT, "", formed), asked
+
+        only_render = json.loads(json.dumps(main))
+        only_render["services"]["render"]["image"] = f"pgathondu/render:{C}@{DC}"
+        for age in (40, 1000):
+            self.assertIn("#9 is armed", answer(only_render, [pull], [], age)[0] or "")
+        self.assertIn("being published", answer(only_render, [], [publish], 1000)[0] or "")
+        self.assertIsNone(answer(only_render, [], [], 1000)[0])
+        self.assertRegex(answer(only_render, [], [], 40)[0] or "", f"^{SETTLE}(199|200)$")
+        # A server image goes at once, whatever is ahead, and asks GitHub nothing.
+        left, asked = answer(self.formed(main, (A, DA), (C, DC)), [pull], [publish], 0)
+        self.assertIsNone(left)
+        self.assertFalse([command for command in asked if command[0] == "gh"])
+
+    def test_what_waited_has_a_run_that_forms_it(self) -> None:
+        """RL13: any merge to main, the release's failed check and a publish's end each start a run."""
+        workflows = REPO_ROOT / ".github" / "workflows"
+        lock = (workflows / "release-lock.yml").read_text()
+        self.assertIn("  push:\n    branches: [main]\n  #", lock, "any merge: no paths")
+
+        def heard(text: str) -> list[str]:
+            block = re.search(r"^  workflow_run:\n    workflows:\n((?:      - .+\n)+)", text, re.MULTILINE)
+            assert block is not None
+            return re.findall(r"- (.+)", block[1])
+
+        self.assertEqual(heard(lock), heard((workflows / "gate-verdict.yml").read_text()), "every workflow a pull request here runs")
+        self.assertIn("    types: [completed]\n    branches: [automation/release]\n", lock)
+        self.assertIn("""contains(fromJSON('["failure", "timed_out", "startup_failure"]'), github.event.workflow_run.conclusion)""", lock)
+        self.assertIn(f'case "$left" in "{WAITING}"*) arm=false ;; *) arm=true ;; esac', lock)
+        settle = re.search(r'if \[\[ "\$left" = "([^"]*)"\* \]\]; then\n(.*?)\n            fi\n', lock, re.DOTALL)
+        assert settle is not None
+        self.assertEqual(settle[1], SETTLE)
+        self.assertIn(f'sleep "${{left#"{SETTLE}"}}"\n', settle[2])
+        self.assertTrue(settle[2].endswith(" continue"), "it looks again")
+        self.assertIn('''elif [ "$ARM" = true ]; then
+            gh pr merge --auto --squash "$number"
+          elif [ "$armed" = true ]; then
+            gh pr merge --disable-auto "$number"''', lock)
+        self.assertIn(f"RELEASE_BRANCH: {RELEASE_BRANCH}\n", lock)
+        publish = (workflows / "publish-image-changesets.yml").read_text()
+        self.assertRegex(publish, r"\n  release:\n    needs: \[changesets, publish\]\n(    #.*\n)*    if: always\(\)\n    permissions:\n      actions: read\n")
+
+    def test_the_open_release_is_read_at_its_own_head(self) -> None:
+        from unittest import mock
+
+        asked = []
+
+        def answer(_repo: Path, *command: str) -> str:
+            asked.append(command)
+            if command[0] == "gh":
+                return json.dumps({"workflow_runs": self.RED})
+            return f"{A} 1000\n" if "-s" in command else render(sample())
+
+        with mock.patch(f"{__name__}.output", answer):
+            self.assertEqual(opened_at(REPO_ROOT, B, "o/r"), Open(A, 1000, sample(), self.RED))
+        self.assertIn(("gh", "api", f"repos/o/r/actions/runs?head_sha={B}&per_page=100"), asked)
+        self.assertIn(("git", "show", f"{B}:deploy/home/release.json"), asked)
 
     def test_a_repository_is_read_where_docker_pulls_it_from(self) -> None:
         self.assertEqual(located("redis"), (None, "library/redis"))

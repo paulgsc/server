@@ -134,7 +134,9 @@ What it can't see:
 README.md's steps for putting an older backup back move the `-wal` away and set every copy aside
 first, so nothing goes.
 
-Held by `infra/database-copy/copy.test.sh`, which CI runs in the image home runs.
+Held by `infra/database-copy/copy.test.sh`, whose parts (`copy.test/`) CI runs side by side in the
+image home runs (`run-tests.sh`), on each pull request that changes what they read
+(`scripts/test_inputs.py`).
 
 ## What is told
 

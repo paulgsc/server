@@ -1015,7 +1015,7 @@ mod tests {
 		let db = pool().await;
 		let plays = plays();
 		let third = third_long(&plays);
-		kept_game(&db, &third).await;
+		keep(&db, Fetched::Scoreboard, &week8(), wall(&third) - TimeDelta::hours(2)).await;
 		// The game live every 30 s for an hour either side, each a body of
 		// its own: the bite's own minutes among them.
 		for tick in -120..120 {
@@ -1034,7 +1034,7 @@ mod tests {
 		let mut conn = db.acquire().await.unwrap();
 		let plan = super::prune::plan(&mut conn, later).await.unwrap();
 		assert_eq!((plan.matches, plan.differ, plan.unplaced, plan.unreadable), (1, 0, 0, 0), "{plan}");
-		assert_eq!((plan.proof.summaries, plan.proof.checked, plan.holds()), (243, 243, true), "{plan}");
+		assert_eq!((plan.proof.summaries, plan.proof.checked, plan.holds()), (241, 241, true), "{plan}");
 		assert_eq!(plan.stays.bodies + plan.goes.bodies, held);
 		// Ten minutes of ticks, the newest before them, the newest of all,
 		// and the scoreboard.
@@ -1155,6 +1155,64 @@ mod tests {
 			// Eight hours either side is 96 of the 144.
 			assert!((40..=48).contains(&plan.goes.bodies), "{plan}");
 		}
+	}
+
+	/// An answer read only in part stays, and the run says why; and so does
+	/// one stamped before what came earlier, by a clock that was wrong.
+	#[tokio::test]
+	async fn what_was_read_in_part_or_stamped_wrong_stays() {
+		let third = third_long(&plays());
+		let t = wall(&third);
+		let now = t + TimeDelta::days(10);
+		let live: Value = serde_json::from_slice(&live_through(&third)).unwrap();
+		let mut unknown = live.clone();
+		unknown["header"]["competitions"][0]["status"]["type"]["state"] = json!("suspended");
+		let mut withdrawn = live.clone();
+		withdrawn["drives"]["previous"][0]["plays"].as_array_mut().unwrap().remove(0);
+		let whole = [live.clone(), live.clone(), live.clone()];
+		let mut goes = Vec::new();
+		// Three answers before the rest of the day, whole or not. Each of the
+		// second set stays, and so does the one after the play withdrawn, the
+		// first of the day, which lists it again.
+		for first in [whole, [live.clone(), unknown, withdrawn]] {
+			let db = pool().await;
+			for (second, page) in (0_u8..).zip(&first) {
+				let body = [page.to_string().into_bytes(), vec![b'\n'; usize::from(second) + 1]].concat();
+				keep(&db, Fetched::Summary(GAME), &body, t - TimeDelta::hours(14) + TimeDelta::seconds(second.into())).await;
+			}
+			kept_a_day_live(&db).await;
+			bite(&db, "n0", Some("in.third-long"), "offered", t + TimeDelta::hours(5), Some(0)).await;
+			let plan = super::prune::plan(&mut db.acquire().await.unwrap(), now).await.unwrap();
+			assert!(plan.holds(), "{plan}");
+			goes.push((plan.goes.bodies, plan.proof.in_part.len()));
+			if goes.len() == 2 {
+				let said: Vec<_> = plan.proof.unread.iter().map(|(what, held)| (what.as_str(), *held)).collect();
+				let (gone, again) = ("plays: one told before is gone", "plays: one that was gone is listed again");
+				let left = "competitor.possession: not taken when the game is not on";
+				assert_eq!(said, [(left, (1, 2)), (again, (1, 5)), (gone, (1, 3)), ("status.type.state: not known", (1, 2))], "{plan}");
+				assert!(
+					plan.to_string().contains("not read in 1 of them, answer 2 the first: status.type.state: not known"),
+					"{plan}"
+				);
+			}
+		}
+		assert_eq!(goes[0].1, 0);
+		assert_eq!(goes[1], (goes[0].0 - 3, 3));
+
+		// Another game, all stamped 1970 and then no more wrong. Its first
+		// gained the plays and its last is its newest: the one between stays
+		// only for being stamped before what came earlier.
+		let db = pool().await;
+		kept_a_day_live(&db).await;
+		bite(&db, "n0", Some("in.third-long"), "offered", t + TimeDelta::hours(5), Some(0)).await;
+		let before = super::prune::plan(&mut db.acquire().await.unwrap(), now).await.unwrap();
+		let other = live.to_string().replace(GAME, "401873099").into_bytes();
+		for minute in 0_u8..3 {
+			let page = [other.clone(), vec![b' '; usize::from(minute)]].concat();
+			keep(&db, Fetched::Summary("401873099"), &page, DateTime::UNIX_EPOCH + TimeDelta::minutes(minute.into())).await;
+		}
+		let plan = super::prune::plan(&mut db.acquire().await.unwrap(), now).await.unwrap();
+		assert_eq!((plan.holds(), plan.proof.in_part.len(), plan.stamped_back, plan.goes), (true, 0, 3, before.goes), "{plan}");
 	}
 
 	/// A bite home did not have when the answers went is matched as if they had
