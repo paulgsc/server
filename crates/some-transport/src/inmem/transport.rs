@@ -52,7 +52,9 @@ where
 	E: Clone + Send + Sync + 'static,
 {
 	main_sender: Sender<E>,
-	_keep_alive: async_broadcast::Receiver<E>, // Keep channel open
+	// Keeps the channel open. One for the transport and all its clones, and not
+	// counted among the receivers.
+	_keep_alive: Arc<async_broadcast::Receiver<E>>,
 	connection_channels: Arc<DashMap<String, Sender<E>>>,
 }
 
@@ -82,7 +84,7 @@ where
 
 		Self {
 			main_sender,
-			_keep_alive: keep_alive,
+			_keep_alive: Arc::new(keep_alive),
 			connection_channels: Arc::new(DashMap::new()),
 		}
 	}
@@ -149,7 +151,7 @@ where
 	}
 
 	fn total_receivers(&self) -> usize {
-		self.main_sender.receiver_count()
+		self.main_sender.receiver_count().saturating_sub(1)
 	}
 
 	fn is_closed(&self) -> bool {
@@ -269,6 +271,9 @@ mod tests {
 
 		let _rx3 = transport.subscribe().await;
 		assert_eq!(transport.total_receivers(), 3);
+
+		let _other = transport.clone();
+		assert_eq!(transport.total_receivers(), 3, "a clone listens to nothing");
 	}
 
 	#[tokio::test]

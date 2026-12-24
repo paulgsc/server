@@ -120,50 +120,47 @@ mod tests {
 	}
 
 	#[tokio::test]
+	#[ignore = "needs a NATS server on localhost:4222"]
 	async fn test_nats_receiver_recv() {
-		// This test requires a running NATS server
-		if let Ok(client) = async_nats::connect("nats://localhost:4222").await {
-			let sub = client.subscribe("test.subject").await.unwrap();
-			let receiver = NatsReceiver::<TestEvent>::new(sub);
-			let mut transport_rx = TransportReceiver::new(receiver);
+		let client = async_nats::connect("nats://localhost:4222").await.unwrap();
+		let sub = client.subscribe("test.subject").await.unwrap();
+		let receiver = NatsReceiver::<TestEvent>::new(sub);
+		let mut transport_rx = TransportReceiver::new(receiver);
 
-			let test_event = TestEvent {
-				id: 1,
-				message: "test".to_string(),
-			};
+		let test_event = TestEvent {
+			id: 1,
+			message: "test".to_string(),
+		};
 
-			let mut bytes = Vec::new();
-			test_event.encode(&mut bytes).unwrap();
-			client.publish("test.subject", bytes.into()).await.ok();
+		let mut bytes = Vec::new();
+		test_event.encode(&mut bytes).unwrap();
+		client.publish("test.subject", bytes.into()).await.ok();
 
-			// Give it time to arrive
-			tokio::time::sleep(tokio::time::Duration::from_millis(100)).await;
+		// Give it time to arrive
+		tokio::time::sleep(tokio::time::Duration::from_millis(100)).await;
 
-			if let Ok(event) = transport_rx.recv().await {
-				assert_eq!(event, test_event);
-			}
-		}
+		assert_eq!(transport_rx.recv().await.unwrap(), test_event);
 	}
 
 	#[tokio::test]
+	#[ignore = "needs a NATS server on localhost:4222"]
 	async fn test_nats_receiver_deserialization_error() {
-		if let Ok(client) = async_nats::connect("nats://localhost:4222").await {
-			let sub = client.subscribe("test.subject.bad").await.unwrap();
-			let receiver = NatsReceiver::<TestEvent>::new(sub);
-			let mut transport_rx = TransportReceiver::new(receiver);
+		let client = async_nats::connect("nats://localhost:4222").await.unwrap();
+		let sub = client.subscribe("test.subject.bad").await.unwrap();
+		let receiver = NatsReceiver::<TestEvent>::new(sub);
+		let mut transport_rx = TransportReceiver::new(receiver);
 
-			// Send invalid data
-			client.publish("test.subject.bad", "invalid data".into()).await.ok();
+		// Send invalid data
+		client.publish("test.subject.bad", "invalid data".into()).await.ok();
 
-			tokio::time::sleep(tokio::time::Duration::from_millis(100)).await;
+		tokio::time::sleep(tokio::time::Duration::from_millis(100)).await;
 
-			let result = transport_rx.recv().await;
-			assert!(result.is_err());
-			if let Err(TransportError::DeserializationError(_)) = result {
-				// Expected error type
-			} else {
-				panic!("Expected DeserializationError");
-			}
+		let result = transport_rx.recv().await;
+		assert!(result.is_err());
+		if let Err(TransportError::DeserializationError(_)) = result {
+			// Expected error type
+		} else {
+			panic!("Expected DeserializationError");
 		}
 	}
 
@@ -176,19 +173,19 @@ mod tests {
 	}
 
 	#[tokio::test]
+	#[ignore = "needs a NATS server on localhost:4222"]
 	async fn test_inner_access() {
-		if let Ok(client) = async_nats::connect("nats://localhost:4222").await {
-			let sub = client.subscribe("test.inner").await.unwrap();
-			let mut receiver = NatsReceiver::<TestEvent>::new(sub);
+		let client = async_nats::connect("nats://localhost:4222").await.unwrap();
+		let sub = client.subscribe("test.inner").await.unwrap();
+		let mut receiver = NatsReceiver::<TestEvent>::new(sub);
 
-			// Test inner() access
-			let _inner_ref = receiver.inner();
+		// Test inner() access
+		let _inner_ref = receiver.inner();
 
-			// Test inner_mut() access
-			let _inner_mut = receiver.inner_mut();
+		// Test inner_mut() access
+		let _inner_mut = receiver.inner_mut();
 
-			// Test into_inner() consumption
-			let _original = receiver.into_inner();
-		}
+		// Test into_inner() consumption
+		let _original = receiver.into_inner();
 	}
 }

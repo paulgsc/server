@@ -109,21 +109,19 @@ mod tests {
 	use super::*;
 
 	#[tokio::test]
+	#[ignore = "needs a NATS server on localhost:4222"]
 	async fn test_idempotent_connections() {
 		let pool = NatsConnectionPool::new();
 
 		// Connect twice to the same URL
-		let client1 = pool.get_or_connect("nats://localhost:4222").await;
-		let client2 = pool.get_or_connect("nats://localhost:4222").await;
+		let c1 = pool.get_or_connect("nats://localhost:4222").await.unwrap();
+		let c2 = pool.get_or_connect("nats://localhost:4222").await.unwrap();
 
-		// Both should succeed (assuming NATS is running)
-		if let (Ok(c1), Ok(c2)) = (client1, client2) {
-			// `Client` is an owned handle to a shared connection, so the pool
-			// hands back clones rather than a shared pointer. The server gives
-			// each distinct connection its own id, so a matching id is the
-			// cached connection being reused.
-			assert_eq!(c1.server_info().client_id, c2.server_info().client_id);
-		}
+		// `Client` is an owned handle to a shared connection, so the pool
+		// hands back clones rather than a shared pointer. The server gives
+		// each distinct connection its own id, so a matching id is the
+		// cached connection being reused.
+		assert_eq!(c1.server_info().client_id, c2.server_info().client_id);
 	}
 
 	#[tokio::test]
@@ -138,25 +136,25 @@ mod tests {
 	}
 
 	#[tokio::test]
+	#[ignore = "needs a NATS server on localhost:4222"]
 	async fn test_has_connection() {
 		let pool = NatsConnectionPool::new();
 
 		assert!(!pool.has_connection("nats://localhost:4222"));
 
-		let _ = pool.get_or_connect("nats://localhost:4222").await;
+		pool.get_or_connect("nats://localhost:4222").await.unwrap();
 
-		// May be true if connection succeeded
-		// (won't fail test if NATS isn't running)
+		assert!(pool.has_connection("nats://localhost:4222"));
 	}
 
 	#[tokio::test]
+	#[ignore = "needs a NATS server on localhost:4222"]
 	async fn test_remove_connection() {
 		let pool = NatsConnectionPool::new();
 
-		let _ = pool.get_or_connect("nats://localhost:4222").await;
+		pool.get_or_connect("nats://localhost:4222").await.unwrap();
 
-		let removed = pool.remove("nats://localhost:4222");
-		assert!(removed.is_some() || removed.is_none()); // Either outcome is valid
+		assert!(pool.remove("nats://localhost:4222").is_some());
 
 		assert!(!pool.has_connection("nats://localhost:4222"));
 	}

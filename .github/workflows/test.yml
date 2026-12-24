@@ -114,6 +114,12 @@ jobs:
     if: needs.determine_jobs.outputs.rust == 'true'
     env:
       DATABASE_URL: sqlite://${{ github.workspace }}/test.db
+    # For some-transport's tests alone (#1751): home's version of it.
+    services:
+      nats:
+        image: nats:2.15
+        ports:
+          - 4222:4222
     steps:
       - uses: actions/checkout@v5
         with:
@@ -176,6 +182,12 @@ jobs:
 
       - name: Run cargo check
         run: cargo check --workspace
+
+      # Those that need a server are `#[ignore]`d, so that `cargo test` without one
+      # says so, and does not call them passed. `--all-features` because no crate
+      # here turns `inmem` on, so the run below never builds it.
+      - name: Run the transport's tests against a NATS server
+        run: cargo test -p some-transport --all-features -- --include-ignored
 
       - name: Run tests
         run: cargo test --workspace --verbose
