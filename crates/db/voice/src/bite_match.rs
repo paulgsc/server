@@ -974,8 +974,12 @@ mod tests {
 		}
 	}
 
-	async fn rows(pool: &SqlitePool, table: &str) -> i64 {
-		sqlx::query_scalar(&["SELECT COUNT(*) FROM ", table].concat()).fetch_one(pool).await.unwrap()
+	async fn rows(pool: &SqlitePool, table: &'static str) -> i64 {
+		// Safe: `'static`, so `table` is a name this file writes.
+		sqlx::query_scalar(sqlx::AssertSqlSafe(["SELECT COUNT(*) FROM ", table].concat()))
+			.fetch_one(pool)
+			.await
+			.unwrap()
 	}
 
 	#[tokio::test]

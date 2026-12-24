@@ -367,8 +367,12 @@ mod tests {
 		.map(|(change, _)| change)
 	}
 
-	async fn count(pool: &SqlitePool, table: &str) -> i64 {
-		sqlx::query_scalar(&(String::from("SELECT COUNT(*) FROM ") + table)).fetch_one(pool).await.unwrap()
+	async fn count(pool: &SqlitePool, table: &'static str) -> i64 {
+		// Safe: `'static`, so `table` is a name this file writes.
+		sqlx::query_scalar(sqlx::AssertSqlSafe(String::from("SELECT COUNT(*) FROM ") + table))
+			.fetch_one(pool)
+			.await
+			.unwrap()
 	}
 
 	async fn ids(pool: &SqlitePool, subject: &str, sitting: &str) -> Vec<String> {
@@ -639,7 +643,11 @@ mod tests {
 		}
 		sqlx::query("DELETE FROM account WHERE subject_id = ?1").bind(A).execute(&pool).await.unwrap();
 		for table in ["studio_sitting_event", "studio_friction"] {
-			let left: Vec<String> = sqlx::query_scalar(&(String::from("SELECT subject_id FROM ") + table)).fetch_all(&pool).await.unwrap();
+			// Safe: `table` is from the list above.
+			let left: Vec<String> = sqlx::query_scalar(sqlx::AssertSqlSafe(String::from("SELECT subject_id FROM ") + table))
+				.fetch_all(&pool)
+				.await
+				.unwrap();
 			assert_eq!(left, [B], "{table}: A's record went with A's account, B's stayed");
 		}
 	}

@@ -81,20 +81,18 @@ pub async fn fetch_all_mood_events(pool: &SqlitePool) -> Result<Vec<MoodEvent>, 
 
 	let events = rows
 		.into_iter()
-		.map(|r| {
-			Ok::<MoodEvent, Error>(MoodEvent {
-				id: r.id.ok_or(Error::RowNotFound)?,
-				index: r.index_pos,
-				week: r.week,
-				label: r.label,
-				description: r.description,
-				team: r.team,
-				category: r.category,
-				delta: r.delta,
-				mood: r.mood,
-			})
+		.map(|r| MoodEvent {
+			id: r.id,
+			index: r.index_pos,
+			week: r.week,
+			label: r.label,
+			description: r.description,
+			team: r.team,
+			category: r.category,
+			delta: r.delta,
+			mood: r.mood,
 		})
-		.collect::<Result<Vec<_>, _>>()?;
+		.collect();
 
 	Ok(events)
 }
@@ -114,20 +112,18 @@ pub async fn fetch_by_week(pool: &SqlitePool, week: i64) -> Result<Vec<MoodEvent
 
 	let events = rows
 		.into_iter()
-		.map(|r| {
-			Ok::<MoodEvent, Error>(MoodEvent {
-				id: r.id.ok_or(Error::RowNotFound)?,
-				index: r.index_pos,
-				week: r.week,
-				label: r.label,
-				description: r.description,
-				team: r.team,
-				category: r.category,
-				delta: r.delta,
-				mood: r.mood,
-			})
+		.map(|r| MoodEvent {
+			id: r.id,
+			index: r.index_pos,
+			week: r.week,
+			label: r.label,
+			description: r.description,
+			team: r.team,
+			category: r.category,
+			delta: r.delta,
+			mood: r.mood,
 		})
-		.collect::<Result<Vec<_>, _>>()?;
+		.collect();
 
 	Ok(events)
 }
@@ -147,20 +143,18 @@ pub async fn fetch_by_team(pool: &SqlitePool, team: &str) -> Result<Vec<MoodEven
 
 	let events = rows
 		.into_iter()
-		.map(|r| {
-			Ok::<MoodEvent, Error>(MoodEvent {
-				id: r.id.ok_or(Error::RowNotFound)?,
-				index: r.index_pos,
-				week: r.week,
-				label: r.label,
-				description: r.description,
-				team: r.team,
-				category: r.category,
-				delta: r.delta,
-				mood: r.mood,
-			})
+		.map(|r| MoodEvent {
+			id: r.id,
+			index: r.index_pos,
+			week: r.week,
+			label: r.label,
+			description: r.description,
+			team: r.team,
+			category: r.category,
+			delta: r.delta,
+			mood: r.mood,
 		})
-		.collect::<Result<Vec<_>, _>>()?;
+		.collect();
 
 	Ok(events)
 }
