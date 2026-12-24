@@ -30,8 +30,8 @@ chmod +x "$dir/bin/stand-in"
 "$dir/bin/stand-in" 2>/dev/null || fail "nothing can be run from $dir: mount it with exec"
 # Its limits fit a disk of home's; the test's is 64 MB. And 71 hours are none
 # here, and the last proven one alone stays, unless a case says so.
-sed -E 's/^LIMIT=.*/LIMIT=${TEST_LIMIT:-40000000}/; s/^SPARE=.*/SPARE=${TEST_SPARE:-1000000}/; s/^KEEP=.*/KEEP=${TEST_KEEP:-0}/; s/^LAST=.*/LAST=${TEST_LAST:-1}/' "$here/copy.sh" >"$dir/copy.sh"
-grep -q TEST_LIMIT "$dir/copy.sh" && grep -q TEST_SPARE "$dir/copy.sh" && grep -q TEST_KEEP "$dir/copy.sh" && grep -q TEST_LAST "$dir/copy.sh" || fail "its limits are not where this test looks"
+sed -E 's/^LIMIT=.*/LIMIT=${TEST_LIMIT:-40000000}/; s/^SPARE=.*/SPARE=${TEST_SPARE:-1000000}/; s/^KEEP=.*/KEEP=${TEST_KEEP:-0}/; s/^LAST=.*/LAST=${TEST_LAST:-1}/; s/^MOST=.*/MOST=${TEST_MOST:-12}/' "$here/copy.sh" >"$dir/copy.sh"
+grep -q TEST_LIMIT "$dir/copy.sh" && grep -q TEST_SPARE "$dir/copy.sh" && grep -q TEST_KEEP "$dir/copy.sh" && grep -q TEST_LAST "$dir/copy.sh" && grep -q TEST_MOST "$dir/copy.sh" || fail "its limits are not where this test looks"
 cp "$here/rows.sh" "$here/rows.sql" "$dir/"
 # Without this test's own TMPDIR: the container has nowhere of the kind.
 hour() { env -u TMPDIR PATH="$dir/bin:$PATH" sh "$dir/copy.sh" "$replica" "$copy" "$metrics" once >"$dir/said" 2>&1; }
@@ -39,8 +39,16 @@ says() { grep -q "$1" "$dir/said" || fail "it did not say: $1"; }
 metric() { sed -n "s/^$1 //p" "$metrics/database_copy.prom"; }
 free() { echo $(($(stat -f -c '%a * %S' "$copy"))); }
 folders() { (cd "$copy" && ls -d 2* 2>/dev/null || true); }
-proven() { (cd "$copy" && ls -d 2*/proven 2>/dev/null | cut -d/ -f1 || true); }
+proven() { (cd "$copy" && ls -d 2*/proven 2>/dev/null | cut -d/ -f1 | sort || true); }
 aside() { (cd "$copy" && ls -d before-* 2>/dev/null || true); }
+# Litestream writes the whole database once more at some of its restarts, which
+# divides a day. Most cases here are of days, so they begin with the last
+# division alone; those of divisions are together below.
+last_division() {
+	for one in $(folders | sort -r | tail -n +2); do
+		[ "$(echo "$one" | cut -d- -f1-3)" != "$(folders | tail -n 1 | cut -d- -f1-3)" ] || rm -r "${copy:?}/$one"
+	done
+}
 rows() { sqlite3 "$1" "SELECT count(*) || ' ' || coalesce(sum(length(body)), 0) FROM voice_note_audio;"; }
 # restore.sh, as the guide has it, gives back "$2", by default what the
 # database holds, from "$3" if it is named. Another user can read it all.
@@ -85,9 +93,13 @@ dbs:
   - path: $db
     replica: {type: file, path: $replica}
 EOF
+# And one that takes no snapshot while a case runs, for what happens between
+# two. They come by the clock, so one an hour would come at the full hour.
+sed 's/interval: 10s/interval: 87600h/; s/retention: 30s/retention: 87600h/' "$dir/litestream.yml" >"$dir/between.yml"
+config=$dir/litestream.yml
 start() {
 	# Its files are its own user's alone, as on home.
-	(umask 077 && exec litestream replicate -config "$dir/litestream.yml" >"$dir/log" 2>&1) &
+	(umask 077 && exec litestream replicate -config "$config" >"$dir/log" 2>&1) &
 	pid=$!
 	# It ends if the database is being written as it opens it (0.5.21), so it
 	# is let in first.
@@ -213,7 +225,7 @@ printf '#!/bin/sh\ncase "$*" in *gone-*) exit 1 ;; esac\nexec /bin/rm "$@"\n' >"
 chmod +x "$dir/bin/rm"
 written_after
 hour && fail "it did not tell of what would not go"
-says "all is copied, but one past its time could not be"
+says "all is copied, but a closed one could not be"
 back "with a leftover that would not go"
 /bin/rm "$dir/bin/rm"
 hour || fail "after a removal cut off"
@@ -230,6 +242,7 @@ grep -q "integrity" "$dir/said" && fail "it proved the same snapshot twice"
 # From here each thing that goes wrong leaves the proven copy whole, the time
 # where it was, and nothing half-done behind.
 keep() {
+	last_division
 	day=$(proven)
 	[ "$(folders)" = "$day" ] && [ "$(echo "$day" | wc -l)" = 1 ] || fail "there is not one copy to go by: $(folders)"
 	holds=$(rows "$dir/back.db")
@@ -523,6 +536,469 @@ rm -r "${copy:?}/before-$day"
 back "a session lost"
 keep
 
+# ---------------------------------------------------------------------------
+# What does not plainly go on divides the day (call C2943). Each case is one
+# that a review of an earlier shape found, or that this one must hold: what
+# divides, and what can still be restored. In all of them no file of the copy
+# ever changes, and nothing goes: no 71 hours are over here.
+config=$dir/between.yml
+reaches() { litestream restore -dry-run -o "$dir/none.db" "file://$replica" 2>/dev/null | sed -n 's/^ *txid range: .* - //p'; }
+# Litestream at work until the backup has what was written before it, or what
+# "$1" writes; and "$2" seconds more.
+run() {
+	at=$(reaches)
+	start
+	if [ -n "${1:-}" ]; then
+		sleep 1
+		at=$(reaches)
+		sql "$1"
+	fi
+	tries=0
+	while now=$(reaches) && [ -z "$now" ] || [ "$now" = "$at" ]; do
+		tries=$((tries + 1))
+		[ "$tries" -lt 60 ] || { tail -n 5 "$dir/log" >&2 && fail "nothing reached the backup in 30 s"; }
+		sleep 0.5
+	done
+	sleep "${2:-3}"
+	stop
+}
+line() { echo "INSERT INTO written_reflection VALUES ('s', '$1', 'a line');"; }
+files() { (cd "$copy" && find . -path '*/ltx/*' -name '*.ltx' -exec sha1sum {} + | sed 's/ \.\/before-/ .\//' | sort); }
+divided() { folders | wc -l; }
+passes() {
+	files >"$dir/files"
+	ended=0
+	hour || ended=1
+	files >"$dir/files.now"
+	[ -z "$(comm -23 "$dir/files" "$dir/files.now")" ] || fail "a file that was copied changed, or went"
+	return "$ended"
+}
+# Whether the copy, or its folder "$2", gives back the line "$1".
+gives() {
+	rm -f "${dir:?}/back.db"
+	sh "$here/restore.sh" "$copy" "$dir/back.db" ${2:+"$2"} >"$dir/said" 2>&1 || return 1
+	[ "$(sqlite3 "$dir/back.db" "SELECT count(*) FROM written_reflection WHERE reflection_id = '$1';")" = 1 ]
+}
+# The case "$1" begins with one folder, that has the line "$1". What never proved
+# is left of the case before: a snapshot damaged in its first bytes reads as
+# another one, and a disk that dies leaves a folder just begun.
+case_of() {
+	for one in $(folders); do [ -e "$copy/$one/proven" ] || rm -r "${copy:?}/${one:?}"; done
+	for one in $(aside); do rm -r "${copy:?}/${one:?}"; done
+	run "$(line "$1")"
+	unset TEST_KEEP
+	hour && hour || fail "before $1"
+	keep
+	export TEST_KEEP=100000
+	gives "$1" || fail "before $1: the copy has not the line"
+}
+# The large recordings go first, with their receipts: here the whole database
+# is written again and again.
+sql "BEGIN; INSERT INTO voice_note_deletion SELECT subject_id, note_id FROM voice_note_audio WHERE length(body) > 100000;
+	DELETE FROM voice_note WHERE note_id IN (SELECT note_id FROM voice_note_deletion);
+	DELETE FROM voice_note_audio WHERE length(body) > 100000; COMMIT; VACUUM;"
+record 100 5000
+config=$dir/litestream.yml
+another_snapshot
+settled "without the large recordings"
+config=$dir/between.yml
+
+# Nothing was wrong: a VACUUM, or a restart, divides, and nothing is set aside.
+case_of "a vacuum"
+run "VACUUM;"
+passes || fail "a VACUUM"
+[ "$(divided)" = 2 ] || fail "a VACUUM did not divide: $(folders)"
+now=$(folders | tail -n 1)
+[ "$(stat -c %i "$copy/$now/ltx/9/"*)" = "$(stat -c %i "$copy/$day/ltx/9/"*)" ] || fail "the snapshot was copied again, not linked"
+# A comparison that fails once takes nothing for a loss, and is told at the end of
+# the hour, though the pass begins again after a look and then succeeds.
+printf '#!/bin/sh\nrm "$0"\nexit 1\n' >"$dir/bin/comm"
+chmod +x "$dir/bin/comm"
+passes && fail "a VACUUM, the hour after: it told nothing of a comparison that failed once"
+says "could not be held against"
+passes || fail "a VACUUM, two hours after"
+[ "$(divided)" = 2 ] && [ -e "$copy/$day/last" ] && [ -z "$(aside)" ] || fail "a VACUUM, the hour after: $(folders) $(aside)"
+[ "$(metric database_copy_bytes)" = "$(find "$copy" -type f -printf '%i %s\n' | sort -u | awk '{ sum += $2 } END { print sum }')" ] || fail "what two folders share was counted twice"
+gives "a vacuum" || fail "a VACUUM: the line is gone"
+grep -q "NOTE" "$dir/said" && fail "it notes what is listed, or is not there"
+# A comparison that fails takes nothing for a loss: it is told, and tried again.
+# A list that is damaged is made anew.
+printf '#!/bin/sh\nexit 1\n' >"$dir/bin/comm"
+chmod +x "$dir/bin/comm"
+passes && fail "it told nothing of what it could not compare"
+says "could not be held against"
+[ -z "$(aside)" ] && [ "$(divided)" = 2 ] || fail "a comparison that failed: $(folders) $(aside)"
+rm "${dir:?}/bin/comm"
+sort -r "$copy/$day/last" >"$dir/aside/last"
+cp "$dir/aside/last" "$copy/$day/last"
+passes || fail "a damaged list"
+LC_ALL=C sort -c "$copy/$day/last" && [ -z "$(aside)" ] || fail "a damaged list was not made anew: $(aside)"
+# An hour like any other divides nothing, and restores nothing.
+start
+sleep 2
+hour || fail "before an hour like any other"
+hour || fail "before an hour like any other, once more"
+was=$(divided)
+sql "$(line "as ever")"
+sleep 5
+passes || fail "an hour like any other"
+grep -q integrity "$dir/said" && fail "an hour like any other restored something"
+[ "$(divided)" = "$was" ] || fail "an hour like any other divided: $(folders)"
+stop
+gives "as ever" || fail "an hour like any other: its line is not there"
+
+# An older database put in: it lacks only what came since the proof.
+older() {
+	rm -f "${db:?}-wal" "${db:?}-shm"
+	cp "$dir/older.db" "$db"
+	run
+}
+lost() {
+	passes || fail "$1: the hour after"
+	[ -n "$(aside)" ] || fail "$1: nothing was set aside: $(folders)"
+	gives "$1" && fail "$1: home has the line, so this case proves nothing"
+	says "WARNING: before-"
+	for one in $(aside); do ! gives "$1" "$one" || return 0; done
+	fail "$1: no copy set aside has the line"
+}
+# In a day not divided yet, as most are.
+case_of "before an older one"
+config=$dir/litestream.yml
+another_snapshot
+config=$dir/between.yml
+hour || fail "the day of an older one"
+folders | tail -n 1 | cut -d- -f4 | grep -q . && fail "that day is divided, so this case proves nothing: $(folders)"
+sql "PRAGMA wal_checkpoint(TRUNCATE);"
+cp "$db" "$dir/older.db"
+run "$(line "an older one")"
+passes || fail "the hour before an older one"
+older
+passes || fail "an older one"
+gives "an older one" && fail "home has the line, so this case proves nothing"
+says "NOTE: all that $(folders | tail -n 2 | head -n 1) holds was never listed"
+passes || fail "an older one, the hour after"
+says "SET ASIDE: before-.* holds rows that .* does not"
+says "1 written_reflection"
+lost "an older one"
+# The same with a bare one, whose files are far smaller.
+case_of "a bare one"
+rm -f "${db:?}" "${db:?}-wal" "${db:?}-shm"
+new_database
+run
+passes || fail "a bare one"
+lost "a bare one"
+record 100 5000
+# In a day not proven yet, and after a VACUUM that no hour could look behind.
+case_of "before the proof"
+config=$dir/litestream.yml
+another_snapshot
+config=$dir/between.yml
+sql "PRAGMA wal_checkpoint(TRUNCATE);"
+cp "$db" "$dir/older.db"
+printf '#!/bin/sh\nexit 1\n' >"$dir/bin/sqlite3"
+chmod +x "$dir/bin/sqlite3"
+run "$(line "unproven")"
+passes && fail "it proved a copy it could not list"
+day=$(folders | tail -n 1)
+run "VACUUM;"
+passes && fail "it proved a second copy it could not list"
+older
+rm "${dir:?}/bin/sqlite3"
+passes || fail "an older one in a day not proven"
+lost "unproven"
+
+# The whole folder home keeps it in, put back as it was: the replica and
+# Litestream's notes too, so numbers are given out again. With its -wal, and
+# all that came since merged into one file, as at home the files of level 0 go.
+sed 's/interval: 3s/interval: 6s/; 1i l0-retention: 4s\nl0-retention-check-interval: 1s' "$dir/between.yml" >"$dir/lets-go.yml"
+put_back() {
+	config=$dir/lets-go.yml
+	case_of "before $1"
+	mkdir "$dir/old/$1"
+	# While Litestream has it open: the last to close it takes the -wal away.
+	start
+	sql "$(line "$1 0")"
+	sleep 10
+	cp -a "$db" "$db-wal" "$dir/.hopium.db-litestream" "$replica" "$dir/old/$1/"
+	stop
+	run "$(line "$1")" 14
+	passes || fail "$1: the hour before"
+	rm -rf "${dir:?}/hopium.db" "${dir:?}/hopium.db-wal" "${dir:?}/hopium.db-shm" "${dir:?}/.hopium.db-litestream" "${dir:?}/replica"
+	mv "$dir/old/$1/hopium.db" "$dir/old/$1/.hopium.db-litestream" "$dir/old/$1/replica" "$dir/"
+	[ -z "$2" ] || mv "$dir/old/$1/hopium.db-wal" "$dir/"
+	start
+	for n in 1 2 3 4; do
+		sql "$(line "$1 since $n")"
+		sleep "$3"
+	done
+	sleep 14
+	stop
+	config=$dir/between.yml
+	passes || fail "$1: the hour after it was put back"
+	lost "$1"
+}
+put_back "put back" "" 3.5
+put_back "put back with the wal" wal 0.2
+
+# The backup is damaged: told, and what came before stays what is restored. Put
+# right, the day goes on. A file it needs in two ways, and the snapshot in three.
+damaged() {
+	case_of "$1"
+	bad=$($2)
+	cp -p "$bad" "$dir/aside/good"
+	$3 "$bad"
+	run "$(line "beside $1")"
+	passes && fail "$1: it told nothing"
+	gives "$1" || fail "$1: what came before is not restored"
+	[ -z "$(aside)" ] || fail "$1: a copy was set aside: $(aside)"
+	cp -p "$dir/aside/good" "$bad"
+	passes || passes || fail "$1: put right, it does not go on"
+	gives "beside $1" || fail "$1: put right, it lacks what came meanwhile"
+}
+needed() { find "$replica/ltx/1" -name '*.ltx' | sort | tail -n 1; }
+# As bit rot leaves it: its size and its date as they were.
+no_header() {
+	dd if=/dev/zero of="$1" bs=100 count=1 conv=notrunc status=none
+	touch -r "$dir/aside/good" "$1"
+}
+damaged "a file cut short" needed "truncate -s 150"
+damaged "a file with no header" needed no_header
+damaged "a snapshot cut short" newest "truncate -s 5000"
+damaged "a snapshot cut to little" newest "truncate -s 3000"
+damaged "a snapshot with no header" newest no_header
+
+config=$dir/litestream.yml
+another_snapshot
+config=$dir/between.yml
+
+# A file of the copy's own is damaged: the next folder takes the backup's.
+case_of "damaged here"
+own=$(find "$copy/$day/ltx" -name '*.ltx' | sort | tail -n 1)
+echo more >>"$own"
+hour || fail "a file of its own damaged"
+gives "damaged here" || fail "a file of its own damaged: the line is not restored"
+says "all that .*-[0-9][0-9] holds"
+# It can't be restored to look at it. If its proof lists what the database has
+# not, that is a loss, and said so.
+cp "$copy/$day/rows" "$dir/aside/rows"
+printf '%s\n' "[\"s\",\"zzz\"]	[\"voice_note\",\"s\",\"zzz\"]" | LC_ALL=C sort -o "$copy/$day/rows" - "$dir/aside/rows"
+for n in 1 2; do hour || fail "a file of its own damaged, hour $n"; done
+# In the third hour what it lists can't be compared: that is told and tried
+# again, and the folder is not restored a fourth time.
+printf '#!/bin/sh\nexit 1\n' >"$dir/bin/comm"
+chmod +x "$dir/bin/comm"
+for n in 3 4; do
+	hour && fail "a list that can't be compared, hour $n: it told nothing"
+	says "$day could not be held against"
+	[ -z "$(aside)" ] && [ "$(cat "$copy/$day/unseen")" = 3 ] || fail "a list that can't be compared, hour $n: $(aside) $(cat "$copy/$day/unseen")"
+done
+rm "${dir:?}/bin/comm"
+hour || fail "a list that can be compared again"
+says "SET ASIDE: before-$day holds rows that .* does not"
+
+# Damage inside a file, past its first bytes, with its size as it was, is not seen
+# hour by hour (the guide says so). Litestream runs on in these two, so that no
+# whole one comes.
+inside() {
+	[ "$(stat -c %s "$1")" -gt 8000 ] || fail "$1 is too small to damage past its first bytes"
+	printf 'xxxxxxxx' | dd of="$1" bs=1 seek=6000 conv=notrunc 2>/dev/null
+}
+# The line "$1", and recordings, while Litestream runs on: they come in a file,
+# `new`, that is not the whole database. `day` is the folder they belong to.
+adds() {
+	start
+	sleep 2
+	hour && hour || fail "$1: before it came"
+	day=$(folders | tail -n 1)
+	record 5 5000
+	sql "$(line "$1")"
+	sleep 5
+	stop
+	new=
+	for one in "$replica"/ltx/1/*.ltx; do
+		[ -e "$copy/$day/ltx/1/${one##*/}" ] || [ "$(stat -c %s "$one")" -le 8000 ] || new=1/${one##*/}
+	done
+	[ -n "$new" ] || fail "$1: no new file came, so this case proves nothing"
+}
+# In the backup, once it was copied: the copy keeps the good one, and goes on.
+case_of "before one gone bad in the backup"
+adds "one gone bad in the backup"
+passes || fail "before one goes bad in the backup"
+[ -e "$copy/$day/ltx/$new" ] || fail "that file did not join the day: $(folders)"
+was=$(folders)
+bad=$replica/ltx/$new
+cp -p "$bad" "$dir/aside/good"
+inside "$bad"
+passes || fail "one gone bad in the backup is told after all: change the guide"
+[ "$(folders)" = "$was" ] || fail "one gone bad in the backup divided, and the next folder takes it: $(folders)"
+gives "one gone bad in the backup" || fail "one gone bad in the backup: the copy lost its good one"
+cp -p "$dir/aside/good" "$bad"
+# Before it is copied: it joins the day. What came before it can be restored, as
+# the guide says under "The hours in between"; and all of it from the next
+# folder, once the backup is right. The same folder stays damaged here because
+# Litestream merges into one level in this test. Home has more: there a file put
+# right can be merged into a larger one, which the same folder takes.
+case_of "before one damaged inside"
+adds "one damaged inside"
+was=$(folders)
+bad=$replica/ltx/$new
+cp -p "$bad" "$dir/aside/good"
+inside "$bad"
+passes || fail "one damaged inside is told after all: change the guide"
+[ "$(folders)" = "$was" ] || fail "one damaged inside divided: $(folders)"
+from=${new##*/}
+upto=$(find "$copy/$day/ltx" -name '*.ltx' -printf '%f\n' | sed 's/.*-//; s/\.ltx$//' | sort | awk -v from="${from%%-*}" '$0 "" < from' | tail -n 1)
+rm -f "${dir:?}/back.db"
+litestream restore -integrity-check full -txid "$upto" -o "$dir/back.db" "file://$copy/$day" >"$dir/said" 2>&1 || fail "one damaged inside: what came before it does not restore"
+[ "$(sqlite3 "$dir/back.db" "SELECT count(*) FROM written_reflection WHERE reflection_id = 'before one damaged inside';")" = 1 ] || fail "one damaged inside: what came before it is not there"
+gives "one damaged inside" && fail "it is not damaged, so this case proves nothing"
+cp -p "$dir/aside/good" "$bad"
+passes || fail "one damaged inside, put right"
+gives "one damaged inside" && fail "one damaged inside, put right, is taken anew after all: change the guide"
+run "VACUUM;"
+passes || fail "one damaged inside, the next folder"
+gives "one damaged inside" || fail "one damaged inside, the next folder: its line is not there"
+
+# The data disk dies as it works: the last good copy is what is restored.
+case_of "a disk that died"
+printf '#!/bin/sh\n/bin/date "$@"\ncame=$?\ncase "$*" in *-r*ltx*) mv "%s" "%s" ;; esac\nexit $came\n' "$replica" "$dir/aside/replica" >"$dir/bin/date"
+chmod +x "$dir/bin/date"
+passes && fail "it told nothing of a disk that died"
+[ -d "$dir/aside/replica" ] || fail "the disk did not die, so this case proves nothing"
+rm "${dir:?}/bin/date"
+gives "a disk that died" || fail "a disk that died: the line is not restored"
+[ -z "$(aside)" ] || fail "a disk that died: $(aside)"
+mv "$dir/aside/replica" "$replica"
+passes || fail "the disk back"
+gives "a disk that died" || fail "the disk back: the line is not restored"
+
+# A file it took, merged since, that is gone from the backup and there again:
+# it divides once, and not each time.
+case_of "a file that comes and goes"
+one=1/0000000000000001-0000000000000001.ltx
+cp -p "$(needed)" "$copy/$day/ltx/$one"
+passes || fail "a file that went"
+[ "$(divided)" = 2 ] || fail "a file that went did not divide: $(folders)"
+cp -p "$copy/$day/ltx/$one" "$replica/ltx/$one"
+passes || fail "a file that came back"
+rm "${replica:?}/ltx/$one"
+passes || fail "a file that went again"
+[ "$(divided)" = 2 ] && [ -z "$(aside)" ] || fail "a file that comes and goes: $(folders) $(aside)"
+# A folder whose rows were listed is closed for good, whatever comes back.
+passes || fail "a file that went, the hour after"
+rm -r "${copy:?}/$(folders | tail -n 1)"
+[ -e "$copy/$day/last" ] || fail "it was not listed: $(folders)"
+passes || fail "a closed folder alone"
+[ "$(divided)" = 2 ] || fail "a closed folder took more: $(folders)"
+# But for a version from before divisions, which home was put back to: it copies
+# into the first folder there is. What it brought is listed too.
+last_division
+run "VACUUM;"
+hour && hour || fail "a closed folder"
+day=$(folders | head -n 1)
+[ -e "$copy/$day/last" ] || fail "a closed folder was not listed: $(folders)"
+cp -p "$(needed)" "$copy/$day/ltx/1/0000000000000001-0000000000000002.ltx"
+# (Its date says nothing.)
+touch -d 2020-01-01 "$copy/$day/ltx/1"
+passes || fail "a closed folder that another version wrote to"
+grep -q integrity "$dir/said" || fail "a closed folder that another version wrote to was not looked at again"
+# One of level 0 goes minutes after it was merged: every day has some.
+last_division
+day=$(folders)
+mkdir -p "$copy/$day/ltx/0"
+cp -p "$(needed)" "$copy/$day/ltx/0/0000000000000001-0000000000000001.ltx"
+passes || fail "a file of level 0 that went"
+[ "$(divided)" = 1 ] || fail "a file of level 0 that went divided: $(folders)"
+rm "${copy:?}/${day:?}/ltx/0/0000000000000001-0000000000000001.ltx"
+
+# Killed after its first file, and as it divides: the next hour goes on, the
+# folder left behind has no gap, and nothing is set aside.
+killed() {
+	printf '#!/bin/sh\n/bin/mv "$@"\ncame=$?\ncase "$*" in *.part\\ */ltx/*.ltx) kill -KILL $PPID ;; esac\nexit $came\n' >"$dir/bin/mv"
+	chmod +x "$dir/bin/mv"
+	hour && fail "it was not killed"
+	rm "${dir:?}/bin/mv"
+}
+case_of "killed"
+# As it often is: what was written last is not merged yet, so the files are of
+# two levels.
+n=0
+until litestream restore -dry-run -o "$dir/none.db" "file://$replica" | cut -c1 | sort -u | grep -c '^[01]' | grep -qx 2; do
+	n=$((n + 1))
+	[ "$n" -lt 20 ] || fail "the backup never had files of two levels"
+	start
+	sql "$(line "killed $n a")"
+	sleep 5
+	sql "$(line "killed $n b")"
+	sleep 1.2
+	kill -KILL "$pid"
+	wait "$pid" || true
+	pid=
+done
+killed
+day=$(folders | tail -n 1)
+litestream restore -dry-run -o "$dir/none.db" "file://$copy/$day" >"$dir/said" 2>&1 || fail "a pass cut off left a gap"
+run "VACUUM;"
+killed
+passes || fail "the hour after one cut off as it divided"
+passes || fail "two hours after one cut off as it divided"
+[ -z "$(aside)" ] || fail "the hour after one cut off: $(folders) $(aside)"
+gives "killed $n b" || fail "the hour after one cut off: its line is not there"
+
+# The most folders a snapshot may have: then it stops and tells, removes
+# nothing, and goes on with the next snapshot.
+case_of "the most"
+most=$(folders | cut -d- -f4)
+export TEST_MOST=$((${most:-1} + 1))
+run "VACUUM;"
+passes || fail "the last that may be"
+run "VACUUM;"
+passes && fail "it passed the most"
+says "was divided into $TEST_MOST, so nothing more is copied"
+[ "$(divided)" = 2 ] || fail "the most: $(folders)"
+gives "the most" || fail "the most: the line is not restored"
+config=$dir/litestream.yml
+another_snapshot
+config=$dir/between.yml
+passes || fail "the next snapshot after the most"
+unset TEST_MOST
+
+# A disk that can't link: it copies, counts every byte, and refuses if it has
+# not the room.
+case_of "no links"
+printf '#!/bin/sh\nexit 1\n' >"$dir/bin/ln"
+chmod +x "$dir/bin/ln"
+run "VACUUM;"
+has=$(find "$copy" -type f -printf '%i %s\n' | sort -u | awk '{ sum += $2 } END { print sum }')
+all=$(litestream restore -dry-run -o "$dir/none.db" "file://$replica" | awk '/^[0-9] / { sum += $5 } END { print sum }')
+TEST_LIMIT=$((has + all - $(stat -c %s "$(newest)") / 2)) passes && fail "with no links, it did not count what it copies"
+says "no room"
+passes || fail "with no links"
+[ "$(divided)" = 2 ] && [ "$(stat -c %i "$copy/$(folders | tail -n 1)/ltx/9/"*)" != "$(stat -c %i "$copy/$day/ltx/9/"*)" ] || fail "with no links: $(folders)"
+rm "${dir:?}/bin/ln"
+gives "no links" || fail "with no links: the line is not there"
+
+# Those of the last two snapshots stay, however many divisions each has: two
+# divisions share their files, so they are no two copies.
+case_of "two snapshots"
+run "VACUUM;"
+export TEST_KEEP=0 TEST_LAST=2
+hour && hour || fail "two divisions"
+[ "$(divided)" = 2 ] || fail "two divisions did not stay: $(folders)"
+config=$dir/litestream.yml
+another_snapshot
+hour && hour || fail "two divisions, the next day"
+folders | grep -qx "$day" || fail "two divisions, the next day: $(folders)"
+unset TEST_LAST
+hour || fail "two divisions, the day they go"
+folders | grep -qx "$day" && fail "two divisions, the day they go: $(folders)"
+[ -z "$(aside)" ] || fail "two divisions: $(aside)"
+unset TEST_KEEP
+record 1 3000000
+another_snapshot
+settled "with a large recording again"
+# ---------------------------------------------------------------------------
+
 # Restored from the copy, the replica moved out of the way as README.md says:
 # all of it is there, so nothing is set aside.
 gone second
@@ -614,6 +1090,7 @@ hour || fail "an older one that holds less than it did"
 [ "$(aside)" = "before-$day" ] || fail "an older one that holds less than it did went: $(folders)"
 mv "$copy/before-$day" "$copy/$day"
 cp "$dir/aside/rows" "$copy/$day/rows"
+rm "$copy/$day/last"
 # A folder that can't be listed is not an empty one.
 printf '#!/bin/sh\ncase "$*" in */ltx/9/*) exit 1 ;; esac\nexec /usr/bin/find "$@"\n' >"$dir/bin/find"
 chmod +x "$dir/bin/find"
@@ -631,6 +1108,7 @@ for n in 1 2; do
 	[ -d "$copy/$day" ] || fail "an older one was set aside at the first failure"
 done
 hour || fail "an older one that is damaged"
+says "could not be restored to see all it holds. Of the rows listed when it was proven, if any, none is missing"
 [ "$(aside)" = "before-$day
 before-$day-again" ] || fail "a damaged older one went: $(folders) $(aside)"
 rm -r "${copy:?}/before-$day" "${copy:?}/before-$day-again"

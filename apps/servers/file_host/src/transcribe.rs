@@ -249,8 +249,8 @@ fn spawn(state: &AppState, context: TranscribeContext) {
 	});
 	crate::metrics::transcribe::record_started();
 	crate::metrics::contention::record("transcribe", crate::metrics::contention::Counts::default());
-	// A note heard is a transcript on its way to the mailbox: wake its pass
-	// as each is kept, rather than leave it for the backstop (MBP2).
+	// A note home is done with, heard or not, is a transcript on its way to
+	// the mailbox (#1669): wake its pass as each is kept, rather than leave it for the backstop (MBP2).
 	let outbox = <crate::mailbox::Outbox as axum::extract::FromRef<AppState>>::from_ref(state);
 
 	tokio::spawn(async move {
@@ -269,7 +269,7 @@ fn spawn(state: &AppState, context: TranscribeContext) {
 				_ = ticker.tick() => {
 					crate::metrics::transcribe::record_pass_started();
 					let meaning = context.meaning.as_deref();
-					// Each transcript heard wakes the mailbox's pass as soon as
+					// Each note done with wakes the mailbox's pass as soon as
 					// it is kept, not when the batch ends (MBP2).
 					let filed = || outbox.filed();
 					let phrases = context.phrases.as_deref();

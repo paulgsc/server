@@ -400,6 +400,9 @@ pub struct Take {
 	/// Its newest move's number, 0 in the oven, what a move of it names;
 	/// null off the conveyor.
 	pub station_seq: Option<i64>,
+	/// Whether home moved it there, as no run picked it up
+	/// ([`crate::conveyor::put_back`]), or `None` off the conveyor.
+	pub station_unpicked: Option<bool>,
 	/// The videos home holds that play it ([`crate::used`]); empty here,
 	/// filled by `file_host`'s `take_uses`, which reads the render passes'
 	/// own rule.
@@ -484,7 +487,7 @@ async fn chosen(conn: &mut SqliteConnection, subject: &str, ask: &Ask) -> Result
 		          heard.outcome AS "outcome?: String", heard.text AS "text?: String",
 		          heard.language AS "language?: String", heard.model AS "model?: String",
 		          heard.heard_at AS "heard_at?: String", heard.duration_ms AS "duration_ms?: i64",
-		          moved.to_station AS "to_station?: String", moved.moved_at AS "moved_at?: String", moved.seq AS "seq?: i64",
+		          moved.to_station AS "to_station?: String", moved.moved_at AS "moved_at?: String", moved.seq AS "seq?: i64", moved.unpicked AS "unpicked?: bool",
 		          answer.idea_id AS "idea?: String", answer.question AS "question?: String",
 		          CASE WHEN note.of_kind = 'game' AND note.of_ref >= 'day:' AND note.of_ref < 'day;' THEN
 		            (SELECT m.placed_in FROM bite_match AS m WHERE m.subject_id = note.subject_id AND m.note_id = note.note_id
@@ -543,6 +546,7 @@ async fn chosen(conn: &mut SqliteConnection, subject: &str, ask: &Ask) -> Result
 		// `conveyor` holds them; no other kind is ever on it.
 		let on_conveyor = crate::delete::deletable(of.as_str(), &row.of_ref, answers) == Some(crate::delete::Deletable::StudioTake) && row.set_aside_at.is_none();
 		let (station, station_at, station_seq) = on_the_conveyor(on_conveyor, row.to_station.as_deref(), row.moved_at, row.seq)?;
+		let station_unpicked = station.map(|_| row.unpicked.unwrap_or(false));
 		let receipt = match (row.let_go_at, row.went, row.stayed) {
 			(Some(deleted_at), Some(went), Some(stayed)) => Some(Gone {
 				deleted_at,
@@ -586,6 +590,7 @@ async fn chosen(conn: &mut SqliteConnection, subject: &str, ask: &Ask) -> Result
 				station,
 				station_at,
 				station_seq,
+				station_unpicked,
 				used_by: Vec::new(),
 			},
 		));
@@ -639,6 +644,7 @@ async fn chosen(conn: &mut SqliteConnection, subject: &str, ask: &Ask) -> Result
 					station: None,
 					station_at: None,
 					station_seq: None,
+					station_unpicked: None,
 					used_by: Vec::new(),
 					about: None,
 				},

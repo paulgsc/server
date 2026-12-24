@@ -114,7 +114,10 @@ async fn prune_plan(config: &Config) -> Result<()> {
 	use std::io::Write as _;
 	let plan = file_host::prune_plan(&config.database_url, chrono::Utc::now()).await?;
 	write!(std::io::stdout(), "{plan}")?;
-	anyhow::ensure!(plan.differ == 0, "some games or bites would read differently: nothing may be deleted");
+	anyhow::ensure!(
+		plan.holds(),
+		"home holds no bite, or something would read differently or is not kept yet: nothing may be deleted"
+	);
 	Ok(())
 }
 

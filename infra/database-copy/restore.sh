@@ -40,12 +40,23 @@ take() {
 	litestream restore -integrity-check full $2 -o "$to" "file://$copy/$1" &&
 		rows_of "$to" "$to.rows" && lacking "$3" "$to.rows" "$to.lacks" && [ ! -s "$to.lacks" ]
 }
+unlisted() { say "NOTE: all that $1 holds was never listed, so nothing says whether this has it. Look at it too"; }
 # The last lines: what came out, and what else there is.
 end() {
 	say "$to is $1, checked whole: $(sqlite3 "$to" "SELECT count(*) || ' recordings, the newest stored at ' || coalesce(max(stored_at), 'no time') FROM voice_note_audio LEFT JOIN voice_note USING (subject_id, note_id);")"
 	for other in "$copy"/2* "$copy"/before-*; do
-		[ -e "$other/rows" ] || continue
-		if ! lacking "$other/rows" "$to.rows" "$to.lacks"; then
+		# Nothing by that name; one that can't be read is still told.
+		case $other in *'*') continue ;; esac
+		case ${other##*/} in
+		"$folder") ;;
+		before-*) [ -e "$other/last" ] || unlisted "${other##*/}" ;;
+		*) [ ! "${other##*/}" \< "$folder" ] || [ -e "$other/last" ] || unlisted "${other##*/}" ;;
+		esac
+		# All it is known to have held or, before that was listed, when proven.
+		list=$other/last
+		[ -e "$list" ] || list=$other/rows
+		[ -e "$list" ] || continue
+		if ! lacking "$list" "$to.rows" "$to.lacks"; then
 			say "WARNING: what ${other##*/} holds can't be read"
 		elif [ -s "$to.lacks" ]; then
 			say "WARNING: ${other##*/} holds $(wc -l <"$to.lacks") rows that this does not, $(grep -c '"voice_note_audio"' "$to.lacks") of them recordings, and no receipt says they were deleted. Look at it before you use this"

@@ -59,9 +59,11 @@ in free disk and a shorter runway, while the database's own rows stay the same.
   windows are measured in days, and about 280 rows a day (some 10 MB a year)
   keeps all of the history. Hourly at most, because the issue says so: a
   sample reads every page of every b-tree but the largest.
-- **The windows, every hour** (`storage::refresh_figures`). After each check
-  the server reads the newest set and the oldest set inside each window, so a
-  restart republishes the figures without sampling again. That is three range
+- **The windows, every hour** (`storage::refresh_figures`). As it starts, and
+  after each check, the server reads the newest set and the oldest set inside
+  each window, so a restart republishes the figures within seconds, without
+  sampling again and without waiting for its first check, which may take
+  longer than the 15 minutes the alerts on them bridge. That is three range
   reads on the primary key, whatever the length of the history.
 
 ## A table's ceiling
@@ -170,6 +172,14 @@ SQLite datasource (the epic decided against one).
   (one day held, or the host down for longer than the window), the runway
   while there is no rate. It is set to NaN, never left alone, so a figure
   that stops being known does not keep its last value.
+- **A sample over 50 hours old is not drawn** (SZ3). One missed day leaves the
+  last sample about 49 hours old at most while home is up, so an older one means
+  a second day unmeasured, or a machine that slept. The panels ask it of
+  Prometheus (`lib/daily-sample.libsonnet`), so table sizes, growth, history,
+  runway and daily free disk say "no data" however the measuring stopped, in
+  place of old numbers that read as today's (#1665), and a STORAGE panel that
+  draws one without asking fails the dashboards' build. The gauges themselves
+  keep the last set's values.
 
 | Series | Set by | Says |
 |---|---|---|
@@ -243,9 +253,10 @@ the sqlx upgrade.
 - **No forecast beyond the straight-line runway.** No fitted curve, no
   seasonality, no second derivative. The 7-day rate against the 90-day rate
   is the only "is this new" signal.
-- **One alert on what it finds:** `StorageTablePastCeiling`, a table past the
-  most it was meant to hold ("A table's ceiling", above). None reads a rate or
-  the runway.
+- **Two alerts, and none reads a rate or the runway.** `StorageSampleStale`
+  (`infra/prometheus/rules/home.yml`) tells the owner in Slack once the newest
+  sample has been over 50 hours old for an hour. `StorageTablePastCeiling` tells
+  of a table past the most it was meant to hold ("A table's ceiling", above).
 - **No budget shares per table or family.** The epic decided against them.
   STORAGE3 states each family's growth model in the assurance ledger (RE9),
   and these samples are its `measured` evidence.

@@ -167,7 +167,8 @@ docs/identity.md, invariant 9); as Litestream starts, the copies it was stopped 
 2026-12-23: "yes, delete the half-finished backup copies"); and `infra/database-copy/copy.sh`,
 which lets go of the second copy's snapshots after the same 71 hours, once a newer one is proven to
 hold every row they do of the account's append-only tables and study sessions (#1664, #1710,
-#1717).
+#1717). What another database would have written into one goes into one of its own (#1715), so that
+holds of each hour too.
 The two history sweeps it listed (`activity_outcome` after 365
 days, `intervention_log` after 90) are gone: S12 call 1 (#492), the owner, 2026-11-29, "Stop
 deleting, keep all". Invariant 3 is what this repository
