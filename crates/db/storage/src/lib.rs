@@ -451,7 +451,7 @@ mod tests {
 
 	/// Below 3.51.3 a checkpoint that starts just as another connection starts
 	/// the log over can corrupt the database (`SQLite`'s "WAL-reset bug",
-	/// server#1744), and home's is checkpointed by Litestream and by file_host.
+	/// server#1744), and home's is checkpointed by Litestream and by `file_host`.
 	/// `sqlx` takes any of a range of `libsqlite3-sys`, so only `Cargo.lock`
 	/// says which `SQLite` is built: raising `sqlx` alone left it at 3.46.0.
 	#[tokio::test]
