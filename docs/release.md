@@ -197,17 +197,18 @@ per CLAUDE.md, "Drift is loud, not silent".
   failed release with nothing newer is left to be re-run, since forming the
   same set again would loop. To send a render that must not wait, close the
   open release, disarm the pull request it gives way to, and dispatch
-  `release-lock.yml`. **Gaps:** a release someone closes, one that is stuck,
-  and one failed by a cancelled check or by `PR gate` alone (no workflow run
-  failed) wait for the next publish or dispatch, and render's moves the last
-  only once it is 90 minutes old. So does a render that waited for a publish
-  someone cancelled, or for a pull request then closed, disarmed or stuck. A
-  pull request armed later than those 4 minutes can still be put behind main
-  once, unless a run comes first. While pull requests are armed back to back,
-  render waits for a release that carries a server image, however long that
-  takes. A third-party release is still replaced by render alone, armed,
-  whatever is on its way (RL8). Without a `RELEASE_BOT_TOKEN` neither the
-  release's merge nor a failed check starts a run, so what waited does too.
+  `release-lock.yml`, which still lets main settle. **Gaps:** a release
+  someone closes, one that is stuck, and one failed by a cancelled check or by
+  `PR gate` alone (no workflow run failed) wait for the next publish or
+  dispatch, and render's moves the last only once it is 90 minutes old. So
+  does a render that waited for a publish someone cancelled, or for a pull
+  request then closed, disarmed or stuck. A pull request armed later than
+  those 4 minutes can still be put behind main once, unless a run comes first.
+  While pull requests are armed back to back, render waits for a release that
+  carries a server image, however long that takes. A third-party release is
+  still replaced by render alone, armed, whatever is on its way (RL8). Without
+  a `RELEASE_BOT_TOKEN` neither the release's merge nor a failed check starts
+  a run, so what waited does too.
 
 ## Constraints
 

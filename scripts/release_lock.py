@@ -869,7 +869,8 @@ class Tests(unittest.TestCase):
 
         only_render = json.loads(json.dumps(main))
         only_render["services"]["render"]["image"] = f"pgathondu/render:{C}@{DC}"
-        self.assertIn("#9 is armed", answer(only_render, [pull], [], 1000)[0] or "")
+        for age in (40, 1000):
+            self.assertIn("#9 is armed", answer(only_render, [pull], [], age)[0] or "")
         self.assertIn("being published", answer(only_render, [], [publish], 1000)[0] or "")
         self.assertIsNone(answer(only_render, [], [], 1000)[0])
         self.assertRegex(answer(only_render, [], [], 40)[0] or "", f"^{SETTLE}(199|200)$")
@@ -893,7 +894,11 @@ class Tests(unittest.TestCase):
         self.assertIn("    types: [completed]\n    branches: [automation/release]\n", lock)
         self.assertIn("""contains(fromJSON('["failure", "timed_out", "startup_failure"]'), github.event.workflow_run.conclusion)""", lock)
         self.assertIn(f'case "$left" in "{WAITING}"*) arm=false ;; *) arm=true ;; esac', lock)
-        self.assertIn(f'if [[ "$left" = "{SETTLE}"* ]]; then\n              sleep "${{left#"{SETTLE}"}}"\n', lock)
+        settle = re.search(r'if \[\[ "\$left" = "([^"]*)"\* \]\]; then\n(.*?)\n            fi\n', lock, re.DOTALL)
+        assert settle is not None
+        self.assertEqual(settle[1], SETTLE)
+        self.assertIn(f'sleep "${{left#"{SETTLE}"}}"\n', settle[2])
+        self.assertTrue(settle[2].endswith(" continue"), "it looks again")
         self.assertIn('''elif [ "$ARM" = true ]; then
             gh pr merge --auto --squash "$number"
           elif [ "$armed" = true ]; then
