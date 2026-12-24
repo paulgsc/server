@@ -19,6 +19,12 @@ use std::time::Duration;
 /// size. A transaction bigger than the limit still grows the file while it
 /// runs; the limit bounds what is left on disk afterwards, not the peak.
 ///
+/// The limit is the connection's that starts the log over. Where Litestream
+/// replicates the database, as on home, that is nearly always Litestream's, with
+/// a limit of its own of about 500 MB (0.5.21): there the file keeps its largest
+/// size up to that, however little of it is in use. So never take the file's
+/// length for its log's (`storage::wal_log_past`).
+///
 /// Why 64 MiB: ordinary traffic stays far below it, so it never truncates a
 /// file the next writes would only grow again. The auto-checkpoint runs every
 /// 1000 pages, about 4 MB at the default 4 KiB page, and home's bulkiest

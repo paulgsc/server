@@ -242,10 +242,10 @@ The answers kept before the table are read back by the feed's own worker
 (`game_feed::back`), 10 at each wake: about 4 MB each 5 s, so some 9 hours for
 the 56,000 home held on 2026-12-23. It waits while a chosen game is within an
 hour of its kickoff or in play, while the feed is paused, in a wake that
-fetched, and while the WAL is over 64 MiB. It keeps no place: after a restart
-it looks again from the first answer, 1,000 ids a wake, and reads only what has
-no row. When it has read them all it logs `every answer kept before is read
-back`.
+fetched, and while the WAL's log is over 64 MiB (`storage::wal_log_past`: the
+file's length does not say it). It keeps no place: after a restart it looks
+again from the first answer, 1,000 ids a wake, and reads only what has no row.
+When it has read them all it logs `every answer kept before is read back`.
 
 **Bounded:** about 6 MB for what home held, then a few MB a season for one
 team. Its ceiling is 64 MiB (`storage::CEILINGS`); past it the owner is told
@@ -267,7 +267,10 @@ It reads some 18 GB beside the server, so four things hold when it is run:
 - **When:** no live game, no deploy, and not around 00:00 UTC, when Litestream
   takes its daily snapshot and holds the WAL back itself.
 - **Before it starts:** the container's memory, its file cache not counted, is
-  under 3.5 of its 4 GB, and `hopium.db-wal` is under 64 MB.
+  under 3.5 of its 4 GB, and `hopium.db-wal` is under 64 MB. Home's clock is
+  right (`date -u`) and was all week: what stays for being a week old is judged
+  by it, and nothing shows one still ahead, or one that stood still while
+  home was off and was then put right.
 - **While it runs:** watch `sqlite_wal_bytes`, and stop it at 256 MB. Its last
   part holds one snapshot, so the WAL can't start over until it ends; at some
   500 MB (its default, `TruncatePageN`) Litestream forces a checkpoint that
@@ -276,6 +279,17 @@ It reads some 18 GB beside the server, so four things hold when it is run:
   no list. To stop it sooner, on the host: `sudo pkill -f -- --game-feed-prune-plan`.
   Ctrl-C may leave it running in the container, and the name `file_host` is the
   live server's too. Stopping it is safe at any moment.
+
+**The WAL's size here is what its log holds, not the file's length:** Litestream
+starts the log over inside the file and lets the file keep up to some 500 MB, so
+one large write leaves `hopium.db-wal`, and `sqlite_wal_bytes`, long for good.
+So for both conditions above use this instead. It prints what the log holds, in
+pages of 4 KB: 64 MB is about 16,000 of them,
+256 MB about 62,000.
+
+```sh
+docker exec file-host-server od -An -tu4 -j16 -N4 /app/dbs/hopium.db-shm
+```
 
 Measured on 2026-12-24 on 18 GB of made-up answers with 168 bites, in a 4 GB
 limit and beside about 1 MB/s of other writes: 4 minutes, 76 MB of memory of
@@ -305,9 +319,17 @@ The rule is `reconcile::prune`'s, and whatever deletes must follow it whole:
   every refusal. The scoreboards are 0.42 of the 18 GB home held on 2026-12-23;
   they place a bite said with no game named, and hold the weather.
 - **Of the summaries kept with a 200, these stay:** the last 7
-  days (`RECENT`); each game's newest, and its newest when it last
-  gained a play; every one that did not read, since nothing it said is kept and
-  a later reading may read it; everything within 5
+  days (`RECENT`), and every one stamped over an hour before one that came
+  earlier, since home's clock was wrong as one of them came (one stamped far
+  ahead keeps every answer after it, and the run says how many); each game's newest, and its newest when it last
+  gained a play; every one that did not read, or that holds
+  anything the reading did not take in the parts home reads (its header, status,
+  teams, weather, drives and plays): a field not known or of another kind, a
+  value the reading drops, a play with no id or told two ways, or a play told
+  before that this answer is the first to leave out, or to list again. `nfl_feed::unread` lists
+  what is left on purpose, and what it does not know keeps the answer, since it
+  is kept nowhere else and a later reading may take it. The run says each such
+  thing, how many answers hold it and one of them; everything within 5
   minutes (`AROUND`) of a bite that names a game or was placed in one, and the
   newest before that; every summary of a game with a bite and no whole final,
   or with a bite whose row does not read;
@@ -316,6 +338,13 @@ The rule is `reconcile::prune`'s, and whatever deletes must follow it whole:
   phone's clock and by home's; one of those whose time does not read keeps
   everything.
 - **What is lost for good:** whatever else a summary said at any other moment.
+  By name: ESPN's words for the status (a delay, halftime, and of a live one
+  `displayPeriod`, `statusPrimary` and `statusSecondary`), the score apart from
+  each play's, how many points a play was worth, a penalty's or a review's
+  details, who took part in a play, where each play left the ball (its side and
+  the yards to go too, just after a kickoff or a score), which drive it was in,
+  each drive's team and result, the box score, the leaders, the odds and the win
+  probability as they stood then. ESPN still serves the final ones.
   What a reader takes of one is kept (GF7), so a bite that reaches home
   more than 7 days late is matched as if nothing had gone. The replay (GF3)
   goes: the play log can no longer be rebuilt

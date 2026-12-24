@@ -171,6 +171,44 @@ per CLAUDE.md, "Drift is loud, not silent".
   `deploy::applied_stack`). Only the deploy's own `up`, which names its state
   directory, runs on a release's tree under that directory's `releases/` as
   given; any other `up` or `compose` run from such a tree is refused.
+- **RL13. A newer render alone does not restart a release's checks** (#1739).
+  some-ui publishes render on nearly every merge, often before the release's
+  checks finish (13 to 17 minutes), and each new head starts them over: of the
+  nine #1737 got in two hours on 2026-12-24, five moved render alone, on a
+  main that had not moved. So when the set a run forms differs from the open
+  release only in render (`WAITS` in `release_lock.py`), the open one stays,
+  and is asked to auto-merge again (RL6), while it can still merge as it is:
+  formed on main's current commit (the ruleset merges only an up-to-date
+  branch), no check failed, and under 90 minutes old. Any other image that
+  moved, a third-party release open (RL8), a main that moved, or a failed or
+  stuck release is formed again at once, with the newest render in it. A
+  release of render alone gives way: it is not proposed or formed again, and
+  one already open is disarmed, while a server image is being published (home
+  would deploy twice in a row) or another pull request that is not a draft has
+  been armed to auto-merge for under 90 minutes (each merge puts the others
+  behind main and restarts their checks). The next pull request is armed a
+  minute or two after a merge, so a run about to propose render alone first
+  waits until main has been still for 4 minutes, and looks again; other runs
+  queue behind it that long. A release that moves anything else never gives
+  way. Nothing records what waits (RL2): it is still Docker Hub's newest, and
+  each thing it waits on starts a run that reads it again: any merge to main
+  (`push`, which also forms again an open release main has passed), a failed
+  check of it (`workflow_run`), the publish's end (its `release` job). A
+  failed release with nothing newer is left to be re-run, since forming the
+  same set again would loop. To send a render that must not wait, close the
+  open release, disarm the pull request it gives way to, and dispatch
+  `release-lock.yml`, which still lets main settle. **Gaps:** a release
+  someone closes, one that is stuck, and one failed by a cancelled check or by
+  `PR gate` alone (no workflow run failed) wait for the next publish or
+  dispatch, and render's moves the last only once it is 90 minutes old. So
+  does a render that waited for a publish someone cancelled, or for a pull
+  request then closed, disarmed or stuck. A pull request armed later than
+  those 4 minutes can still be put behind main once, unless a run comes first.
+  While pull requests are armed back to back, render waits for a release that
+  carries a server image, however long that takes. A third-party release is
+  still replaced by render alone, armed, whatever is on its way (RL8). Without
+  a `RELEASE_BOT_TOKEN` neither the release's merge nor a failed check starts
+  a run, so what waited does too.
 
 ## Constraints
 
@@ -263,15 +301,17 @@ render carries its own stage slice. kokoro writes both labels empty.
   A daily schedule asks whether one is due by git alone, outside the
   release job's concurrency group, and stops there when it is not: no
   registry read, no pull request, and no queued run cancelled. So a
-  scheduled day with nothing due reconciles nothing: an open release pull
-  request that main has since passed waits for the next publish or dispatch
-  run to form or close it. A forced refresh made when none is due is closed
-  by the next publish or dispatch run with no app moves, so force one only
-  to merge it then. "Due" means no third-party line moved, not that no
-  refresh ran: a refresh that finds every digest the same commits nothing,
-  so the next runs read the registries again until one moves, and an
-  unreadable registry on such a day fails the run, as RL2's runs fail
-  loudly. caddy runs at NixOS level and is not in the release.
+  scheduled day with nothing due reconciles nothing: the merge that passed an
+  open release pull request has already started the run that forms or closes
+  it (RL13). A forced refresh made when none is due is closed by the next run
+  with no app moves (any merge to main, a publish, a dispatch, or a failed
+  check of it starts one, RL13), so force one only to merge it then; one still
+  queued when another run starts is dropped, and is forced again by hand.
+  "Due" means no third-party line moved, not that no refresh ran: a refresh
+  that finds every digest the same commits nothing, so the next runs read the
+  registries again until one moves, and an unreadable registry on such a day
+  fails the run, as RL2's runs fail loudly. caddy runs at NixOS level and is
+  not in the release.
 
 ## The relay (RELAY, #787)
 
@@ -391,6 +431,7 @@ carry, against RL2.
 | What the deploy's gate reads: each service's `healthy` (R5, #794; file-host, kokoro, rust-runner, orchestrator, render) | `infra/compose/*.yml` (`healthcheck:`), render's beat in `infra/render/render-calls.sh` |
 | CI reconciles it | `scripts/release_lock.py`, `.github/workflows/release-lock.yml` |
 | Third-party pins refresh (RL8) | `release_lock.py --third-party` and `--third-party-due`, release-lock.yml's daily `schedule` |
+| What a newer render waits for (RL13) | `release_lock.py --leaves-open`, release-lock.yml's `push` and `workflow_run` |
 | Called after a server publish | `.github/workflows/publish-image-changesets.yml` (`release`) |
 | The set check | `scripts/check_release.py` (CI), `apps/envctl/src/release/constraints.rs` (deploy) |
 | Each image's labels | `infra/docker/Dockerfile.*`; render's in some-ui (U2, #792) |

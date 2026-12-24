@@ -30,10 +30,11 @@ The one SQLite file `file_host` opens (`DATABASE_URL`; on home
 - **The database** (`kind` `database`): `page_count × page_size`, the file's
   length. Growth and runway are read from this.
 - **The WAL** (`kind` `wal`): the `-wal` file's length when the sample is
-  taken, 0 if there is none. Kept apart, because the WAL rises between
-  checkpoints and falls back to 64 MiB at most after one
-  (`db::WAL_SIZE_LIMIT_BYTES`, STORAGE2 #543). Counted as growth, it would add
-  checkpoint noise to the rate.
+  taken, 0 if there is none. Kept apart: it is no growth of what home keeps, and
+  counted as such would add noise to the rate. It says the most the log has held,
+  not how long the log is now: on home Litestream starts the log over and lets the file
+  keep up to some 500 MB, so `db::WAL_SIZE_LIMIT_BYTES` (64 MiB, STORAGE2 #543)
+  seldom shortens it.
 - **Free disk** (`kind` `disk_free`): bytes an unprivileged writer can still
   use on the database's filesystem (`statvfs`: `f_bavail × f_frsize`).
 
@@ -185,7 +186,7 @@ SQLite datasource (the epic decided against one).
 |---|---|---|
 | `sqlite_db_bytes` | 10 s sweep | The file's length now. |
 | `sqlite_freelist_bytes` | 10 s sweep | Pages the file holds and no b-tree uses. |
-| `sqlite_wal_bytes` | 10 s sweep | The `-wal` file's length now. |
+| `sqlite_wal_bytes` | 10 s sweep | The `-wal` file's length now: the most the log has held, not how long the log is now. |
 | `storage_sample_bytes{kind,name}` | hourly | Every row of the newest set. |
 | `storage_table_growth_7d_bytes{kind,name}` | hourly | Each table's and index's change over the 7-day window; NaN while the span is 0. |
 | `storage_growth_bytes_per_day{window}` | hourly | The database's rate over `7d` and `90d`; NaN while the span is 0. |
