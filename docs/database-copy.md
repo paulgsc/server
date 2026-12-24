@@ -74,8 +74,9 @@ with the next hour.
 - **No version reads the lists of another that says other things in them** (`rows.sql`): they get other
   names, as when study sessions came (`rows2`, `last2`, `listed2`, for `rows`, `last`, `listed`). The old
   ones are left where they are, unread, and go with their folder; a version put back still has them.
-  In the first hours the folder in use is proven again, and the closed ones are listed again; a row
-  lost in those hours, that came after the folder before was closed, is not noticed. None goes until
+  In the first hours the folder in use is proven again, and the closed ones are listed again, each as it
+  last was. So a row lost from a folder before then, even earlier the same day, is not noticed unless
+  an older folder still has it. None goes until
   two snapshots are proven with the new lists, so the oldest stay some hours longer, a day at most as a
   rule: about four whole ones of 6 GB (2026-12-23), well within `LIMIT`, unless Litestream wrote the
   whole database again many times in those days. If there is no room before then, see "no room",
