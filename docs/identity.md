@@ -3569,6 +3569,8 @@ the way `CLAUDE.md`'s "Drift is loud" asks.
       object, that its `sessionId` is the key's, and that a `sessionCreatedAt`
       it carries is a time (the phone's other half of matching a session home
       knows by another id). What the rest says is the phone's to judge.
+      That includes `homeSessionIds`, the ids home gave this phone's copies of
+      the session, which nothing at home reads yet.
     - **Bounded** (#1668). A body is at most
       `session_note_repo::BODY_CEILING` (64 KiB) and a note at most
       `MAX_REVISIONS` (200). Past that a changed note is a `409` and nothing
@@ -3576,15 +3578,22 @@ the way `CLAUDE.md`'s "Drift is loud" asks.
       studies, a few rows each; past 64 MiB of them the owner is told
       (`storage::CEILINGS`) and nothing goes.
     - **What home does not take stays on the phone, and is said.** When home
-      answers `409`, the phone stops sending that note, that body or any later
-      one, and keeps its own copy for good. When home answers `422`, it stops
-      sending that body, and sends again only if the note changes. Both are
+      answers `409` or `422`, the phone keeps its own copy, stops sending that
+      body, and sends again only if the note changes, or once home runs
+      another version (its contract epoch). A note at its last revision
+      answers `409` again, which costs one request for each change. It is
       said in Settings, where the phone shows what home hasn't taken. No
       answer, a `401`, a `429` and a `5xx` are tried again on the next run.
+    - **A body home holds is answered again.** The same body as the newest
+      revision is a `200` with that revision, `unchanged`, however many
+      revisions the note has. So a phone about to let an old note go can send
+      it once more and drop it on that answer alone, should home have been
+      restored from an older copy.
     - **A cursor is of this database.** Should home's be restored from a
       backup, the numbers go back with it, and a phone that reads on from a
-      later one misses what is written until they pass it. So the phone reads
-      from the start once each time the app starts, and goes on from there.
+      later one misses what is written until they pass it. So a phone is to
+      read from the start once each time the app starts, and go on from there
+      (paulgsc/some-ui#4050, HS5; none reads them back yet).
 
     *Enforced by* `session_note_repo`'s
     `the_table_holds_exactly_its_described_columns`,
