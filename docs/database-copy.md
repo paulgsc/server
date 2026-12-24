@@ -56,13 +56,12 @@ with the next hour.
   day's folder, and what had come since the morning would go with it. From the outside that looks as
   a `VACUUM` or a restart does: Litestream (0.5.21) writes the whole database once more, in one file.
   So `copy.sh` does not try to tell them apart. A folder takes only what plainly goes on from it:
-  every file it took is still in the backup and the same, and no new one could be a whole database.
-  Files are compared whole each hour, but for a snapshot or a whole database: those by their size and
-  first 4 KiB, since reading them whole would keep both disks busy for minutes.
+  every file it took is still in the backup (but for the smallest, which Litestream lets go once
+  merged) and the same, by its size and its first 4 KiB; and no new one could be a whole database.
   Anything else, for whatever reason, begins a new folder of the same snapshot (`…-02`), with hard
-  links to the files the two share. Where nothing was wrong that costs a restore, and room only for
-  what is new. A file is linked only if it is the same as the backup's, compared whole, so one
-  that went bad here is taken anew.
+  links to the files the two share. Where nothing was wrong that costs two restores, and room only for
+  what is new, or for a whole database once more. A file is linked only if it is the same as the
+  backup's, compared whole, so one that went bad here is taken anew.
 - **At most 12 folders of one snapshot** (`MOST`), and one a pass. Then nothing more is copied until the
   next snapshot, and `DatabaseCopyStale` tells. None is removed to make way.
 - **Those of the last two proven snapshots stay, however old.** While Litestream takes no new snapshot,
@@ -70,10 +69,10 @@ with the next hour.
 - **Inside a folder nothing is removed or written over,** and a linked file is the same bytes in each
   folder that has it: every file arrives under another name and is moved in. A damaged snapshot, a
   file missing, no room, a list it can't read: the last proven one stays as it was.
-- **Damage in the backup spoils nothing that was good.** What came before it stays restorable. A file cut
-  short, or with its first bytes gone, begins a new folder, which does not prove: `DatabaseCopyStale`
-  tells after 3 hours, and once the backup is right the copy goes on. Damage inside a file
-  can go unseen for longer (below).
+- **Damage in the backup spoils nothing that was good.** What came before it stays restorable. When a
+  file that was copied is cut short in the backup, or loses its first bytes, the folder is closed, and
+  `DatabaseCopyStale` tells after 3 hours unless the next one restores. Damage inside a file can go
+  unseen for longer (below).
 - **It never fills the disk home runs from.** `LIMIT`, 60 GiB, bounds what the copies take: about
   four whole ones of 6 GB each on 2026-12-23, and what is written in between; a file that folders share
   counts once. Each time Litestream writes the whole database again, the day takes as much again, and
@@ -104,25 +103,32 @@ What it can't see:
   Litestream was writing the whole database. Until then its smallest files are not merged, and it
   lets those go soon after, so none is missed.
 - A row deleted by hand from the database in use, that came after its folder was proven.
-- Damage inside a file, its size as it was:
-  - **In a file not copied yet,** it goes unseen, unless the header is gone. A snapshot or a whole database
-    then begins a folder that does not restore, three times, and `DatabaseCopyStale` tells after 3
-    hours; put right in the backup, it is not tried again until the next folder, with the next daily
-    snapshot at the latest. Any other file joins the folder: every hour says that the copy holds
-    everything, while nothing from that file on can be restored, and what came between the folder's proof
-    and that file only by hand ("The hours in between", below). It is seen in the hour after the backup
-    is right again, and all is restorable then; or else when the folder is closed and does not restore,
-    up to about a day later.
-  - **In a file of the folder in use,** it is seen within the hour, on either disk, but for a snapshot's or a
-    whole database's past its first 4 KiB. One of those that goes bad on the copy's own disk is seen when
-    the folder is closed and does not restore, up to about a day later. Until then what came before that
-    file is what can be restored, by hand for what came after the proof; if it is the snapshot, only
-    the days before.
-  - **In a folder that was closed and listed,** it is never seen. Only restoring that folder shows it.
+- Damage inside a file, its size as it was, unless it reaches the first 4 KiB of a file already copied.
+  Comparing the copy's with the backup's does not say which is the good one; only reading it whole
+  through Litestream does, and this does that only when it restores:
+  - **In the folder in use,** damaged in the backup when it was copied, or gone bad on the copy's own
+    disk since: the hours go on saying that the copy holds everything. It is seen when that folder is
+    next restored, once a newer one is proven: up to about a day later while snapshots are daily, and
+    not for as long as none is (`DatabaseCopyStale` tells of that after 50 hours). Until then nothing from that file on
+    can be restored from it, and what came between its proof and that file only by hand ("The hours in
+    between", below). If the file was there at the proof, `restore.sh` gives nothing of that folder,
+    and by hand only what came before the file is to be had; if it is the snapshot, nothing. That is
+    lost if the data disk dies meanwhile, or the database is replaced or loses it. Putting the backup right does not mend that folder; the next
+    one takes the file anew, or has no need of it. What went bad on the copy's own disk can mend
+    itself: Litestream merges the good one into a larger file, which is copied and used in its place.
+    A snapshot, or a whole database, already damaged when it was copied is seen at once, since its
+    folder is restored then.
+  - **In the backup alone, after it was copied:** the copy keeps the good one, and all of it can be
+    restored. But if the day is divided while the backup is so, the new folder takes the damaged one
+    and does not restore: `DatabaseCopyStale` tells after 3 hours, the folder before still gives what
+    it held, and what comes after can be restored from the next folder, with the next daily snapshot
+    as a rule.
+- Any damage to a file of a folder that was closed and listed, a changed size too; only a file that is
+  gone is seen. Restoring that folder shows it, and what it alone held is lost with it.
 - A folder dated in the future, by a clock that was ahead, is not held against another until its date.
-  From then until the next daily snapshot nothing is copied, and `DatabaseCopyStale` tells;
-  `restore.sh` gives that older one, with a WARNING; and the copies made since are then set aside, as
-  below.
+  If newer snapshots were copied meanwhile, then from that date until the next daily one nothing is
+  copied, and `DatabaseCopyStale` tells; `restore.sh` gives that older one, with a WARNING if another
+  holds rows it lacks; and those that do are then set aside, as below.
 
 README.md's steps for putting an older backup back move the `-wal` away and set every copy aside
 first, so nothing goes.

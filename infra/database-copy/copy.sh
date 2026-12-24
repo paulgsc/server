@@ -19,7 +19,7 @@
 # plainly goes on from it (`goes_on`). Anything else, whatever the reason,
 # leaves it closed as it is, and a new folder begins, with links to the files
 # the two share. So another database put in place of home's joins no copy of
-# the one before, and where nothing was wrong a division costs a restore.
+# the one before, and where nothing was wrong a division costs two restores.
 #
 # A closed folder never changes, so it is restored once more, its rows are
 # listed (`last`), and the newest proven one must hold each of them that is of
@@ -95,25 +95,20 @@ plan() {
 	return 1
 }
 
-# Whether the file "$1" may be the whole database: a snapshot is, and what
-# Litestream writes after a restart or a VACUUM, or when another database was put
-# under it. A file ends with an index of its pages, the index's size in bytes, and
-# 16 bytes more. A page takes three bytes or more there, however little room its
-# content takes, so a whole database is never missed. One that can't be read may
-# be one.
-may_be_whole() {
-	pages=$(od -A n -j 12 -N 4 -t u4 --endian=big "$1") &&
-		index=$(tail -c 24 "$1" | od -A n -N 8 -t u8 --endian=big) &&
-		[ "$index" -gt 0 ] && [ "$index" -lt $((pages * 3)) ] || return 0
-	return 1
-}
-
 # Whether the backup plainly goes on from the folder "$1": every file the folder
-# took is there and the same, and nothing new may be the whole database again.
-# Those that may be are the same by their size and first bytes, which say when
-# they were written: read whole each hour, they would keep both disks busy for
-# minutes. Litestream lets the files of level 0 go within minutes, once merged;
-# the others stay as long as the snapshot before them.
+# took is there and the same, by its size and its first bytes, which say when it
+# was written; and nothing new could be the whole database again. Litestream
+# lets the files of level 0 go within minutes, once merged; the others stay as
+# long as the snapshot before them.
+#
+# It writes the whole database once more after a restart or a VACUUM, and just
+# so when another database was put under it. A file ends with an index of its
+# pages, the index's size in bytes, and 16 bytes more. A page takes three bytes
+# or more there, however little room its content takes, so a whole database is
+# never missed.
+#
+# Damage further inside a file is not looked for here: comparing the two does not
+# say which is the good one, and a new folder would take the backup's.
 goes_on() {
 	# Closed for good once its rows were listed.
 	[ ! -e "$1/last" ] || return 1
@@ -121,14 +116,15 @@ goes_on() {
 	while read -r one bytes; do
 		theirs=$replica/ltx/$one
 		case $one in 0/*) [ -e "$theirs" ] || continue ;; esac
-		first=$bytes
-		! may_be_whole "$1/ltx/$one" || first=4096
-		[ "$(size "$theirs" 2>/dev/null)" = "$bytes" ] && cmp -s -n "$first" "$1/ltx/$one" "$theirs" || return 1
+		[ "$(size "$theirs" 2>/dev/null)" = "$bytes" ] && cmp -s -n 4096 "$1/ltx/$one" "$theirs" || return 1
 	done <"$copy/took"
 	# With no snapshot yet, there is nothing to keep apart.
 	[ -e "$1/ltx/9/$snapshot" ] || return 0
 	while read -r level name _; do
-		[ -e "$1/ltx/$level/$name" ] || ! may_be_whole "$replica/ltx/$level/$name" || return 1
+		[ ! -e "$1/ltx/$level/$name" ] || continue
+		pages=$(od -A n -j 12 -N 4 -t u4 --endian=big "$replica/ltx/$level/$name") &&
+			index=$(tail -c 24 "$replica/ltx/$level/$name" | od -A n -N 8 -t u8 --endian=big) &&
+			[ "$index" -gt 0 ] && [ "$index" -lt $((pages * 3)) ] || return 1
 	done <"$copy/wanted"
 }
 
