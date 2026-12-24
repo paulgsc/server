@@ -102,9 +102,22 @@ async fn migrate_step(config: &Config) -> Result<()> {
 async fn run_once(config: &Config) -> Result<()> {
 	if config.migrate {
 		migrate_step(config).await
+	} else if let Some(approved) = &config.game_feed_prune {
+		prune(config, approved).await
 	} else {
 		prune_plan(config).await
 	}
+}
+
+/// `file_host --game-feed-prune "<code>"`: let go of the one list the owner said
+/// yes to. An error if it was refused, stopped or not compared, or anything
+/// reads otherwise.
+async fn prune(config: &Config, approved: &str) -> Result<()> {
+	use std::io::Write as _;
+	let done = file_host::prune(&config.database_url, approved).await;
+	let done = done.map_err(|refused| anyhow::Error::new(refused).context("refused: nothing was deleted"))?;
+	write!(std::io::stdout(), "{done}")?;
+	done.whole().map_err(anyhow::Error::msg)
 }
 
 /// `file_host --game-feed-prune-plan`: what a prune of the saved ESPN answers
@@ -215,7 +228,7 @@ async fn main() -> Result<()> {
 
 	// The migrate step is its own process (`file-host-migrate`), which
 	// compose runs to completion before it starts the server.
-	if config.migrate || config.game_feed_prune_plan {
+	if config.migrate || config.game_feed_prune_plan || config.game_feed_prune.is_some() {
 		return run_once(&config).await;
 	}
 

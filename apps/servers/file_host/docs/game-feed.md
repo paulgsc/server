@@ -16,6 +16,7 @@ same API `apps/playoff_delta_job` reads.
 | `migrations/20261207000100_add_schedule_to_game_feed_response.up.sql` | `game_feed_response` takes a `schedule` kind: a chosen team's season (CLK8). |
 | `migrations/20261207000600_index_scoreboards_by_time.up.sql` | `game_feed_response_scoreboard_by_time`: the scoreboards kept with a 200, by `fetched_at` (paulgsc/server#1390, call C1870), so `week(as_of)` and the reconciler's reads of a week are one seek. |
 | `migrations/20261224000100_create_game_feed_state.up.sql` | `game_feed_state`: what each summary said of its game at that moment, one row per summary and version of the reading (paulgsc/server#1668, C2910). |
+| `migrations/20261225000100_let_a_kept_summary_go.up.sql` | Lets a summary's body go once every fetch of it has a `game_feed_state` row that read (paulgsc/server#1668, C2912). |
 | `src/game_feed.rs`, `src/game_feed/pass.rs` | The worker: configuration, the schedule, one pass, the `Fetch` port. |
 | `src/game_feed/back.rs` | Its upkeep: reads the summaries kept before `game_feed_state` into it, a few a wake. |
 | `src/metrics/game_feed.rs` | Its metrics. |
@@ -152,7 +153,12 @@ the week is live. The worker's own share is at most one cadence plus one wake,
   appends the plays read from it (`game_feed_repo::keep`). A fetch with no
   answer (timeout, connection refused) stores nothing and is logged by kind.
 - **GF2: append-only.** No row of any of the four tables is updated or
-  deleted; their triggers abort it. An insert of a body already held, whatever
+  deleted; their triggers abort it. The one exception is a summary's body, once
+  what home reads of all its fetches is kept (GF7): only a prune of a list the
+  owner said yes to lets one go ("What a prune would let go"). The table's own
+  trigger refuses any other kind, and one with a fetch that has no
+  `game_feed_state` row that read; that the rows and the play log are right is
+  the prune's proof, not the trigger's. Its fetches' rows stay, with its hash and size. An insert of a body already held, whatever
   its conflict clause, keeps the first (`INSERT OR REPLACE` cannot swap it).
   A response names a body already kept, at that body's length (a trigger).
   A play ESPN revises is a new `game_feed_play` row
@@ -160,7 +166,8 @@ the week is live. The worker's own share is at most one cadence plus one wake,
   nothing. A play's versions are one chain (one first row per play, each row
   superseded at most once, held by unique indexes, and a revision names a row
   of the same play, held by a trigger).
-- **GF3: the log replays** (GW10). Which responses are read is one rule
+- **GF3: the log replays** (GW10), from the bodies home still holds: all of
+  them until the first prune. Which responses are read is one rule
   (`game_feed_repo::read`: a 200, parsed as what was fetched), and what a
   summary adds is one rule (`nfl_feed::log::changes`). `seen_at` is the
   response's `fetched_at`, so `game_feed_repo::replay` over the kept responses
@@ -185,8 +192,7 @@ the week is live. The worker's own share is at most one cadence plus one wake,
   answer is passes over a body let go to the next one held: a walk over the
   boards (`board_before`, `board_after`) and a team's season; and a game's two
   teams, the same in every body, are read from the newest held
-  (`voice_repo::about`). Nothing lets a body go today (GF2); this holds before
-  anything may (paulgsc/server#1668).
+  (`voice_repo::about`). What lets one go is GF2's.
 - **GF7: what a summary said of its game outlives it.** Every summary kept with
   a 200 since that table was made has, and each kept before gets once read back, a `game_feed_state` row (`game_feed_repo::Standing`): the status,
   the snap to come, the weather, how many plays it held, the teams and the
@@ -204,8 +210,9 @@ the week is live. The worker's own share is at most one cadence plus one wake,
 
 Decided by the owner on 2026-10-28 (paulgsc/server#544, STORAGE4): dedupe,
 only. Every fetch keeps its `game_feed_response` row, so any game can be
-replayed (GW10); nothing is deleted, no cap limits the games followed, and no
-window ages old weeks out.
+replayed (GW10); nothing was to be deleted, no cap limits the games followed, and no
+window ages old weeks out. The owner moved that on 2026-12-23
+(paulgsc/server#1668): a summary goes once what it said is kept, below.
 
 What grows, then, is one small row per fetch (kind, game, URL, time, status,
 hash, size), one smaller per summary (`game_feed_state`) and one `game_feed_body` row per **distinct** body. The bytes the
@@ -214,8 +221,13 @@ changed, plus each chosen team's season about once a day (about 330 KB each;
 ESPN's `timestamp` makes each one a new body). ESPN caches a summary for 5 s and a play comes about every 40 s, so
 at the 15 s live cadence most consecutive fetches of a game return the same
 bytes and add no body. Without the dedupe the estimate was about 840
-summaries of 0.1-0.56 MB per game: about 1 GB per Sunday slate and 15-20 GB
-per season.
+summaries of 0.1-0.56 MB per game.
+
+Measured on home on 2026-12-23, every game followed until then: 88 games, 154 to
+271 MB each, about 3 GB a week. A season so would be some 42 to 74 GB. With one
+team chosen, as since that day, its 17 games come to 2.6 to 4.6 GB, and every
+other game's final, the team's season and the scoreboards bring it to about 3 to
+5 GB (worked out, not measured).
 
 The bodies are stored uncompressed (the workspace `reqwest` has only the
 `json` feature). How much the dedupe saves is the ratio of
@@ -254,7 +266,8 @@ team. Its ceiling is 64 MiB (`storage::CEILINGS`); past it the owner is told
 ### What a prune would let go
 
 The owner wants the saved answers gone but for what their bites need
-(2026-12-23, paulgsc/server#1668). **Nothing deletes them yet.** This prints
+(2026-12-23, paulgsc/server#1668). **Nothing goes but by
+a list the owner has seen and said yes to.** This prints
 what would go and what would stay, and deletes nothing: it opens the database
 read-only. On home:
 
@@ -267,35 +280,34 @@ It reads some 18 GB beside the server, so four things hold when it is run:
 - **When:** no live game, no deploy, and not around 00:00 UTC, when Litestream
   takes its daily snapshot and holds the WAL back itself.
 - **Before it starts:** the container's memory, its file cache not counted, is
-  under 3.5 of its 4 GB, and `hopium.db-wal` is under 64 MB. Home's clock is
-  right (`date -u`) and was all week: what stays for being a week old is judged
-  by it, and nothing shows one still ahead, or one that stood still while
-  home was off and was then put right.
-- **While it runs:** watch `sqlite_wal_bytes`, and stop it at 256 MB. Its last
-  part holds one snapshot, so the WAL can't start over until it ends; at some
-  500 MB (its default, `TruncatePageN`) Litestream forces a checkpoint that
-  makes writes wait.
+  under 3.5 of its 4 GB, and the WAL's log is under 16,000 pages (64 MB), by the
+  command below. Home's clock is right (`date -u`) and was all week: what stays
+  for being a week old is judged by it, and nothing shows one still ahead, or
+  one that stood still while home was off and was then put right.
+- **While it runs:** ask again by the same command, and stop it at 62,000 pages
+  (256 MB). Its last part holds one snapshot, so the WAL can't start over until
+  it ends; at some 500 MB (its default, `TruncatePageN`) Litestream forces a
+  checkpoint that makes writes wait.
 - **Its end:** an hour at most, by the `timeout` above; past that it has given
   no list. To stop it sooner, on the host: `sudo pkill -f -- --game-feed-prune-plan`.
   Ctrl-C may leave it running in the container, and the name `file_host` is the
   live server's too. Stopping it is safe at any moment.
 
-**The WAL's size here is what its log holds, not the file's length:** Litestream
-starts the log over inside the file and lets the file keep up to some 500 MB, so
-one large write leaves `hopium.db-wal`, and `sqlite_wal_bytes`, long for good.
-So for both conditions above use this instead. It prints what the log holds, in
-pages of 4 KB: 64 MB is about 16,000 of them,
-256 MB about 62,000.
+This prints how long the WAL's log is, in pages of 4 KB. The file's length
+doesn't say it: Litestream starts the log over inside the file and lets the file
+keep up to some 500 MB, so one large write leaves `hopium.db-wal`, and
+`sqlite_wal_bytes`, long for good.
 
 ```sh
 docker exec file-host-server od -An -tu4 -j16 -N4 /app/dbs/hopium.db-shm
 ```
 
 Measured on 2026-12-24 on 18 GB of made-up answers with 168 bites, in a 4 GB
-limit and beside about 1 MB/s of other writes: 4 minutes, 76 MB of memory of
-its own, a snapshot held for the last 12 seconds, the WAL at 13 MB at most, and
-no write waiting over 0.03 s. Home's disk is slower: reading the bodies alone took
-it 5 to 22 minutes in December 2026 (docs/storage.md).
+limit and beside about 1 MB/s of other writes: 4 minutes, 76 MB of memory of its
+own, a snapshot held for the last 12 seconds, the WAL at 13 MB at most, and no
+write waiting over 0.03 s. Checking each answer for what is not read made it 5.3
+minutes. Home's disk is slower: reading the bodies alone took it 5 to 22 minutes
+in December 2026 (docs/storage.md).
 
 It first reads every summary home holds, some minutes on home, against what is
 kept of it (GF7): its row by this version of the reading, and each of its plays
@@ -350,6 +362,65 @@ The rule is `reconcile::prune`'s, and whatever deletes must follow it whole:
   goes: the play log can no longer be rebuilt
   from its answers, so a play field read later could be filled in only from
   each final, and a field of the moment never.
+
+### The prune
+
+```sh
+docker exec file-host-server nice -n 10 file_host --game-feed-prune "<the list's code>"
+```
+
+It deletes for good, and only that list. In order, it:
+
+1. refuses unless a scoreboard of the last 36 hours, of the week it is now,
+   lists a game, and each it lists is final, starts more than two hours from
+   now, or is still not called begun 8 hours after its kickoff
+   (`pass::POST_GRACE`); and no answer of the last half hour says a game is on;
+2. makes the whole run above again as of the list's time, and refuses unless it
+   holds and gives the same code;
+3. lets the bodies go, a transaction at a time (`BATCH`): 50 MB, or half a
+   second of holding the write lock, whichever comes first, then a rest of a
+   quarter of a second, so the server's own writes go between. It reads a
+   transaction's bodies before it takes the lock. After each it says on stderr
+   how much has gone. It stops before the next one if a bite, a recording or a
+   match came or went since the list was made, if a game now is in play or
+   starts within two hours or no scoreboard says, as in 1, or if nobody can be
+   told. A body fetched again
+   since stays;
+4. reads every game and bite again, over the answers there were when the list
+   was made. It exits 0 only if it got to the end of the list, where only a body
+   fetched again stays, and all of them read as before. When a bite, a recording
+   or a match came or went meanwhile it can't compare them, nor can a new list,
+   which no longer holds what went: it says so and exits 1.
+
+Run it as the dry run above is run: when, what is true before it starts and what
+to watch are the same. And not on a day with a game ESPN moved out of its week,
+since the week's scoreboard doesn't list it: only the feed's own answers would
+tell, once it is on and followed. It reads the bodies again to check them, then
+once more as they go, so it can take twice as long or more. Give it no time
+limit. Run it in `tmux` on the host, and one at a time: losing the terminal may
+leave it running unseen in the container, and a second run's numbers would
+mislead. Open `tmux` first and type the command in it: started with the command
+on its own line, `tmux` too would be stopped by the line below, and the prune's
+last words lost with it. To stop it, on the host, with the space before the
+closing quote: `sudo pkill -f -- '--game-feed-prune '`. A batch part way is
+undone and the database is left whole, but what went before stays gone: the last
+line says how much, but for a batch at most, and the dry run then shows what is
+left.
+
+**Look at the backups first,** since they are the only way back. None of
+`DatabaseBackupStale`, `DatabaseBackupUnknown`, `DatabaseCopyStale` and
+`DatabaseCopyMissing` is firing, and the second copy was proven (STORAGE's last
+row) after the first 00:00 UTC since Litestream last started on 0.5.21 or later:
+before that version a restart could leave rows out of the backup, and only a
+daily snapshot taken since is sure to be whole (paulgsc/server#1693).
+
+Until the backups let go of their last copy from before the prune, about 2 days
+for Litestream's and at least about as long for the second copy's on the other
+disk (docs/database-copy.md), the bodies could be copied back by hand from a restore
+made beside the database. **Nobody has tried that.**
+
+Stopped part way, what is left is a list of its own, with a code of its own. The
+file keeps its size: the room is free inside it, and new answers use it first.
 
 ## Turning it on
 
