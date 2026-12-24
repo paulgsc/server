@@ -1224,10 +1224,6 @@
         "let back = chrono::Duration::from_std(back).ok()?;": 1,
         "let now = DateTime::parse_from_rfc3339(now).ok()?.with_timezone(&Utc);": 1
       },
-      "fn days_before": {
-        "let back = chrono::Duration::try_days(i64::try_from(days).ok()?)?;": 1,
-        "let now = DateTime::parse_from_rfc3339(now).ok()?.with_timezone(&Utc);": 1
-      },
       "fn keep": {
         ".then(|| rust_round_repo::week::read(item.body).ok())": 1
       },

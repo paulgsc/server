@@ -56,7 +56,8 @@ pub const ANSWERS: [&str; 5] = ["added", "unchanged", "conflict", "refused", "un
 /// Archived (or already), or why the file stayed live: its bytes were not
 /// what the listing said (`mismatch`), its name could not be asked for
 /// (`bad_name`), home holds other bytes under it (`rewritten`), it is a
-/// digest home has not kept for the phone (`unread`), the mailbox refused it
+/// file home has not kept for the phone or an answer whose take is still live
+/// (`unread`), the mailbox refused it
 /// as too young (`refused`), or it was gone (`gone`).
 pub const ARCHIVE_ANSWERS: [&str; 8] = ["archived", "unchanged", "mismatch", "bad_name", "rewritten", "unread", "refused", "gone"];
 

@@ -85,8 +85,9 @@
 //!
 //! Where each Studio take is on the conveyor, and every move that put it
 //! there, is [`conveyor`]'s: `studio_take_move`, one row per move, written
-//! only by `file_host`'s `handlers::voice` (`POST
-//! /api/v1/voice-notes/:id/station`; paulgsc/some-ui epic #2872, CONVEYOR1).
+//! by `file_host`'s `handlers::voice` (`POST
+//! /api/v1/voice-notes/:id/station`; paulgsc/some-ui epic #2872, CONVEYOR1)
+//! and its mailbox poller ([`conveyor::pick_up`], [`conveyor::put_back`]).
 //!
 //! Which notes the owner let go of on the phone is [`set_aside`]'s:
 //! `voice_note_set_aside`, one mark per note, the first standing, written
