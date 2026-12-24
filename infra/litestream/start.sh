@@ -33,16 +33,31 @@ shift 2
 
 say() { echo "start.sh: $1" >&2; }
 
+# The unfinished copies, and what to do with each.
+unfinished() {
+	find "$replica/ltx" -mindepth 2 -maxdepth 2 -type f -regextype posix-extended \
+		-regex '.*/[0-9]/[0-9a-f]{16}-[0-9a-f]{16}\.ltx\.tmp' "$@"
+}
+how_many() { if [ -z "$1" ]; then echo 0; else echo "$1" | wc -l; fi; }
+
+# Its last line says what it looked at and found, every time: a log that says
+# nothing can't tell "none there" from "never looked".
 clear_unfinished() {
-	[ -d "$replica/ltx" ] || return 0
+	if [ ! -d "$replica/ltx" ]; then
+		say "$replica/ltx is not there, or can't be reached, so no unfinished copy was looked for"
+		return
+	fi
 	if [ "$(readlink -f "$replica/ltx")" != "$replica/ltx" ]; then
 		say "$replica/ltx is not a plain path (a link, or a slash too many), so no unfinished copy was looked for"
-	elif ! find "$replica/ltx" -mindepth 2 -maxdepth 2 -type f -regextype posix-extended \
-		-regex '.*/[0-9]/[0-9a-f]{16}-[0-9a-f]{16}\.ltx\.tmp' \
-		-printf 'start.sh: removing an unfinished copy, %s bytes: %p\n' -delete; then
-		# The backup matters more than the space: start it either way.
-		say "an unfinished copy could not be removed; it stays until a start that can"
+		return
 	fi
+	whole=
+	found=$(unfinished -print) || whole=", but not all of it could be read"
+	# The backup matters more than the space: start it either way.
+	unfinished -printf 'start.sh: removing an unfinished copy, %s bytes: %p\n' -delete ||
+		say "not every unfinished copy could be looked for and removed; one that is there stays until a start that can"
+	stays=$(unfinished -print) || whole=", but not all of it could be read"
+	say "looked in $replica/ltx for unfinished copies$whole: $(how_many "$found") found, $(how_many "$stays") left"
 }
 
 if [ "${1:-}" = replicate ]; then
