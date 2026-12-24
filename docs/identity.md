@@ -1168,11 +1168,12 @@ nowhere is marked as such and belongs to review.
       and never of a note but a Jobs note the owner set aside before it was
       filed (`voice_note_set_aside`, invariant 23, read again in the
       transaction that files it). Each carries home's verdict on it
-      (`voice_transcript_verdict`, paulgsc/server#908); and a `rust-round`
-      or `interview` take home found silent, or every attempt failed on
+      (`voice_transcript_verdict`, paulgsc/server#908); and one of any of
+      these kinds home found silent, or every attempt failed on
       while no model has heard it, is filed too, with no text, no words and
-      no language beside its `nothing_said` or `failed` verdict, so the
-      week's routine stops waiting for it. All as `transcript-<note>-<n>.json` in
+      no language beside its `nothing_said` or `failed` verdict, so no
+      routine waits for words that never come (paulgsc/server#1669; a silence
+      kept before verdicts were is filed as `nothing_said`, and none is stored). All as `transcript-<note>-<n>.json` in
       `some-ui.voice-transcript/1`: the note's id, what it was said for and
       which one, when it was recorded, the text, its language and model, and
       when home heard it. That is text; nothing in it points at audio, and the

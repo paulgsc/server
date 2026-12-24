@@ -100,7 +100,8 @@ pub const NOTE: &str = "note";
 pub const SET_ASIDE_MARK: &str = "set-aside mark";
 /// Every move the owner made of it along the conveyor ([`crate::conveyor`]).
 pub const CONVEYOR_HISTORY: &str = "conveyor history";
-/// Its words, filed for the Jobs mailbox: a transcript of it, or a Studio
+/// What is filed of it for the Jobs mailbox: a transcript of it, its words or
+/// that nothing was heard (paulgsc/server#1669), or a Studio
 /// take's pickup, which carries what home heard (CONVEYOR3).
 pub const MAILBOX_COPY: &str = "mailbox copy";
 /// The build-journal session's word that Drive holds it.

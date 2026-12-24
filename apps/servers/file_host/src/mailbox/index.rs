@@ -392,8 +392,8 @@ struct Note {
 	/// The phone's id for it, or `None` from a file that gives none.
 	#[serde(rename = "note")]
 	id: Option<String>,
-	/// Its newest transcript the mailbox holds, or `None` while home has
-	/// not heard it.
+	/// Its newest transcript the mailbox holds, with no text when home heard
+	/// nothing in it, or `None` while home is not done with it.
 	transcript: Option<Transcript>,
 }
 
