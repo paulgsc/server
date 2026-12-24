@@ -522,7 +522,7 @@ async fn a_table_rebuilt_without_its_trigger_fails_the_lifecycle_check() {
 /// append-only table of the account's and no other, and each `SELECT` it
 /// makes must run on this schema.
 #[tokio::test]
-async fn the_second_copy_compares_every_append_only_table_of_the_accounts_and_the_sessions() {
+async fn the_second_copy_compares_every_append_only_table_of_the_accounts() {
 	const ROWS: &str = include_str!("../../../../infra/database-copy/rows.sql");
 	let pool = migrated().await;
 	let mut asked: Vec<String> = sqlx::query_scalar(ROWS).fetch_all(&pool).await.unwrap();

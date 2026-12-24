@@ -76,7 +76,7 @@ link and a let-go receipt are still written for an episode rendered before (`fee
    table's lists. This invariant holds either way. The second copy of the
    database finds the account's append-only tables by that trigger, to hold an older copy back while
    a row of one is missing (`infra/database-copy/rows.sql`, docs/database-copy.md); *held by*
-   `the_second_copy_compares_every_append_only_table_of_the_accounts_and_the_sessions`, which also
+   `the_second_copy_compares_every_append_only_table_of_the_accounts`, which also
    fails a production delete from one with no receipt to account for it. It compares `sessions` too,
    which are state, not append-only: each delete of one leaves a receipt in `session_deletion`
    (#1717), held by `a_session_has_one_production_delete_which_leaves_its_receipt`. *It does
