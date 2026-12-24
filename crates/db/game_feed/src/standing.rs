@@ -8,7 +8,7 @@ use crate::{log, read, Fetched, Read};
 use chrono::{DateTime, SecondsFormat, Utc};
 use nfl_feed::{log::Entry, situation::Situation, summary::Summary, GameState, Status, Weather};
 use sqlx::{Connection, SqliteConnection};
-use std::collections::HashMap;
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 /// The version of the reading that makes a [`Standing`] of a summary.
 ///
@@ -265,6 +265,12 @@ pub struct Proof {
 	pub differ: usize,
 	/// Of those read, that did not read as a summary.
 	pub unreadable: usize,
+	/// The bodies of those read that hold what the reading did not take
+	/// ([`nfl_feed::unread`]), or that alone show a play withdrawn, or listed
+	/// again: that is kept nowhere else, so they stay.
+	pub in_part: Vec<String>,
+	/// What was not taken, how many answers held it, and the first that did.
+	pub unread: BTreeMap<String, (usize, i64)>,
 	/// The plays in those read that the play log does not tell as they do: the
 	/// version it had by then is another, or was seen at another time.
 	pub plays_differ: usize,
@@ -283,8 +289,9 @@ impl Proof {
 ///
 /// It reads and parses the body of each, one at a time, so on home it takes
 /// minutes. It holds no snapshot: no table it reads has a row that changes,
-/// and what is fetched after it starts is left out. It asks nothing of one body
-/// that needs another, so it can hold after some have gone.
+/// and what is fetched after it starts is left out. It asks nothing of one
+/// body that needs one let go, so it can hold, and keep the same ones, after
+/// some have gone.
 ///
 /// # Errors
 /// Any `sqlx` failure.
@@ -299,6 +306,15 @@ pub async fn prove(conn: &mut SqliteConnection) -> Result<Proof, sqlx::Error> {
 	for entry in log(conn).await? {
 		plays.entry((entry.game_id.clone(), entry.play.id.clone())).or_default().push(entry);
 	}
+	// Of each game, each play and the answer that first told it, by the log,
+	// which outlives the answers; and the plays the last answer read left out.
+	let mut told: HashMap<String, Vec<(i64, String)>> = HashMap::new();
+	for ((game, play), versions) in &plays {
+		if let Some(first) = versions.first() {
+			told.entry(game.clone()).or_default().push((first.response_id, play.clone()));
+		}
+	}
+	let mut left_out: HashMap<String, BTreeSet<String>> = HashMap::new();
 	let mut after = 0;
 	while after < newest {
 		let upto = after.saturating_add(SPAN).min(newest);
@@ -329,6 +345,25 @@ pub async fn prove(conn: &mut SqliteConnection) -> Result<Proof, sqlx::Error> {
 				proof.unreadable += 1;
 				continue;
 			};
+			// It read, so it is an object, and this reads it too.
+			let mut unread = nfl_feed::unread::in_summary(&body, &row.game_id).map_err(|err| sqlx::Error::Decode(Box::new(err)))?;
+			let listed: BTreeSet<&String> = summary.plays.iter().map(|play| &play.id).collect();
+			let by_then = told.get(&row.game_id).into_iter().flatten().filter(|(first, _)| *first <= row.response_id);
+			let out: BTreeSet<String> = by_then.map(|(_, play)| play).filter(|play| !listed.contains(play)).cloned().collect();
+			let before = left_out.entry(row.game_id.clone()).or_default();
+			if !out.is_subset(before) {
+				unread.insert(String::from("plays: one told before is gone"));
+			}
+			if !before.is_subset(&out) {
+				unread.insert(String::from("plays: one that was gone is listed again"));
+			}
+			*before = out;
+			if !unread.is_empty() {
+				proof.in_part.push(row.sha256);
+			}
+			for reason in unread {
+				proof.unread.entry(reason).or_insert((0, row.response_id)).0 += 1;
+			}
 			for play in summary.plays {
 				let versions = plays.get(&(row.game_id.clone(), play.id.clone()));
 				let by_then = versions.and_then(|versions| versions.iter().rfind(|version| version.response_id <= row.response_id));

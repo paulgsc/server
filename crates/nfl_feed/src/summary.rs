@@ -163,7 +163,7 @@ pub fn parse(body: &[u8]) -> Result<Summary, FeedError> {
 	Ok(summary)
 }
 
-fn read_play(play: &Value, teams: &HashMap<String, String>, drive_team: Option<&String>) -> Option<Play> {
+pub(crate) fn read_play(play: &Value, teams: &HashMap<String, String>, drive_team: Option<&String>) -> Option<Play> {
 	let start = &play["start"];
 	let possession = text(&start["team"]["id"]).and_then(|id| teams.get(&id).cloned()).or_else(|| drive_team.cloned());
 	Some(Play {

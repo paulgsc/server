@@ -4,7 +4,8 @@
 //! whose fields changed since the latest entry for it (ESPN revises plays:
 //! a spot, a penalty, a scoring change) is a new entry that supersedes that
 //! one; a play seen again unchanged adds nothing. A play ESPN stops listing
-//! is not recorded as gone: the raw responses still show it.
+//! is not recorded as gone: the raw response that first left it out shows it,
+//! and a prune keeps that one (`game_feed_repo::prove`).
 //!
 //! [`changes`] is the one rule, shared by the store (`game_feed_repo`, over
 //! its rows) and by [`PlayLog`] (in memory, for replay), so replaying the kept

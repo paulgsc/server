@@ -267,7 +267,10 @@ It reads some 18 GB beside the server, so four things hold when it is run:
 - **When:** no live game, no deploy, and not around 00:00 UTC, when Litestream
   takes its daily snapshot and holds the WAL back itself.
 - **Before it starts:** the container's memory, its file cache not counted, is
-  under 3.5 of its 4 GB, and `hopium.db-wal` is under 64 MB.
+  under 3.5 of its 4 GB, and `hopium.db-wal` is under 64 MB. Home's clock is
+  right (`date -u`) and was all week: what stays for being a week old is judged
+  by it, and nothing shows one still ahead, or one that stood still while
+  home was off and was then put right.
 - **While it runs:** watch `sqlite_wal_bytes`, and stop it at 256 MB. Its last
   part holds one snapshot, so the WAL can't start over until it ends; at some
   500 MB (its default, `TruncatePageN`) Litestream forces a checkpoint that
@@ -305,9 +308,17 @@ The rule is `reconcile::prune`'s, and whatever deletes must follow it whole:
   every refusal. The scoreboards are 0.42 of the 18 GB home held on 2026-12-23;
   they place a bite said with no game named, and hold the weather.
 - **Of the summaries kept with a 200, these stay:** the last 7
-  days (`RECENT`); each game's newest, and its newest when it last
-  gained a play; every one that did not read, since nothing it said is kept and
-  a later reading may read it; everything within 5
+  days (`RECENT`), and every one stamped over an hour before one that came
+  earlier, since home's clock was wrong as one of them came (one stamped far
+  ahead keeps every answer after it, and the run says how many); each game's newest, and its newest when it last
+  gained a play; every one that did not read, or that holds
+  anything the reading did not take in the parts home reads (its header, status,
+  teams, weather, drives and plays): a field not known or of another kind, a
+  value the reading drops, a play with no id or told two ways, or a play told
+  before that this answer is the first to leave out, or to list again. `nfl_feed::unread` lists
+  what is left on purpose, and what it does not know keeps the answer, since it
+  is kept nowhere else and a later reading may take it. The run says each such
+  thing, how many answers hold it and one of them; everything within 5
   minutes (`AROUND`) of a bite that names a game or was placed in one, and the
   newest before that; every summary of a game with a bite and no whole final,
   or with a bite whose row does not read;
@@ -316,6 +327,13 @@ The rule is `reconcile::prune`'s, and whatever deletes must follow it whole:
   phone's clock and by home's; one of those whose time does not read keeps
   everything.
 - **What is lost for good:** whatever else a summary said at any other moment.
+  By name: ESPN's words for the status (a delay, halftime, and of a live one
+  `displayPeriod`, `statusPrimary` and `statusSecondary`), the score apart from
+  each play's, how many points a play was worth, a penalty's or a review's
+  details, who took part in a play, where each play left the ball (its side and
+  the yards to go too, just after a kickoff or a score), which drive it was in,
+  each drive's team and result, the box score, the leaders, the odds and the win
+  probability as they stood then. ESPN still serves the final ones.
   What a reader takes of one is kept (GF7), so a bite that reaches home
   more than 7 days late is matched as if nothing had gone. The replay (GF3)
   goes: the play log can no longer be rebuilt

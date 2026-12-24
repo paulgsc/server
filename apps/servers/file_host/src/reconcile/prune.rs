@@ -10,8 +10,10 @@
 //!   now: they are a fortieth of the bytes, and place a bite said with no game
 //!   named ([`super::place`]) however late it comes. A season is about one a
 //!   day and a refusal is small: all stay.
-//! - **A summary that did not read stays:** nothing it said is kept, and a later
-//!   reading may read it.
+//! - **A summary that did not read stays,** and one that holds, in the parts
+//!   home reads, anything the reading did not take (`nfl_feed::unread`): that is
+//!   kept nowhere else, and a later reading may take it. The run says what it
+//!   was, how often, and one answer that has it.
 //! - **Each game's newest summary stays:** a bite is matched only once it is
 //!   a whole final, and again after an engine bump.
 //! - **Around each bite of a game,** on home's clock, every summary of it
@@ -27,7 +29,9 @@
 //!   no recording. By the phone's clock and, where measured, by home's.
 //! - **Each game's newest summary when it last gained a play stays:** its
 //!   moment log falls back to it (`handlers::games::moment_log`).
-//! - **The last [`RECENT`] stay,** since a phone may send a bite days late.
+//! - **The last [`RECENT`] stay,** since a phone may send a bite days late; and
+//!   every answer stamped over an hour before one that came earlier, since
+//!   home's clock was wrong as one of the two came.
 //!
 //! **The proof** is over every summary, before any list is made
 //! ([`game_feed_repo::prove`]): what each said is kept by this version of the
@@ -91,6 +95,9 @@ const AROUND: TimeDelta = TimeDelta::minutes(5);
 /// How long every answer stays, whatever it is. Policy.
 const RECENT: TimeDelta = TimeDelta::days(7);
 
+/// How many of the things not read a dry run says, the commonest first.
+const UNREAD_SAID: usize = 60;
+
 /// One game's summaries.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct GameLine {
@@ -143,6 +150,9 @@ pub struct Plan {
 	/// Bites and recordings whose time does not read: one keeps every summary
 	/// of its game, and for one no game holds, of every game.
 	pub timeless: usize,
+	/// Answers stamped over an hour before one that came earlier, which stay.
+	/// Many are one stamped far ahead: every answer after it stays.
+	pub stamped_back: i64,
 	/// By kind of answer: what stays and what goes.
 	pub kinds: Vec<(String, Weight, Weight)>,
 	pub records: Records,
@@ -172,9 +182,18 @@ impl fmt::Display for Plan {
 		writeln!(f, "would stay: {}", self.stays)?;
 		writeln!(
 			f,
-			"summaries: {} kept, {} still held and checked; {} with nothing kept of what they said, {} kept otherwise, {} plays told otherwise in the log; {} did not read, and stay",
-			self.proof.summaries, self.proof.checked, self.proof.missing, self.proof.differ, self.proof.plays_differ, self.proof.unreadable
+			"summaries: {} kept, {} still held and checked; {} with nothing kept of what they said, {} kept otherwise, {} plays told otherwise in the log; {} did not read and {} read only in part, and stay",
+			self.proof.summaries, self.proof.checked, self.proof.missing, self.proof.differ, self.proof.plays_differ, self.proof.unreadable, self.proof.in_part.len()
 		)?;
+		let mut unread: Vec<_> = self.proof.unread.iter().collect();
+		unread.sort_by_key(|(_, (answers, _))| std::cmp::Reverse(*answers));
+		for (what, (answers, first)) in unread.into_iter().take(UNREAD_SAID) {
+			writeln!(f, "  not read in {answers} of them, answer {first} the first: {what}")?;
+		}
+		if let Some(more) = self.proof.unread.len().checked_sub(UNREAD_SAID).filter(|more| *more > 0) {
+			writeln!(f, "  and {more} more things not read")?;
+		}
+		writeln!(f, "stamped over an hour before one that came earlier, so by a wrong clock, and stay: {}", self.stamped_back)?;
 		writeln!(f, "every scoreboard stays, for now")?;
 		writeln!(f, "bites the answers around are kept for: {}", self.records.bites)?;
 		if self.records.bites == 0 {
@@ -307,6 +326,22 @@ pub(super) async fn keep(conn: &mut SqliteConnection, now: DateTime<Utc>, plan: 
 	.bind(stamp(now - RECENT))
 	.execute(&mut *conn)
 	.await?;
+
+	sqlx::raw_sql(
+		"CREATE TEMP TABLE prune_stamped_back AS
+		 SELECT sha256 FROM (SELECT sha256, fetched_at, MAX(fetched_at) OVER (ORDER BY response_id) AS latest FROM game_feed_response)
+		 WHERE julianday(fetched_at) < julianday(latest) - 1.0 / 24;
+		 INSERT OR IGNORE INTO temp.prune_keep (sha256) SELECT sha256 FROM temp.prune_stamped_back;",
+	)
+	.execute(&mut *conn)
+	.await?;
+	plan.stamped_back = sqlx::query_scalar("SELECT COUNT(*) FROM temp.prune_stamped_back").fetch_one(&mut *conn).await?;
+	for body in &plan.proof.in_part {
+		sqlx::query("INSERT OR IGNORE INTO temp.prune_keep (sha256) VALUES (?1)")
+			.bind(body)
+			.execute(&mut *conn)
+			.await?;
+	}
 
 	let games: Vec<String> = sqlx::query_scalar(
 		"SELECT game_id FROM game_feed_response WHERE kind = 'summary'
