@@ -83,14 +83,6 @@ jobs:
             !**.md
             !**.mdx
 
-      # A move of it alone does not run rust_ci: the next change to Rust meets it.
-      - name: Read which NATS home runs
-        id: nats
-        run: |
-          set -euo pipefail
-          image=$(jq -er '.services.nats.image' deploy/home/release.json)
-          echo "image=$image" >> "$GITHUB_OUTPUT"
-
       - name: Detect Formatting-related changes
         id: format
         uses: technote-space/get-diff-action@v6
@@ -108,6 +100,14 @@ jobs:
             docker-compose.yml
             deploy/**
             scripts/check_scrape_inventory.py
+
+      # A move of it alone does not run rust_ci: the next change to Rust meets it.
+      - name: Read which NATS home runs
+        id: nats
+        run: |
+          set -euo pipefail
+          image=$(jq -er '.services.nats.image' deploy/home/release.json)
+          echo "image=$image" >> "$GITHUB_OUTPUT"
 
     outputs:
       rust: ${{ steps.rust.outputs.diff != '' }}
