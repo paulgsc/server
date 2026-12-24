@@ -83,8 +83,11 @@ jobs:
   # was and moves the rest.
   release:
     needs: [changesets, publish]
-    if: always() && needs.changesets.outputs.has_changes == 'true'
+    # Always, even with no image pushed: a render published while this run was
+    # unfinished waits for this look (docs/release.md, RL13).
+    if: always()
     permissions:
+      actions: read
       contents: write
       pull-requests: write
     uses: ./.github/workflows/release-lock.yml

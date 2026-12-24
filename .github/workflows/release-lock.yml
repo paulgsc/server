@@ -33,12 +33,20 @@
 # by git alone, and stops there when it is not: no registry read, no pull
 # request. A dispatch with `third_party` forces one.
 #
+# A newer render alone does not restart a release in its checks, and is not
+# proposed while a server image is publishing (RL13, #1739; `release_lock.py
+# --leaves-open` decides). Nothing remembers it: the release's merge (`push`),
+# a failed check of it (`workflow_run`) and the publish's end (its `release`
+# job) each start a run, which reads it from Docker Hub again.
+#
 # A pull request opened with the default GITHUB_TOKEN gets its checks in an
 # approval-required state (docs/assurance.md, "A pull request the image bot …
 # opens"), so it waits for "Approve workflows to run" before auto-merge can
 # complete. With the `RELEASE_BOT_TOKEN` secret (a token on this repository
 # with Contents and Pull requests read/write) its checks run as anyone's and
-# auto-merge completes it. Whether to add it is the owner's call.
+# auto-merge completes it. Whether to add it is the owner's call. Without it a
+# merge or a check starts no run here either (events a GITHUB_TOKEN causes
+# start no workflow), so a render that waited waits for the next publish.
 name: Release lock
 on:
   workflow_call:
@@ -56,6 +64,25 @@ on:
   # Whether a third-party refresh is due (C347): daily, git alone unless it is.
   schedule:
     - cron: '17 11 * * *'
+  # A release merged: form the next, if a render waited for it (RL13).
+  push:
+    branches: [main]
+    paths: ['deploy/home/release.json']
+  # A check of the release failed: a newer render that waited may be its fix.
+  # The workflows gate-verdict.yml hears (`release_lock.py --self-test`).
+  workflow_run:
+    workflows:
+      - Assurance
+      - CI Deny Checks
+      - Detect, Build & Stage
+      - Lint
+      - Lines of code
+      - Routes
+      - Rust runner
+      - CI Workflow
+      - CodeQL
+    types: [completed]
+    branches: [automation/release]
 permissions:
   contents: read
 jobs:
@@ -66,6 +93,8 @@ jobs:
   # moves to form (the review of #860).
   due:
     name: Is a third-party refresh due
+    # A check of the release that passed is no reason to look; `release` skips with this.
+    if: github.event_name != 'workflow_run' || contains(fromJSON('["failure", "timed_out", "startup_failure"]'), github.event.workflow_run.conclusion)
     runs-on: ubuntu-latest
     outputs:
       due: ${{ steps.due.outputs.due }}
@@ -94,6 +123,7 @@ jobs:
       group: release-lock
       cancel-in-progress: false
     permissions:
+      actions: read
       contents: write
       pull-requests: write
     env:
@@ -119,6 +149,7 @@ jobs:
         id: reconcile
         env:
           REASON: ${{ inputs.reason }}
+          READ_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
           [ -z "${REASON:-}" ] || echo "Started for: $REASON"
@@ -143,6 +174,21 @@ jobs:
               echo "main's release already names the newest of everything it follows, and every third-party digest due."
               echo "changed=false" >> "$GITHUB_OUTPUT"
               exit 0
+            fi
+            # A newer render alone leaves a release in its checks as it is (RL13).
+            open_head=$(gh pr list --head "$RELEASE_BRANCH" --state open --json headRefOid,isCrossRepository --jq 'map(select(.isCrossRepository | not))[0].headRefOid // empty')
+            [ -z "$open_head" ] || git fetch -q origin "$open_head"
+            left=$(GH_TOKEN="$READ_TOKEN" python3 scripts/release_lock.py --leaves-open "$open_head")
+            if [ -n "$left" ]; then
+              git checkout -q -- deploy/home/release.json
+              git fetch -q origin main
+              if [ "$(git rev-parse origin/main)" = "$formed_on" ]; then
+                echo "::notice::Left as it is: $left."
+                echo "changed=left" >> "$GITHUB_OUTPUT"
+                exit 0
+              fi
+              echo "main moved while the release formed; forming it again (attempt $attempt)."
+              continue
             fi
             if [ "$kind" = app ]; then
               title="chore(release): home's next release"
@@ -176,7 +222,7 @@ jobs:
         if: steps.reconcile.outputs.changed == 'false'
         run: |
           set -euo pipefail
-          number=$(gh pr list --head "$RELEASE_BRANCH" --state open --json number --jq '.[0].number // empty')
+          number=$(gh pr list --head "$RELEASE_BRANCH" --state open --json number,isCrossRepository --jq 'map(select(.isCrossRepository | not))[0].number // empty')
           if [ -n "$number" ]; then
             gh pr close "$number" --comment "main's release already names the newest published image of everything it follows (release-lock.yml)."
           fi
@@ -192,7 +238,7 @@ jobs:
           $(cat "$RUNNER_TEMP/changes.md")
 
           Formed by \`release-lock.yml\` and merged by auto-merge once its checks pass (C119). Home applies it at the next \`make home-deploy\`, or when a client needs a newer contract epoch."
-          number=$(gh pr list --head "$RELEASE_BRANCH" --state open --json number --jq '.[0].number // empty')
+          number=$(gh pr list --head "$RELEASE_BRANCH" --state open --json number,isCrossRepository --jq 'map(select(.isCrossRepository | not))[0].number // empty')
           if [ -z "$number" ]; then
             created=$(gh pr create --base main --head "$RELEASE_BRANCH" --title "$TITLE" --body "$body")
             number=$(grep -oE '[0-9]+$' <<< "$created")
