@@ -3532,7 +3532,8 @@ the way `CLAUDE.md`'s "Drift is loud" asks.
       `session_note_repo::BODY_CEILING` (64 KiB) and a note at most
       `MAX_REVISIONS` (200). Past that a changed note is a `409` and nothing
       kept goes. The number of notes grows with the sessions the owner
-      studies, a few rows each.
+      studies, a few rows each; past 64 MiB of them the owner is told
+      (`storage::CEILINGS`) and nothing goes.
     - **What home does not take stays on the phone, and is said.** When home
       answers `409`, the phone stops sending that note, that body or any later
       one, and keeps its own copy for good. When home answers `422`, it stops
