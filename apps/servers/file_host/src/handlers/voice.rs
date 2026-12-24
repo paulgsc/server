@@ -19,7 +19,8 @@
 //!
 //! [`post_station`] is the only caller of `voice_repo::conveyor::advance`
 //! but the mailbox poller, which records the routine's answer to a pickup
-//! (`voice_repo::conveyor::pick_up`); between them they are the one writer
+//! (`voice_repo::conveyor::pick_up`) and puts back a take no run picked up
+//! (`voice_repo::conveyor::put_back`); between them they are the one writer
 //! of `studio_take_move`, and neither writes a note. A move's labels,
 //! comment and issue reach no log line: the span skips every argument.
 //!
@@ -1780,7 +1781,7 @@ mod tests {
 			(
 				StatusCode::OK,
 				json!({ "station": "in-the-oven", "total": 1, "takes": [
-					{ "id": "t1", "ref": "ep05:s1:1", "recordedAt": "2026-11-12T18:20:00.000Z", "movedAt": null, "seq": 0, "labels": [], "issue": null }
+					{ "id": "t1", "ref": "ep05:s1:1", "recordedAt": "2026-11-12T18:20:00.000Z", "movedAt": null, "seq": 0, "labels": [], "issue": null, "unpicked": false }
 				] })
 			)
 		);
@@ -1807,7 +1808,7 @@ mod tests {
 			"id": "t1", "station": "cooking", "seq": 1, "labels": ["hook"],
 			"history": [{
 				"seq": 1, "from": "in-the-oven", "to": "cooking", "at": "2026-11-13T09:00:00.000Z",
-				"labels": ["hook"], "comment": "opener?", "issue": null, "storedAt": "x"
+				"labels": ["hook"], "comment": "opener?", "issue": null, "unpicked": false, "storedAt": "x"
 			}]
 		});
 		let normalised = |mut body: Value| {
@@ -2375,14 +2376,14 @@ mod tests {
 					{ "id": "t2", "kind": "studio", "ref": "library:t2", "recordedAt": "2026-11-04T18:21:00.000Z", "storedAt": all["takes"][0]["storedAt"],
 						"size": TAKE.len(), "durationMs": null, "setAsideAt": null, "heard": null, "verdict": null,
 						"status": "kept", "receipt": null, "kept": { "home": true, "drive": false }, "onConveyor": true,
-						"station": "in-the-oven", "stationAt": null, "stationSeq": 0,
+						"station": "in-the-oven", "stationAt": null, "stationSeq": 0, "stationUnpicked": false,
 						"about": { "key": "studio:library:t2", "form": "loose", "ref": "library:t2" },
 						"hearAgain": { "open": false, "hearing": false, "askedAt": null, "nextAt": null }, "usedBy": [] },
 					{ "id": "t1", "kind": "studio", "ref": "ep04:s1:1", "recordedAt": "2026-11-04T18:20:00.000Z", "storedAt": all["takes"][1]["storedAt"],
 						"size": TAKE.len(), "durationMs": 1000, "setAsideAt": null,
 						"heard": { "text": "the brand intro", "language": "en", "model": "small", "heardAt": "2026-11-04T18:30:00Z" }, "verdict": null,
 						"status": "kept", "receipt": null, "kept": { "home": true, "drive": false }, "onConveyor": true,
-						"station": "in-the-oven", "stationAt": null, "stationSeq": 0,
+						"station": "in-the-oven", "stationAt": null, "stationSeq": 0, "stationUnpicked": false,
 						"about": { "key": "studio:ep04", "form": "scene", "project": "ep04", "shot": "s1", "take": "1" },
 						"hearAgain": { "open": false, "hearing": false, "askedAt": null, "nextAt": null }, "usedBy": [] }
 				],
@@ -2505,6 +2506,7 @@ mod tests {
 				"station",
 				"stationAt",
 				"stationSeq",
+				"stationUnpicked",
 				"status",
 				"storedAt",
 				"usedBy",
