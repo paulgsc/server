@@ -13,7 +13,8 @@
 //! digest home kept from `brief`, every decisions file, scouts file and Jobs
 //! note's transcript the mailbox took from home as home filed it, and every
 //! decisions or scouts file only Drive held that the routine put back in `brief` once
-//! (the backfill, below). No new table: those are home's own rows.
+//! (the backfill, below), and which Jobs notes the owner deleted, whose
+//! transcripts it waits for no more (#1702). No new table: those are home's own rows.
 //!
 //! **A view, not a record** (owner, 2026-10-31, paulgsc/server#509). Home
 //! recomputes the index from records it keeps, so it keeps no copy of it:
@@ -50,7 +51,8 @@
 //! decision answers lapses. `validThrough` is the day before the first such
 //! lapse, or `null` when no open pick can lapse. Otherwise it computes and
 //! puts a new name, `index-jobs-<stamp>.json`: once each time a digest, a
-//! file or a Jobs transcript arrives, and once on a day a pick lapses. A day
+//! file or a Jobs transcript arrives or the owner deletes a Jobs note, and
+//! once on a day a pick lapses. A day
 //! with neither puts none; `day` in the body is the day it was computed, and
 //! the routine reads it as standing through `validThrough`. Every answer is
 //! final (a refusal is not put again until what it counts moves); only a failure
@@ -635,7 +637,12 @@ fn whats_new(read: &Read<'_>) -> New {
 
 /// Each voice note a file names that no digest lists as done, once, in the
 /// order the files (by folder and name) name them.
-fn waiting_notes(read: &Read<'_>, transcripts: &[HeldTranscript]) -> Vec<Note> {
+///
+/// One the owner deleted is among them only with the transcript home filed
+/// before that, once the mailbox has taken it, which may hold words: with none, none will come, and a
+/// routine waiting for it would wait for good (#1702).
+fn waiting_notes(read: &Read<'_>, transcripts: &[HeldTranscript], deleted: &[String]) -> Vec<Note> {
+	let deleted: HashSet<&str> = deleted.iter().map(String::as_str).collect();
 	let done: HashSet<&str> = read.digests.iter().flat_map(|(_, digest)| digest.done()).map(String::as_str).collect();
 	let newest = newest_transcripts(transcripts);
 	let named = read
@@ -651,7 +658,10 @@ fn waiting_notes(read: &Read<'_>, transcripts: &[HeldTranscript]) -> Vec<Note> {
 	let mut seen: HashSet<&str> = HashSet::new();
 	let mut notes = Vec::new();
 	for (file, voice, ids) in named {
-		if done.contains(voice) || !seen.insert(voice) {
+		// By its id: the one the file maps it to, else the name itself (below).
+		let named_id = ids.get(voice).map_or(voice, String::as_str);
+		let never_comes = deleted.contains(named_id) && !newest.contains_key(named_id);
+		if done.contains(voice) || never_comes || !seen.insert(voice) {
 			continue;
 		}
 		// A file names a note by its Drive file name and maps it to the note's
@@ -720,6 +730,7 @@ fn computed_index(inputs: &JobsInputs, day: &str, as_of: Option<&str>) -> (Vec<u
 		decisions,
 		scouts,
 		transcripts: inputs.transcripts.clone(),
+		deleted: inputs.deleted.clone(),
 		..JobsInputs::default()
 	};
 	let read = read_all(inputs);
@@ -743,7 +754,7 @@ fn computed_index(inputs: &JobsInputs, day: &str, as_of: Option<&str>) -> (Vec<u
 		skipped: read.skipped.clone(),
 		queue: Queue { open, lapsed, free },
 		new: whats_new(&read),
-		notes: waiting_notes(&read, &inputs.transcripts),
+		notes: waiting_notes(&read, &inputs.transcripts, &inputs.deleted),
 		picked: picked_of(&read),
 	};
 	let mut body = Vec::new();
@@ -1309,6 +1320,7 @@ mod tests {
 			.map(|name| HeldTranscript {
 				name: String::from(name),
 				sha256: String::from("sha-of-") + name,
+				taken_at: String::from("2026-10-19T08:00:00.000Z"),
 			})
 			.collect();
 		let value = index(&held, "2026-10-19");
@@ -1325,6 +1337,28 @@ mod tests {
 		);
 	}
 
+	/// #1702: a note the owner deleted leaves the list, by its mapped id or by
+	/// the id that names it, unless its transcript was filed before that.
+	#[test]
+	fn a_note_the_owner_deleted_is_waited_for_no_more() {
+		let mut decided = decisions("2026-10-19T07:00:00Z", &[entry("2026-10-18", "sw-0001", "taken", false)]);
+		decided["picks"][0]["voice"] = json!(["filed.webm", "never.webm", "direct-id", "kept.webm"]);
+		decided["notes"] = json!({ "filed.webm": "n1", "never.webm": "n2", "kept.webm": "n3" });
+		let mut held = inputs(&[sample()], &[("decisions-2026-10-19.json", decided)]);
+		held.transcripts = vec![HeldTranscript {
+			name: String::from("transcript-n1-1.json"),
+			sha256: String::from("sha-1"),
+			taken_at: String::from("2026-10-19T08:00:00.000Z"),
+		}];
+		let waiting = |held: &JobsInputs| -> Vec<String> {
+			let value = index(held, "2026-10-19");
+			value["notes"].as_array().unwrap().iter().map(|note| note["file"].as_str().unwrap().to_owned()).collect()
+		};
+		assert_eq!(waiting(&held), ["filed.webm", "never.webm", "direct-id", "kept.webm"]);
+		held.deleted = ["direct-id", "n1", "n2"].map(String::from).to_vec();
+		assert_eq!(waiting(&held), ["filed.webm", "kept.webm"], "what was filed of n1 may hold words, and is still to be read");
+	}
+
 	#[test]
 	fn a_note_named_by_its_id_carries_its_transcript_once_home_holds_one() {
 		let mut decided = decisions("2026-10-19T07:00:00Z", &[entry("2026-10-18", "sw-0001", "taken", false)]);
@@ -1333,6 +1367,7 @@ mod tests {
 		held.transcripts = vec![HeldTranscript {
 			name: String::from("transcript-0b6f0f8e-1f2a-4c55-9d7e-3a1b2c3d4e5f-1.json"),
 			sha256: String::from("sha-1"),
+			taken_at: String::from("2026-10-19T08:00:00.000Z"),
 		}];
 		let value = index(&held, "2026-10-19");
 		assert_eq!(

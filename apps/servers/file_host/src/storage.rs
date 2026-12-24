@@ -20,7 +20,8 @@
 //!   counted (`storage_sample_failing`, 1 until a day is sampled) and fails
 //!   nothing else.
 //! - **The windows are read on the same hourly check** ([`storage_repo::figures`]:
-//!   three sets, whatever the history's length) and exported as gauges
+//!   three sets, whatever the history's length), and once as the server
+//!   starts, before the first, and exported as gauges
 //!   (`metrics::storage`), since Prometheus keeps 32 days and a window is
 //!   90 days.
 //! - [`refresh_footprint`] is the O(1) part, on `metrics::periodic`'s 10 s
@@ -82,45 +83,52 @@ pub fn spawn(state: &AppState) {
 	let cancel = state.core.cancel_token.clone();
 	let db = state.core.shared_db.clone();
 	crate::metrics::storage::record_pass_deadline(PASS_DEADLINE);
+	crate::metrics::storage::record_ceilings(CEILINGS);
 
-	tokio::spawn(async move {
-		info!(interval_secs = CHECK_INTERVAL.as_secs(), "storage sampler started");
-		let mut ticker = tokio::time::interval(CHECK_INTERVAL);
-		ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
-		let mut tried = Tried::default();
-		loop {
-			tokio::select! {
-				() = cancel.cancelled() => {
-					info!("storage sampler cancelled");
-					return;
-				}
-				_ = ticker.tick() => {
-					let started = Instant::now();
-					let result = check_once(&db, Utc::now(), PASS_DEADLINE, &cancel, &mut tried).await;
-					match &result {
-						Ok(Checked::Sampled(rows)) => {
-							crate::metrics::storage::record_pass_duration(started.elapsed());
-							info!(rows, elapsed_ms = started.elapsed().as_millis(), "home sampled what it keeps");
-						}
-						Ok(Checked::Held) => {}
-						Ok(Checked::Spent) => debug!("today's storage sample ran out of time earlier; not read again until tomorrow (UTC)"),
-						Ok(Checked::Cancelled) => {
-							info!("storage sample stopped for shutdown; nothing written");
-							return;
-						}
-						Err(err) => {
-							if matches!(err, PassError::Deadline { .. }) {
-								crate::metrics::storage::record_pass_duration(started.elapsed());
-							}
-							error!(error = %err, "storage sample failed; nothing written. One out of time waits for tomorrow (UTC), any other for the next hour");
-						}
+	tokio::spawn(async move { run(&db, &cancel).await });
+}
+
+/// The figures of the newest set stored, at once, then the hourly checks until
+/// shutdown. The first check may read for longer than the 15 minutes the
+/// alerts on these figures bridge, so they don't wait for it.
+async fn run(db: &SqlitePool, cancel: &CancellationToken) {
+	info!(interval_secs = CHECK_INTERVAL.as_secs(), "storage sampler started");
+	refresh_figures(db).await;
+	let mut ticker = tokio::time::interval(CHECK_INTERVAL);
+	ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+	let mut tried = Tried::default();
+	loop {
+		tokio::select! {
+			() = cancel.cancelled() => {
+				info!("storage sampler cancelled");
+				return;
+			}
+			_ = ticker.tick() => {
+				let started = Instant::now();
+				let result = check_once(db, Utc::now(), PASS_DEADLINE, cancel, &mut tried).await;
+				match &result {
+					Ok(Checked::Sampled(rows)) => {
+						crate::metrics::storage::record_pass_duration(started.elapsed());
+						info!(rows, elapsed_ms = started.elapsed().as_millis(), "home sampled what it keeps");
 					}
-					crate::metrics::storage::record_failing(failing(&result));
-					refresh_figures(&db).await;
+					Ok(Checked::Held) => {}
+					Ok(Checked::Spent) => debug!("today's storage sample ran out of time earlier; not read again until tomorrow (UTC)"),
+					Ok(Checked::Cancelled) => {
+						info!("storage sample stopped for shutdown; nothing written");
+						return;
+					}
+					Err(err) => {
+						if matches!(err, PassError::Deadline { .. }) {
+							crate::metrics::storage::record_pass_duration(started.elapsed());
+						}
+						error!(error = %err, "storage sample failed; nothing written. One out of time waits for tomorrow (UTC), any other for the next hour");
+					}
 				}
+				crate::metrics::storage::record_failing(failing(&result));
+				refresh_figures(db).await;
 			}
 		}
-	});
+	}
 }
 
 /// Whether today is left unsampled by a failure: this check's own, or the
@@ -255,6 +263,29 @@ pub async fn refresh_footprint(db: &SqlitePool) {
 		}
 		Err(err) => debug!(error = %err, "could not read the database's size"),
 	}
+}
+
+/// The most each table is meant to hold, stated by the change that made it
+/// (paulgsc/server#1668).
+///
+/// Nothing is deleted at one: past it, the owner is told
+/// (`StorageTablePastCeiling`). Policy.
+pub const CEILINGS: &[(&str, i64)] = &[
+	// About 100 bytes for each summary fetched: about 6 MB when it was made.
+	("game_feed_state", 64 * 1024 * 1024),
+];
+
+/// The bytes in the WAL of the database `db` opens, or `None` for one in
+/// memory.
+///
+/// # Errors
+/// The file's length not reading, or any storage failure.
+pub(crate) async fn wal(db: &SqlitePool) -> Result<Option<i64>, sqlx::Error> {
+	let footprint = storage_repo::footprint(&mut *db.acquire().await?).await?;
+	if footprint.file.is_empty() {
+		return Ok(None);
+	}
+	Ok(Some(saturating(wal_bytes(&footprint.file).map_err(sqlx::Error::Io)?)))
 }
 
 /// The `-wal` file's length beside `database`, 0 when there is none (no
@@ -454,6 +485,31 @@ mod tests {
 		assert!(matches!(again, Ok(Checked::Sampled(_))), "{again:?}");
 	}
 
+	/// A start exports the sizes stored before it without waiting for its
+	/// first check, which may read for longer than the alerts bridge. Here
+	/// shutdown comes first, so no check ever finishes.
+	#[test]
+	fn a_start_tells_the_stored_sizes_before_its_first_check() {
+		let recorder = some_metrics::PrometheusBuilder::new().build_recorder();
+		let handle = recorder.handle();
+		metrics::with_local_recorder(&recorder, || {
+			let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+			runtime.block_on(async {
+				let dir = tempfile::tempdir().unwrap();
+				let pool = open(&dir.path().join("home.db")).await;
+				let cancel = CancellationToken::new();
+				check_once(&pool, utc("2026-10-28T03:00:00Z"), DEADLINE, &cancel, &mut Tried::default()).await.unwrap();
+				assert!(!handle.render().contains("storage_sample_"), "nothing exported yet");
+				cancel.cancel();
+				super::run(&pool, &cancel).await;
+			});
+		});
+		let scrape = handle.render();
+		for series in ["storage_sample_timestamp_seconds ", "storage_sample_bytes{kind=\"table\",name=\"game_feed_state\"} "] {
+			assert!(scrape.lines().any(|line| line.starts_with(series)), "{series} is scraped:\n{scrape}");
+		}
+	}
+
 	/// What `/metrics` renders after a sweep, two daily samples and a
 	/// refresh: the series the sweep and the figures set.
 	#[test]
@@ -466,6 +522,7 @@ mod tests {
 				let dir = tempfile::tempdir().unwrap();
 				let pool = open(&dir.path().join("home.db")).await;
 				let cancel = CancellationToken::new();
+				crate::metrics::storage::record_ceilings(super::CEILINGS);
 				super::refresh_footprint(&pool).await;
 				for at in ["2026-10-28T03:00:00Z", "2026-10-29T03:00:00Z"] {
 					check_once(&pool, utc(at), DEADLINE, &cancel, &mut Tried::default()).await.unwrap();
@@ -481,6 +538,8 @@ mod tests {
 			"storage_sample_timestamp_seconds ",
 			"storage_sample_bytes{kind=\"table\",name=\"voice_note\"} ",
 			"storage_sample_bytes{kind=\"disk_free\",name=\"disk_free\"} ",
+			"storage_sample_bytes{kind=\"table\",name=\"game_feed_state\"} ",
+			"storage_table_ceiling_bytes{kind=\"table\",name=\"game_feed_state\"} 67108864",
 			"storage_growth_span_days{window=\"7d\"} 1",
 			"storage_growth_span_days{window=\"90d\"} 1",
 			"storage_growth_bytes_per_day{window=\"7d\"} ",

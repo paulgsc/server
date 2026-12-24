@@ -20,7 +20,8 @@
 //!   every start would count one panic again.
 //! - **One note a process,** the newest panic's: `file_host` and each job that
 //!   runs alone (`crate::job`) keep their own, and the count's log line names
-//!   which.
+//!   which. `backup-watch` may only read that folder, so a panic of its is
+//!   stderr's alone, and `DatabaseBackupUnknown`'s if it keeps on.
 //! - **What it does not see:** the end of a process that is no Rust panic. An
 //!   out-of-memory kill is `HomeOomKill`'s; a segfault, or an abort inside a C
 //!   library (whisper.cpp runs in `file_host`), leaves no note.

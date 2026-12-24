@@ -10,8 +10,9 @@
 //! `every_job_is_one_compose_service_and_start_polls_starts_none` holds both.
 //!
 //! **What a job process is.** No listener for the API, no `AppState`, no
-//! Redis or NATS: the database (the same file, opened as file-host opens it,
-//! after `migrate::require_current` says its schema is this build's), what
+//! Redis or NATS: the database, for a job that needs it (the same file,
+//! opened as file-host opens it, after `migrate::require_current` says its
+//! schema is this build's), what
 //! the job's own workers need ([`Intake`]), and an HTTP port that answers
 //! only `GET /metrics` (Prometheus scrapes it as its own job) and
 //! `GET /ready`, which the container's healthcheck reads through
@@ -23,7 +24,7 @@
 //! serving: `auth::DeletionLock` (docs/identity.md invariant 9) and the
 //! lane's `Interactive` (LA1) both are, and #1280 says what each needs first.
 
-use crate::{call_weeks, clips, game_feed, handlers::readiness::of_workers, routes::metrics::get_metrics, Config};
+use crate::{backup_watch, call_weeks, clips, game_feed, handlers::readiness::of_workers, routes::metrics::get_metrics, Config};
 use axum::{
 	http::{StatusCode, Uri},
 	response::IntoResponse,
@@ -46,17 +47,22 @@ pub enum Job {
 	/// written to the folders the render worker reads. One job: they read one
 	/// source with one client.
 	RendersIntake,
+	/// Whether the backup of home's database is still being taken
+	/// (`backup_watch`, #1664): Litestream asked every minute. It opens no
+	/// database.
+	BackupWatch,
 }
 
 impl Job {
 	/// Every case, for the compose check.
-	pub const ALL: [Self; 1] = [Self::RendersIntake];
+	pub const ALL: [Self; 2] = [Self::RendersIntake, Self::BackupWatch];
 
 	/// Its name on the command line, `--job <name>`.
 	#[must_use]
 	pub const fn name(self) -> &'static str {
 		match self {
 			Self::RendersIntake => "renders-intake",
+			Self::BackupWatch => "backup-watch",
 		}
 	}
 
@@ -65,9 +71,33 @@ impl Job {
 	pub const fn service(self) -> &'static str {
 		match self {
 			Self::RendersIntake => "file-host-renders-intake",
+			Self::BackupWatch => "file-host-backup-watch",
+		}
+	}
+
+	/// Whether it opens the database, and so waits on the migrate step and
+	/// refuses a schema behind its build.
+	#[must_use]
+	pub const fn opens_the_database(self) -> bool {
+		match self {
+			Self::RendersIntake => true,
+			Self::BackupWatch => false,
 		}
 	}
 }
+
+/// The set of jobs this build can run, as home's release states it.
+///
+/// Home runs main's compose files with the release's images (RL11), so a
+/// service that runs a job can meet an image from before the job, which
+/// would refuse its command and roll the release back, as #1433's did over a
+/// folder. The image provides `file-host-jobs=<this>`
+/// (`infra/docker/Dockerfile.server`), the tree requires the number its
+/// services need (`infra/compose/requires.txt`), and `envctl deploy` refuses
+/// the pair until they agree. Raise it with every new [`Job`].
+///
+/// 2 (#1664): `backup-watch`, beside `renders-intake`.
+pub const JOBS_EPOCH: u32 = 2;
 
 /// What the renders intake's workers share: the database, the one client
 /// that reads `paulgsc/testing`, and the token that stops them.
@@ -84,12 +114,26 @@ struct Worker {
 	handle: JoinHandle<()>,
 }
 
-/// Start `job`'s workers.
-fn start(job: Job, db: SqlitePool, cancel: CancellationToken) -> anyhow::Result<Vec<Worker>> {
+/// Start `job`'s workers, opening the database for one that needs it.
+///
+/// # Errors
+/// A database behind this build, one that does not open, or a worker's
+/// context that does not build.
+async fn start(job: Job, config: &Config, cancel: CancellationToken) -> anyhow::Result<Vec<Worker>> {
 	match job {
+		Job::BackupWatch => Ok(vec![Worker {
+			name: "backup-watch",
+			handle: backup_watch::start(crate::db::connect_options(&config.database_url)?.get_filename().to_path_buf(), cancel),
+		}]),
 		Job::RendersIntake => {
+			crate::migrate::require_current(&config.database_url, &crate::schema::MIGRATOR)
+				.await
+				.map_err(|refused| anyhow::Error::msg([job.name(), ": ", &refused.to_string()].concat()))?;
 			let intake = Intake {
-				db,
+				db: sqlx::sqlite::SqlitePoolOptions::new()
+					.max_connections(JOB_POOL_CONNECTIONS)
+					.connect_with(crate::db::connect_options(&config.database_url)?)
+					.await?,
 				fetch: call_weeks::CallWeeksContext::new()?.fetch,
 				cancel,
 			};
@@ -121,16 +165,9 @@ fn ready(workers: &[Worker]) -> impl IntoResponse {
 /// A database behind this build, one that does not open, a worker's context
 /// that does not build, or a port that does not bind.
 pub async fn run(job: Job, config: &Config, metrics: MetricsHandle, crash_note: &std::path::Path) -> anyhow::Result<()> {
-	crate::migrate::require_current(&config.database_url, &crate::schema::MIGRATOR)
-		.await
-		.map_err(|refused| anyhow::Error::msg([job.name(), ": ", &refused.to_string()].concat()))?;
 	let _otel = crate::metrics::OtelGuard::new(&config.otel, &config.log.rust_log)?;
-	let db = sqlx::sqlite::SqlitePoolOptions::new()
-		.max_connections(JOB_POOL_CONNECTIONS)
-		.connect_with(crate::db::connect_options(&config.database_url)?)
-		.await?;
 	let cancel = CancellationToken::new();
-	let workers = Arc::new(start(job, db, cancel.clone())?);
+	let workers = Arc::new(start(job, config, cancel.clone()).await?);
 	tracing::info!(job = job.name(), workers = workers.len(), "job started");
 
 	let answer = Arc::clone(&workers);
@@ -224,6 +261,17 @@ mod tests {
 				"{} runs file-host's image, set per service by release.json: {image}",
 				job.service()
 			);
+			if !job.opens_the_database() {
+				assert!(
+					lines
+						.iter()
+						.filter(|line| line.starts_with("- ") && line.contains(":/app/dbs"))
+						.all(|line| line.ends_with(":ro")),
+					"{} opens no database, so it may write none",
+					job.service()
+				);
+				continue;
+			}
 			let migrate = lines.iter().position(|line| *line == "file-host-migrate:");
 			assert!(
 				migrate.is_some_and(|at| lines.get(at + 1) == Some(&"condition: service_completed_successfully")),
@@ -231,6 +279,14 @@ mod tests {
 				job.service()
 			);
 		}
+
+		// The tree requires an image that runs every job its services name.
+		let requires = include_str!("../../../../infra/compose/requires.txt");
+		assert!(
+			requires.lines().any(|line| line == ["file-host-jobs=", &super::JOBS_EPOCH.to_string()].concat()),
+			"infra/compose/requires.txt"
+		);
+		assert_eq!(usize::try_from(super::JOBS_EPOCH).unwrap(), Job::ALL.len(), "raised with every new job");
 
 		let lib = include_str!("lib.rs");
 		let start_polls = &lib[lib.find("pub async fn start_polls").unwrap()..];

@@ -1,4 +1,5 @@
-# promtool test rules home-backup.test.yml: home.yml's home-backup group. Its
+# promtool test rules home-backup.test.yml: home.yml's home-backup group, and
+# its database-backup group, which waits 50 minutes. Its
 # own file because its alerts wait 36 hours: evaluated every 15 s, as
 # home.test.yml is, that takes minutes, and 5 minutes is close enough here.
 rule_files:
@@ -69,4 +70,219 @@ tests:
               says: "Home has reported nothing about its GitHub backup for 36 hours, so it may not be running. `systemctl status github-backup.timer github-backup` on home says whether it is."
       - eval_time: 36h5m
         alertname: GithubBackupStale
+        exp_alerts: []
+
+  - name: a database backup that keeps up is quiet (BK2)
+    interval: 1m
+    input_series:
+      # Every minute, a yes.
+      - series: 'database_backup_current_timestamp_seconds{job="file_host_backup_watch"}'
+        values: '0+60x300'
+      - series: 'node_boot_time_seconds{job="node_exporter"}'
+        values: '0x300'
+    alert_rule_test:
+      - eval_time: 30m
+        alertname: DatabaseBackupStale
+        exp_alerts: []
+      - eval_time: 5h
+        alertname: DatabaseBackupStale
+        exp_alerts: []
+      - eval_time: 5h
+        alertname: DatabaseBackupUnknown
+        exp_alerts: []
+
+  - name: a Litestream that stopped, hangs or can't write is told 55 minutes after its last yes, with the watcher up and still asking (BK2)
+    interval: 1m
+    input_series:
+      # Yes until 2 h, and never again: the gauge stays, unmoved.
+      - series: 'database_backup_current_timestamp_seconds{job="file_host_backup_watch"}'
+        values: '0+60x120 7200x180'
+      - series: 'node_boot_time_seconds{job="node_exporter"}'
+        values: '0x300'
+    alert_rule_test:
+      - eval_time: 2h45m
+        alertname: DatabaseBackupStale
+        exp_alerts: []
+      - eval_time: 3h
+        alertname: DatabaseBackupStale
+        exp_alerts:
+          - exp_labels:
+              objective: BK2
+              says: "Nothing has confirmed the backup of home's database for over 50 minutes, so what was written since may have no second copy. `docker logs --tail 50 file-host-backup-watch`, then the same for litestream, on home says why."
+      - eval_time: 5h
+        alertname: DatabaseBackupStale
+        exp_alerts:
+          - exp_labels:
+              objective: BK2
+              says: "Nothing has confirmed the backup of home's database for over 50 minutes, so what was written since may have no second copy. `docker logs --tail 50 file-host-backup-watch`, then the same for litestream, on home says why."
+      - eval_time: 5h
+        alertname: DatabaseBackupUnknown
+        exp_alerts: []
+
+  - name: a backup that stopped is told though releases keep restarting the watcher, which has never had a yes since (BK2)
+    interval: 1m
+    input_series:
+      # Yes until 2 h; the restarts after it leave nothing to read.
+      - series: 'database_backup_current_timestamp_seconds{job="file_host_backup_watch"}'
+        values: '0+60x120 _x480'
+      - series: 'node_boot_time_seconds{job="node_exporter"}'
+        values: '0x600'
+    alert_rule_test:
+      - eval_time: 2h45m
+        alertname: DatabaseBackupStale
+        exp_alerts: []
+      - eval_time: 3h
+        alertname: DatabaseBackupStale
+        exp_alerts:
+          - exp_labels:
+              objective: BK2
+              says: "Nothing has confirmed the backup of home's database for over 50 minutes, so what was written since may have no second copy. `docker logs --tail 50 file-host-backup-watch`, then the same for litestream, on home says why."
+      - eval_time: 2h45m
+        alertname: DatabaseBackupUnknown
+        exp_alerts: []
+      - eval_time: 2h55m
+        alertname: DatabaseBackupUnknown
+        exp_alerts:
+          - exp_labels:
+              objective: BK2
+              says: "Nothing has confirmed the backup of home's database for 50 minutes, so it may have stopped. `docker logs --tail 50 file-host-backup-watch`, then the same for litestream, on home says which."
+      - eval_time: 7h55m
+        alertname: DatabaseBackupStale
+        exp_alerts:
+          - exp_labels:
+              objective: BK2
+              says: "Nothing has confirmed the backup of home's database for over 50 minutes, so what was written since may have no second copy. `docker logs --tail 50 file-host-backup-watch`, then the same for litestream, on home says why."
+      - eval_time: 9h
+        alertname: DatabaseBackupStale
+        exp_alerts: []
+      - eval_time: 9h
+        alertname: DatabaseBackupUnknown
+        exp_alerts:
+          - exp_labels:
+              objective: BK2
+              says: "Nothing has confirmed the backup of home's database for 50 minutes, so it may have stopped. `docker logs --tail 50 file-host-backup-watch`, then the same for litestream, on home says which."
+
+  - name: a backup nothing ever confirmed is told after 50 minutes (BK2)
+    interval: 1m
+    input_series:
+      - series: 'up{job="file_host_backup_watch"}'
+        values: '1x120'
+      - series: 'node_boot_time_seconds{job="node_exporter"}'
+        values: '0x120'
+    alert_rule_test:
+      - eval_time: 45m
+        alertname: DatabaseBackupUnknown
+        exp_alerts: []
+      - eval_time: 55m
+        alertname: DatabaseBackupUnknown
+        exp_alerts:
+          - exp_labels:
+              objective: BK2
+              says: "Nothing has confirmed the backup of home's database for 50 minutes, so it may have stopped. `docker logs --tail 50 file-host-backup-watch`, then the same for litestream, on home says which."
+      - eval_time: 55m
+        alertname: DatabaseBackupStale
+        exp_alerts: []
+
+  - name: releases that recreate Litestream and restart the watcher cry no wolf, a whole new copy after one included (BK2, #1302)
+    interval: 1m
+    input_series:
+      # A release every 20 minutes with 5 minutes unconfirmed, then one that takes 35.
+      - series: 'database_backup_current_timestamp_seconds{job="file_host_backup_watch"}'
+        values: '0+60x14 _x5 1200+60x14 _x5 2400+60x14 _x5 3600+60x14 _x5 4800+60x14 _x5 6000+60x14 _x5 7200+60x14 _x35 10200+60x60'
+      - series: 'node_boot_time_seconds{job="node_exporter"}'
+        values: '0x240'
+    alert_rule_test:
+      - eval_time: 20m
+        alertname: DatabaseBackupStale
+        exp_alerts: []
+      - eval_time: 20m
+        alertname: DatabaseBackupUnknown
+        exp_alerts: []
+      - eval_time: 60m
+        alertname: DatabaseBackupStale
+        exp_alerts: []
+      - eval_time: 60m
+        alertname: DatabaseBackupUnknown
+        exp_alerts: []
+      - eval_time: 120m
+        alertname: DatabaseBackupStale
+        exp_alerts: []
+      - eval_time: 120m
+        alertname: DatabaseBackupUnknown
+        exp_alerts: []
+      - eval_time: 135m
+        alertname: DatabaseBackupStale
+        exp_alerts: []
+      - eval_time: 135m
+        alertname: DatabaseBackupUnknown
+        exp_alerts: []
+      - eval_time: 165m
+        alertname: DatabaseBackupStale
+        exp_alerts: []
+      - eval_time: 165m
+        alertname: DatabaseBackupUnknown
+        exp_alerts: []
+      - eval_time: 170m
+        alertname: DatabaseBackupStale
+        exp_alerts: []
+      - eval_time: 170m
+        alertname: DatabaseBackupUnknown
+        exp_alerts: []
+      - eval_time: 200m
+        alertname: DatabaseBackupStale
+        exp_alerts: []
+      - eval_time: 200m
+        alertname: DatabaseBackupUnknown
+        exp_alerts: []
+
+  - name: home coming back from being off is given 50 minutes, and no longer (BK2)
+    interval: 1m
+    input_series:
+      # Yes until 1 h, off until 3 h, and no yes since the boot.
+      - series: 'database_backup_current_timestamp_seconds{job="file_host_backup_watch"}'
+        values: '0+60x60 _x300'
+      - series: 'node_boot_time_seconds{job="node_exporter"}'
+        values: '0x60 _x119 10800x180'
+    alert_rule_test:
+      - eval_time: 3h5m
+        alertname: DatabaseBackupStale
+        exp_alerts: []
+      - eval_time: 3h45m
+        alertname: DatabaseBackupStale
+        exp_alerts: []
+      - eval_time: 4h
+        alertname: DatabaseBackupStale
+        exp_alerts:
+          - exp_labels:
+              objective: BK2
+              says: "Nothing has confirmed the backup of home's database for over 50 minutes, so what was written since may have no second copy. `docker logs --tail 50 file-host-backup-watch`, then the same for litestream, on home says why."
+
+  - name: with no boot time to read, a stopped backup is still told (BK2)
+    interval: 1m
+    input_series:
+      - series: 'database_backup_current_timestamp_seconds{job="file_host_backup_watch"}'
+        values: '0+60x60 3600x120'
+    alert_rule_test:
+      - eval_time: 2h
+        alertname: DatabaseBackupStale
+        exp_alerts:
+          - exp_labels:
+              objective: BK2
+              says: "Nothing has confirmed the backup of home's database for over 50 minutes, so what was written since may have no second copy. `docker logs --tail 50 file-host-backup-watch`, then the same for litestream, on home says why."
+
+  - name: Prometheus back after two hours away, with no boot, cries no wolf (BK2)
+    interval: 1m
+    input_series:
+      # 0 is its return. The last yes it reads is two hours old, and the next
+      # comes 3 minutes later.
+      - series: 'database_backup_current_timestamp_seconds{job="file_host_backup_watch"}'
+        values: '-7200x2 180+60x60'
+      - series: 'node_boot_time_seconds{job="node_exporter"}'
+        values: '-90000x63'
+    alert_rule_test:
+      - eval_time: 2m
+        alertname: DatabaseBackupStale
+        exp_alerts: []
+      - eval_time: 10m
+        alertname: DatabaseBackupStale
         exp_alerts: []

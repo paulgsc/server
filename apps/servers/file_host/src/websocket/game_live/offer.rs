@@ -6,7 +6,8 @@
 
 use super::wire::{self, Hello, State};
 use chrono::{DateTime, SecondsFormat, Utc};
-use nfl_feed::{scoreboard, summary::Summary};
+use game_feed_repo::Standing;
+use nfl_feed::scoreboard;
 use scenario_engine::{Reading, Situation};
 use sqlx::{SqliteConnection, SqlitePool};
 
@@ -44,9 +45,8 @@ pub async fn state(db: &SqlitePool, hello: &Hello, now: DateTime<Utc>, following
 	let offer = match picked {
 		None => None,
 		Some((game, listed)) => {
-			let summary = game_feed_repo::summary(&mut conn, &game.id, &as_of).await?;
+			let engine_game = on_the_board(&mut conn, game, listed, now).await?;
 			let log = game_feed_repo::game_log(&mut conn, &game.id).await?;
-			let engine_game = engine_game(game, listed, summary, now);
 			let offered = scenario_engine::offer(&engine_game, &log, now.with_timezone(&hello.offset), hello.mode, hello.watching(&game.id));
 			Some(wire::Offer::from_engine(offered, now))
 		}
@@ -75,10 +75,10 @@ pub async fn state(db: &SqlitePool, hello: &Hello, now: DateTime<Utc>, following
 pub async fn game_at(conn: &mut SqliteConnection, game_id: &str, at: DateTime<Utc>) -> Result<Option<scenario_engine::Game>, sqlx::Error> {
 	let as_of = at.to_rfc3339_opts(SecondsFormat::Millis, true);
 	let week = game_feed_repo::week(conn, &as_of).await?.unwrap_or_default();
-	let summary = game_feed_repo::summary(conn, game_id, &as_of).await?;
 	if let Some((game, listed)) = week.games.iter().find(|game| game.id == game_id).and_then(|game| Some((game, listing(game)?))) {
-		return Ok(Some(engine_game(game, &listed, summary, at)));
+		return on_the_board(conn, game, &listed, at).await.map(Some);
 	}
+	let summary = game_feed_repo::summary(conn, game_id, &as_of).await?;
 	let named = match &summary {
 		Some(by_then) if by_then.home.is_some() && by_then.away.is_some() && by_then.kickoff.is_some() => Some(by_then.clone()),
 		_ => game_feed_repo::summary(conn, game_id, game_feed_repo::ANY_TIME).await?,
@@ -98,9 +98,25 @@ pub async fn game_at(conn: &mut SqliteConnection, game_id: &str, at: DateTime<Ut
 	Ok(Some(engine_game(&game, &listed, summary, at)))
 }
 
+/// The engine's view of a game the board lists, as of `at`: how [`state`]'s
+/// offer and [`game_at`] both read one.
+///
+/// From its newest summary kept by then, else the scoreboard. The board can be
+/// ten minutes behind a summary home let go, so then its snap to come is not
+/// told as this time's: it is unknown (GF6).
+async fn on_the_board(conn: &mut SqliteConnection, game: &scoreboard::Game, listed: &wire::Game, at: DateTime<Utc>) -> Result<scenario_engine::Game, sqlx::Error> {
+	let as_of = at.to_rfc3339_opts(SecondsFormat::Millis, true);
+	let summary = game_feed_repo::summary(conn, &game.id, &as_of).await?;
+	if summary.is_none() && game_feed_repo::summary_let_go(conn, &game.id, &as_of).await? {
+		let game = scoreboard::Game { situation: None, ..game.clone() };
+		return Ok(engine_game(&game, listed, None, at));
+	}
+	Ok(engine_game(game, listed, summary, at))
+}
+
 /// The engine's view of a listed game, from its newest summary when there is
 /// one, else the scoreboard's.
-fn engine_game(game: &scoreboard::Game, listed: &wire::Game, summary: Option<Summary>, now: DateTime<Utc>) -> scenario_engine::Game {
+fn engine_game(game: &scoreboard::Game, listed: &wire::Game, summary: Option<Standing>, now: DateTime<Utc>) -> scenario_engine::Game {
 	let (status, situation, weather) = match summary {
 		Some(summary) => (summary.status, summary.situation, summary.weather.or_else(|| game.weather.clone())),
 		None => (game.status.clone(), game.situation.clone(), game.weather.clone()),
