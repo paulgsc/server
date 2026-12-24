@@ -96,9 +96,18 @@ says what holds it, or **Planned** with its issue where nothing does yet.
    implement the recommended fixes" (raised on #1277; C1625).
    The copy of that backup on the other disk (`database-copy`, #1664) is the
    same upkeep, at the same weight: a few small files an hour, and once a
-   day a whole snapshot, a restore to prove it, and one of the oldest before
-   it goes. If it waited for room, the only copy off the data disk could be
-   days old. The owner's, 2026-12-23: "yes, set up the second copy on the
+   day a whole snapshot, a restore to prove it, and one more to list its rows
+   once the next is proven. Each time Litestream wrote the whole database
+   again (it can at a release that replaces it, #1302) the day is divided, and
+   that costs the same two restores and a copy of what is new (#1715). They
+   run one after another. The bound is 12 folders a day (`MOST` in
+   `infra/database-copy/copy.sh`), so 11 divisions and 24 restores if none
+   fails: at 17 GB each (2026-12-23), some 400 GB written and read. One that
+   fails is tried up to three times, an hour apart, so 72; one cut off
+   because the container was stopped is not counted, and is begun again. Agreed with
+   the session coordinating paulgsc/some-ui#4193, 2026-12-24, since stopping
+   sooner would leave the day's new recordings on one disk. If it waited for
+   room, the only copy off the data disk could be days old. The owner's, 2026-12-23: "yes, set up the second copy on the
    other disk".
 7. **Nothing does work it does not need: a failure that would come out the
    same is not tried again.** A video the render policy refused (too long,
