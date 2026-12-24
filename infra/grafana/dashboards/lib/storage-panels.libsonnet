@@ -120,7 +120,7 @@ guarded({
 
   wal: stat(
     'WAL',
-    'The -wal file now. It rises between checkpoints and falls back to 64 MiB at most after one (journal_size_limit), so it is never counted as growth.',
+    'The -wal file now: the most its log has held, not how long it is now. The log starts over inside it, and Litestream lets the file keep up to some 500 MB. Never counted as growth.',
     { expr: 'sqlite_wal_bytes' },
     'bytes',
     informational,
