@@ -13,15 +13,16 @@
 #
 # Each of Litestream's daily snapshots gets a folder of its own here, and in it
 # nothing is ever removed or written over. A new one is proven: the whole of
-# it is restored to a file, SQLite checks that, and the recordings in it are
-# listed by id.
+# it is restored to a file, SQLite checks that, and its rows are listed.
 #
-# A folder stays KEEP, the 71 hours the owner gave the backup itself. Then it
-# goes, if a newer one is proven and holds every recording it does, or the
-# receipt of its deletion. It is restored once more to see that. If a
-# recording is missing, or it can't be told, the folder is set aside and
-# stays until a person lets it go. So neither a home that began again with an
-# empty database nor an older backup put back takes a recording with it.
+# A folder stays KEEP, the 71 hours the owner gave the backup itself, and the
+# last LAST proven ones stay however old. Then it goes, if the newest proven
+# one holds every row it does of the account's records that are only ever
+# added to (rows.sql), or the receipt of the recording's deletion. It is
+# restored once more to see that. If a row is missing, or it can't be told,
+# the folder is set aside and stays until a person lets it go. So neither a
+# home that began again with an empty database nor an older backup put back
+# takes a recording or a written word with it.
 #
 # THIS IS A DISCARD SITE (docs/schema.md, "Discard sites").
 #
@@ -39,6 +40,8 @@ GIB=1073741824
 LIMIT=$((60 * GIB))
 SPARE=$((20 * GIB))
 KEEP=$((71 * 3600))
+# While Litestream takes no new snapshot, no copy follows the last: two stay.
+LAST=2
 EVERY=3600
 # How often one snapshot is read or proven that would not be: once an hour,
 # this many times, and then no more until the next (docs/home-compute.md,
@@ -52,11 +55,12 @@ size() { stat -c %s "$1"; }
 free() { echo $(($(stat -f -c '%a * %S' "$copy"))); }
 # Full, if it can't be read.
 used() { sizes=$(find "$copy" -type f -printf '%s + ') && echo $((${sizes}0)) || echo "$LIMIT"; }
-# One folder of the copy's own, by its name, and nothing else. No longer
-# proven first, so that one cut off half gone is not taken for a loss.
+# One folder of the copy's own, by its name, and nothing else. Under another
+# name first, so that one cut off half gone is not taken for a loss: the next
+# pass takes the rest.
 let_go() {
 	case ${1##*/} in
-		2[0-9][0-9][0-9][0-9][0-9][0-9][0-9]T*) rm -f "${copy:?}/${1##*/}/proven" && rm -rf "${copy:?}/${1##*/}" ;;
+		2[0-9][0-9][0-9][0-9][0-9][0-9][0-9]T*) mv "$copy/${1##*/}" "$copy/gone-${1##*/}" && rm -rf "${copy:?}/gone-${1##*/}" ;;
 	esac
 }
 # A small file, whole or as it was.
@@ -65,9 +69,9 @@ note() {
 	rm -f "$1.part"
 	return 1
 }
-# Whether every recording listed in "$1" is in the list "$2" too. A list that
-# can't be read says no.
-all_in() { missing=$(comm -23 "$1" "$2") && [ -z "$missing" ]; }
+# Whether the list "$2" holds, or accounts for, every row of the list "$1". A
+# list that can't be read says no.
+all_in() { lacking "$1" "$2" "$copy/lacks" && [ ! -s "$copy/lacks" ]; }
 
 # The files a whole restore from "$1" needs, into "$2" as "<level> <name>
 # <bytes>" lines, the snapshot first, and how far it reaches into `reached`.
@@ -100,10 +104,8 @@ take() {
 may() { [ "$(cat "$1" 2>/dev/null || echo 0)" -lt "$TRIES" ]; }
 failed() { note "$1" $(($(cat "$1" 2>/dev/null || echo 0) + 1)); }
 
-# Restores the whole of the folder "$1", checks it, and lists the recordings
-# it holds in "$2": the audio there is, and the receipts of what was deleted,
-# which every deletion leaves under the same id (`voice_repo::delete`). 2 if
-# there is no room to.
+# Restores the whole of the folder "$1", checks it, and lists its rows in "$2".
+# 2 if there is no room to.
 restored() {
 	# What it takes: the last file says the page size and how many pages the
 	# database has after it (LTX's header, bytes 8 to 15).
@@ -122,11 +124,9 @@ restored() {
 	export TMPDIR="$copy/tried"
 	mkdir -p "$copy/tried" &&
 		litestream restore -integrity-check full -o "$tried" "file://$1" 2>&1 &&
-		sqlite3 "$tried" "SELECT quote(subject_id) || ' ' || quote(note_id) FROM voice_note_audio
-			UNION SELECT quote(subject_id) || ' ' || quote(note_id) FROM voice_note_deletion;" >"$copy/tried/unsorted" &&
-		sort "$copy/tried/unsorted" >"$copy/tried/recordings" &&
-		sync "$copy/tried/recordings" &&
-		mv "$copy/tried/recordings" "$2"
+		rows_of "$tried" "$copy/tried/rows" &&
+		sync "$copy/tried/rows" &&
+		mv "$copy/tried/rows" "$2"
 	came=$?
 	rm -rf "${copy:?}/tried"
 	[ "$came" = 0 ]
@@ -135,7 +135,7 @@ restored() {
 # The proof that the folder "$1", which reaches the transaction "$2",
 # restores. `proven` is written last, and only here.
 prove() {
-	restored "$1" "$1/recordings" && note "$1/proven" "$2"
+	restored "$1" "$1/rows" && note "$1/proven" "$2"
 	came=$?
 	[ "$came" != 0 ] || return 0
 	[ "$came" = 2 ] || failed "$1/failed"
@@ -143,21 +143,29 @@ prove() {
 	return 1
 }
 
-# The folders taken over KEEP ago and before the newest proven one, held
-# against that. One dated in the future, by a clock that was wrong, waits for
-# its date.
+# The folders taken over KEEP ago and before the last LAST proven ones, held
+# against the newest of those. One dated in the future, by a clock that was
+# wrong, waits for its date.
 tidy() {
+	# What a removal cut off left. If it will not go, the rest is seen to first.
+	left=0
+	for gone in "$copy"/gone-2*; do
+		[ ! -e "$gone" ] || rm -rf "${copy:?}/${gone##*/}" || left=1
+	done
 	now=$(date -u +%Y%m%dT%H%M%SZ) && until=$(date -u -d "@$(($(date +%s) - KEEP))" +%Y%m%dT%H%M%SZ) || return 1
-	newest=
+	provens=
 	for proven in "$copy"/2*/proven; do
 		one=${proven%/proven}
 		name=${one##*/}
-		[ ! -e "$proven" ] || [ "${name%%-*}" \> "$now" ] || newest=$one
+		[ ! -e "$proven" ] || [ "${name%%-*}" \> "$now" ] || provens="$one $provens"
 	done
-	[ -n "$newest" ] || return 0
+	# The newest first: that one, and the oldest of the last LAST.
+	newest=${provens%% *}
+	stays=$(echo "$provens" | cut -d' ' -f"$LAST")
+	[ -n "$stays" ] || return "$left"
 	for old in "$copy"/2*; do
 		name=${old##*/}
-		[ "$old" \< "$newest" ] && [ ! "${name%%-*}" \> "$until" ] || continue
+		[ "$old" \< "$stays" ] && [ ! "${name%%-*}" \> "$until" ] || continue
 		# Never whole: nothing can be restored from it.
 		whole=$(find "$old" -path '*/ltx/9/*.ltx') || return 1
 		if [ -z "$whole" ] && [ ! -e "$old/proven" ]; then
@@ -167,24 +175,39 @@ tidy() {
 		restored "$old" "$copy/held"
 		came=$?
 		[ "$came" != 2 ] || return 1
+		if [ "$came" = 1 ]; then
+			failed "$old/unseen" || return 1
+		fi
+		if [ "$came" = 1 ] && may "$old/unseen"; then
+			say "$name could not be restored to look at it: try $(cat "$old/unseen") of $TRIES"
+			continue
+		fi
 		# It goes only if it was seen to hold nothing the newest lacks. What it
 		# held when it was proven must be there still, too: if not, another
 		# database's files joined it since, and what was there between can't
 		# be told.
-		if [ "$came" = 0 ] && all_in "$copy/held" "$newest/recordings" && { [ ! -e "$old/proven" ] || all_in "$old/recordings" "$copy/held"; }; then
+		if [ "$came" = 0 ] && all_in "$copy/held" "$newest/rows" && { [ ! -e "$old/proven" ] || all_in "$old/rows" "$copy/held"; }; then
 			let_go "$old" || return 1
 		else
 			to=before-$name
 			while [ -e "$copy/$to" ]; do to=$to-again; done
 			mv "$old" "$copy/$to" || return 1
-			say "SET ASIDE: $to holds recordings the database does not, or can't be read whole"
+			say "SET ASIDE: $to holds what the database does not, or can't be read whole"
+			# Which tables, and how many rows of each: never the rows.
+			[ "$came" != 0 ] || sed -E 's/^[^\t]*\t\["([a-z_]+)".*/\1/' "$copy/lacks" | sort | uniq -c
 		fi
 	done
-	rm -f "$copy/held"
+	rm -f "$copy/held" "$copy/lacks" "$copy/lacks.all"
+	return "$left"
 }
 
 pass() {
 	at=$(date +%s)
+	rm -f "$copy/held" "$copy/lacks" "$copy/lacks.all"
+	# Proven before its rows were listed (#1709 alone): proven again.
+	for proven in "$copy"/2*/proven; do
+		[ ! -e "$proven" ] || [ -e "${proven%/proven}/rows" ] || rm -f "$proven"
+	done
 	find "$copy" -name '*.part' -type f -delete
 	if ! plan "$replica" "$copy/wanted"; then
 		say "the backup does not give a whole copy, so nothing was copied"
@@ -324,6 +347,8 @@ hour() {
 # runs as file_host's uid, and Litestream's own files are its uid's alone.
 umask 022
 export LC_ALL=C
+here=$(dirname "$0")
+. "$here/rows.sh"
 trap 'exit 0' TERM INT
 if [ -n "$once" ]; then
 	hour
