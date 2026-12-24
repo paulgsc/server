@@ -143,7 +143,9 @@ def touched(test: Inputs, changed: list[str], before: dict | None, after: dict |
 
 
 def git(*command: str, root: Path = REPO_ROOT) -> str:
-    return subprocess.run(["git", *command], cwd=root, check=True, capture_output=True, text=True).stdout
+    # `root`'s own repository, whatever a hook this runs under names.
+    env = {name: value for name, value in os.environ.items() if not name.startswith("GIT_")}
+    return subprocess.run(["git", *command], cwd=root, env=env, check=True, capture_output=True, text=True).stdout
 
 
 def release_at(commit: str) -> dict | None:
@@ -297,6 +299,8 @@ class Tests(unittest.TestCase):
         stripped = "      - name: Leave only what the Rust tests are said to read\n        run: python3 scripts/test_inputs.py --strip rust\n"
         self.assertLess(job.index(stripped), job.index("cargo "), "before anything is built")
         self.assertNotIn("continue-on-error", job)
+        self.assertNotIn("\n        if:", job, "every step runs")
+        self.assertEqual(job.count("actions/checkout"), 1, "a second would bring every file back")
         self.assertIn("asked=$'" + "\\n".join(f"{name}=true" for name in TESTS) + "'\n", text, "a release runs them all")
         self.assertIn("run: cargo test --workspace --exclude envctl --verbose\n", job)
         # What that leaves out runs on every pull request.
@@ -305,6 +309,7 @@ class Tests(unittest.TestCase):
         self.assertIn("    if: github.event.pull_request.draft != true\n", job)
         self.assertIn("      - name: envctl's tests, with those two\n        run: cargo test -q -p envctl\n", job)
         self.assertNotIn("continue-on-error", job)
+        self.assertNotIn("\n        if:", job, "every step runs")
 
     def test_every_test_s_paths_are_there(self) -> None:
         for name, test in TESTS.items():
