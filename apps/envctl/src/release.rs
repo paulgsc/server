@@ -48,9 +48,10 @@ const PREFIX: &str = "IMAGE_";
 /// `litestream`'s, so what wrote the files says which make a whole copy;
 /// that image is not built here, and the two are refreshed together.
 /// [`role_problems`] refuses a release where any pair differs.
-pub(crate) const SAME_IMAGE: [(&str, &str); 3] = [
+pub(crate) const SAME_IMAGE: [(&str, &str); 4] = [
 	("file-host-migrate", "file-host"),
 	("file-host-renders-intake", "file-host"),
+	("file-host-backup-watch", "file-host"),
 	("database-copy", "litestream"),
 ];
 

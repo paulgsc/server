@@ -202,6 +202,7 @@ it, which a test holds equal to the Dockerfile's label:
 |---|---|---|---|
 | `contract` | file_host | (clients, through `/compat`) | `CONTRACT_EPOCH`, `apps/servers/file_host/src/contract.rs` |
 | `render-folders` | file_host | render (some-ui, U2 #792); the tree, for every folder its compose files bind from `${STORAGE}` (#1433) | `RENDER_FOLDERS_EPOCH` and `BOUND_FOLDERS`, same file; the tree's `infra/compose/requires.txt` |
+| `file-host-jobs` | file_host | the tree, for every service that runs `file_host --job <name>` (#1664) | `JOBS_EPOCH`, `apps/servers/file_host/src/job.rs`; the tree's `infra/compose/requires.txt` |
 | `rust-runner-protocol` | rust-runner | file_host | `protocol::EPOCH`, `crates/rust_rounds_wire/src/protocol.rs` |
 | `nats-subjects` (subjects and payloads; only subjects are pinned by a test) | orchestrator | file_host | `NATS_SUBJECTS_EPOCH`, `crates/ws-events/src/events/common/event_type.rs` |
 | `resume-api` (since 2026-11-20, some-ui#3275) | resume-render | www (its `/api/resume/` proxy) | some-ui's, beside `packages/ui/resume/scripts/serve.mjs` |

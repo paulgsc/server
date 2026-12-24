@@ -117,6 +117,7 @@ SOURCES: dict[str, Changesets | Hub] = {
     "file-host-migrate": Changesets("server"),
     # file_host's jobs that run alone (S15, #1280): file-host's image too.
     "file-host-renders-intake": Changesets("server"),
+    "file-host-backup-watch": Changesets("server"),
     "kokoro": Changesets("kokoro"),
     "orchestrator": Changesets("orchestrator"),
     # Since R4 (#793): file-host is pinned by digest, so the release pull

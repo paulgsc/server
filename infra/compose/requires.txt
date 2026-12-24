@@ -19,3 +19,8 @@
 # `contract::BOUND_FOLDERS` in apps/servers/file_host/src/contract.rs, whose
 # test holds this line to them.
 render-folders=5
+#
+# file-host-jobs: a service here that runs `file_host --job <name>` needs an
+# image that knows the job (`job::JOBS_EPOCH` in
+# apps/servers/file_host/src/job.rs, whose test holds this line to it).
+file-host-jobs=2

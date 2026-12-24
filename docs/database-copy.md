@@ -83,7 +83,7 @@ Held by `infra/database-copy/copy.test.sh`, which CI runs in the image home runs
 | `DatabaseCopyAside` | a copy was set aside, until it is let go; one alert for each |
 
 `docker logs database-copy` gives the reason, hour by hour. Whether the backup it copies keeps up
-with the database is another question: `DatabaseBackupStale`'s, once #1688 is deployed.
+with the database is another question, `DatabaseBackupStale`'s.
 STORAGE's last row shows the copy's age, when it was last proven, and what it takes.
 
 **Killed for memory** (512 MiB; a 9.1 GiB database took 90 on 2026-12-24): the log says `Killed` and
@@ -121,7 +121,7 @@ When the data disk is lost, or its files are. Mount a disk where the old one was
 home on 2026-12-23), and from the checkout on home:
 
 ```sh
-docker stop file-host litestream database-copy
+docker stop file-host litestream file-host-backup-watch database-copy
 storage=/mnt/storage/...   # the folder the database is in: STORAGE in deploy/home/compose.sops.env
 sudo mkdir -p "$storage" && sudo chown 10000:10001 "$storage"
 image=$(jq -r '.services["database-copy"].image' deploy/home/release.json)

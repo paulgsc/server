@@ -38,12 +38,21 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::UnixStream;
 use tokio::time::Instant;
 
+/// Where Litestream's control socket is on home: the `litestream_socket`
+/// volume (`infra/compose/litestream.yml`), at the path its configuration
+/// names (`socket:` in `infra/litestream/litestream.yml`).
+pub(crate) const SOCKET: &str = "/run/litestream/control.sock";
+
+/// The replica's directory on home (`replica.path` in
+/// `infra/litestream/litestream.yml`).
+pub(crate) const REPLICA: &str = "/app/dbs/litestream/hopium";
+
 /// The pause between two asks.
 const AGAIN: Duration = Duration::from_secs(1);
 
 /// A TXID as Litestream writes it: 16 hex digits, the form
 /// `litestream restore -txid` takes.
-pub(super) struct Txid(pub(super) u64);
+pub(crate) struct Txid(pub(crate) u64);
 
 impl std::fmt::Display for Txid {
 	fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -189,7 +198,7 @@ fn seal(replica: &Path, txid: u64) -> Result<u64, Seal> {
 	}
 	let level_one = replica.join("ltx").join("1");
 	let snapshots = replica.join("ltx").join("9");
-	match (level_one_end(&level_one), has_snapshot(&snapshots)) {
+	match (level_end(&level_one), has_snapshot(&snapshots)) {
 		(Err(why), _) | (_, Err(why)) => Err(Seal::Never(why)),
 		(Ok(Some(end)), Ok(true)) if end >= txid => Ok(end),
 		(Ok(Some(end)), Ok(false)) if end >= txid => Err(Seal::Writing(
@@ -272,20 +281,20 @@ fn written_under(root: &Path, files: &mut Vec<(std::ffi::OsString, u64)>) -> Res
 /// replica with level 1 but no snapshot (a wiped or half-written directory)
 /// is no backup.
 fn has_snapshot(dir: &Path) -> Result<bool, String> {
-	Ok(ltx_files(dir)?.iter().any(|(_, len)| *len > 0))
+	Ok(ltx_files(dir)?.iter().any(|(_, _, len)| *len > 0))
 }
 
-/// The highest TXID a non-empty level-1 file in `dir` ends at, by the
+/// The highest TXID a non-empty file of the level in `dir` ends at, by the
 /// files' names (`<min>-<max>.ltx`); `None` while there is none.
-fn level_one_end(dir: &Path) -> Result<Option<u64>, String> {
-	Ok(ltx_files(dir)?.into_iter().filter(|(_, len)| *len > 0).map(|(max, _)| max).max())
+fn level_end(dir: &Path) -> Result<Option<u64>, String> {
+	Ok(ltx_files(dir)?.into_iter().filter(|(_, _, len)| *len > 0).map(|(_, max, _)| max).max())
 }
 
-/// Each LTX file in `dir`: the TXID it ends at, by its name
+/// Each LTX file in `dir`: the TXIDs it begins and ends at, by its name
 /// (`<min>-<max>.ltx`, 16 hex digits each), and its length. A name of
 /// another shape is not Litestream's and is passed over, and a missing
 /// `dir` holds none.
-fn ltx_files(dir: &Path) -> Result<Vec<(u64, u64)>, String> {
+fn ltx_files(dir: &Path) -> Result<Vec<(u64, u64, u64)>, String> {
 	let unreadable = |err: std::io::Error| ["the replica's directory (", &dir.display().to_string(), ") cannot be read: ", &err.to_string()].concat();
 	let entries = match std::fs::read_dir(dir) {
 		Ok(entries) => entries,
@@ -305,19 +314,90 @@ fn ltx_files(dir: &Path) -> Result<Vec<(u64, u64)>, String> {
 		if min.len() != 16 || max.len() != 16 {
 			continue;
 		}
-		let Ok(max) = u64::from_str_radix(max, 16) else {
+		let (Ok(min), Ok(max)) = (u64::from_str_radix(min, 16), u64::from_str_radix(max, 16)) else {
 			continue;
 		};
-		let len = match entry.metadata() {
-			Ok(meta) => meta.len(),
+		match entry.metadata() {
+			Ok(meta) => files.push((min, max, meta.len())),
 			// Removed since it was listed: Litestream's retention at work.
-			Err(err) if err.kind() == std::io::ErrorKind::NotFound => continue,
+			Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
 			Err(err) => return Err(unreadable(err)),
-		};
-		files.push((max, len));
+		}
 	}
 	Ok(files)
 }
+
+/// Whether `replica` holds the database's newest transaction, asked once at
+/// `socket` for up to `within` and then read on disk (`crate::backup_watch`).
+///
+/// Both, since Litestream answers the replica's TXID from memory: measured
+/// on 0.5.18 (2026-12-23), a replica whose files were all deleted still
+/// answered as caught up, and could not be restored until its next
+/// snapshot (a day's, or the one a restart of Litestream takes). How long the TXID stays restorable is [`sealed`]'s to say, for
+/// a migrating run.
+///
+/// # Errors
+/// Why not, or why it could not be said.
+pub(crate) async fn caught_up(socket: &Path, database: &Path, replica: &Path, within: Duration) -> Result<(), String> {
+	match tokio::time::timeout(within + AGAIN, ask(socket, database, within)).await {
+		Ok(Answer::CaughtUp(txid)) => on_disk(replica, txid),
+		Ok(Answer::NotYet(why) | Answer::Behind(why) | Answer::Never(why)) => Err(why),
+		Err(_elapsed) => Err(String::from("it did not take the question")),
+	}
+}
+
+/// Whether `replica`'s files restore to `txid`: a snapshot, and from its end
+/// files that each begin no later than the one after what is already
+/// reached, the rule of Litestream's own restore (0.5.18: with one missing it
+/// refuses, "non-contiguous ltx files", and it fails on an empty one it
+/// needs).
+/// At any level: level 0 is gone after five minutes, and in a database
+/// nothing writes, the levels above go too once a snapshot holds what they
+/// did. Level 9 is read last: files only move up.
+///
+/// Stricter than that restore in two cases. A new replica with no snapshot
+/// yet, which level 1 could restore from TXID 1: its first is seconds or
+/// minutes away, and [`sealed`] asks for one too. And an empty file the
+/// restore would not need: Litestream never leaves one, so the disk or a
+/// person did, and that is worth telling.
+fn on_disk(replica: &Path, txid: u64) -> Result<(), String> {
+	let level = |level: u8| ltx_files(&replica.join("ltx").join(level.to_string()));
+	let mut files = Vec::new();
+	for at in 0..SNAPSHOTS {
+		files.extend(level(at)?);
+	}
+	let snapshots = level(SNAPSHOTS)?;
+	if files.iter().chain(&snapshots).any(|(_, _, len)| *len == 0) {
+		return Err(String::from(
+			"it says the replica is current, but the replica holds an empty file, which Litestream never leaves and a restore can fail on",
+		));
+	}
+	let Some(mut reached) = snapshots.into_iter().map(|(_, max, _)| max).max() else {
+		return Err(String::from("it says the replica is current, but the replica holds no snapshot to restore from"));
+	};
+	files.sort_unstable();
+	for (min, max, _) in files {
+		if min > reached.saturating_add(1) {
+			break;
+		}
+		reached = reached.max(max);
+	}
+	if reached >= txid {
+		return Ok(());
+	}
+	Err(
+		[
+			"it says the replica is current at TXID ",
+			&Txid(txid).to_string(),
+			", but files are missing from the replica: it restores no further than TXID ",
+			&Txid(reached).to_string(),
+		]
+		.concat(),
+	)
+}
+
+/// The level Litestream keeps its snapshots at.
+const SNAPSHOTS: u8 = 9;
 
 /// One `POST /sync`, waiting at most `left` for its answer. Litestream is
 /// asked to wait 2 s longer (`timeout`, whole seconds), so this side's wait
@@ -507,15 +587,36 @@ mod tests {
 		replica
 	}
 
+	/// Where the migrate step and the watcher look is where Litestream is
+	/// told to write and to listen.
 	#[test]
-	fn level_one_ends_at_its_highest_file() {
+	fn the_paths_asked_are_the_ones_litestream_is_given() {
+		let config = include_str!("../../../../../infra/litestream/litestream.yml");
+		let given = |line: &str| config.lines().any(|given| given.trim() == line);
+		assert!(given(&["path: ", super::SOCKET].concat()), "socket.path");
+		assert!(given(&["path: ", super::REPLICA].concat()), "replica.path");
+	}
+
+	#[test]
+	fn a_level_ends_at_its_highest_file() {
 		let dir = tempfile::tempdir().unwrap();
-		assert_eq!(level_one_end(&dir.path().join("none")), Ok(None));
+		assert_eq!(level_end(&dir.path().join("none")), Ok(None));
 		let replica = replica(dir.path(), &[(1, 1), (2, 0x3f), (0x40, 0x41)]);
 		let level_one = replica.join("ltx").join("1");
-		assert_eq!(level_one_end(&level_one), Ok(Some(0x41)));
+		assert_eq!(level_end(&level_one), Ok(Some(0x41)));
 		std::fs::write(level_one.join("0000000000000042-0000000000000050.ltx"), "").unwrap();
-		assert_eq!(level_one_end(&level_one), Ok(Some(0x41)), "an empty file seals nothing");
+		assert_eq!(level_end(&level_one), Ok(Some(0x41)), "an empty file seals nothing");
+	}
+
+	/// Litestream's restore takes the newest snapshot by its name and fails on
+	/// one that is empty, so a whole older one does not stand in for it.
+	#[test]
+	fn an_empty_file_is_no_backup() {
+		let dir = tempfile::tempdir().unwrap();
+		let replica = replica(dir.path(), &[(2, 9)]);
+		assert_eq!(super::on_disk(&replica, 9), Ok(()));
+		std::fs::write(replica.join("ltx").join("9").join("0000000000000001-0000000000000009.ltx"), "").unwrap();
+		assert!(super::on_disk(&replica, 9).unwrap_err().contains("an empty file"));
 	}
 
 	/// A level 1 with no snapshot behind it (a wiped or half-written

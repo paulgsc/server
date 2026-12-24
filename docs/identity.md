@@ -2730,11 +2730,11 @@ nowhere is marked as such and belongs to review.
     /rust-weeks/:id/replies` answers the `ref` of the caller's own `reading`
     asks of one week, below; `GET /routine/files` answers the stamp of the
     caller's newest `drama-` prompt as `asked`, so either phone says when the
-    next scene was asked for (HS5, paulgsc/some-ui#4050; any session of the
-    caller's own reads it, a browser's too: a moment, no words); and no `GET`
-    answers anything else of a row:
-    Claude's decision, 2026-12-22, paulgsc/some-ui#4156; before it no `GET`
-    answered a row's contents), and
+    next scene was asked for (C2860, Claude's decision, 2026-12-23, HS5,
+    paulgsc/some-ui#4050; any session of the caller's own reads it, a
+    browser's too: a moment, no words); and no `GET` answers anything else of
+    a row: Claude's decision, 2026-12-22, paulgsc/some-ui#4156; before it no
+    `GET` answered a row's contents), and
     deleted with the account by both the sweep and the migration's trigger
     (invariant 12). Rolling back the
     migration that creates it fails once it holds a row, rather than
