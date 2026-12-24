@@ -1,10 +1,11 @@
 {
-  "serial": 399,
-  "server_commit": "19303430e007c1e9cbee00a1ac23fd02527cc8bd",
+  "serial": 400,
+  "server_commit": "92de6668b56ccb0337395535c7be1b14dcdbb4eb",
   "services": {
     "blackbox-exporter": {"image": "prom/blackbox-exporter:v0@sha256:ea1c7aa3ef3f307cd03e85f34abb604478ccb90b567fc690da0cd9776da76b13"},
     "cadvisor": {"image": "gcr.io/cadvisor/cadvisor:v0.55.1@sha256:3de2bd5203120b866d74a9b283b2ffb8ec382fbf9dc321814700c6ea6f44ec57"},
     "dashboard-builder": {"image": "pgathondu/dashboard-builder:aa1897c46a1d5e7c6cdcccedf5917000e8cdb510@sha256:2230b7468fec766b553bc37366200797cad149bf08da034b5d6c07b578f9d3cd"},
+    "database-copy": {"image": "litestream/litestream:0.5@sha256:6b1f965e3f8d6bc6b8b6664f956526b340e10b5f7ae04dc2b51c9cbce097d1a1"},
     "file-host": {"image": "pgathondu/server:2f136c12472b1a0f8dc05e5effb605467b12baa6@sha256:c5df304e8934875b8cbf568fae82ace39810519f894c18f33e0dc4a82e7d3a39"},
     "file-host-migrate": {"image": "pgathondu/server:2f136c12472b1a0f8dc05e5effb605467b12baa6@sha256:c5df304e8934875b8cbf568fae82ace39810519f894c18f33e0dc4a82e7d3a39"},
     "file-host-renders-intake": {"image": "pgathondu/server:2f136c12472b1a0f8dc05e5effb605467b12baa6@sha256:c5df304e8934875b8cbf568fae82ace39810519f894c18f33e0dc4a82e7d3a39"},

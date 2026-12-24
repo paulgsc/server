@@ -140,6 +140,7 @@ THIRD_PARTY = frozenset(
     {
         "blackbox-exporter",
         "cadvisor",
+        "database-copy",
         "grafana",
         "litestream",
         "metabase",

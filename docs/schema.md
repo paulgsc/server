@@ -152,12 +152,15 @@ link and a let-go receipt are still written for an episode rendered before (`fee
 
 This doc keeps no list of its own. paulgsc/some-ui's `docs/discard-sites.md`, "On home", names
 every site where home deletes or rewrites what it keeps, with the owner's ruling where one
-exists (paulgsc/some-ui#2265 holds the rest). Three of them hold whole copies of the database,
+exists (paulgsc/some-ui#2265 holds the rest). Four of them hold whole copies of the database,
 not rows: `file_host::migrate`'s prune of its `backups/` copies beyond the newest 5;
 since C1620, Litestream's retention of its replica's snapshots (`infra/litestream/litestream.yml`;
-docs/identity.md, invariant 9); and, as Litestream starts, the copies it was stopped while writing
+docs/identity.md, invariant 9); as Litestream starts, the copies it was stopped while writing
 (`infra/litestream/start.sh`, only `ltx/<level>/<min>-<max>.ltx.tmp`; #1675, the owner,
-2026-12-23: "yes, delete the half-finished backup copies"). The two history sweeps it listed (`activity_outcome` after 365
+2026-12-23: "yes, delete the half-finished backup copies"); and `infra/database-copy/copy.sh`,
+which lets go of the second copy's snapshots after the same 71 hours, once a newer one is proven to
+hold every recording they do (#1664).
+The two history sweeps it listed (`activity_outcome` after 365
 days, `intervention_log` after 90) are gone: S12 call 1 (#492), the owner, 2026-11-29, "Stop
 deleting, keep all". Invariant 3 is what this repository
 adds to that list: an append-only table has no discard site except deletion with its account
@@ -185,5 +188,5 @@ both `<t>_is_append_only` and `<t>_leaves_with_account`. Each rule above fails o
 | Append-only tables, held by a trigger | 15 | 75 (59 `<t>_is_append_only`, 16 `<t>_no_update`) |
 | `AFTER DELETE ON account` triggers | 15 | 51 |
 | Tables declaring `REFERENCES` | 2 | 15 (18 references) |
-| Discard sites on home | 6 (named in #511) | 33 rows in some-ui's `docs/discard-sites.md`, "On home" |
+| Discard sites on home | 6 (named in #511) | 34 rows in some-ui's `docs/discard-sites.md`, "On home" |
 | Production rewrites of an append-only table | not measured | 7 tables, all at My data's delete and the interview retake let-go, each listed |

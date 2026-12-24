@@ -558,7 +558,11 @@ then stop Litestream (`make compose ARGS="stop litestream"`), move the live `${S
 among its own), move `${STORAGE}/restored.db` to `${STORAGE}/hopium.db`,
 move `${STORAGE}/litestream` and `${STORAGE}/.hopium.db-litestream` aside
 too (the replica of the history you restored away from: a later migrating
-run must not take a TXID from it as its backup), and `make up`, which starts
+run must not take a TXID from it as its backup), set the second copy's
+folders aside, so that what this restore leaves out stays there too until you
+let it go
+(`docker exec database-copy sh -c 'cd /copy && for one in 2*; do mv -nT "$one" "before-$one"; done; ls'`, which lists
+none that begins with a 2; docs/database-copy.md), and `make up`, which starts
 the release last applied (the one `make home-deploy` printed as serving),
 not the checkout's; Litestream then replicates the restored database into a
 new replica. Once the restored database is confirmed good, delete the
@@ -568,6 +572,9 @@ database, a deleted account's rows included, past the retention
 took before 2026-11-28 (`${STORAGE}/backups/hopium-<UTC>-before-<version>.db`)
 restores the same way, copied to `${STORAGE}/hopium.db` instead. When a run
 ends with exit 3 it names the backup its migrate step took.
+
+When the data disk itself is lost, the second copy, on the other disk, is
+what to restore from (docs/database-copy.md).
 
 This is not a zero-downtime deploy: the old container stops before the new
 one proves itself. Two instances behind Caddy is #409 (deferred) and AS20

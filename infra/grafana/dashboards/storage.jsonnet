@@ -6,6 +6,7 @@
 // lib/storage-panels.libsonnet.
 local panels = import 'lib/storage-panels.libsonnet';
 local deploy = import 'lib/deploy-panels.libsonnet';
+local copy = import 'lib/copy-panels.libsonnet';
 local panelDefaults = import 'lib/panel-defaults.libsonnet';
 
 local row(title, y, id) = {
@@ -73,6 +74,11 @@ local at(x, y, w, h) = { gridPos: { x: x, y: y, w: w, h: h } };
     deploy.pulls + at(0, 42, 8, 8) + { id: 27 },
     deploy.pulledBytes + at(8, 42, 8, 8) + { id: 28 },
     deploy.backupFootprint + at(16, 42, 8, 8) + { id: 29 },
+    // The database's second copy, on the other disk (docs/database-copy.md).
+    row('The second copy — on the other disk', 50, 31),
+    copy.age + at(0, 51, 8, 4) + { id: 32 },
+    copy.proven + at(8, 51, 8, 4) + { id: 33 },
+    copy.bytes + at(16, 51, 8, 4) + { id: 34 },
   ]),
   refresh: '1m',
   revision: 1,
