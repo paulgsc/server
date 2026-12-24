@@ -42,7 +42,7 @@ use nfl_feed::{
 };
 use sha2::{Digest, Sha256};
 use sqlx::SqliteConnection;
-pub use standing::{read_states, ReadBack, Standing, READING};
+pub use standing::{prove, read_states, Proof, ReadBack, Standing, READING};
 use std::collections::HashMap;
 
 mod standing;
@@ -1111,6 +1111,32 @@ mod tests {
 		assert_eq!(second, ReadBack { kept: 2, after: None });
 		assert_eq!(sqlx::query_as::<_, (i64, bool, Option<i64>)>(rows).fetch_all(&mut *conn).await.unwrap(), kept);
 		assert_eq!(read_states(&mut conn, 0, 2).await.unwrap(), ReadBack { kept: 0, after: None }, "each once");
+	}
+
+	/// A play revised and revised back is three rows: with the last one lost,
+	/// every version is in the log and the newest answer is still told wrong.
+	#[tokio::test]
+	async fn the_proof_sees_a_revision_lost() {
+		let pool = pool().await;
+		for (body, at) in [
+			(FINAL.to_vec(), "2026-10-23T03:30:00.000Z"),
+			(revised(), "2026-10-23T03:30:15.000Z"),
+			(FINAL.to_vec(), "2026-10-23T03:30:30.000Z"),
+		] {
+			keep_one(&pool, &summary(&body, at)).await;
+		}
+		let mut conn = pool.acquire().await.unwrap();
+		let whole = prove(&mut conn).await.unwrap();
+		assert_eq!((whole.summaries, whole.checked, whole.unreadable, whole.holds()), (3, 3, 0, true));
+		sqlx::raw_sql("DROP TRIGGER game_feed_play_no_delete; DELETE FROM game_feed_play WHERE row_id = (SELECT MAX(row_id) FROM game_feed_play)")
+			.execute(&mut *conn)
+			.await
+			.unwrap();
+		let lost = prove(&mut conn).await.unwrap();
+		assert_eq!((lost.plays_differ, lost.holds()), (1, false));
+		drop(conn);
+		keep_one(&pool, &summary(b"<html>busy</html>", "2026-10-23T03:31:00.000Z")).await;
+		assert_eq!(prove(&mut pool.acquire().await.unwrap()).await.unwrap().unreadable, 1);
 	}
 
 	async fn summary_at(conn: &mut SqliteConnection, as_of: &str) -> Standing {

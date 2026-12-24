@@ -256,35 +256,69 @@ team. Its ceiling is 64 MiB (`storage::CEILINGS`); past it the owner is told
 The owner wants the saved answers gone but for what their bites need
 (2026-12-23, paulgsc/server#1668). **Nothing deletes them yet.** This prints
 what would go and what would stay, and deletes nothing: it opens the database
-read-only. On home, outside live games, since it holds one snapshot while it
-runs:
+read-only. On home:
 
 ```sh
-docker exec file-host-server file_host --game-feed-prune-plan
+docker exec file-host-server timeout 3600 nice -n 10 file_host --game-feed-prune-plan
 ```
 
-It reads twice, over every body and over only what would stay: each game's
-final, and each bite that reads, its match, and for one said with no game named
-all that placing it reads. It exits 1 if any differs.
+It reads some 18 GB beside the server, so four things hold when it is run:
+
+- **When:** no live game, no deploy, and not around 00:00 UTC, when Litestream
+  takes its daily snapshot and holds the WAL back itself.
+- **Before it starts:** the container's memory, its file cache not counted, is
+  under 3.5 of its 4 GB, and `hopium.db-wal` is under 64 MB.
+- **While it runs:** watch `sqlite_wal_bytes`, and stop it at 256 MB. Its last
+  part holds one snapshot, so the WAL can't start over until it ends; at some
+  500 MB (its default, `TruncatePageN`) Litestream forces a checkpoint that
+  makes writes wait.
+- **Its end:** an hour at most, by the `timeout` above; past that it has given
+  no list. To stop it sooner, on the host: `sudo pkill -f -- --game-feed-prune-plan`.
+  Ctrl-C may leave it running in the container, and the name `file_host` is the
+  live server's too. Stopping it is safe at any moment.
+
+Measured on 2026-12-24 on 18 GB of made-up answers with 168 bites, in a 4 GB
+limit and beside about 1 MB/s of other writes: 4 minutes, 76 MB of memory of
+its own, a snapshot held for the last 12 seconds, the WAL at 13 MB at most, and
+no write waiting over 0.03 s. Home's disk is slower: reading the bodies alone took
+it 5 to 22 minutes in December 2026 (docs/storage.md).
+
+It first reads every summary home holds, some minutes on home, against what is
+kept of it (GF7): its row by this version of the reading, and each of its plays
+as the play log told it by then. Then it reads each game's final, and each bite home has, its
+match, and for one said with no game named all that placing it reads; once with
+everything kept, and once with only what would stay. It exits 1 if
+anything differs or is not kept yet, as while the read-back is part done, or if
+home holds no bite at all: then they have not reached it, and what is around
+them would go.
+
+A run that holds ends with the list's **code**: the time the list is as of, and
+a hash of every body that would go, of the version of the reading and of the
+engine's. One that does not hold has none. A delete is of one list: it makes
+this whole run again as of that time, and refuses unless that holds too and
+gives the same code, since a bite may have come in between.
 
 The rule is `reconcile::prune`'s, and whatever deletes must follow it whole:
 
 - **Never touched:** every bite, recording, match and mapping, the play log,
-  each fetch's row, every season and every refusal.
-- **Of the summaries and scoreboards kept with a 200, these stay:** the last 7
-  days (`RECENT`); each game's newest summary, and its newest when it last
-  gained a play; each UTC day's first and last scoreboard; everything within 5
+  what each summary said, each fetch's row, every scoreboard, every season and
+  every refusal. The scoreboards are 0.42 of the 18 GB home held on 2026-12-23;
+  they place a bite said with no game named, and hold the weather.
+- **Of the summaries kept with a 200, these stay:** the last 7
+  days (`RECENT`); each game's newest, and its newest when it last
+  gained a play; every one that did not read, since nothing it said is kept and
+  a later reading may read it; everything within 5
   minutes (`AROUND`) of a bite that names a game or was placed in one, and the
   newest before that; every summary of a game with a bite and no whole final,
-  or with a bite whose row does not read, which keeps every scoreboard too;
+  or with a bite whose row does not read;
   and everything within 8 hours (`POST_GRACE`) of a bite said with no game
-  named, a recording with no bite row, or a bite row with no recording, and
-  the newest scoreboard before that.
-- **What is lost for good:** whatever else an answer said at any other moment.
-  What a reader takes of a summary is kept (GF7), so a bite that reaches home
-  more than 7 days late is still matched with the snap to come; the
-  scoreboards around it are gone, and with them the weather where only they
-  gave it. The replay (GF3) goes too: the play log can no longer be rebuilt
+  named, a recording with no bite row, or a bite row with no recording, by the
+  phone's clock and by home's; one of those whose time does not read keeps
+  everything.
+- **What is lost for good:** whatever else a summary said at any other moment.
+  What a reader takes of one is kept (GF7), so a bite that reaches home
+  more than 7 days late is matched as if nothing had gone. The replay (GF3)
+  goes: the play log can no longer be rebuilt
   from its answers, so a play field read later could be filled in only from
   each final, and a field of the moment never.
 
