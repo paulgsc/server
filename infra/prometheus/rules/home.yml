@@ -265,9 +265,10 @@ groups:
         # fires until a day is measured. Held an hour: a machine that slept
         # through one day wakes with the old sample and measures at its next
         # hourly check. max_over_time bridges a restart of up to 15 minutes,
-        # when the series is gone until the first check ends, so a deploy
-        # neither resolves it nor starts the hour again. A home that never
-        # stored a sample has no series and is not told.
+        # when the series is gone until the server has started and read the
+        # stored set, so a deploy neither resolves it nor starts the hour
+        # again. A home that never stored a sample has no series and is not
+        # told.
         expr: |
           (time() - max(max_over_time(storage_sample_timestamp_seconds[15m]))) > 180000
         for: 1h
@@ -328,8 +329,8 @@ groups:
         # (file_host::storage::CEILINGS), by the day's sample: no series while
         # none is. Recorded so that the alert below looks a week back over this
         # alone: storage_sample_bytes is some 109 tables, each scraped every
-        # 5 s. max_over_time bridges a restart, when the ceilings are gone for
-        # a moment and the samples until the first check.
+        # 5 s. max_over_time bridges a restart, when both are gone until the
+        # server has started and read the stored set.
         expr: |
           max by (name) (max_over_time(storage_sample_bytes{kind="table"}[15m]))
           > on (name) max by (name) (max_over_time(storage_table_ceiling_bytes{kind="table"}[15m]))
