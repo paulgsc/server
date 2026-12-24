@@ -302,7 +302,8 @@ async fn every_table_newer_than_account_deletion_leaves_with_the_account() {
 
 /// docs/identity.md invariant 10: the auth tables hold what a sign-in needs
 /// and nothing that would make a timeline of someone's use. A new column here
-/// is a decision about what the server learns, so it fails until made.
+/// is a decision about what the server learns, so it fails until made. So is
+/// one in `phone_running`, kept beside a pairing (invariant 44).
 #[tokio::test]
 async fn the_auth_tables_hold_exactly_their_listed_columns() {
 	let pool = SqlitePoolOptions::new().max_connections(1).connect("sqlite::memory:").await.unwrap();
@@ -315,6 +316,9 @@ async fn the_auth_tables_hold_exactly_their_listed_columns() {
 		// `label` (the name the owner typed for a phone): some-ui#3092, the
 		// owner's call invariant 10 left open.
 		("auth_session", &["token_hash", "subject_id", "expires_at", "kind", "pairing_id", "paired_on", "label"][..]),
+		// How each paired phone last said it is running (invariant 44): the
+		// UTC day that last changed, and never the time it told.
+		("phone_running", &["subject_id", "pairing_id", "body", "changed_on"][..]),
 	] {
 		let columns: Vec<String> = sqlx::query("SELECT name FROM pragma_table_info(?) ORDER BY cid")
 			.bind(table)

@@ -276,6 +276,9 @@ pub const CEILINGS: &[(&str, i64)] = &[
 	// About 300 bytes a note and a few notes a session: some 5 MB a year at
 	// ten sessions a day.
 	("session_note", 64 * 1024 * 1024),
+	// One row a paired phone, 16 at most an account, each a few hundred bytes:
+	// only names home lists are kept, so about 3 KiB with every one of them.
+	("phone_running", 1024 * 1024),
 ];
 
 /// Whether the WAL's log is over `limit` bytes long now. Never for a database in
