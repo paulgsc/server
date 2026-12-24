@@ -299,7 +299,7 @@ class Tests(unittest.TestCase):
         stripped = "      - name: Leave only what the Rust tests are said to read\n        run: python3 scripts/test_inputs.py --strip rust\n"
         self.assertLess(job.index(stripped), job.index("cargo "), "before anything is built")
         self.assertNotIn("continue-on-error", job)
-        self.assertNotIn("\n        if:", job, "every step runs")
+        self.assertNotRegex(job, r"\n      (?:- |  )if:", "every step runs")
         self.assertEqual(job.count("actions/checkout"), 1, "a second would bring every file back")
         self.assertIn("asked=$'" + "\\n".join(f"{name}=true" for name in TESTS) + "'\n", text, "a release runs them all")
         self.assertIn("run: cargo test --workspace --exclude envctl --verbose\n", job)
@@ -309,7 +309,7 @@ class Tests(unittest.TestCase):
         self.assertIn("    if: github.event.pull_request.draft != true\n", job)
         self.assertIn("      - name: envctl's tests, with those two\n        run: cargo test -q -p envctl\n", job)
         self.assertNotIn("continue-on-error", job)
-        self.assertNotIn("\n        if:", job, "every step runs")
+        self.assertNotRegex(job, r"\n      (?:- |  )if:", "every step runs")
 
     def test_every_test_s_paths_are_there(self) -> None:
         for name, test in TESTS.items():
