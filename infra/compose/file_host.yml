@@ -267,3 +267,75 @@ services:
       retries: 5
       start_period: 30s
       start_interval: 5s
+
+  # Whether the backup of the database is still being taken, a job that runs
+  # alone (#1664; apps/servers/file_host/src/backup_watch.rs): it asks
+  # Litestream every minute whether its replica holds the database's newest
+  # transaction, and exports when it last did, which the database-backup
+  # alerts read (infra/prometheus/rules/home.yml). Its own process, so it
+  # doesn't go quiet with the server.
+  file-host-backup-watch:
+    image: ${IMAGE_FILE_HOST_BACKUP_WATCH:?deploy/<role>/release.json sets it, so run compose through make up or make compose}
+    container_name: file-host-backup-watch
+    # Who the kernel kills first when home runs out of memory: protected
+    # (docs/home-compute.md, "Classes"): it is how the owner hears that
+    # home's state has no backup.
+    oom_score_adj: -500
+    command: ['--job', 'backup-watch']
+    # It parses file_host's whole configuration, as the server does, so it
+    # reads the same variables (infra/env/file_host.json, #504).
+    labels:
+      env-schema: file_host
+    env_file:
+      - path: ${ENV_DIR:?make sets ENV_DIR, so run compose through make up or make compose}/file_host.env
+        required: true
+    # Of these it reads only DATABASE_URL, for the path it asks Litestream
+    # about: it opens no database.
+    environment:
+      - RUST_BACKTRACE=1
+      - TRUSTED_PROXIES=gateway
+      - REDIS_URL=redis://redis:6379
+      - NATS_URL=nats://nats:4222
+      - DATABASE_URL=sqlite:///app/dbs/hopium.db
+    volumes:
+      # Litestream's control socket, read-only: connecting writes nothing.
+      # It could also tell Litestream to stop, so nothing else is given it
+      # but the migrate step above.
+      - litestream_socket:/run/litestream:ro
+      # Read-only, for the replica's file names (litestream/hopium):
+      # Litestream says "current" from memory even when they are gone. All of
+      # it, not that folder alone: Docker makes a missing folder it binds,
+      # as root, and Litestream could then not write there.
+      - ${STORAGE:?set STORAGE in deploy/<role>/compose.sops.env}:/app/dbs:ro
+    networks:
+      - monitoring-network
+    restart: unless-stopped
+    logging:
+      driver: json-file
+      options:
+        max-size: '10m'
+        max-file: '3'
+    depends_on:
+      litestream:
+        condition: service_started
+    # One small request a minute. A job process measured 16 MiB of its own
+    # memory (2026-12-23); the rest of its use is the image's binary, which
+    # the kernel shares with file-host and can drop.
+    mem_limit: 128M
+    cpus: 0.1
+    pids_limit: 30
+    deploy:
+      resources:
+        limits:
+          cpus: '0.1'
+          memory: 128M
+          pids: 30
+    # /ready is 200 while its worker runs (job::ready), whatever Litestream
+    # says: a backup that stopped is an alert, never a rollback.
+    healthcheck:
+      test: ['CMD', '/usr/local/bin/file_host', '--health-check']
+      interval: 30s
+      timeout: 10s
+      retries: 5
+      start_period: 30s
+      start_interval: 5s

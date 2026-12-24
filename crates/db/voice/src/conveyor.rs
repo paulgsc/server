@@ -590,6 +590,31 @@ pub async fn at_station(conn: &mut SqliteConnection, subject: &str, station: Sta
 	Ok((takes, total))
 }
 
+/// Since when `subject`'s oldest take at ready for pickup has been there, by
+/// home's clock, or `None` when none is.
+///
+/// It asks nothing of the pickup: a take home heard nothing in, or one whose
+/// pickup the mailbox refused, waits as one no run has answered does
+/// (paulgsc/server#1706, #1712).
+///
+/// # Errors
+/// Any `sqlx` failure.
+pub async fn ready_since(conn: &mut SqliteConnection, subject: &str) -> Result<Option<String>, sqlx::Error> {
+	sqlx::query_scalar!(
+		r#"SELECT MIN(newest.stored_at) AS "since?: String"
+		   FROM studio_take_move newest
+		   JOIN voice_note note ON note.subject_id = newest.subject_id AND note.note_id = newest.note_id
+		   WHERE newest.subject_id = ?1 AND newest.to_station = 'ready-for-pickup'
+		     AND newest.seq = (SELECT MAX(later.seq) FROM studio_take_move later WHERE later.subject_id = newest.subject_id AND later.note_id = newest.note_id)
+		     AND note.of_kind = 'studio' AND substr(note.of_ref, 1, 5) <> 'idea:'
+		     AND NOT EXISTS (SELECT 1 FROM idea_answer answer WHERE answer.subject_id = note.subject_id AND answer.note_id = note.note_id)
+		     AND NOT EXISTS (SELECT 1 FROM voice_note_set_aside aside WHERE aside.subject_id = note.subject_id AND aside.note_id = note.note_id)"#,
+		subject
+	)
+	.fetch_one(&mut *conn)
+	.await
+}
+
 /// The takes no move has touched: every Studio take is in the oven until
 /// its first.
 async fn in_the_oven(conn: &mut SqliteConnection, subject: &str) -> Result<(Vec<AtStation>, i64), VoiceError> {

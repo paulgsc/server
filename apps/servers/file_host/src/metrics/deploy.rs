@@ -1,8 +1,7 @@
 //! Home's on-demand deploy (`crate::deploy`), made loud and measurable.
 //!
 //! What clients asked `/compat`, what home's deploy did (read from its
-//! `state.json` on `metrics::periodic`'s sweep), a marker nobody acted on,
-//! and the migration backups held (`crate::migrate`).
+//! `state.json` on `metrics::periodic`'s sweep), and a marker nobody acted on.
 //!
 //! The deploy runs outside this process (`envctl deploy --on-demand`, from a systemd
 //! path unit), so its totals are its own file's, exported here as gauges
@@ -66,7 +65,7 @@ pub struct Last {
 }
 
 /// What home's deploy recorded, at `now` (seconds since the epoch), with
-/// the marker's time if one is waiting and the migration backups held.
+/// the marker's time if one is waiting.
 ///
 /// `recorded` is an error when `state.json` is there and can't be read, and
 /// `marker_since` an error when the marker can't be read (`Ok(None)`: no
@@ -98,7 +97,7 @@ pub struct Last {
 /// file turns unreadable, not on every tick (the sweep runs every few
 /// seconds). `HomeFailuresOpen` tells the owner while one stays unreadable;
 /// `/compat` decides on it without saying it again on every ask.
-pub fn record_state(last: &mut Last, recorded: &std::io::Result<Recorded>, marker_since: &std::io::Result<Option<i64>>, now: i64, backups: (u64, u64)) {
+pub fn record_state(last: &mut Last, recorded: &std::io::Result<Recorded>, marker_since: &std::io::Result<Option<i64>>, now: i64) {
 	if let (Err(err), false) = (recorded, last.record_unreadable) {
 		tracing::warn!(error = %err, "home's deploy record can't be read: its totals stay as last read");
 	}
@@ -151,8 +150,6 @@ pub fn record_state(last: &mut Last, recorded: &std::io::Result<Recorded>, marke
 		.as_ref()
 		.map_or(f64::NAN, |since| seconds(since.map_or(0, |since| now.saturating_sub(since).max(0))));
 	metrics::gauge!("home_deploy_wanted_age_seconds").set(waiting);
-	metrics::gauge!("migration_backups").set(as_f64(backups.0));
-	metrics::gauge!("migration_backup_bytes").set(as_f64(backups.1));
 }
 
 /// The ringer's failure totals (server#1584): `${STORAGE}/routine/ringer/state.json`,
@@ -400,7 +397,7 @@ mod tests {
 	fn gauges(last: &mut Last, state: &std::io::Result<Recorded>, marker: &std::io::Result<Option<i64>>) -> Vec<(String, f64)> {
 		let recorder = DebuggingRecorder::new();
 		let snapshotter = recorder.snapshotter();
-		metrics::with_local_recorder(&recorder, || record_state(last, state, marker, 1_000, (0, 0)));
+		metrics::with_local_recorder(&recorder, || record_state(last, state, marker, 1_000));
 		snapshotter
 			.snapshot()
 			.into_vec()
@@ -722,12 +719,12 @@ mod tests {
 		let mut last = Last::default();
 		let said = |captured: &crate::privacy::Captured, what: &str| captured.lines().iter().filter(|line| line.contains(what)).count();
 		let (record, marker) = ("deploy record can't be read", "deploy marker can't be read");
-		record_state(&mut last, &garbled(), &garbled(), 1_000, (0, 0));
+		record_state(&mut last, &garbled(), &garbled(), 1_000);
 		assert_eq!((said(&captured, record), said(&captured, marker)), (1, 1), "the first unreadable tick");
-		record_state(&mut last, &garbled(), &garbled(), 1_000, (0, 0));
+		record_state(&mut last, &garbled(), &garbled(), 1_000);
 		assert_eq!((said(&captured, record), said(&captured, marker)), (1, 1), "not again while they stay unreadable");
-		record_state(&mut last, &Ok(Recorded::default()), &Ok(None), 1_000, (0, 0));
-		record_state(&mut last, &garbled(), &garbled(), 1_000, (0, 0));
+		record_state(&mut last, &Ok(Recorded::default()), &Ok(None), 1_000);
+		record_state(&mut last, &garbled(), &garbled(), 1_000);
 		assert_eq!((said(&captured, record), said(&captured, marker)), (2, 2), "again once each turns unreadable after a read");
 	}
 }

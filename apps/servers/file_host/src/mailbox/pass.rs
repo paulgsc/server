@@ -5,7 +5,8 @@
 //! session files, the routine's answers to Studio takes' pickups, and the
 //! outcomes the Jobs routine read in the owner's mail) holds
 //! after home's cursor for it and keeps each file that checks out, then files
-//! each transcript home heard and has not filed ([`TRANSCRIPT_SCHEMA`]), each
+//! a transcript of each note home is done with, its words or that nothing was
+//! heard, if not filed yet ([`TRANSCRIPT_SCHEMA`]), each
 //! Studio take ready for pickup that home has heard ([`PICKUP_SCHEMA`]) and
 //! each finished `LeetType` session whose log is due ([`LEETYPE_LOG_SCHEMA`]),
 //! and hands the mailbox what is filed: the
@@ -1018,7 +1019,8 @@ impl Handing {
 	}
 }
 
-/// Files each transcript home heard and has not filed, oldest heard first,
+/// Files a transcript of each note home is done with and has not filed, its
+/// words or that nothing was heard (#1669), oldest heard first,
 /// at most [`ITEMS_PER_PASS`]; more are filed by the next pass.
 async fn file_transcripts(db: &SqlitePool, subject: &str, deletion: &DeletionLock, now: &(impl Fn() -> String + Sync), outcome: &mut Outcome) -> Result<(), Failure> {
 	let heard = {
@@ -1105,8 +1107,8 @@ struct FiledWord<'a> {
 
 /// A transcript as the mailbox takes it: text, its words with their times
 /// and how sure the model was of each, what home made of it (HEARD1,
-/// `voice_repo::verdict::Verdict`, null for a transcript kept before
-/// verdicts were), and nothing that points at audio.
+/// `voice_repo::verdict::Verdict`, null for words kept before verdicts
+/// were), and nothing that points at audio.
 pub(crate) fn transcript_body(heard: &Heard, words: &[voice_repo::transcript::Word], verdict: Option<&voice_repo::verdict::Verdict>) -> Vec<u8> {
 	// No text is a silence, a blank hearing among them (paulgsc/server#913):
 	// filed with no words, so it reads as one whole.
@@ -2049,6 +2051,13 @@ async fn file_transcript(db: &SqlitePool, deletion: &DeletionLock, subject: &str
 			voice_repo::VoiceError::Storage(err) => mailbox_repo::MailboxError::Storage(err),
 			other => mailbox_repo::MailboxError::Storage(sqlx::Error::Protocol(other.to_string())),
 		})?;
+	// A silence kept before verdicts were has none, and the mailbox takes no
+	// text only beside one: judged here as any silence is, for the file alone
+	// (#1669). Stored, it would ask for the owner's attention.
+	let verdict = verdict.or_else(|| {
+		let silence = heard.text.is_empty().then_some(voice_repo::transcript::Outcome::Silent)?;
+		crate::transcribe::verdict::judge(&silence, None, None, true)
+	});
 	let body = transcript_body(heard, &words, verdict.as_ref());
 	let sha256 = hex::encode(Sha256::digest(&body));
 	let n = mailbox_repo::next_transcript_number(&mut tx, subject, &heard.note_id).await?;
@@ -3298,14 +3307,14 @@ mod tests {
 	/// HEARD1 (paulgsc/server#908): a Rust Rounds take every attempt failed on,
 	/// or one home found silent,
 	/// is filed with no text, no words and no language beside its `failed`
-	/// verdict, so the week's routine stops waiting for it; a reflection's is
-	/// not, nor a failure a model then outlived by hearing the note.
+	/// verdict, so the week's routine stops waiting for it; a failure a model
+	/// then outlived by hearing the note is not.
 	#[tokio::test]
 	async fn a_rust_rounds_take_home_could_not_hear_or_found_silent_is_filed() {
 		let (pool, fake) = (pool().await, Fake::default());
 		for (note, of, of_ref) in [
 			("qm311", "rust-round", "2026-w46:QM-311"),
-			("thought", "reflection", "session-1"),
+			("thought", "soundbite", "direct"),
 			("qm312", "rust-round", "2026-w46:QM-312"),
 		] {
 			sqlx::query(
@@ -3359,7 +3368,10 @@ mod tests {
 		assert_eq!(outcome.filed, 3, "QM-311's failure, QM-312's hearing and QM-313's silence");
 		let puts = fake.puts.lock().unwrap().clone();
 		assert!(puts.contains(&String::from("/v1/transcript/items/transcript-qm311-1.json")), "{puts:?}");
-		assert!(!puts.iter().any(|put| put.contains("thought")), "a reflection's failure stays home: {puts:?}");
+		assert!(
+			!puts.iter().any(|put| put.contains("thought")),
+			"no routine reads a soundbite, so its failure stays home: {puts:?}"
+		);
 		let at = puts.iter().position(|put| put.contains("qm311")).unwrap();
 		let body: serde_json::Value = serde_json::from_str(&fake.put_bodies.lock().unwrap()[at]).unwrap();
 		assert_eq!(
@@ -3422,6 +3434,85 @@ mod tests {
 			"shaped as a silence"
 		);
 		assert_eq!(pass(&pool, &fake).await.unwrap().filed, 0, "filed once");
+	}
+
+	/// paulgsc/server#1669: a note of any kind a routine reads is answered once
+	/// home is done with it, heard or not, so none is waited on for good; one
+	/// home may try again is not, nor one of a kind no routine reads. A silence
+	/// kept before verdicts were (`old`) is answered too, with none stored.
+	#[tokio::test]
+	async fn a_note_of_every_kind_a_routine_reads_is_answered_though_nothing_was_heard() {
+		const READ: [&str; 6] = ["reflection", "jobs", "scene", "studio", "rust-round", "interview"];
+		let (pool, fake) = (pool().await, Fake::default());
+		for of in READ.into_iter().chain(["soundbite", "lens", "leetype"]) {
+			for (how, outcome, verdict) in [
+				("silent", "silent", Some("nothing_said")),
+				("old", "silent", None),
+				("failed", "failed", Some("failed")),
+				("trying", "failed", None),
+			] {
+				let note = [of, "-", how].concat();
+				sqlx::query(
+					"INSERT INTO voice_note (subject_id, note_id, of_kind, of_ref, recorded_at, content_type, size, sha256, stored_at)
+					 VALUES (?1, ?2, ?3, 'r', '2026-12-19T23:00:16.000Z', 'audio/webm', 1, 's', 'now')",
+				)
+				.bind(OWNER)
+				.bind(&note)
+				.bind(of)
+				.execute(&pool)
+				.await
+				.unwrap();
+				sqlx::query(
+					"INSERT INTO voice_transcript (subject_id, note_id, model, engine, attempt, outcome, duration_ms, took_ms, heard_at)
+					 VALUES (?1, ?2, 'ggml-small-q5_1.bin', 'whisper.cpp', 1, ?3, CASE WHEN ?3 = 'silent' THEN 4000 END, 10, '2026-12-19T23:05:00.000Z')",
+				)
+				.bind(OWNER)
+				.bind(&note)
+				.bind(outcome)
+				.execute(&pool)
+				.await
+				.unwrap();
+				if let Some(verdict) = verdict {
+					sqlx::query(
+						"INSERT INTO voice_transcript_verdict (subject_id, note_id, model, attempt, rule, verdict, reasons, judged_at)
+						 VALUES (?1, ?2, 'ggml-small-q5_1.bin', 1, 'heard-1', ?3, '', 'now')",
+					)
+					.bind(OWNER)
+					.bind(&note)
+					.bind(verdict)
+					.execute(&pool)
+					.await
+					.unwrap();
+				}
+			}
+		}
+		while pass(&pool, &fake).await.unwrap().filed > 0 {}
+		let mut answered: Vec<(String, String)> = fake
+			.put_bodies
+			.lock()
+			.unwrap()
+			.iter()
+			.map(|body| serde_json::from_str::<serde_json::Value>(body).unwrap())
+			.map(|body| {
+				assert_eq!(
+					(&body["text"], &body["language"], &body["words"]),
+					(&serde_json::json!(""), &serde_json::Value::Null, &serde_json::json!([]))
+				);
+				(body["note"].as_str().unwrap().to_owned(), body["verdict"]["kind"].as_str().unwrap().to_owned())
+			})
+			.collect();
+		answered.sort();
+		let mut expected: Vec<(String, String)> = READ
+			.iter()
+			.flat_map(|of| [("-silent", "nothing_said"), ("-old", "nothing_said"), ("-failed", "failed")].map(|(how, kind)| ([of, how].concat(), kind.to_owned())))
+			.collect();
+		expected.sort();
+		assert_eq!(answered, expected);
+		let judged: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM voice_transcript_verdict WHERE note_id LIKE '%-old'")
+			.fetch_one(&pool)
+			.await
+			.unwrap();
+		assert_eq!(judged, 0, "a silence from before verdicts were is answered, and asks nothing new of the owner");
 	}
 
 	/// HEARD1, the interview arm: an interview take home found silent, and
@@ -3487,14 +3578,13 @@ mod tests {
 
 	/// HEARD1: a Rust Rounds take one model heard words in and another found
 	/// silent is filed as heard only, so its silence is never numbered above,
-	/// and buries, the words; and a silence kept before verdicts were is
-	/// never backfilled.
+	/// and buries, the words, whether the silence was judged or kept before
+	/// verdicts were (#1669).
 	#[tokio::test]
 	async fn a_silence_never_buries_words_heard() {
 		let (pool, fake) = (pool().await, Fake::default());
-		// QM-314 was heard by one model and found silent by another, and
-		// QM-315 was found silent before verdicts were: neither silence is
-		// filed, so none is numbered above, and buries, words heard.
+		// Each was heard by one model and found silent by another, QM-315's
+		// silence before verdicts were: neither silence is filed.
 		for note in ["qm314", "qm315"] {
 			sqlx::query(
 				"INSERT INTO voice_note (subject_id, note_id, of_kind, of_ref, recorded_at, content_type, size, sha256, stored_at)
@@ -3507,6 +3597,7 @@ mod tests {
 			.unwrap();
 		}
 		heard(&pool, "qm314", "ggml-medium.bin", "a borrow checker").await;
+		heard(&pool, "qm315", "ggml-medium.bin", "a lifetime").await;
 		for (note, judged) in [("qm314", true), ("qm315", false)] {
 			sqlx::query(
 				"INSERT INTO voice_transcript (subject_id, note_id, model, engine, attempt, outcome, duration_ms, took_ms, heard_at)
@@ -3530,8 +3621,14 @@ mod tests {
 			}
 		}
 
-		assert_eq!(pass(&pool, &fake).await.unwrap().filed, 1, "QM-314's words, and nothing else");
-		assert_eq!(*fake.puts.lock().unwrap(), ["/v1/transcript/items/transcript-qm314-1.json"]);
+		assert_eq!(pass(&pool, &fake).await.unwrap().filed, 2, "each one's words, and nothing else");
+		assert_eq!(
+			*fake.puts.lock().unwrap(),
+			["/v1/transcript/items/transcript-qm314-1.json", "/v1/transcript/items/transcript-qm315-1.json"]
+		);
+		for body in fake.put_bodies.lock().unwrap().iter() {
+			assert_ne!(serde_json::from_str::<serde_json::Value>(body).unwrap()["text"], "");
+		}
 	}
 
 	/// A note id may hold a `:` (`voice_repo::is_name`), and the mailbox's
@@ -5853,6 +5950,80 @@ mod tests {
 		assert_eq!(index["from"]["decisions"], serde_json::json!(["decisions-2026-10-23.json"]));
 		assert_eq!(index["from"]["backfill"], serde_json::json!([]));
 		assert_eq!(index["new"]["decisions"], serde_json::json!([{ "name": "decisions-2026-10-23.json", "repeats": [] }]));
+	}
+
+	/// #1702: of two Jobs notes a file names, the owner deletes one before
+	/// anything is filed of it, which is never waited for, and one whose
+	/// transcript the mailbox took, which is still to be read; and that delete
+	/// puts the index once more.
+	#[tokio::test]
+	async fn a_jobs_note_deleted_before_anything_was_filed_is_waited_for_no_more() {
+		let (pool, fake) = (pool().await, Fake::default());
+		let body = serde_json::json!({
+			"schema": "some-ui.job-decisions/1", "sharedAt": "2026-10-23T14:00:00Z", "disagreements": [], "outcomes": [],
+			"picks": [{
+				"day": "2026-10-22", "pickId": "sw-0001", "fingerprint": "acme|sw-0001|remote", "id": "ev-1",
+				"decision": "taken", "voice": ["words.webm", "lost.webm"], "debrief": null, "fit": [],
+			}],
+			"notes": { "words.webm": "words", "lost.webm": "lost" },
+		})
+		.to_string();
+		filed_as(&pool, "decisions-2026-10-23.json", body.as_bytes()).await;
+		for note in ["words", "lost"] {
+			sqlx::query(
+				"INSERT INTO voice_note (subject_id, note_id, of_kind, of_ref, recorded_at, content_type, size, sha256, stored_at)
+				 VALUES (?1, ?2, 'jobs', 'sw-0001', '2026-10-23T13:00:00.000Z', 'audio/webm', 1, 's', 'now')",
+			)
+			.bind(OWNER)
+			.bind(note)
+			.execute(&pool)
+			.await
+			.unwrap();
+		}
+		heard(&pool, "words", "ggml-small-q5_1.bin", "maybe said").await;
+		sqlx::query(
+			"INSERT INTO voice_transcript (subject_id, note_id, model, engine, attempt, outcome, took_ms, heard_at)
+			 VALUES (?1, 'lost', 'ggml-small-q5_1.bin', 'whisper.cpp', 1, 'failed', 10, '2026-10-23T13:05:00.000Z')",
+		)
+		.bind(OWNER)
+		.execute(&pool)
+		.await
+		.unwrap();
+		for (note, verdict, speech_ms) in [("words", "garbled", Some(400)), ("lost", "failed", None)] {
+			sqlx::query(
+				"INSERT INTO voice_transcript_verdict (subject_id, note_id, model, attempt, rule, verdict, reasons, speech_ms, judged_at)
+				 VALUES (?1, ?2, 'ggml-small-q5_1.bin', 1, 'heard-1', ?3, '', ?4, '2026-10-23T13:06:00.000Z')",
+			)
+			.bind(OWNER)
+			.bind(note)
+			.bind(verdict)
+			.bind(speech_ms)
+			.execute(&pool)
+			.await
+			.unwrap();
+		}
+		let delete = |note: &'static str, at: &'static str| {
+			let pool = pool.clone();
+			async move {
+				let mut tx = pool.begin().await.unwrap();
+				let deleted = voice_repo::delete::delete(&mut tx, OWNER, note, voice_repo::delete::SWITCHED_ON, at).await.unwrap();
+				assert!(matches!(deleted, voice_repo::delete::Deleted::Gone(_)), "{deleted:?}");
+				tx.commit().await.unwrap();
+			}
+		};
+		delete("lost", "2026-10-23T14:55:00.000Z").await;
+		pass(&pool, &fake).await.unwrap();
+		let notes = last_put(&fake)["notes"].clone();
+		assert_eq!(notes.as_array().unwrap().len(), 1, "nothing is waited for that will not come: {notes}");
+		assert_eq!(
+			(&notes[0]["note"], &notes[0]["transcript"]["name"]),
+			(&serde_json::json!("words"), &serde_json::json!("transcript-words-1.json"))
+		);
+
+		delete("words", "2026-10-23T15:05:00.000Z").await;
+		assert_eq!(pass_at(&pool, &fake, "2026-10-23T15:15:00.000Z").await.unwrap().indexed, ["added"]);
+		assert_eq!(last_put(&fake)["notes"], notes, "its words are still to be read");
+		assert!(pass_at(&pool, &fake, "2026-10-23T15:30:00.000Z").await.unwrap().indexed.is_empty(), "and then it holds");
 	}
 
 	#[tokio::test]

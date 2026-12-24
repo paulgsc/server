@@ -173,7 +173,15 @@ mod tests {
 	/// the ones the images it talks to define (docs/release.md, "Constraints").
 	#[test]
 	fn the_image_labels_are_these_epochs() {
-		let provides = ["contract=", &CONTRACT_EPOCH.to_string(), ",render-folders=", &RENDER_FOLDERS_EPOCH.to_string()].concat();
+		let provides = [
+			"contract=",
+			&CONTRACT_EPOCH.to_string(),
+			",render-folders=",
+			&RENDER_FOLDERS_EPOCH.to_string(),
+			",file-host-jobs=",
+			&crate::job::JOBS_EPOCH.to_string(),
+		]
+		.concat();
 		let requires = [
 			"nats-subjects=",
 			&ws_events::events::NATS_SUBJECTS_EPOCH.to_string(),

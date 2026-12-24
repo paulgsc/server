@@ -253,8 +253,11 @@ services:
       # github_backup_* too: its nixos/github-backup writes to the same folder
       # (alerts: home-backup in ../prometheus/rules/home.yml).
       - '--collector.textfile.directory=/host/var/lib/upgrade-report/metrics'
+      # database_copy_*: the second copy of the database (database-copy.yml).
+      - '--collector.textfile.directory=/database-copy'
     volumes:
       - '/:/host:ro,rslave'
+      - database_copy_metrics:/database-copy:ro
     mem_limit: 128M
     cpus: 0.25
     pids_limit: 20

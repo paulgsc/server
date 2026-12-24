@@ -39,6 +39,11 @@ ready for pickup" and "An answer to a pickup"). Home's half is `file_host`'s
   once and kept in `mailbox_outgoing`: a later transcript never rebuilds it, and a hand that
   did not reach the mailbox sends the same bytes again. A take moved on and back is filed
   anew under its new ready move's number.
+- **A take left at `ready-for-pickup` is told to the owner** once it has been there three
+  days, and on Mondays while any has (`SentUnanswered` in `infra/prometheus/rules/home.yml`,
+  from `file_host`'s `unanswered` and `voice_repo::conveyor::ready_since`; paulgsc/server#1706).
+  It counts from the move, so a take home heard nothing in, or whose pickup the mailbox
+  refused, is told too. One that left the conveyor waits for nobody.
 - **The routine answers** in `picked`, `picked-<note>-<seq>.json`,
   `some-ui.take-picked/1`, with the issue it filed (`<owner>/<repo>#<n>`). Home keeps the
   answer and, in the same transaction, moves the take to `picked-up` with that issue

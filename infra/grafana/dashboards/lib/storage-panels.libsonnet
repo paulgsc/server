@@ -11,9 +11,33 @@
 // up to 90 days, so the server reads them from its own
 // daily `storage_sample` table and exports the results as `storage_*`
 // gauges; these panels only divide. A rate is NaN while the window reaches
-// no earlier day, so it reads "no data", not 0.
+// no earlier day, so it reads "no data", not 0, as does every figure of a
+// sample over 50 hours old (daily-sample.libsonnet).
+
+local daily = import './daily-sample.libsonnet';
 
 local ds = { type: 'prometheus', uid: 'prometheus' };
+
+// The series that describe the pass, not a sample's figures: always drawn.
+local aboutThePass = [
+  'time() - storage_sample_timestamp_seconds',
+  'storage_sample_failing',
+  'storage_sample_last_pass_duration_seconds',
+  'storage_sample_pass_deadline_seconds',
+];
+
+// Fails the build if a panel draws any other storage_* series without daily.sampled (SZ3).
+local guarded(panels) =
+  local exprs = [t.expr for name in std.objectFields(panels) for t in panels[name].targets];
+  local bare = [
+    e
+    for e in exprs
+    if std.length(std.findSubstr('storage_', e)) > 0
+       && !std.member(aboutThePass, e)
+       && !(std.startsWith(e, '(') && std.endsWith(e, daily.guard))
+  ];
+  assert bare == [] : 'draws a daily sample however old it is; wrap it in daily.sampled(): ' + std.join(', ', bare);
+  panels;
 
 local stat(title, description, target, unit, steps, mappings=[], decimals=null) = {
   title: title,
@@ -85,7 +109,7 @@ local bars(title, description, target, unit) = {
   },
 };
 
-{
+guarded({
   database: stat(
     'DATABASE',
     'The database file now: page_count × page_size, read from its header every 10 s. The WAL is separate.',
@@ -105,7 +129,7 @@ local bars(title, description, target, unit) = {
   growthShort: stat(
     'GROWTH / DAY, 7D',
     "The database file's change per day, newest daily sample against the oldest one inside the last 7 days. No data until two days are sampled.",
-    { expr: 'storage_growth_bytes_per_day{window="7d"}' },
+    daily.sampled({ expr: 'storage_growth_bytes_per_day{window="7d"}' }),
     'bytes',
     informational,
   ),
@@ -113,7 +137,7 @@ local bars(title, description, target, unit) = {
   growthLong: stat(
     'GROWTH / DAY, 90D',
     'The same over the last 90 days, or over all the history home holds until it holds 90 days (HISTORY says how many).',
-    { expr: 'storage_growth_bytes_per_day{window="90d"}' },
+    daily.sampled({ expr: 'storage_growth_bytes_per_day{window="90d"}' }),
     'bytes',
     informational,
   ),
@@ -121,7 +145,7 @@ local bars(title, description, target, unit) = {
   regime: stat(
     '7D ÷ 90D',
     'The short rate over the long one: near 1 is growth as usual. Well above 1, something started keeping more this week; that is where a question is worth asking. Not an alert.',
-    { expr: 'storage_growth_bytes_per_day{window="7d"} / ignoring(window) storage_growth_bytes_per_day{window="90d"}' },
+    daily.sampled({ expr: 'storage_growth_bytes_per_day{window="7d"} / ignoring(window) storage_growth_bytes_per_day{window="90d"}' }),
     'none',
     [{ color: 'green', value: null }, { color: 'orange', value: 2 }, { color: 'red', value: 4 }],
     decimals=2,
@@ -130,7 +154,7 @@ local bars(title, description, target, unit) = {
   runway: stat(
     'RUNWAY',
     "Free disk on the database's filesystem ÷ the 7-day rate: a straight line, no forecast. NOT GROWING when the file did not grow over the week.",
-    { expr: 'storage_runway_days' },
+    daily.sampled({ expr: 'storage_runway_days' }),
     'd',
     [{ color: 'red', value: null }, { color: 'orange', value: 30 }, { color: 'green', value: 90 }],
     [{ type: 'value', options: { '-1': { text: 'NOT GROWING', color: 'green' } } }],
@@ -140,7 +164,7 @@ local bars(title, description, target, unit) = {
   history: stat(
     'HISTORY',
     'Days of daily samples the 90-day window covers so far. The long rate means what it says once this reaches 90.',
-    { expr: 'storage_growth_span_days{window="90d"}' },
+    daily.sampled({ expr: 'storage_growth_span_days{window="90d"}' }),
     'd',
     informational,
     decimals=0,
@@ -148,7 +172,7 @@ local bars(title, description, target, unit) = {
 
   sinceSample: stat(
     'SINCE LAST SAMPLE',
-    'Time since the newest daily sample was taken. Home checks every hour and samples once per UTC day, so up to about 25 h is normal.',
+    'Time since the newest daily sample was taken. Home checks every hour and samples once per UTC day, so up to about 25 h is normal. Past 50 h the growth, runway and table panels here say no data, and an hour later StorageSampleStale tells you in Slack.',
     { expr: 'time() - storage_sample_timestamp_seconds' },
     's',
     [{ color: 'green', value: null }, { color: 'red', value: 26 * 3600 }],
@@ -176,21 +200,21 @@ local bars(title, description, target, unit) = {
   diskFree: series(
     'Free disk, daily',
     "Free bytes on the database's filesystem at each daily sample. The same disk holds the models and Metabase, so a drop here is not always the database.",
-    [{ expr: 'storage_sample_bytes{kind="disk_free"}', legendFormat: 'free', refId: 'A' }],
+    [daily.sampled({ expr: 'storage_sample_bytes{kind="disk_free"}', legendFormat: 'free', refId: 'A' })],
     'bytes',
   ),
 
   growthShare: bars(
     'Share of growth, 7 days',
     "Each table's and index's share of what was added over the 7-day window, from the daily samples. A b-tree that shrank counts as 0.",
-    { expr: 'topk(12, clamp_min(storage_table_growth_7d_bytes, 0) / scalar(sum(clamp_min(storage_table_growth_7d_bytes, 0))))' },
+    daily.sampled({ expr: 'topk(12, clamp_min(storage_table_growth_7d_bytes, 0) / scalar(sum(clamp_min(storage_table_growth_7d_bytes, 0))))' }),
     'percentunit',
   ),
 
   largest: bars(
     'Largest tables and indexes',
     'Bytes each b-tree holds at the newest daily sample, overflow pages included. The largest is the file less everything else.',
-    { expr: 'topk(12, storage_sample_bytes{kind=~"table|index"})' },
+    daily.sampled({ expr: 'topk(12, storage_sample_bytes{kind=~"table|index"})' }),
     'bytes',
   ),
 
@@ -203,4 +227,4 @@ local bars(title, description, target, unit) = {
     ],
     's',
   ),
-}
+})

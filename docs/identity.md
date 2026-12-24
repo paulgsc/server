@@ -620,12 +620,30 @@ nowhere is marked as such and belongs to review.
    `infra/compose/litestream.yml`), which every migrating run requires
    caught up first (`file_host::migrate`, AS16 #563): a snapshot of the
    whole database a day, and every transaction between, each snapshot
-   deleted once it is older than the retention
-   (`infra/litestream/litestream.yml`, a discard site; 3 days, the owner's,
-   C1623). A deleted account's rows stay in the replica until the last
-   snapshot that held them has aged out. Of the copies the server took of
-   the whole database before that, to `backups/` (the newest 5 kept, the
-   owner's count, 2026-11-10), the owner keeps the newest and removes the
+   deleted at the first pass (daily at 00:00 UTC, and as Litestream starts)
+   that finds it older than the retention (`infra/litestream/litestream.yml`,
+   a discard site; 3 days, the owner's, C1623, set as 71 hours since
+   2026-12-23: "yes, delete old backup copies after 71 hours"). That is the
+   third daily pass after it was taken, or the fourth for one taken more than
+   an hour after its own pass, as after a restart. The transactions written
+   between it and the next snapshot go when that next one does. So a deleted
+   account's rows are gone from the replica within 4 days of their deletion,
+   and a day more for each snapshot that was late or missed. The exception, a
+   snapshot Litestream was stopped while writing, never ages out, so the ones
+   a stop leaves are removed as it next starts, or, if that fails, at a later
+   start (`infra/litestream/start.sh`, a discard site, #1675; the owner,
+   2026-12-23: "yes, delete the half-finished backup copies"). Since #1664 the
+   newest snapshot and what follows it are also on home's other disk
+   (docs/database-copy.md; the owner, 2026-12-23: "yes, set up the second copy
+   on the other disk"). An older copy there goes after the same 71 hours, once a
+   newer one is proven to restore and to hold every row it does of the
+   account's records; the last two proven stay however old. While
+   that can't be shown it stays, or is set aside until a person lets it go, and
+   the owner is told of both. Deleting an account takes its recordings with no
+   receipt, so the copies from before it are set aside, and its rows are gone
+   from there once those are let go. Of the copies the
+   server took of the whole database before that, to `backups/` (the newest 5
+   kept, the owner's count, 2026-11-10), the owner keeps the newest and removes the
    other four by hand once the first deploy with Litestream has succeeded
    (2026-11-28); no run on home copies or prunes any more, so the one kept
    stays until the owner removes it. Whether it should first make a durable copy, or stay as it is on
@@ -1150,11 +1168,12 @@ nowhere is marked as such and belongs to review.
       and never of a note but a Jobs note the owner set aside before it was
       filed (`voice_note_set_aside`, invariant 23, read again in the
       transaction that files it). Each carries home's verdict on it
-      (`voice_transcript_verdict`, paulgsc/server#908); and a `rust-round`
-      or `interview` take home found silent, or every attempt failed on
+      (`voice_transcript_verdict`, paulgsc/server#908); and one of any of
+      these kinds home found silent, or every attempt failed on
       while no model has heard it, is filed too, with no text, no words and
-      no language beside its `nothing_said` or `failed` verdict, so the
-      week's routine stops waiting for it. All as `transcript-<note>-<n>.json` in
+      no language beside its `nothing_said` or `failed` verdict, so no
+      routine waits for words that never come (paulgsc/server#1669; a silence
+      kept before verdicts were is filed as `nothing_said`, and none is stored). All as `transcript-<note>-<n>.json` in
       `some-ui.voice-transcript/1`: the note's id, what it was said for and
       which one, when it was recorded, the text, its language and model, and
       when home heard it. That is text; nothing in it points at audio, and the
@@ -1178,7 +1197,9 @@ nowhere is marked as such and belongs to review.
       audio.
       The poller puts the Jobs index as `index-jobs-<stamp>.json` in
       `some-ui.routine-index/1` (paulgsc/server#509, HF7), computed from this
-      invariant's own tables and nothing else: the digests in `mailbox_item`,
+      invariant's own tables and the ids of the Jobs notes the owner deleted
+      (`voice_note_deletion`), which it waits for no more unless a transcript
+      was filed first (#1702), and nothing else: the digests in `mailbox_item`,
       the decisions and scouts files and Jobs notes' transcripts in
       `mailbox_outgoing` that the mailbox took, and the decisions and scouts
       files only Drive held that the routine put back in `brief` once
@@ -1202,8 +1223,8 @@ nowhere is marked as such and belongs to review.
       name and hash, and the fingerprints already picked or named. No file's
       body beyond those fields, no note's words, and nothing that is or
       points at audio; the mailbox refuses a body that carries audio or a
-      Drive link. It is put only when something it counts has arrived or an
-      open pick has lapsed since the last one the mailbox answered, never
+      Drive link. It is put only when something it counts has arrived, the
+      owner has deleted a Jobs note or an open pick has lapsed since the last one the mailbox answered, never
       for the day turning alone, so an idle pass puts none.
       The poller puts the reflections index as
       `index-reflections-<stamp>.json` in the same schema, a view of the same
@@ -2732,11 +2753,11 @@ nowhere is marked as such and belongs to review.
     /rust-weeks/:id/replies` answers the `ref` of the caller's own `reading`
     asks of one week, below; `GET /routine/files` answers the stamp of the
     caller's newest `drama-` prompt as `asked`, so either phone says when the
-    next scene was asked for (HS5, paulgsc/some-ui#4050; any session of the
-    caller's own reads it, a browser's too: a moment, no words); and no `GET`
-    answers anything else of a row:
-    Claude's decision, 2026-12-22, paulgsc/some-ui#4156; before it no `GET`
-    answered a row's contents), and
+    next scene was asked for (C2860, Claude's decision, 2026-12-23, HS5,
+    paulgsc/some-ui#4050; any session of the caller's own reads it, a
+    browser's too: a moment, no words); and no `GET` answers anything else of
+    a row: Claude's decision, 2026-12-22, paulgsc/some-ui#4156; before it no
+    `GET` answered a row's contents), and
     deleted with the account by both the sweep and the migration's trigger
     (invariant 12). Rolling back the
     migration that creates it fails once it holds a row, rather than

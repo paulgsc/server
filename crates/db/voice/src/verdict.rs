@@ -381,7 +381,8 @@ pub async fn of_ending(conn: &mut SqliteConnection, subject: &str, note_id: &str
 /// `+verbatim` before any other, then the highest number filed; a Rust
 /// Rounds take by the highest number alone. None when nothing was filed (the
 /// routine waits) or the winner carries no verdict (the routine reads it as
-/// heard).
+/// heard). A silence kept before verdicts were has none stored, and was filed as
+/// nothing said (paulgsc/server#1669), so it reads as that here too.
 ///
 /// # Errors
 /// Any `sqlx` failure, or a stored verdict this build does not know.
@@ -421,7 +422,19 @@ pub async fn as_the_routine_reads(conn: &mut SqliteConnection, subject: &str, no
 	)
 	.fetch_optional(&mut *conn)
 	.await?;
-	kind.map(|kind| Kind::parse(&kind).ok_or(VoiceError::Unreadable)).transpose()
+	if let Some(kind) = kind {
+		return Kind::parse(&kind).ok_or(VoiceError::Unreadable).map(Some);
+	}
+	let words = sqlx::query_scalar!(
+		r#"SELECT COALESCE(text, '') AS "text!: String" FROM voice_transcript
+		   WHERE subject_id = ?1 AND note_id = ?2 AND model = ?3 AND outcome IN ('heard', 'silent')"#,
+		subject,
+		note_id,
+		model
+	)
+	.fetch_optional(&mut *conn)
+	.await?;
+	Ok(words.is_some_and(|words| words.trim().is_empty()).then_some(Kind::NothingSaid))
 }
 
 /// Whether a week's routine can read any transcript of `subject`'s take.
@@ -665,6 +678,15 @@ mod tests {
 			"a winner with no verdict reads as heard"
 		);
 		assert_eq!(as_the_routine_reads(&mut conn, A, "n", true).await.unwrap(), Some(Kind::Garbled), "verbatim still first");
+		drop(conn);
+		attempt(&pool, "unjudged-silence", 1, "silent", "2026-11-01").await;
+		filed(&pool, "unjudged-silence", 6, "added").await;
+		let mut conn = pool.acquire().await.unwrap();
+		assert_eq!(
+			as_the_routine_reads(&mut conn, A, "n", false).await.unwrap(),
+			Some(Kind::NothingSaid),
+			"a silence with no verdict stored was filed as nothing said (#1669)"
+		);
 		assert!(Kind::NothingSaid.may_be_silent() && Kind::Garbled.may_be_silent() && Kind::Failed.may_be_silent());
 		assert!(!Kind::Heard.may_be_silent());
 	}

@@ -134,6 +134,7 @@ const TABLE_LIFECYCLE: &[(&str, Lifecycle, &str)] = &[
 	("game_feed_body", AppendOnly, "each distinct ESPN body, once by hash; never deleted"),
 	("game_feed_play", AppendOnly, "each version of a play read from the feed; a revision is a new row; never deleted"),
 	("game_feed_response", AppendOnly, "each fetch from ESPN's feed; never deleted"),
+	("game_feed_state", AppendOnly, "what each summary said of its game, by version of the reading; never deleted"),
 	("idea_answer", AppendOnly, "each answer to an idea's questions (ST26)"),
 	("idea_furnishing", AppendOnly, "each change of whether an idea is still being furnished; the newest stands (ST26)"),
 	("idea_list_mark", AppendOnly, "each entry added to or taken off an idea list (ST26)"),
@@ -175,7 +176,7 @@ const TABLE_LIFECYCLE: &[(&str, Lifecycle, &str)] = &[
 	("mailbox_item", AppendOnly, "every file home read from the Jobs mailbox"),
 	("mailbox_leetype_log", AppendOnly, "each decision on a finished LeetType session"),
 	("mailbox_outgoing", AppendOnly, "every file filed with home for the mailbox"),
-	("mailbox_transcript", AppendOnly, "which heard transcripts home filed for the mailbox"),
+	("mailbox_transcript", AppendOnly, "which transcripts home filed for the mailbox, those with nothing heard included"),
 	(
 		"mood_events",
 		Legacy,
@@ -298,6 +299,12 @@ const DECLARED_REFERENCES: &[(&str, &str, &str, &str)] = &[
 		"a revision names the version it revises, in the same append-only table",
 	),
 	("game_feed_response", "sha256", "game_feed_body", "a fetch names its body by hash; a body is never deleted"),
+	(
+		"game_feed_state",
+		"response_id",
+		"game_feed_response",
+		"a reading names the fetch it was read from; a fetch is never deleted",
+	),
 	(
 		"leetype_round_run",
 		"round_id",
@@ -506,6 +513,46 @@ async fn a_table_rebuilt_without_its_trigger_fails_the_lifecycle_check() {
 	assert_eq!(problems.len(), 2, "{problems:#?}");
 	assert!(problems.iter().any(|problem| problem.starts_with("jobs_event is append-only but")), "{problems:#?}");
 	assert!(problems.iter().any(|problem| problem.starts_with("made_up has no lifecycle")), "{problems:#?}");
+}
+
+/// The second copy of the database holds an older copy back while the newest
+/// lacks one of its rows (`infra/database-copy`, #1710). It asks the database
+/// itself which tables that goes for, so its question must find every
+/// append-only table of the account's and no other, and each `SELECT` it
+/// makes must run on this schema.
+#[tokio::test]
+async fn the_second_copy_compares_every_append_only_table_of_the_accounts() {
+	const ROWS: &str = include_str!("../../../../infra/database-copy/rows.sql");
+	let pool = migrated().await;
+	let mut asked: Vec<String> = sqlx::query_scalar(ROWS).fetch_all(&pool).await.unwrap();
+	let how_many = asked.pop().unwrap();
+	assert_eq!(
+		sqlx::query_scalar::<_, String>(&how_many).fetch_one(&pool).await.unwrap(),
+		"~0",
+		"the last says how many rows there are"
+	);
+	let table_of = |ask: &str| ask.rsplit('"').nth(1).unwrap().to_owned();
+	let compared: BTreeSet<String> = asked.iter().map(|ask| table_of(ask)).collect();
+	let expected: BTreeSet<String> = SUBJECT_SCOPED_TABLES
+		.iter()
+		.filter(|(table, _)| lifecycle_of(table) == Some(AppendOnly))
+		.map(|(table, _)| (*table).to_owned())
+		.collect();
+	assert_eq!(compared, expected);
+	for ask in &asked {
+		sqlx::query(ask).fetch_all(&pool).await.unwrap();
+		assert_eq!(how_many.matches(&["\"", &table_of(ask), "\""].concat()).count(), 1, "{ask} is counted once");
+	}
+	// A row production code deletes from one is accounted for only by the
+	// receipt of the note it is about.
+	for (_, _, table, ..) in APPEND_ONLY_REWRITES {
+		if let Some(ask) = asked.iter().find(|ask| table_of(ask) == *table) {
+			assert!(
+				ask.contains("json_array(subject_id, note_id)"),
+				"{table}'s rows are deleted and no receipt says why: the second copy would hold every older copy back"
+			);
+		}
+	}
 }
 
 #[test]
