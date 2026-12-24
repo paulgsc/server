@@ -29,7 +29,8 @@ are found by file name anywhere in its tree, so moving one is a change to
 that repo alone; a name that matches no file, or more than one, fails.
 
 A change to a file some-ui writes lands there first: here, the check goes red
-until some-ui's `main` has it.
+until some-ui's `main` has it. From then on it is red on every pull request
+here that runs it, until this repo's copy follows.
 
 The comparison is of parsed JSON. An array whose items all carry an `id` is
 compared by id, so a difference names the item (`[id=interview]`) rather
