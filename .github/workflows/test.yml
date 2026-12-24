@@ -78,6 +78,8 @@ jobs:
             infra/docker/Dockerfile.server
             infra/docker/Dockerfile.orchestrator
             infra/docker/Dockerfile.rust-runner
+            # file_host's lifecycle tests run it on home's schema.
+            infra/database-copy/rows.sql
             !**.md
             !**.mdx
 

@@ -13,7 +13,9 @@ changes none of it skips the test:
 writes: a folder that holds what TESTS names and nothing else. A test that
 comes to read another file does not find it there, and fails on the pull
 request that makes it so (which changes the test, so it runs). It must
-therefore never take a missing file for an answer.
+therefore never take a missing file for an answer (`grep` says 2 for one, not
+1), nor reach past the stage. A link in a declared folder is refused, since
+what it names could change unseen.
 
 `deploy/home/release.json` changes with every release, so a test names the
 services whose image it reads. In the staged copy every service still stands
@@ -101,6 +103,9 @@ def stage(name: str, folder: Path, root: Path = REPO_ROOT) -> None:
     for mine in test.paths:
         source, target = root / mine, folder / mine
         target.parent.mkdir(parents=True, exist_ok=True)
+        links = [path for path in (source, *source.rglob("*")) if path.is_symlink()]
+        if links:
+            raise SystemExit(f"{links[0].relative_to(root)} is a link: {name} would read what it names, and a change to that would not run it")
         if mine.endswith("/"):
             shutil.copytree(source, target)
         else:
@@ -164,6 +169,15 @@ class Tests(unittest.TestCase):
                     self.assertTrue((Path(scratch) / mine).exists(), mine)
                 services = json.loads((Path(scratch) / RELEASE).read_text())["services"]
                 self.assertEqual({one for one, entry in services.items() if entry["image"] != UNDECLARED}, set(test.services))
+
+    def test_a_link_in_a_declared_folder_is_refused(self) -> None:
+        with tempfile.TemporaryDirectory() as scratch:
+            root = Path(scratch) / "root"
+            stage("database_copy", root)
+            stage("database_copy", Path(scratch) / "whole", root)
+            (root / "infra/database-copy/guide.md").symlink_to("../../README.md")
+            with self.assertRaises(SystemExit):
+                stage("database_copy", Path(scratch) / "linked", root)
 
     def test_the_workflow_runs_each_from_its_stage_and_only_when_asked(self) -> None:
         text = (REPO_ROOT / ALWAYS[1]).read_text()
