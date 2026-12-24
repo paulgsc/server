@@ -101,6 +101,50 @@ jobs:
           python3 scripts/check_draft_guard.py --self-test
           python3 scripts/check_draft_guard.py
 
+  # #1700: no two migrations share a version, in this tree or across open pull
+  # requests, whose clash git merges without a word. The second job gives the
+  # answer about open ones, and is skipped (with a warning) when GitHub did not
+  # answer, since that is neither a failure nor a pass. Re-running the second
+  # alone repeats the old answer: re-run the first. No path gate: stdlib python3.
+  migration_versions:
+    name: Migration versions
+    if: github.event.pull_request.draft != true
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: read
+    outputs:
+      read: ${{ steps.open.outputs.read }}
+      clash: ${{ steps.open.outputs.clash }}
+    steps:
+      - uses: actions/checkout@v5
+      - name: Every version in this tree is one migration's
+        run: |
+          python3 scripts/check_migration_versions.py --self-test
+          python3 scripts/check_migration_versions.py
+      - name: Read what the other open pull requests add
+        id: open
+        if: github.event_name == 'pull_request'
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+        run: python3 scripts/check_migration_versions.py --open-prs
+
+  migration_versions_open:
+    name: Migration versions (open PRs)
+    needs: migration_versions
+    if: needs.migration_versions.outputs.read == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - name: No older open pull request took this one's version
+        env:
+          CLASH: ${{ needs.migration_versions.outputs.clash }}
+        run: |
+          if [ -n "$CLASH" ]; then
+            echo "::error title=Migration versions::$CLASH"
+            exit 1
+          fi
+
   # S7 (#487): rust-toolchain.toml is the one toolchain pin. A workflow that
   # names its own, or a Dockerfile `FROM rust:` another version, fails. No path
   # gate: stdlib python3, under a second.
@@ -460,7 +504,7 @@ jobs:
   # and on a fork's head, whose token cannot dispatch (the sweep judges those).
   tell_gate:
     name: Tell PR gate
-    needs: [determine_jobs, artifact_retention, draft_guard, env_schema, nixos_modules, deploy_script, home_guard, release_set, contract_epoch, manifests, toolchain, rust_lint]
+    needs: [determine_jobs, artifact_retention, draft_guard, env_schema, nixos_modules, deploy_script, home_guard, release_set, contract_epoch, manifests, migration_versions, migration_versions_open, toolchain, rust_lint]
     if: always() && github.event_name == 'pull_request' && github.actor == 'github-actions[bot]' && github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ubuntu-latest
     permissions:

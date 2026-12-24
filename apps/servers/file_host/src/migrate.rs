@@ -52,7 +52,8 @@
 //!      <it>` gives back the database as it was before the migrations, for
 //!      as long as Litestream's retention keeps it
 //!      (`infra/litestream/litestream.yml`, a discard site). A replica not
-//!      sealed within [`REPLICA_WITHIN`] refuses the run.
+//!      sealed within [`REPLICA_WITHIN`] refuses the run, and one with a
+//!      file missing on the way to that TXID sooner (#1673).
 //!    - **Elsewhere, a copy** ([`Backup::Copy`], `make dev`'s small
 //!      database, which no replicator watches): `VACUUM INTO` writes a
 //!      consistent copy to `<database dir>/backups/<stem>-<UTC
@@ -880,10 +881,10 @@ mod tests {
 		let level_one = dir.join("litestream").join("ltx").join("1");
 		std::fs::create_dir_all(&level_one).unwrap();
 		let name = ["0000000000000001-", &replica::Txid(sealed).to_string(), ".ltx"].concat();
-		std::fs::write(level_one.join(name), "ltx").unwrap();
+		std::fs::write(level_one.join(name), [0; 100]).unwrap();
 		let snapshots = dir.join("litestream").join("ltx").join("9");
 		std::fs::create_dir_all(&snapshots).unwrap();
-		std::fs::write(snapshots.join("0000000000000001-0000000000000001.ltx"), "ltx").unwrap();
+		std::fs::write(snapshots.join("0000000000000001-0000000000000001.ltx"), [0; 100]).unwrap();
 		Options {
 			backup: Backup::Replica {
 				socket: dir.join("control.sock"),
