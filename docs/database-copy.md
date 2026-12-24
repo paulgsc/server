@@ -37,9 +37,9 @@ with the next hour.
   heard in them, reflections, notes, Clock's records, conversations, answers. Study sessions
   (`sessions`) are held to it too, though they are rewritten in place: that each is there, not that
   it is its newest version (paulgsc/server#1717). A session the owner deleted is accounted for by
-  its receipt in `session_deletion`, which says which and when and no more; a copy from before
-  home left those lists no session, so one lost from it is not noticed. A row about a
-  recording is accounted for by the receipt that it was deleted, which every deletion leaves
+  its receipt in `session_deletion`, which says which and when and no more. A copy proven before
+  home left those lists only the sessions it had when it was closed, or none, so one lost before that
+  is not noticed. A row about a recording is accounted for by the receipt that it was deleted, which every deletion leaves
   (`voice_repo::delete`: a take deleted from My data or from what needs attention, and an interview
   retake let go at the week's close). So nothing the owner or home deletes as it should keeps a copy
   back. If a row is missing with no receipt (home began again with an empty database, or an older
@@ -71,6 +71,13 @@ with the next hour.
   next snapshot, and `DatabaseCopyStale` tells. None is removed to make way.
 - **Those of the last two proven snapshots stay, however old.** While Litestream takes no new snapshot,
   none follows the last. Two folders of one snapshot share their files, so they are no two copies.
+- **No version reads the lists of another that says other things in them** (`rows.sql`): they get other
+  names, as when study sessions came (`rows2`, `last2`, `listed2`, for `rows`, `last`, `listed`). The old
+  ones are left where they are, unread, and go with their folder; a version put back still has them.
+  In the first hours the folder in use is proven again, and the closed ones are listed again. None goes
+  until two snapshots are proven with the new lists, so the oldest stay about a day longer: some five or
+  six whole ones of 6 GB (2026-12-23), within `LIMIT`, unless Litestream wrote the whole database again
+  on several of those days. If there is no room before then, see "no room", below.
 - **Inside a folder nothing is removed or written over,** and a linked file is the same bytes in each
   folder that has it: every file arrives under another name and is moved in. A damaged snapshot, a
   file missing, no room, a list it can't read: the last proven one stays as it was.
@@ -162,7 +169,10 @@ tells within about 3 hours (`DatabaseCopyMissing`, if none was ever proven). `me
 **"no room":** `docker exec database-copy sh -c 'du -sh /copy/*; ls /copy/*/proven'` shows what
 takes it, and which are proven. Let go of one set aside, as below. If proving failed for days,
 copies never proven can fill it: put right what the log says, then let go of the oldest of those, by
-name, so that a new one fits. Or raise `LIMIT` in `copy.sh` if the disk has the room.
+name, so that a new one fits. Or raise `LIMIT` in `copy.sh` if the disk has the room. Just after a
+version that gave the lists other names, this is no fault of the disk or the backup: the log says
+"no room: it needs …" each hour, `DatabaseCopyStale` tells after 3 hours, and what was copied stays. But it
+does not pass by itself, since nothing goes until a second snapshot is proven: raise `LIMIT`.
 
 ## When a copy was set aside
 
@@ -175,9 +185,9 @@ which records, and how many.
   confirmed good and you miss nothing.
 - **A deploy just dropped or renamed one of those tables, or changed its key, its columns or its trigger:** its rows look lost. If
   the log names that table alone, let it go.
-- **It names only `sessions` or `session_deletion`, and home was rolled back past the version that
-  brought their receipts, or forward to it again:** the two versions list sessions differently, and
-  what you deleted between left no receipt. Let it go, if home still has the sessions you know of.
+- **It names only `sessions`, and home was rolled back for a while to a version from before their
+  receipts:** a session you deleted then left none. Let it go, if home still has the sessions you
+  know of.
 - **It could not be restored to see all it holds:** the backup was damaged for a while, or this disk is
   failing. Of the rows listed when it was proven, if any, none is missing; what came after that is
   not known. Look when you can, before you let it go: restore it by its name, as below.

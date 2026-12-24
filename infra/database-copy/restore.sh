@@ -49,12 +49,12 @@ end() {
 		case $other in *'*') continue ;; esac
 		case ${other##*/} in
 		"$folder") ;;
-		before-*) [ -e "$other/last" ] || unlisted "${other##*/}" ;;
-		*) [ ! "${other##*/}" \< "$folder" ] || [ -e "$other/last" ] || unlisted "${other##*/}" ;;
+		before-*) [ -e "$other/last2" ] || unlisted "${other##*/}" ;;
+		*) [ ! "${other##*/}" \< "$folder" ] || [ -e "$other/last2" ] || unlisted "${other##*/}" ;;
 		esac
 		# All it is known to have held or, before that was listed, when proven.
-		list=$other/last
-		[ -e "$list" ] || list=$other/rows
+		list=$other/last2
+		[ -e "$list" ] || list=$other/rows2
 		[ -e "$list" ] || continue
 		if ! lacking "$list" "$to.rows" "$to.lacks"; then
 			say "WARNING: what ${other##*/} holds can't be read"
@@ -74,8 +74,8 @@ for folder in $folders; do
 	# What it must hold: what the newest proven one from here back did.
 	must=/dev/null
 	for older in $folders; do
-		if [ ! "$older" \> "$folder" ] && [ -e "$copy/$older/proven" ] && [ -e "$copy/$older/rows" ]; then
-			must=$copy/$older/rows
+		if [ ! "$older" \> "$folder" ] && [ -e "$copy/$older/proven" ] && [ -e "$copy/$older/rows2" ]; then
+			must=$copy/$older/rows2
 			break
 		fi
 	done

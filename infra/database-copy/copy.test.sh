@@ -214,10 +214,21 @@ back "the last alone"
 
 # Proven before rows were listed (#1709): restored on a bad day all the same,
 # and proven again, with its list, the next hour.
-rm "$copy/$(proven)/rows"
+rm "$copy/$(proven)/rows2"
 back "proven with no list"
 hour || fail "proven with no list, the hour after"
-[ -s "$copy/$(proven)/rows" ] || fail "it was not proven again"
+[ -s "$copy/$(proven)/rows2" ] || fail "it was not proven again"
+# The same when another version proved it, which home was put back to: its lists
+# have other names, and say other things of the same rows (rows.sql). They are
+# not read: every row in them would look lost, or be excused.
+sed 's/^[^\t]*\t\["session_deletion"/-\t["session_deletion"/; /\["sessions"/d' "$copy/$(proven)/rows2" | LC_ALL=C sort >"$copy/$(proven)/rows"
+grep -q '^-.*"session_deletion"' "$copy/$(proven)/rows" || fail "that list has no receipt, so this case proves nothing"
+rm "$copy/$(proven)/rows2"
+cp "$copy/$(proven)/rows" "$copy/$(proven)/last"
+back "proven by another version"
+says "all that .* holds"
+hour && hour || fail "proven by another version, the hours after"
+grep -q '"sessions"' "$copy/$(proven)/rows2" && [ -z "$(aside)" ] || fail "it was not proven again with a list of its own: $(aside)"
 
 # A removal cut off half way is finished, and is no loss.
 mkdir -p "$copy/gone-20200101T000000Z-1-1/ltx/9"
@@ -617,7 +628,7 @@ chmod +x "$dir/bin/comm"
 passes && fail "a VACUUM, the hour after: it told nothing of a comparison that failed once"
 says "could not be held against"
 passes || fail "a VACUUM, two hours after"
-[ "$(divided)" = 2 ] && [ -e "$copy/$day/last" ] && [ -z "$(aside)" ] || fail "a VACUUM, the hour after: $(folders) $(aside)"
+[ "$(divided)" = 2 ] && [ -e "$copy/$day/last2" ] && [ -z "$(aside)" ] || fail "a VACUUM, the hour after: $(folders) $(aside)"
 [ "$(metric database_copy_bytes)" = "$(find "$copy" -type f -printf '%i %s\n' | sort -u | awk '{ sum += $2 } END { print sum }')" ] || fail "what two folders share was counted twice"
 gives "a vacuum" || fail "a VACUUM: the line is gone"
 grep -q "NOTE" "$dir/said" && fail "it notes what is listed, or is not there"
@@ -629,10 +640,10 @@ passes && fail "it told nothing of what it could not compare"
 says "could not be held against"
 [ -z "$(aside)" ] && [ "$(divided)" = 2 ] || fail "a comparison that failed: $(folders) $(aside)"
 rm "${dir:?}/bin/comm"
-sort -r "$copy/$day/last" >"$dir/aside/last"
-cp "$dir/aside/last" "$copy/$day/last"
+sort -r "$copy/$day/last2" >"$dir/aside/last"
+cp "$dir/aside/last" "$copy/$day/last2"
 passes || fail "a damaged list"
-LC_ALL=C sort -c "$copy/$day/last" && [ -z "$(aside)" ] || fail "a damaged list was not made anew: $(aside)"
+LC_ALL=C sort -c "$copy/$day/last2" && [ -z "$(aside)" ] || fail "a damaged list was not made anew: $(aside)"
 # An hour like any other divides nothing, and restores nothing.
 start
 sleep 2
@@ -780,8 +791,8 @@ gives "damaged here" || fail "a file of its own damaged: the line is not restore
 says "all that .*-[0-9][0-9] holds"
 # It can't be restored to look at it. If its proof lists what the database has
 # not, that is a loss, and said so.
-cp "$copy/$day/rows" "$dir/aside/rows"
-printf '%s\n' "[\"s\",\"zzz\"]	[\"voice_note\",\"s\",\"zzz\"]" | LC_ALL=C sort -o "$copy/$day/rows" - "$dir/aside/rows"
+cp "$copy/$day/rows2" "$dir/aside/rows"
+printf '%s\n' "[\"s\",\"zzz\"]	[\"voice_note\",\"s\",\"zzz\"]" | LC_ALL=C sort -o "$copy/$day/rows2" - "$dir/aside/rows"
 for n in 1 2; do hour || fail "a file of its own damaged, hour $n"; done
 # In the third hour what it lists can't be compared: that is told and tried
 # again, and the folder is not restored a fourth time.
@@ -887,7 +898,7 @@ passes || fail "a file that went again"
 # A folder whose rows were listed is closed for good, whatever comes back.
 passes || fail "a file that went, the hour after"
 rm -r "${copy:?}/$(folders | tail -n 1)"
-[ -e "$copy/$day/last" ] || fail "it was not listed: $(folders)"
+[ -e "$copy/$day/last2" ] || fail "it was not listed: $(folders)"
 passes || fail "a closed folder alone"
 [ "$(divided)" = 2 ] || fail "a closed folder took more: $(folders)"
 # But for a version from before divisions, which home was put back to: it copies
@@ -896,7 +907,7 @@ last_division
 run "VACUUM;"
 hour && hour || fail "a closed folder"
 day=$(folders | head -n 1)
-[ -e "$copy/$day/last" ] || fail "a closed folder was not listed: $(folders)"
+[ -e "$copy/$day/last2" ] || fail "a closed folder was not listed: $(folders)"
 cp -p "$(needed)" "$copy/$day/ltx/1/0000000000000001-0000000000000002.ltx"
 # (Its date says nothing.)
 touch -d 2020-01-01 "$copy/$day/ltx/1"
@@ -1046,7 +1057,7 @@ writes=feed
 another_snapshot
 sleep 4
 hour || fail "a bare database was not copied"
-[ ! -s "$copy/$(proven | tail -n 1)/rows" ] || fail "it is not bare, so this case proves nothing"
+[ ! -s "$copy/$(proven | tail -n 1)/rows2" ] || fail "it is not bare, so this case proves nothing"
 back "a bare database, that day"
 says "WARNING: $day holds"
 hour || fail "a bare database, the day after"
@@ -1084,13 +1095,13 @@ says "no room to restore"
 [ "$(metric database_copy_timestamp_seconds)" = "$before" ] && [ -d "$copy/$day" ] || fail "with no room to look: $(folders)"
 # Nor does one that holds less than when it was proven, as when another
 # database's files joined it.
-cp "$copy/$day/rows" "$dir/aside/rows"
-printf '%s\n' "[\"s\",\"zzz\"]	[\"voice_note\",\"s\",\"zzz\"]" | LC_ALL=C sort -o "$copy/$day/rows" - "$dir/aside/rows"
+cp "$copy/$day/rows2" "$dir/aside/rows"
+printf '%s\n' "[\"s\",\"zzz\"]	[\"voice_note\",\"s\",\"zzz\"]" | LC_ALL=C sort -o "$copy/$day/rows2" - "$dir/aside/rows"
 hour || fail "an older one that holds less than it did"
 [ "$(aside)" = "before-$day" ] || fail "an older one that holds less than it did went: $(folders)"
 mv "$copy/before-$day" "$copy/$day"
-cp "$dir/aside/rows" "$copy/$day/rows"
-rm "$copy/$day/last"
+cp "$dir/aside/rows" "$copy/$day/rows2"
+rm "$copy/$day/last2"
 # A folder that can't be listed is not an empty one.
 printf '#!/bin/sh\ncase "$*" in */ltx/9/*) exit 1 ;; esac\nexec /usr/bin/find "$@"\n' >"$dir/bin/find"
 chmod +x "$dir/bin/find"
@@ -1135,7 +1146,7 @@ sh "$here/restore.sh" "$copy" "$dir/back.db" >"$dir/said" 2>&1 || fail "one dama
 says "as it was when it was proven"
 [ "$(ls "$dir"/back.db*)" = "$dir/back.db" ] || fail "it left its lists behind"
 # A copy that gives back less than its proof says: never called good.
-list=$copy/$(proven | tail -n 1)/rows
+list=$copy/$(proven | tail -n 1)/rows2
 printf '%s\n' "[\"s\",\"zzz\"]	[\"voice_note\",\"s\",\"zzz\"]" | LC_ALL=C sort -o "$list" - "$list"
 rm -f "$dir/back.db"
 sh "$here/restore.sh" "$copy" "$dir/back.db" "$(proven | tail -n 1)" >"$dir/said" 2>&1 && fail "it called a copy good that lacks a row"
@@ -1160,12 +1171,12 @@ sql "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 30
 	INSERT INTO voice_note_deletion SELECT hex(randomblob(18)), hex(randomblob(18)) FROM n;"
 another_snapshot
 hour || fail "many recordings"
-[ "$(folders | tail -n 1)" = "$(proven | tail -n 1)" ] && [ "$(wc -l <"$copy/$(proven | tail -n 1)/rows")" -gt 30000 ] || fail "many recordings were not listed"
+[ "$(folders | tail -n 1)" = "$(proven | tail -n 1)" ] && [ "$(wc -l <"$copy/$(proven | tail -n 1)/rows2")" -gt 30000 ] || fail "many recordings were not listed"
 
 # A list that is not there is a failure, whichever of the two it is.
 (
 	. "$here/rows.sh"
-	list=$copy/$(proven | tail -n 1)/rows
+	list=$copy/$(proven | tail -n 1)/rows2
 	lacking "$list" "$list" "$dir/lacks" && [ ! -s "$dir/lacks" ] || fail "a list lacks what is in it"
 	lacking "$dir/nowhere" "$list" "$dir/lacks" 2>/dev/null && fail "a list that is not there lacks nothing"
 	lacking "$list" "$dir/nowhere" "$dir/lacks" 2>/dev/null && fail "nothing is missing from a list that is not there"
