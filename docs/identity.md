@@ -232,6 +232,7 @@ above the button that deletes (invariant 22):
 | How each recording ended | `app_event` |
 | Each week's engagement report, as written for its video, and that video's links and what was let go (its files on the drive go too: invariant 34) | `report_week`, `report_video_link`, `report_video_deletion` |
 | Sign-in | `account`, `passkey`, `auth_session` |
+| How each paired phone last said it is running | `phone_running` |
 
 A file home archived out of the mailbox goes with the account, and the person
 is told so: once the mailbox has let a file go, `mailbox_archive` holds the
@@ -319,8 +320,8 @@ supersedes, for phones only, the "deliberately absent" note in
   owner signs a phone out first. Rows per account stay bounded.
 - **The owner lists them.** `GET /auth/phones`, a browser's passkey session
   only, answers each phone's `phoneId` (the `pairing_id`, base64url; random,
-  never derived from the token or its hash), `pairedOn`, `renewedAt` and
-  `expiresAt`. No token or hash is ever returned. `/auth/pairing/finish`
+  never derived from the token or its hash), `pairedOn`, `renewedAt`,
+  `expiresAt` and, once the phone has told, `running` (invariant 44). No token or hash is ever returned. `/auth/pairing/finish`
   answers the same `phoneId`, so the phone can show its own (C496).
 - **Every phone an account pairs learns the same `account`**
   (paulgsc/some-ui#3197, C751). `/auth/pairing/finish` also answers
@@ -1283,6 +1284,16 @@ nowhere is marked as such and belongs to review.
       subject the pass is for. No week's words. It is put only when home has
       taken a week since the last one the mailbox answered, so an idle pass
       puts none, and none at all before home holds a week.
+      The poller puts the phones' index as `index-phones-<stamp>.json` in the
+      same schema (paulgsc/some-ui#4345; the owner, 2026-12-24, asked whether
+      home may "post that small status note (versions and counts only) to the
+      online mailbox": "yes"), read from `phone_running`, `auth_session` and
+      `voice_note`: the commit home runs, each paired phone's build under a
+      number (1, 2, ...) and never its name or pairing id, and, by what a
+      recording is said for, how many home holds, wait and were refused.
+      Nothing else a phone tells (invariant 44). It is put only when it would
+      say something the last one the mailbox answered did not, so an idle pass
+      puts none, and none at all before a phone has told.
     - `mailbox_transcript`, written only by the poller, in the transaction
       that files the transcript: which transcript (note and model) it filed
       and the number `n` its name carries, decided once as the note's next,
@@ -1470,7 +1481,10 @@ nowhere is marked as such and belongs to review.
     `ask` rights leave `index` out).
     Nothing is lost by that: every record the index was computed from is in
     this invariant's tables, and the next pass computes the same bytes from
-    them.
+    them. The weekly call's index and the phones' are such views too, of
+    records home keeps elsewhere: `call_week` and `call_week_revision`, and
+    `phone_running`, `auth_session` and `voice_note` (with the commit home
+    runs).
     *Enforced by* `mailbox::pass`'s
     `archiving_walks_every_folder_but_the_index_and_what_is_never_archived`,
     `the_owners_words_leave_after_thirty_days_and_nothing_else_does`,
@@ -3568,6 +3582,8 @@ the way `CLAUDE.md`'s "Drift is loud" asks.
       object, that its `sessionId` is the key's, and that a `sessionCreatedAt`
       it carries is a time (the phone's other half of matching a session home
       knows by another id). What the rest says is the phone's to judge.
+      That includes `homeSessionIds`, the ids home gave this phone's copies of
+      the session, which nothing at home reads yet.
     - **Bounded** (#1668). A body is at most
       `session_note_repo::BODY_CEILING` (64 KiB) and a note at most
       `MAX_REVISIONS` (200). Past that a changed note is a `409` and nothing
@@ -3575,15 +3591,23 @@ the way `CLAUDE.md`'s "Drift is loud" asks.
       studies, a few rows each; past 64 MiB of them the owner is told
       (`storage::CEILINGS`) and nothing goes.
     - **What home does not take stays on the phone, and is said.** When home
-      answers `409`, the phone stops sending that note, that body or any later
-      one, and keeps its own copy for good. When home answers `422`, it stops
-      sending that body, and sends again only if the note changes. Both are
-      said in Settings, where the phone shows what home hasn't taken. No
-      answer, a `401`, a `429` and a `5xx` are tried again on the next run.
+      answers `409` or `422`, the phone (paulgsc/some-ui#4398, the first to
+      send any) keeps its own copy, stops sending that body, and sends
+      again only if the note changes, or once home runs another version
+      (its contract epoch). A note at its last revision answers `409` again,
+      which costs one request for each change. It is said in Settings, where
+      the phone shows what home hasn't taken. No answer, a `401`, a `429` and
+      a `5xx` are tried again on the next run.
+    - **A body home holds is answered again.** The same body as the newest
+      revision is a `200` with that revision, `unchanged`, however many
+      revisions the note has. So a phone about to let an old note go can send
+      it once more and drop it on that answer alone, should home have been
+      restored from an older copy.
     - **A cursor is of this database.** Should home's be restored from a
       backup, the numbers go back with it, and a phone that reads on from a
-      later one misses what is written until they pass it. So the phone reads
-      from the start once each time the app starts, and goes on from there.
+      later one misses what is written until they pass it. So a phone is to
+      read from the start once each time the app starts, and go on from there
+      (paulgsc/some-ui#4050, HS5; none reads them back yet).
 
     *Enforced by* `session_note_repo`'s
     `the_table_holds_exactly_its_described_columns`,
@@ -3602,6 +3626,51 @@ the way `CLAUDE.md`'s "Drift is loud" asks.
     typed words, what the phone does with a refusal, and that it reads from the
     start each time it starts, which are the phone's to keep (nothing in an answer
     says that a restore happened).
+
+44. **What a phone tells of itself is its build and counts by names home
+    lists, written over, with the day it last changed.** `phone_running`
+    holds one row per paired phone (paulgsc/some-ui#4345; the owner,
+    2026-12-24: "yes, home can keep each phone's version and share the
+    counts"), written by that phone's `PUT /phone/running`: the commit the app
+    was built from and that commit's own time (the public commit's, and
+    nothing of when the app was used); how many records of each kind wait
+    to be sent or were refused, and which kinds it could not count; how full
+    the app's own store is, and which of its stores refused a write; which
+    permissions are off; and how many failures the app has counted since it
+    began counting, by kind (a plugin's or a store's as much as a request's).
+    Every name is one of a closed list in `handlers::phone`. One home doesn't
+    know (a phone newer than home) is left out and counted, never kept, and
+    any other field, at any depth, refuses the report. So it holds no word,
+    id or title of a record, no error's text, no device model, and never
+    the time the phone told it, only the day it last changed.
+    It is no timeline: the report before is not kept, `changed_on` is the UTC
+    day of the last telling that changed what home keeps, and it is its own
+    table so that invariant 10 stands. Nor is it an identity (invariant 4):
+    which phone it is about is read off the token, and nothing in it is
+    believed for anything but showing it. The owner reads it in
+    `GET /auth/phones`, a browser's passkey session only; the mailbox is told
+    each phone's build and the counts of recordings, and no more (invariant
+    19). The row leaves with the pairing, however that ends, and with the
+    account, each by a trigger. The mailbox keeps the last note it took until
+    home puts another. Once a pairing ends the next is without it, unless no
+    phone left has told and home restarts first: then the last stands until a
+    phone tells. Once the owner's account is gone the last can stand for good,
+    since home takes none back. The handler logs nothing of it (invariant 6).
+    *Enforced by* `file_host::privacy`'s
+    `the_auth_tables_hold_exactly_their_listed_columns` (a new column fails it
+    until someone says what it tells the server); `handlers::phone`'s
+    `a_report_that_holds_anything_else_is_refused`,
+    `a_name_home_does_not_list_is_left_out_and_counted`,
+    `a_phones_report_is_kept_beside_its_pairing_and_written_over` and
+    `only_a_paired_phone_tells`; and `auth_repo`'s
+    `what_a_phone_tells_is_written_over_and_leaves_with_its_pairing`; and
+    `mailbox::pass`'s
+    `the_phones_index_holds_builds_and_counts_alone_and_is_put_when_they_move`.
+    *Not enforced:* that `builtAt` is the commit's time and not the phone's
+    clock, which only the phone's build keeps (home checks its form); that a
+    name added to those lists stays a name from the app's code, which review
+    keeps; and that nothing else reads or writes the
+    table, which `git grep -n phone_running -- '*.rs'` shows today.
 
 ## What is still exposed
 

@@ -26,6 +26,7 @@ pub(crate) mod korean;
 pub(crate) mod leetype_files;
 pub(crate) mod leetype_log;
 pub(crate) mod outcomes;
+pub(crate) mod phone;
 pub(crate) mod phrases;
 pub(crate) mod presence;
 pub(crate) mod previews;

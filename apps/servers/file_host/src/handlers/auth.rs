@@ -153,6 +153,12 @@ pub(crate) struct PhoneView {
 	/// The name the owner typed for it, while pairing or since; `null` until
 	/// they name it. Nothing is read off the device.
 	pub label: Option<String>,
+	/// How it is running, as it last told home (`PUT /phone/running`,
+	/// `handlers::phone`), with `changedOn`, the UTC day that last changed;
+	/// absent for a phone that never told. A phone with nothing new tells
+	/// nothing, so an old day is no sign it went quiet.
+	#[serde(skip_serializing_if = "Option::is_none")]
+	pub running: Option<Value>,
 	/// ms since the epoch: when its session last started or slid to a full
 	/// term, read off its expiry. The phone has been used since then at
 	/// least; it may have been used later, since a session slides only past
@@ -488,8 +494,8 @@ pub(crate) async fn finish_pairing(State(auth): State<AuthContext>, headers: Hea
 }
 
 /// `GET /auth/phones`: the phones paired with this account, each with the
-/// day it paired and when its session last renewed. A browser's passkey
-/// session only.
+/// day it paired, when its session last renewed and how it is running. A
+/// browser's passkey session only.
 ///
 /// # Errors
 /// 401 without a session; 403 for a phone's token.
@@ -502,16 +508,24 @@ pub(crate) async fn phones(State(auth): State<AuthContext>, BrowserSubject(subje
 		.phones(subject.as_str(), now)
 		.await?
 		.into_iter()
-		.map(|phone| PhoneView {
-			phone_id: URL_SAFE_NO_PAD.encode(phone.pairing_id),
-			paired_on: phone.paired_on,
-			label: phone.label,
-			// Never later than now: a term shortened since the phone renewed
-			// would otherwise put its renewal in the future.
-			renewed_at: (phone.expires_at - ttl).min(now) * 1_000,
-			expires_at: phone.expires_at * 1_000,
+		.map(|phone| {
+			let running = phone.running.map(|running| -> Result<Value, FileHostError> {
+				let mut body: Value = serde_json::from_str(&running.body)?;
+				body["changedOn"] = Value::String(running.changed_on);
+				Ok(body)
+			});
+			Ok(PhoneView {
+				phone_id: URL_SAFE_NO_PAD.encode(phone.pairing_id),
+				paired_on: phone.paired_on,
+				label: phone.label,
+				running: running.transpose()?,
+				// Never later than now: a term shortened since the phone renewed
+				// would otherwise put its renewal in the future.
+				renewed_at: (phone.expires_at - ttl).min(now) * 1_000,
+				expires_at: phone.expires_at * 1_000,
+			})
 		})
-		.collect();
+		.collect::<Result<_, FileHostError>>()?;
 	Ok(Json(PhonesView { phones }))
 }
 
@@ -615,7 +629,7 @@ fn unseen(c: char) -> bool {
 
 /// The UTC day `unix_seconds` falls on, `YYYY-MM-DD`: all a phone keeps of
 /// when it paired.
-fn utc_day(unix_seconds: i64) -> String {
+pub(crate) fn utc_day(unix_seconds: i64) -> String {
 	chrono::DateTime::from_timestamp(unix_seconds, 0).unwrap_or_default().format("%Y-%m-%d").to_string()
 }
 
@@ -1700,6 +1714,7 @@ mod tests {
 		"INSERT INTO conversation_render_withdrawal (subject_id, conversation_id, version, cause, note_id, withdrawn_at) VALUES (?1, 'c', 1, 'take-deleted', 'n', 'now')",
 		"INSERT INTO conversation_render_link (subject_id, episode_key, youtube_id, recorded_at) VALUES (?1, 'c-2026-12-06', 'dQw4w9WgXcQ', 'now')",
 		"INSERT INTO conversation_render_deletion (subject_id, episode_key, step, youtube_id, size, deleted_at) VALUES (?1, 'c-2026-12-06', 'video', 'dQw4w9WgXcQ', 1, 'now')",
+		"INSERT INTO phone_running (subject_id, pairing_id, body, changed_on) VALUES (?1, x'01', '{}', '2026-12-24')",
 		"INSERT INTO phrase_hunch (subject_id, hunch, words, asked_at) VALUES (?1, 'h-1', 'w', 'now')",
 		"INSERT INTO episode_note (subject_id, note_id, feed, episode_key, at_ms, categories, take_id, written_at, stored_at) VALUES (?1, 'n', 'call', '2026-10-30', 0, '[\"shallow\"]', NULL, 'then', 'now')",
 		"INSERT INTO studio_take_on_drive (subject_id, note_id, listed_at, list_name, kept_at) VALUES (?1, 't', 'then', 'drive-takes-20261101T000000Z.json', 'now')",
