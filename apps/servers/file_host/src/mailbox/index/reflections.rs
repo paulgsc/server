@@ -336,8 +336,9 @@ struct Voice {
 	/// of its notes was there, or at the end of a wait that ran out, whichever
 	/// came first; `None` while it waits. One only spoken is ready no sooner
 	/// than the mailbox took the first words home heard in it, since no run is
-	/// told of it before. A note heard again or set aside can move it, by less
-	/// than the wait. For `crate::unanswered`, not the index.
+	/// told of it before. A note heard again or set aside can move it: by less
+	/// than the wait, but in one only spoken as far as the next one's first
+	/// words. For `crate::unanswered`, not the index.
 	#[serde(skip)]
 	ready: Option<DateTime<Utc>>,
 }
@@ -1397,6 +1398,19 @@ mod tests {
 		// Another note of it never heard: the end of its wait, or the words.
 		late.notes.push(note("v2", "reflection", SESSION, "2026-10-29T16:40:00.000Z"));
 		assert_eq!(since(&late), Some(at("2026-11-08T09:00:00.000Z")));
+		// Two heard: from the first of them.
+		late.notes[1].heard = true;
+		late.notes[1].words_at = Some(String::from("2026-11-20T09:00:00.000Z"));
+		late.transcripts.push(HeldTranscript {
+			taken_at: String::from("2026-11-20T09:00:00.000Z"),
+			..transcript("transcript-v2-1.json")
+		});
+		assert_eq!(since(&late), Some(at("2026-11-08T09:00:00.000Z")));
+		// One heard and one not, within its two days: it still waits on the other.
+		let mut waiting = inputs.clone();
+		waiting.notes.push(note("v2", "reflection", SESSION, "2026-10-29T16:40:00.000Z"));
+		let early = super::computed_index(&waiting, at("2026-10-30T15:00:00.000Z"), None).2.reflections;
+		assert_eq!(early, None, "a run waits for the other note");
 		let gone = ReflectionsInputs {
 			notes: Vec::new(),
 			..inputs.clone()

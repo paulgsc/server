@@ -2217,6 +2217,8 @@ pub async fn reflections_inputs(conn: &mut SqliteConnection, subject: &str) -> R
 	let reflections = taken_live(conn, subject, "reflection").await?;
 	let prompts = taken_live(conn, subject, "prompt").await?;
 	let opened = taken_live(conn, subject, "opened").await?.pop();
+	// `CROSS JOIN` keeps SQLite starting from the note: with no statistics it
+	// starts from every transcript ever handed over, for each note.
 	let notes = sqlx::query_as!(
 		HeldNote,
 		r#"SELECT note_id, of_kind, of_ref, recorded_at, stored_at,
@@ -2234,10 +2236,10 @@ pub async fn reflections_inputs(conn: &mut SqliteConnection, subject: &str) -> R
 		           ORDER BY heard.n DESC LIMIT 1), 0) AS "heard!: bool",
 		          (SELECT MIN(took.handed_at)
 		           FROM mailbox_transcript AS spoken
-		           JOIN mailbox_outgoing AS filed
+		           CROSS JOIN mailbox_outgoing AS filed
 		             ON filed.subject_id = spoken.subject_id AND filed.folder = 'transcript'
 		            AND filed.name = 'transcript-' || spoken.note_id || '-' || spoken.n || '.json'
-		           JOIN mailbox_handed AS took
+		           CROSS JOIN mailbox_handed AS took
 		             ON took.subject_id = filed.subject_id AND took.folder = filed.folder AND took.name = filed.name
 		            AND took.answer IN ('added', 'unchanged')
 		           WHERE spoken.subject_id = note.subject_id AND spoken.note_id = note.note_id
