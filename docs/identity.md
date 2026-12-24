@@ -232,6 +232,7 @@ above the button that deletes (invariant 22):
 | How each recording ended | `app_event` |
 | Each week's engagement report, as written for its video, and that video's links and what was let go (its files on the drive go too: invariant 34) | `report_week`, `report_video_link`, `report_video_deletion` |
 | Sign-in | `account`, `passkey`, `auth_session` |
+| How each paired phone last said it is running | `phone_running` |
 
 A file home archived out of the mailbox goes with the account, and the person
 is told so: once the mailbox has let a file go, `mailbox_archive` holds the
@@ -319,8 +320,8 @@ supersedes, for phones only, the "deliberately absent" note in
   owner signs a phone out first. Rows per account stay bounded.
 - **The owner lists them.** `GET /auth/phones`, a browser's passkey session
   only, answers each phone's `phoneId` (the `pairing_id`, base64url; random,
-  never derived from the token or its hash), `pairedOn`, `renewedAt` and
-  `expiresAt`. No token or hash is ever returned. `/auth/pairing/finish`
+  never derived from the token or its hash), `pairedOn`, `renewedAt`,
+  `expiresAt` and, once the phone has told, `running` (invariant 44). No token or hash is ever returned. `/auth/pairing/finish`
   answers the same `phoneId`, so the phone can show its own (C496).
 - **Every phone an account pairs learns the same `account`**
   (paulgsc/some-ui#3197, C751). `/auth/pairing/finish` also answers
@@ -3602,6 +3603,41 @@ the way `CLAUDE.md`'s "Drift is loud" asks.
     typed words, what the phone does with a refusal, and that it reads from the
     start each time it starts, which are the phone's to keep (nothing in an answer
     says that a restore happened).
+
+44. **What a phone tells of itself is its build and counts by names home
+    lists, written over, with the day it last changed.** `phone_running`
+    holds one row per paired phone (paulgsc/some-ui#4345; the owner,
+    2026-12-24: "yes, home can keep each phone's version and share the
+    counts"), written by that phone's `PUT /phone/running`: the commit the app
+    was built from and that commit's own time (the public commit's, and
+    nothing of when the app was used); how many records of each kind wait
+    to be sent or were refused, and which kinds it could not count; how full
+    the app's own store is, and which of its stores refused a write; which
+    permissions are off; and how many requests failed, by kind of failure.
+    Every name is one of a closed list in `handlers::phone`. One home doesn't
+    know (a phone newer than home) is left out and counted, never kept, and
+    any other field, at any depth, refuses the report. So it holds no word,
+    id or title of a record, no error's text, no device model, and nothing of when
+    the phone told it.
+    It is no timeline: the report before is not kept, `changed_on` is a UTC
+    day, moved only when what home keeps of the report differs, and it is its own table so that
+    invariant 10 stands. Nor is it an identity (invariant 4): which phone it
+    is about is read off the token, and nothing in it is believed for
+    anything but showing it. The owner reads it in `GET /auth/phones`, a
+    browser's passkey session only. The row leaves with the pairing, however
+    that ends, and with the account, each by a trigger. The handler logs
+    nothing of it (invariant 6).
+    *Enforced by* `handlers::phone`'s
+    `a_report_that_holds_anything_else_is_refused`,
+    `a_name_home_does_not_list_is_left_out_and_counted`,
+    `a_phones_report_is_kept_beside_its_pairing_and_written_over` and
+    `only_a_paired_phone_tells`; and `auth_repo`'s
+    `what_a_phone_tells_is_written_over_and_leaves_with_its_pairing`.
+    *Not enforced:* that `builtAt` is the commit's time and not the phone's
+    clock, which only the phone's build keeps (home checks its form); that a
+    name added to those lists stays a name from the app's code, which review
+    keeps; and that nothing else reads or writes the
+    table, which `git grep -n phone_running -- '*.rs'` shows today.
 
 ## What is still exposed
 

@@ -153,6 +153,10 @@ pub const SUBJECT_SCOPED_TABLES: &[(&str, &str)] = &[
 		"which of what home heard in the owner's voice notes it filed for the mailbox: the note, the model that heard it, the number its file's name carries, and when; see docs/identity.md invariant 19",
 	),
 	("passkey", "the account's passkeys: public keys and counters, no attestation"),
+	(
+		"phone_running",
+		"how each of the owner's paired phones last said it is running (paulgsc/some-ui#4345): the app's build and that commit's time, counts of what waits, was refused or failed by names home lists, how full the app's store is, which permissions are off, and the UTC day that last changed; no word, id or title of a record, no error's text, no device model; see docs/identity.md invariant 44",
+	),
 	("presence_leases", "which session a subject is looking at, right now"),
 	(
 		"push_subscriptions",

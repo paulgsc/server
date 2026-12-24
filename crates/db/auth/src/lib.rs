@@ -22,11 +22,13 @@
 //! the caller computed, so a test can hand in a fixed `now`, and no column
 //! records when an account was made or last used. The one creation time is a
 //! paired phone's day (`auth_session.paired_on`), which the caller computes
-//! too (some-ui#3092; docs/identity.md invariant 10).
+//! too (some-ui#3092; docs/identity.md invariant 10). Beside each phone it
+//! keeps what that phone last told of how it is running (`phone_running`,
+//! some-ui#4345; invariant 44), under the UTC day that last changed.
 
 pub mod repository;
 
-pub use repository::{Accounts, AddPasskey, Admission, AuthRepository, NewPhone, PairPhone, PairedPhone, SessionRow, StoredPasskey};
+pub use repository::{Accounts, AddPasskey, Admission, AuthRepository, NewPhone, PairPhone, PairedPhone, Running, SessionRow, StoredPasskey};
 
 /// How many passkeys one account may hold. A person with a phone, a laptop
 /// and a hardware key in two ecosystems needs a handful; this is generous

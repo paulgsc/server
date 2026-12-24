@@ -76,8 +76,9 @@ Slack: for about an hour when it is first found past, then for an hour each
 Monday while it is, never all along, so it leaves Slack's red for what is broken
 (SR1). One that passes within a week of another being past is first told on a
 Monday, the next one home is on for at that hour. **It deletes nothing:** a table outgrowing what was expected of
-it is a question for the owner. Two tables have a ceiling so far, `game_feed_state`
-and `session_note` (64 MiB each); the rest are the epic's.
+it is a question for the owner. Three tables have a ceiling so far, `game_feed_state`
+and `session_note` (64 MiB each) and `phone_running` (1 MiB); the rest are the
+epic's.
 
 ## What the daily pass costs (RE7)
 
