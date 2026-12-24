@@ -1914,63 +1914,8 @@
       "fn channel_subject": {
         "format!(\"channel.{connection_key}\")": 1
       },
-      "fn test_broadcast": {
-        "println!(\"Skipping test: NATS not available\");": 1
-      },
-      "fn test_channel_isolation": {
-        "println!(\"Skipping test: NATS not available\");": 1
-      },
-      "fn test_client_getter": {
-        "println!(\"Skipping test: NATS not available\");": 1
-      },
-      "fn test_clone_transport": {
-        "println!(\"Skipping test: NATS not available\");": 1
-      },
       "fn test_concurrent_sends": {
-        "message: format!(\"Message {}\", i),": 1,
-        "println!(\"Skipping test: NATS not available\");": 1
-      },
-      "fn test_connect": {
-        "println!(\"Skipping test: NATS not available\");": 1
-      },
-      "fn test_connect_pooled": {
-        "println!(\"Skipping test: NATS not available\");": 1
-      },
-      "fn test_connect_pooled_with_receiver": {
-        "println!(\"Skipping test: NATS not available\");": 1
-      },
-      "fn test_connect_with_receiver": {
-        "println!(\"Skipping test: NATS not available\");": 1
-      },
-      "fn test_from_client": {
-        "println!(\"Skipping test: NATS not available\");": 1
-      },
-      "fn test_is_closed": {
-        "println!(\"Skipping test: NATS not available\");": 1
-      },
-      "fn test_multiple_channels": {
-        "println!(\"Skipping test: NATS not available\");": 1
-      },
-      "fn test_new_transport": {
-        "println!(\"Skipping test: NATS not available\");": 1
-      },
-      "fn test_open_and_close_channel": {
-        "println!(\"Skipping test: NATS not available\");": 1
-      },
-      "fn test_send_and_receive": {
-        "println!(\"Skipping test: NATS not available\");": 1
-      },
-      "fn test_send_multiple_messages": {
-        "println!(\"Skipping test: NATS not available\");": 1
-      },
-      "fn test_subscribe": {
-        "println!(\"Skipping test: NATS not available\");": 1
-      },
-      "fn test_total_receivers": {
-        "println!(\"Skipping test: NATS not available\");": 1
-      },
-      "fn test_with_receiver": {
-        "println!(\"Skipping test: NATS not available\");": 1
+        "message: format!(\"Message {}\", i),": 1
       }
     },
     "clippy::doc_markdown": {

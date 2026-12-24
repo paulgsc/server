@@ -2839,12 +2839,6 @@
       "fn test_clear": {
         "let _ = pool.get_or_connect(\"nats://localhost:4222\").await;": 1,
         "let _ = pool.get_or_connect(\"nats://localhost:4223\").await;": 1
-      },
-      "fn test_has_connection": {
-        "let _ = pool.get_or_connect(\"nats://localhost:4222\").await;": 1
-      },
-      "fn test_remove_connection": {
-        "let _ = pool.get_or_connect(\"nats://localhost:4222\").await;": 1
       }
     }
   },
