@@ -1284,6 +1284,16 @@ nowhere is marked as such and belongs to review.
       subject the pass is for. No week's words. It is put only when home has
       taken a week since the last one the mailbox answered, so an idle pass
       puts none, and none at all before home holds a week.
+      The poller puts the phones' index as `index-phones-<stamp>.json` in the
+      same schema (paulgsc/some-ui#4345; the owner, 2026-12-24, asked whether
+      home may "post that small status note (versions and counts only) to the
+      online mailbox": "yes"), read from `phone_running`, `auth_session` and
+      `voice_note`: the commit home runs, each paired phone's build under a
+      number (1, 2, ...) and never its name or pairing id, and, by what a
+      recording is said for, how many home holds, wait and were refused.
+      Nothing else a phone tells (invariant 44). It is put only when it would
+      say something the last one the mailbox answered did not, so an idle pass
+      puts none, and none at all before a phone has told.
     - `mailbox_transcript`, written only by the poller, in the transaction
       that files the transcript: which transcript (note and model) it filed
       and the number `n` its name carries, decided once as the note's next,
@@ -1471,7 +1481,10 @@ nowhere is marked as such and belongs to review.
     `ask` rights leave `index` out).
     Nothing is lost by that: every record the index was computed from is in
     this invariant's tables, and the next pass computes the same bytes from
-    them.
+    them. The weekly call's index and the phones' are such views too, of
+    records home keeps elsewhere: `call_week` and `call_week_revision`, and
+    `phone_running`, `auth_session` and `voice_note` (with the commit home
+    runs).
     *Enforced by* `mailbox::pass`'s
     `archiving_walks_every_folder_but_the_index_and_what_is_never_archived`,
     `the_owners_words_leave_after_thirty_days_and_nothing_else_does`,
@@ -3634,10 +3647,15 @@ the way `CLAUDE.md`'s "Drift is loud" asks.
     day of the last telling that changed what home keeps, and it is its own
     table so that invariant 10 stands. Nor is it an identity (invariant 4):
     which phone it is about is read off the token, and nothing in it is
-    believed for anything but showing it. The owner reads it in `GET /auth/phones`, a
-    browser's passkey session only. The row leaves with the pairing, however
-    that ends, and with the account, each by a trigger. The handler logs
-    nothing of it (invariant 6).
+    believed for anything but showing it. The owner reads it in
+    `GET /auth/phones`, a browser's passkey session only; the mailbox is told
+    each phone's build and the counts of recordings, and no more (invariant
+    19). The row leaves with the pairing, however that ends, and with the
+    account, each by a trigger. The mailbox keeps the last note it took until
+    home puts another. Once a pairing ends the next is without it, unless no
+    phone left has told and home restarts first: then the last stands until a
+    phone tells. Once the owner's account is gone the last can stand for good,
+    since home takes none back. The handler logs nothing of it (invariant 6).
     *Enforced by* `file_host::privacy`'s
     `the_auth_tables_hold_exactly_their_listed_columns` (a new column fails it
     until someone says what it tells the server); `handlers::phone`'s
@@ -3645,7 +3663,9 @@ the way `CLAUDE.md`'s "Drift is loud" asks.
     `a_name_home_does_not_list_is_left_out_and_counted`,
     `a_phones_report_is_kept_beside_its_pairing_and_written_over` and
     `only_a_paired_phone_tells`; and `auth_repo`'s
-    `what_a_phone_tells_is_written_over_and_leaves_with_its_pairing`.
+    `what_a_phone_tells_is_written_over_and_leaves_with_its_pairing`; and
+    `mailbox::pass`'s
+    `the_phones_index_holds_builds_and_counts_alone_and_is_put_when_they_move`.
     *Not enforced:* that `builtAt` is the commit's time and not the phone's
     clock, which only the phone's build keeps (home checks its form); that a
     name added to those lists stays a name from the app's code, which review

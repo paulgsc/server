@@ -424,7 +424,10 @@ impl AuthRepository {
 	}
 
 	/// The subject's live paired phones, the earliest paired first (a phone
-	/// whose day is unknown first of all).
+	/// whose day is unknown first of all). Phones of one day stay in the order
+	/// their rows were made, so using a phone never moves it. That leans on
+	/// rowids, which docs/identity.md does not for whose account is whose: here
+	/// the worst a changed one can do is list two phones the other way round.
 	///
 	/// # Errors
 	/// Propagates any `sqlx` failure.
@@ -435,7 +438,7 @@ impl AuthRepository {
 			   FROM auth_session AS phone
 			   LEFT JOIN phone_running AS running ON running.subject_id = phone.subject_id AND running.pairing_id = phone.pairing_id
 			   WHERE phone.subject_id = ?1 AND phone.kind = 'phone' AND phone.pairing_id IS NOT NULL AND phone.expires_at > ?2
-			   ORDER BY phone.paired_on IS NOT NULL, phone.paired_on, phone.expires_at"#,
+			   ORDER BY phone.paired_on IS NOT NULL, phone.paired_on, phone.rowid"#,
 			subject_id,
 			now
 		)
@@ -857,9 +860,9 @@ mod tests {
 		assert_eq!(
 			told,
 			[
-				(3, running("{}", "2026-12-20")),
 				(1, running("{}", "2026-12-20")),
 				(2, running("{\"a\":1}", "2026-12-24")),
+				(3, running("{}", "2026-12-20")),
 				(4, running("{}", "2026-12-20"))
 			]
 		);
