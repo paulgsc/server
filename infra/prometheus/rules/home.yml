@@ -301,7 +301,10 @@ groups:
         # asks is started as each falls due, and on Mondays. RoutineRunOverdue
         # sees only a run that never started. A file leaves the mailbox in the
         # end, answered or not, and no run sees it after that, so this is told
-        # long before. The gauge is the oldest of its kind, 0 when none waits.
+        # long before. A reflection only spoken has no such end: home lists it
+        # from the notes it keeps until a scene it holds answers it, or the
+        # owner sets its notes aside or deletes them.
+        # The gauge is the oldest of its kind, 0 when none waits.
         # It fires for about an hour when one first is three days old with
         # none so, of any kind, in the week before, and for the hour from
         # 17:00 UTC on a Monday while any is. Never all along: a run comes

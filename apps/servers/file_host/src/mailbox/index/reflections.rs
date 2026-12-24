@@ -20,8 +20,9 @@
 //! which is what the routine can read); every reflection or scene voice note
 //! home holds (`voice_note`) and the owner has not set aside
 //! (`voice_note_set_aside`, D3 on paulgsc/some-ui epic #2368); and each of
-//! those notes' transcripts the mailbox took. A prompt naming a note set
-//! aside waits on it no longer. The index keeps no table of its own.
+//! those notes' transcripts the mailbox took, and whether the newest has
+//! words. A prompt naming a note set aside or deleted (`voice_note_deletion`)
+//! waits on it no longer. The index keeps no table of its own.
 //!
 //! **What it leaves to the routine**, since home holds none of it: Drive's
 //! own files. A reflection or prompt shared to Drive before the phone sent
@@ -543,8 +544,8 @@ fn from_drive(scene: &str, session: &str) -> bool {
 /// A group only spoken was named to no run before paulgsc/some-ui#4415, so an old
 /// scene is of its session's Drive file ([`from_drive`]), or of what was written
 /// beside it and has since left the mailbox. The first answers it if home took
-/// the scene after the group's newest note was said, since a file shared before
-/// then did not hold it; so does the
+/// the scene after the newest note it heard words in was said, since a file
+/// shared before then did not hold it; so does the
 /// second, under the earlier base, when no other group listed that day, written
 /// or spoken, has the same one. It counts for nothing in telling written groups
 /// apart, so it makes none of them be answered again.
@@ -555,7 +556,8 @@ fn waiting_groups(
 	moments: &mut Moments,
 ) -> Vec<Group> {
 	let shared = |group: &Gathering<'_>| {
-		let later = |lesson: &HeldLesson| instant(&lesson.pulled_at).is_some_and(|taken| taken > group.newest_at);
+		let heard = group.said.iter().filter(|note| note.heard).filter_map(|note| instant(&note.recorded_at)).max();
+		let later = |lesson: &HeldLesson| instant(&lesson.pulled_at) > heard;
 		scenes.iter().any(|(lesson, scene)| from_drive(&scene.answers, &group.session) && later(lesson))
 	};
 	// How many groups have each earlier base: the written ones, and all of them.
@@ -603,7 +605,8 @@ fn waiting_groups(
 }
 
 /// The prompts no drama answers, oldest first, each with the notes it names
-/// but those the owner set aside (`set_aside`), which it waits on no longer.
+/// but those the owner set aside or deleted (`set_aside`), which it waits on no
+/// longer.
 fn waiting_prompts(
 	prompts: &[TakenFile],
 	answered: &BTreeSet<String>,
@@ -1248,6 +1251,12 @@ mod tests {
 		for other in ["2026-10-28_reflection_2a4b6c01", "2026-10-29_morning-drama_d3e4f5a6", "2026-10-30_stock_1"] {
 			assert_eq!(listed(&[other], Vec::new()), [spoken], "{other}");
 		}
+		let both = vec![reflection("r1", SESSION, "2026-10-29T18:00:00.000Z", "2026-10-29T18:01:00.000Z")];
+		assert_eq!(
+			listed(&["2026-10-29_morning-drama_2a4b6c01"], both),
+			[spoken],
+			"a Drive file's scene never answers a group with anything written"
+		);
 		// The scenes of these tests reached home on 2026-10-30 at 15:00.
 		let later = ReflectionsInputs {
 			scenes: vec![scene(1, "2026-10-28_morning-drama_2a4b6c01", "TOPIK 1 · everyday · One", &[])],
@@ -1259,6 +1268,12 @@ mod tests {
 			"2026-10-30_reflection_2a4b6c01",
 			"said once the session's Drive file was answered"
 		);
+		let mut silent = later;
+		silent.notes = vec![
+			heard("v1", SESSION, "2026-10-30T14:00:00.000Z"),
+			note("v2", "reflection", SESSION, "2026-10-30T16:00:00.000Z"),
+		];
+		assert_eq!(index(&silent, "2026-10-31T19:00:00.000Z")["reflections"], json!([]), "nothing was heard since");
 		let written = vec![reflection("r2", OTHER, "2026-10-29T18:00:00.000Z", "2026-10-29T18:01:00.000Z")];
 		assert_eq!(
 			listed(&["2026-10-29_reflection_session-"], written),

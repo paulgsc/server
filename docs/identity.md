@@ -1241,18 +1241,20 @@ nowhere is marked as such and belongs to review.
       The poller puts the reflections index as
       `index-reflections-<stamp>.json` in the same schema, a view of the same
       kind (the same decision), computed from this invariant's own tables and
-      `voice_note`'s metadata and nothing else: the scenes and dramas in
+      `voice_note`'s metadata, the ids of the reflection and scene notes the
+      owner deleted (`voice_note_deletion`) and nothing else: the scenes and dramas in
       `mailbox_item`; the written reflections, drama prompts and lists of
       opened lessons in `mailbox_outgoing` that the mailbox took and home
       has not archived (`mailbox_archive`), which are what
       `written_reflection` and `drama_prompt` keep as the routine may read
       it (invariants 29 and 31), so it reads neither of those tables; each
       reflection or scene note's id, what it was said for and which one, and
-      when it was recorded (`voice_note`, never `voice_note_audio`), but for
+      when it was recorded and home took it (`voice_note`, never
+      `voice_note_audio`), but for
       a note the owner set aside (`voice_note_set_aside`, invariant 23),
-      which it counts no longer and a prompt naming it waits on no longer;
-      and those notes' transcripts in `mailbox_outgoing` that the mailbox
-      took. It
+      which it counts no longer and a prompt naming it, or one deleted, waits
+      on no longer; and those notes' transcripts in `mailbox_outgoing` that the
+      mailbox took, each read only for whether it has words. It
       carries only what the routine needs to know what to read: when home
       last took in what it counts and the first moment still to come at
       which it would say something else (`validUntil`), the names of the

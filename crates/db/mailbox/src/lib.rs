@@ -2197,7 +2197,7 @@ pub struct ReflectionsInputs {
 	pub notes: Vec<HeldNote>,
 	/// Every transcript of one of those notes the mailbox took, by name.
 	pub transcripts: Vec<HeldTranscript>,
-	/// Every reflection or scene note the owner set aside, by id: out of
+	/// Every reflection or scene note the owner set aside or deleted, by id: out of
 	/// `notes` and `transcripts`, and out of what a prompt waits on.
 	pub set_aside: Vec<String>,
 }
@@ -2242,10 +2242,14 @@ pub async fn reflections_inputs(conn: &mut SqliteConnection, subject: &str) -> R
 	.fetch_all(&mut *conn)
 	.await?;
 	let set_aside = sqlx::query_scalar!(
-		"SELECT aside.note_id FROM voice_note_set_aside AS aside
-		 JOIN voice_note AS note ON note.subject_id = aside.subject_id AND note.note_id = aside.note_id
-		 WHERE aside.subject_id = ?1 AND note.of_kind IN ('reflection', 'scene')
-		 ORDER BY aside.note_id",
+		r#"SELECT aside.note_id AS "note_id!: String" FROM voice_note_set_aside AS aside
+		   JOIN voice_note AS note ON note.subject_id = aside.subject_id AND note.note_id = aside.note_id
+		   WHERE aside.subject_id = ?1 AND note.of_kind IN ('reflection', 'scene')
+		   UNION
+		   SELECT gone.note_id FROM voice_note_deletion AS gone
+		   WHERE gone.subject_id = ?1 AND gone.of_kind IN ('reflection', 'scene')
+		     AND NOT EXISTS (SELECT 1 FROM voice_note AS note WHERE note.subject_id = gone.subject_id AND note.note_id = gone.note_id)
+		   ORDER BY 1"#,
 		subject
 	)
 	.fetch_all(&mut *conn)
@@ -3499,10 +3503,9 @@ mod tests {
 			.await
 			.unwrap();
 		}
-		assert_eq!(
-			reflections_as_of(&mut pool.acquire().await.unwrap(), A).await.unwrap().as_deref(),
-			Some("2026-10-27T09:00:00.000Z")
-		);
+		let mut conn = pool.acquire().await.unwrap();
+		assert_eq!(reflections_as_of(&mut conn, A).await.unwrap().as_deref(), Some("2026-10-27T09:00:00.000Z"));
+		assert_eq!(reflections_inputs(&mut conn, A).await.unwrap().set_aside, ["gone"], "no prompt waits on it any more");
 	}
 
 	/// One mark: `subject` set its note `note` aside, home recording it at
