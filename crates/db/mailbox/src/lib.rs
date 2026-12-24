@@ -1881,7 +1881,8 @@ pub struct JobsInputs {
 	pub decisions: Vec<HeldFile>,
 	/// Every scouts file the mailbox took, likewise.
 	pub scouts: Vec<HeldFile>,
-	/// Every transcript of a Jobs voice note the mailbox took, likewise.
+	/// Every transcript of a Jobs voice note the mailbox took, likewise, of one
+	/// the owner deleted since too: what was filed of it stays there.
 	pub transcripts: Vec<HeldTranscript>,
 	/// Every decisions file only Drive held that the routine put back in
 	/// `brief` once (`decisions-*.json`; MB2's backfill, paulgsc/server#509).
@@ -1890,6 +1891,9 @@ pub struct JobsInputs {
 	pub backfill_decisions: Vec<HeldFile>,
 	/// Every scouts file only Drive held, put back likewise (`scouts-*.json`).
 	pub backfill_scouts: Vec<HeldFile>,
+	/// Every Jobs voice note the owner deleted, by its id: a transcript not
+	/// filed before that never will be (paulgsc/server#1702).
+	pub deleted: Vec<String>,
 }
 
 /// What the Jobs index for `subject` is computed from.
@@ -1904,21 +1908,31 @@ pub async fn jobs_inputs(conn: &mut SqliteConnection, subject: &str) -> Result<J
 	let backfill_scouts = held_in_brief(conn, subject, "scouts-").await?;
 	let decisions = taken_files(conn, subject, "decisions").await?;
 	let scouts = taken_files(conn, subject, "scout").await?;
+	// `CROSS JOIN` holds SQLite to reading the transcripts first, then each
+	// one's file by its name. Left to choose, with no statistics kept, it reads
+	// every transcript again for each file, on every pass (`jobs_as_of` too).
 	let transcripts = sqlx::query_as!(
 		HeldTranscript,
 		r#"SELECT filed.name AS "name!: String", filed.sha256 AS "sha256!: String"
 		   FROM mailbox_transcript AS heard
-		   JOIN voice_note AS note ON note.subject_id = heard.subject_id AND note.note_id = heard.note_id
-		   JOIN mailbox_outgoing AS filed
+		   CROSS JOIN mailbox_outgoing AS filed
 		     ON filed.subject_id = heard.subject_id AND filed.folder = 'transcript'
 		    AND filed.name = 'transcript-' || heard.note_id || '-' || heard.n || '.json'
-		   WHERE heard.subject_id = ?1 AND note.of_kind = 'jobs'
+		   WHERE heard.subject_id = ?1
+		     AND (EXISTS (SELECT 1 FROM voice_note AS note WHERE note.subject_id = heard.subject_id AND note.note_id = heard.note_id AND note.of_kind = 'jobs')
+		       OR EXISTS (SELECT 1 FROM voice_note_deletion AS gone WHERE gone.subject_id = heard.subject_id AND gone.note_id = heard.note_id AND gone.of_kind = 'jobs'))
 		     AND EXISTS (
 		       SELECT 1 FROM mailbox_handed AS handed
 		       WHERE handed.subject_id = filed.subject_id AND handed.folder = filed.folder AND handed.name = filed.name
 		         AND handed.answer IN ('added', 'unchanged')
 		     )
 		   ORDER BY filed.name"#,
+		subject
+	)
+	.fetch_all(&mut *conn)
+	.await?;
+	let deleted = sqlx::query_scalar!(
+		"SELECT note_id FROM voice_note_deletion WHERE subject_id = ?1 AND of_kind = 'jobs' ORDER BY note_id",
 		subject
 	)
 	.fetch_all(&mut *conn)
@@ -1930,6 +1944,7 @@ pub async fn jobs_inputs(conn: &mut SqliteConnection, subject: &str) -> Result<J
 		transcripts,
 		backfill_decisions,
 		backfill_scouts,
+		deleted,
 	})
 }
 
@@ -1975,7 +1990,8 @@ async fn taken_files(conn: &mut SqliteConnection, subject: &str, folder: &str) -
 /// That is a digest it read (or a decisions or scouts file the routine's
 /// backfill put in `brief`; never another kind of file there, such as a
 /// list of the takes Drive holds, which the index does not count), or the mailbox's answer taking a decisions
-/// file, a scouts file or a Jobs note's transcript home handed it. Every
+/// file, a scouts file or a Jobs note's transcript home handed it, or the
+/// owner deleting a Jobs note. Every
 /// input [`jobs_inputs`] reads arrives with a time at least this, so an index
 /// stamped with it (`asOf`) is out of date exactly when this moves.
 ///
@@ -1992,12 +2008,15 @@ pub async fn jobs_as_of(conn: &mut SqliteConnection, subject: &str) -> Result<Op
 		     UNION ALL
 		     SELECT handed.handed_at AS at
 		     FROM mailbox_transcript AS heard
-		     JOIN voice_note AS note ON note.subject_id = heard.subject_id AND note.note_id = heard.note_id
-		     JOIN mailbox_handed AS handed
+		     CROSS JOIN mailbox_handed AS handed
 		       ON handed.subject_id = heard.subject_id AND handed.folder = 'transcript'
 		      AND handed.name = 'transcript-' || heard.note_id || '-' || heard.n || '.json'
 		      AND handed.answer IN ('added', 'unchanged')
-		     WHERE heard.subject_id = ?1 AND note.of_kind = 'jobs'
+		     WHERE heard.subject_id = ?1
+		       AND (EXISTS (SELECT 1 FROM voice_note AS note WHERE note.subject_id = heard.subject_id AND note.note_id = heard.note_id AND note.of_kind = 'jobs')
+		         OR EXISTS (SELECT 1 FROM voice_note_deletion AS gone WHERE gone.subject_id = heard.subject_id AND gone.note_id = heard.note_id AND gone.of_kind = 'jobs'))
+		     UNION ALL
+		     SELECT deleted_at AS at FROM voice_note_deletion WHERE subject_id = ?1 AND of_kind = 'jobs'
 		   )"#,
 		subject
 	)
@@ -3095,6 +3114,35 @@ mod tests {
 			Some("2026-10-25T09:15:00.000Z"),
 			"the newest of what it counts: not the conflict, the opened filing or the reflection's transcript"
 		);
+	}
+
+	/// paulgsc/server#1702: a Jobs note the owner deleted is named as deleted,
+	/// and deleting it moves the index's time, so the next index leaves it out;
+	/// another kind's note, or another subject's, does neither.
+	#[tokio::test]
+	async fn a_deleted_jobs_note_is_named_and_moves_the_index_time() {
+		let pool = pool().await;
+		keep(&pool, A, &digest("2026-10-22"), 1, "d22").await.unwrap();
+		for (subject, note, kind, at) in [
+			(A, "gone", "jobs", "2026-12-20T09:00:00.000Z"),
+			(A, "thought", "reflection", "2026-12-21T09:00:00.000Z"),
+			(B, "theirs", "jobs", "2026-12-22T09:00:00.000Z"),
+		] {
+			sqlx::query(
+				"INSERT INTO voice_note_deletion (subject_id, note_id, of_kind, recorded_at, size, stored_at, deleted_at, went, stayed)
+				 VALUES (?1, ?2, ?3, 'then', 1, 'then', ?4, '[]', '[]')",
+			)
+			.bind(subject)
+			.bind(note)
+			.bind(kind)
+			.bind(at)
+			.execute(&pool)
+			.await
+			.unwrap();
+		}
+		let mut conn = pool.acquire().await.unwrap();
+		assert_eq!(jobs_inputs(&mut conn, A).await.unwrap().deleted, ["gone"]);
+		assert_eq!(jobs_as_of(&mut conn, A).await.unwrap().as_deref(), Some("2026-12-20T09:00:00.000Z"));
 	}
 
 	/// HF11 (paulgsc/some-ui#2401): a list of the takes Drive holds, kept

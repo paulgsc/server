@@ -487,7 +487,8 @@ async fn period_seen_by(conn: &mut SqliteConnection, game: &str, at: &str) -> Re
 
 /// `game`'s name from the newest summary home fetched of it, an indexed
 /// read by `game_feed_response_by_game`; none when it has fetched none, or
-/// the newest names no two teams. The body is ESPN's, so one that does not
+/// the newest names no two teams. Read from the newest whose body home still
+/// holds: a game's two teams are the same in each. The body is ESPN's, so one that does not
 /// parse is no name, never an error.
 async fn label(conn: &mut SqliteConnection, game: &str) -> Result<Option<String>, VoiceError> {
 	let body = sqlx::query_scalar!(
