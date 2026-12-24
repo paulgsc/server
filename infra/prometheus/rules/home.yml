@@ -1210,7 +1210,7 @@ groups:
         # that copies a whole snapshot and restores it. Not in the first two
         # hours after home boots, when the last copy is from before it was off.
         # A time still to come is a clock's that was wrong, and is told too. So
-        # is a copy that keeps up while none was proven for two days: Litestream
+        # is a copy that keeps up while none was proven for 50 hours: Litestream
         # takes no new snapshot, and what is copied is not tried.
         expr: |
           (
@@ -1224,7 +1224,7 @@ groups:
         for: 5m
         labels:
           objective: BK3
-          says: "The second copy of home's database, on the other disk, is over 3 hours old, was not proven for 2 days, or its time is wrong. The last one proven to restore is untouched. `docker logs --tail 20 database-copy` on home says why."
+          says: "The second copy of home's database, on the other disk, is over 3 hours old, was not proven for 50 hours, or its time is wrong. The last one proven to restore is untouched. `docker logs --tail 20 database-copy` on home says why."
       - alert: DatabaseCopyMissing
         # BK3: no copy was ever made, or its numbers are gone, which the rule
         # above reads as nothing wrong.
@@ -1234,11 +1234,11 @@ groups:
           objective: BK3
           says: "Nothing says there is a second copy of home's database on the other disk, for 3 hours now. `docker logs --tail 20 database-copy` on home says why."
       - alert: DatabaseCopyAside
-        # BK3: a copy past its time holds a recording the database has neither
-        # of, nor of its deletion, so it was kept. One alert each, by name, so
+        # BK3: a copy past its time holds a row the database has not, and no
+        # receipt says it was deleted, so it was kept. One alert each, by name, so
         # that a second one is not taken for the first.
         expr: database_copy_aside > 0
         for: 5m
         labels:
           objective: BK3
-          says: "An older copy of home's database, {{ $labels.copy }}, holds recordings the database no longer has, or can't be read. An account was deleted, home began again, or an older backup was put back. It is kept on the other disk until you remove it. If you miss nothing, run on home: docker exec database-copy rm -r /copy/{{ $labels.copy }}. If this is a surprise, keep it: docs/database-copy.md says how to restore it."
+          says: "An older copy of home's database, {{ $labels.copy }}, holds something the database no longer has, or can't be read. An account was deleted, home began again, or an older backup was put back. It is kept on the other disk until you remove it. If you miss nothing, run on home: docker exec database-copy rm -r /copy/{{ $labels.copy }}. If this is a surprise, keep it: docs/database-copy.md says how to restore it."

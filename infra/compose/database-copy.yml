@@ -13,7 +13,7 @@ services:
     # (docs/home-compute.md, "Who is killed first"): with the data disk gone,
     # what it keeps is all there is.
     oom_score_adj: -500
-    entrypoint: ['sh', '/usr/local/bin/copy.sh', '/app/dbs/litestream/hopium', '/copy', '/metrics']
+    entrypoint: ['sh', '/database-copy/copy.sh', '/app/dbs/litestream/hopium', '/copy', '/metrics']
     command: []
     # Root, since Docker makes a volume's folder root's, and nothing else of
     # root's: every capability is dropped but reading files whoever owns them
@@ -30,7 +30,7 @@ services:
       # Docker makes a missing folder it binds, as root, and Litestream could
       # then not write there.
       - ${STORAGE:?set STORAGE in deploy/<role>/compose.sops.env}:/app/dbs:ro
-      - ${REPO_ROOT:?make sets REPO_ROOT, so run compose through make up or make compose}/infra/database-copy/copy.sh:/usr/local/bin/copy.sh:ro
+      - ${REPO_ROOT:?make sets REPO_ROOT, so run compose through make up or make compose}/infra/database-copy:/database-copy:ro
       - database_copy:/copy
       - database_copy_metrics:/metrics
     restart: unless-stopped
@@ -42,8 +42,9 @@ services:
     # A backup's upkeep, outside the lane, as Litestream's
     # (docs/home-compute.md, invariant 6), and at the same low weight, so
     # interactive work's reads and writes go first (why 10: litestream.yml).
-    # A restore of a 1.4 GiB database, checked whole, peaked at 66 MiB
-    # (2026-12-23).
+    # A restore of a 1.4 GiB database, checked whole, peaked at 66 MiB, and of
+    # a 9.1 GiB one of 2.4 million pages at 90 (2026-12-24): Litestream keeps
+    # its list of pages on disk past a million.
     mem_limit: 512M
     cpus: 0.5
     blkio_config:
