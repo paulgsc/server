@@ -215,6 +215,41 @@ without `body`, every row and `response_id` kept and its triggers recreated.
 It aborts if a response's bytes differ from the body its hash names, or if a
 row did not come back.
 
+### What a prune would let go
+
+The owner wants the saved answers gone but for what their bites need
+(2026-12-23, paulgsc/server#1668). **Nothing deletes them yet.** This prints
+what would go and what would stay, and deletes nothing: it opens the database
+read-only. On home, outside live games, since it holds one snapshot while it
+runs:
+
+```sh
+docker exec file-host-server file_host --game-feed-prune-plan
+```
+
+It reads twice, over every body and over only what would stay: each game's
+final, and each bite that reads, its match, and for one said with no game named
+all that placing it reads. It exits 1 if any differs.
+
+The rule is `reconcile::prune`'s, and whatever deletes must follow it whole:
+
+- **Never touched:** every bite, recording, match and mapping, the play log,
+  each fetch's row, every season and every refusal.
+- **Of the summaries and scoreboards kept with a 200, these stay:** the last 7
+  days (`RECENT`); each game's newest summary, and its newest when it last
+  gained a play; each UTC day's first and last scoreboard; everything within 5
+  minutes (`AROUND`) of a bite that names a game or was placed in one, and the
+  newest before that; every summary of a game with a bite and no whole final,
+  or with a bite whose row does not read, which keeps every scoreboard too;
+  and everything within 8 hours (`POST_GRACE`) of a bite said with no game
+  named, a recording with no bite row, or a bite row with no recording, and
+  the newest scoreboard before that.
+- **What is lost for good:** the game as it stood at any other moment, and with
+  it the replay (GF3): the play log can no longer be rebuilt from its answers,
+  so a play field read later could be filled in only from each final. A bite
+  that reaches home more than 7 days late finds the answers around it gone, and
+  is matched from the play log without the snap to come.
+
 ## Turning it on
 
 Whether home follows the games is the operator's switch, not a deployment
