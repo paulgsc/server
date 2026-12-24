@@ -76,6 +76,10 @@
 //! routine in `ROUTINE_SCHEDULE` was last due and when its newest run started,
 //! so an alert can tell a run that never came from a quiet morning.
 //!
+//! **What waits for an answer** (`unanswered`). With it, home says since when
+//! the oldest thing the owner sent a routine has waited, so an alert can tell a
+//! run that left something from one with nothing to do.
+//!
 //! **The arrival notice** (`jobs_notice`). With `FCM_SERVICE_ACCOUNT_FILE`,
 //! each pass is followed by one of [`crate::jobs_notice::run_once`], which
 //! tells the phones that asked when a morning run's record has arrived, and
@@ -482,16 +486,16 @@ where
 	}
 }
 
-/// Between passes: stamp the routine watch for the pass's subject, so a
-/// routine that was due moves its gauge without waiting for the hourly pass.
-/// Reads home's own tables only; no request to the mailbox.
+/// Between passes: stamp the routine watch and what waits for an answer for
+/// the pass's subject, so neither gauge waits for the hourly pass. Reads
+/// home's own tables only; no request to the mailbox.
 async fn watch(db: &SqlitePool, context: &MailboxContext) {
-	if context.schedules.is_empty() {
-		return;
-	}
 	match pass_subject(db, context.subject.as_deref()).await {
-		Ok(Owner::Subject(subject)) => crate::routine_watch::stamp(db, &subject, &context.schedules, chrono::Utc::now()).await,
-		Ok(Owner::NoAccount | Owner::Several) => {}
+		Ok(Owner::Subject(subject)) => {
+			crate::routine_watch::stamp(db, &subject, &context.schedules, chrono::Utc::now()).await;
+			crate::unanswered::stamp(db, &subject).await;
+		}
+		Ok(Owner::NoAccount | Owner::Several) => crate::unanswered::nothing_waits(),
 		Err(err) => error!(error = %err, "could not read whose routines to watch"),
 	}
 }
@@ -723,6 +727,7 @@ async fn tick(db: &SqlitePool, context: &MailboxContext, cause: bell::Cause) -> 
 		// the Jobs notice is open (Codex on #1230). Account deletion took its
 		// phones and records with it.
 		crate::jobs_notice::nothing_open();
+		crate::unanswered::nothing_waits();
 		if context.notice.is_some() {
 			crate::metrics::mailbox::record_jobs_notice_pass(false);
 		}
@@ -734,6 +739,7 @@ async fn tick(db: &SqlitePool, context: &MailboxContext, cause: bell::Cause) -> 
 		return settled && !snips_failed;
 	};
 	crate::routine_watch::stamp(db, &subject, &context.schedules, chrono::Utc::now()).await;
+	crate::unanswered::after_pass(db, &subject, &result).await;
 	// A pass that kept a file may have kept the on-call routine's answer to
 	// a Rust Rounds ask (`rust-answer-…` in `brief`), which takes the ask
 	// out of the ring marker (paulgsc/server#1584). Any file kept, not only
