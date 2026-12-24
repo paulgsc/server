@@ -256,6 +256,25 @@ groups:
           objective: RC1
           says: "Home's Rust Rounds recorder has not woken for 12 minutes (it wakes every minute), so no program is recorded."
 
+      - alert: StorageSampleStale
+        # KP11 (#1665): home measures what its database keeps once a UTC day,
+        # within an hour of the day's start while it is up. A day missed leaves
+        # the last sample about 49 hours old at most, so past 50 a second went
+        # unmeasured too, or the machine slept, and STORAGE's sampled panels
+        # say "no data" from that age (grafana/dashboards/lib/daily-sample.libsonnet). It
+        # fires until a day is measured. Held an hour: a machine that slept
+        # through one day wakes with the old sample and measures at its next
+        # hourly check. max_over_time bridges a restart of up to 15 minutes,
+        # when the series is gone until the first check ends, so a deploy
+        # neither resolves it nor starts the hour again. A home that never
+        # stored a sample has no series and is not told.
+        expr: |
+          (time() - max(max_over_time(storage_sample_timestamp_seconds[15m]))) > 180000
+        for: 1h
+        labels:
+          objective: KP11
+          says: "Home has not measured its database for over two days, so STORAGE says no growth, runway or table sizes: file-host-server's log says why (storage sample failed)."
+
       - alert: RoutineRunOverdue
         # RR2: 30 minutes after a routine was due, home holds no run that
         # started for it. A run counts for a due time if it started no more
