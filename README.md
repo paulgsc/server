@@ -264,8 +264,8 @@ not secret. A release moves when an image is published, not by hand
 (R2 #789; docs/release.md): `.github/workflows/release-lock.yml` reconciles
 it with what has been published, by tag and digest (`scripts/release_lock.py`),
 and opens one release pull request, which auto-merges once its checks pass
-(C119). It runs after server's image changesets are pushed, and when some-ui's
-render, www or resume-render publish dispatches it. Since R4 (#793) it follows
+(C119). It runs after every merge to main, after server's image changesets are
+pushed, and when some-ui's render, www or resume-render publish dispatches it. Since R4 (#793) it follows
 `file-host` and render too, and `make home-deploy` applies the release whole.
 `make deploy-check` refuses an
 `image:` written any other way, a service the release does not name, and a
