@@ -272,7 +272,7 @@ jobs:
       - name: Prove the second copy of the database
         run: |
           image=$(jq -er '.services["database-copy"].image' deploy/home/release.json)
-          docker run --rm --read-only --tmpfs /work -e TMPDIR=/work \
+          docker run --rm --read-only --tmpfs /work:exec -e TMPDIR=/work \
             -v "$PWD/infra/database-copy:/t:ro" --entrypoint sh "$image" /t/copy.test.sh
 
       # CW5, CW6 (paulgsc/some-ui#2659): home's render worker, one pass at a

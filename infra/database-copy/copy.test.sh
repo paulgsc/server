@@ -2,7 +2,7 @@
 # Proves copy.sh and restore.sh against the real Litestream (server#1664, part 2). CI runs it
 # inside the very image home runs, which has all it needs:
 #
-#   docker run --rm --read-only --tmpfs /work -e TMPDIR=/work \
+#   docker run --rm --read-only --tmpfs /work:exec -e TMPDIR=/work \
 #     -v "$PWD/infra/database-copy:/t:ro" --entrypoint sh <image> /t/copy.test.sh
 #
 # The copy goes to /dev/shm, a filesystem of its own, as home's is a drive of
@@ -22,6 +22,12 @@ db=$dir/hopium.db
 replica=$dir/replica
 metrics=$dir/metrics
 mkdir "$metrics" "$dir/bin" "$dir/aside" "$dir/old"
+# It puts commands that fail in the way of the real ones, which a folder
+# Docker mounts takes only if it is told `:exec`: without, they are passed over
+# and every case here would try nothing.
+printf '#!/bin/sh\n' >"$dir/bin/stand-in"
+chmod +x "$dir/bin/stand-in"
+"$dir/bin/stand-in" 2>/dev/null || fail "nothing can be run from $dir: mount it with exec"
 # Its limits fit a disk of home's; the test's is 64 MB. And 71 hours are none
 # here, unless a case says so.
 sed -E 's/^LIMIT=.*/LIMIT=${TEST_LIMIT:-40000000}/; s/^SPARE=.*/SPARE=${TEST_SPARE:-1000000}/; s/^KEEP=.*/KEEP=${TEST_KEEP:-0}/' "$here/copy.sh" >"$dir/copy.sh"
