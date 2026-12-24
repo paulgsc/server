@@ -211,6 +211,7 @@ above the button that deletes (invariant 22):
 | Studio's ideas, their marks and the lists they pick from | `idea_revision`, `idea_answer`, `idea_furnishing`, `idea_set_aside`, `idea_list_mark` |
 | Studio's finished videos, queued to be made | `studio_video_queued` |
 | Korean's word sets and reading records | `korean_entry` |
+| What the phone noted around each study session: its stops and why, how it was opened after, and the owner's answers at its end | `session_note` |
 | Written reflections | `written_reflection` |
 | Clock's records: what the owner told Clock, the shifts, events and notes they gave it, the plans it made, the tunes the owner decided, the modes they set, the routine steps they marked done or skipped, their answers to the changes Clock proposed, the next alarm their phone's clock will ring, which apps they had in front and for how long, the practices Clock offered them and when, and each version of their tree of modes, with the names they gave each | `clock_record` |
 | Drama prompts | `drama_prompt` |
@@ -3539,6 +3540,67 @@ the way `CLAUDE.md`'s "Drift is loud" asks.
     '*.rs' '*.sql'` shows today only `usage_is` and `body_is` checking that
     each is a word.
 
+43. **What the phone notes around a study session is append-only, bounded,
+    read no further than whose session it is, and goes nowhere but home.**
+    `session_note` keeps three kinds the phone alone held
+    (paulgsc/some-ui#4281; `session_note_repo::Kind`, a closed list): `stop`,
+    each time a session was stopped, with when and how, the reason picked and
+    how it ended; `paths`, how a finished session was opened, glanced at and
+    picked up again; and `answers`, the owner's answers at a session's end. None
+    holds words the owner typed or said: they are ids, times, counts and
+    choices from a fixed few. They are personal all the same, since they say
+    why a session was cut short and how the owner felt about it. So:
+    - **To home only.** No note is filed with the Jobs mailbox, handed to a
+      routine, or answered to anyone but its own subject's paired phone (a
+      browser's session is a `403`). A change that would read one for
+      anything else is raised first, as this file's other invariants are.
+    - **Kept as sent.** A write is a revision and every earlier one stays: no
+      row is updated (a trigger aborts an `UPDATE`), there is no route or code
+      that removes one, and nothing is deleted but with the account, by both
+      the sweep and the migration's trigger (invariant 12). A revision is the
+      subject, the kind, the phone's key (its id for the session, and for a
+      stop when it stopped), its number, the body byte for byte (the
+      whitespace around it trimmed) with its SHA-256, and when it was written.
+      Rolling back the migration that creates it fails once it holds a row.
+    - **Read no further than its session.** Home checks that a body is a JSON
+      object, that its `sessionId` is the key's, and that a `sessionCreatedAt`
+      it carries is a time (the phone's other half of matching a session home
+      knows by another id). What the rest says is the phone's to judge.
+    - **Bounded** (#1668). A body is at most
+      `session_note_repo::BODY_CEILING` (64 KiB) and a note at most
+      `MAX_REVISIONS` (200). Past that a changed note is a `409` and nothing
+      kept goes. The number of notes grows with the sessions the owner
+      studies, a few rows each; past 64 MiB of them the owner is told
+      (`storage::CEILINGS`) and nothing goes.
+    - **What home does not take stays on the phone, and is said.** When home
+      answers `409`, the phone stops sending that note, that body or any later
+      one, and keeps its own copy for good. When home answers `422`, it stops
+      sending that body, and sends again only if the note changes. Both are
+      said in Settings, where the phone shows what home hasn't taken. No
+      answer, a `401`, a `429` and a `5xx` are tried again on the next run.
+    - **A cursor is of this database.** Should home's be restored from a
+      backup, the numbers go back with it, and a phone that reads on from a
+      later one misses what is written until they pass it. So the phone reads
+      from the start once each time the app starts, and goes on from there.
+
+    *Enforced by* `session_note_repo`'s
+    `the_table_holds_exactly_its_described_columns`,
+    `every_change_is_a_new_revision_and_every_old_one_stays`,
+    `a_note_is_kept_as_sent_and_a_refused_one_names_its_fields`,
+    `a_full_note_refuses_a_change_and_keeps_what_stands`,
+    `a_read_goes_on_from_its_cursor_and_lists_only_the_latest`,
+    `the_migration_round_trips_and_refuses_to_drop_a_record` and
+    `the_record_leaves_with_the_account`; and `handlers::session_notes`'
+    `only_a_paired_phone_reads_or_writes_a_note` (which also counts the
+    routes: a third would fail it),
+    `a_paired_phone_keeps_its_notes_and_reads_what_changed_since` and
+    `a_refused_note_names_its_fields_and_a_full_one_is_a_conflict`.
+    *Not enforced:* that nothing else reads or writes the table, which
+    `git grep -n -e session_note -- '*.rs'` shows today; that a note holds no
+    typed words, what the phone does with a refusal, and that it reads from the
+    start each time it starts, which are the phone's to keep (nothing in an answer
+    says that a restore happened).
+
 ## What is still exposed
 
 - **Push endpoints.** A `push_subscriptions.endpoint` is a URL that is stable
@@ -3589,6 +3651,12 @@ the way `CLAUDE.md`'s "Drift is loud" asks.
   shows. Voice
   notes are not: an event names them by id, and their audio is the next
   item's. Deleting the account removes it; nothing else does.
+- **What is noted around a study session, and its times.** The stops say when
+  the owner broke off a session, for how long and which reason they picked
+  (a break, a person, a call); the answers say how hard it was and how they
+  felt about it; and together, to the millisecond, they are a timeline of
+  study and interruption (invariant 43). Deleting the account removes them;
+  nothing else does.
 - **Clock's phone ids.** Each alarm reading and usage stretch names the
   phone that read it by a random id its install made, so the records of one
   install share it, and stay linked once kept; a reinstall makes a new id

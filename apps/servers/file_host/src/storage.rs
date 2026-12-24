@@ -273,6 +273,9 @@ pub async fn refresh_footprint(db: &SqlitePool) {
 pub const CEILINGS: &[(&str, i64)] = &[
 	// About 100 bytes for each summary fetched: about 6 MB when it was made.
 	("game_feed_state", 64 * 1024 * 1024),
+	// About 300 bytes a note and a few notes a session: some 5 MB a year at
+	// ten sessions a day.
+	("session_note", 64 * 1024 * 1024),
 ];
 
 /// The bytes in the WAL of the database `db` opens, or `None` for one in
