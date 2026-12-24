@@ -55,6 +55,7 @@ use voice_repo::{
 
 mod listing;
 mod place;
+pub(crate) mod prune;
 
 /// How far from a bite the play it was about may be.
 ///
@@ -1004,6 +1005,180 @@ mod tests {
 			.find(|p| p.down == Some(3) && p.distance.is_some_and(|d| d >= 7) && p.play_type.as_deref() == Some("Pass Incompletion"))
 			.unwrap()
 			.clone()
+	}
+
+	/// #1668: what a prune would let go is nearly every live summary, and no
+	/// bite's match needs one: matched with only what stays, each bite's
+	/// match is the one it has. Nothing is deleted or written.
+	#[tokio::test]
+	async fn a_prune_would_let_go_only_what_no_bite_reads() {
+		let db = pool().await;
+		let plays = plays();
+		let third = third_long(&plays);
+		kept_game(&db, &third).await;
+		// The game live every 30 s for an hour either side, each a body of
+		// its own: the bite's own minutes among them.
+		for tick in -120..120 {
+			let page = [live_through(&third), vec![b' '; usize::try_from(tick + 121).unwrap()]].concat();
+			keep(&db, Fetched::Summary(GAME), &page, wall(&third) + TimeDelta::seconds(i64::from(tick) * 30 + 7)).await;
+		}
+		let last = wall(plays.last().unwrap()) + TimeDelta::minutes(6);
+		keep(&db, Fetched::Summary(GAME), &[FINAL, b" "].concat(), last).await;
+		bite(&db, "n1", Some("in.third-long"), "offered", wall(&third) - TimeDelta::seconds(20), Some(0)).await;
+		let later = last + TimeDelta::days(30);
+		reconcile(&db, GAME, later).await.unwrap();
+		let before = matched(&db, "n1").await;
+		let bodies = "SELECT COUNT(*) FROM main.game_feed_body";
+		let held: i64 = sqlx::query_scalar(bodies).fetch_one(&db).await.unwrap();
+
+		let mut conn = db.acquire().await.unwrap();
+		let plan = super::prune::plan(&mut conn, later).await.unwrap();
+		assert_eq!((plan.matches, plan.differ, plan.unplaced, plan.unreadable), (1, 0, 0, 0), "{plan}");
+		assert_eq!(plan.stays.bodies + plan.goes.bodies, held);
+		// Ten minutes of ticks, the newest before them, the newest of all,
+		// and the scoreboard.
+		assert!((20..=26).contains(&plan.stays.bodies), "{plan}");
+		assert!(plan.goes.bodies > 200, "{plan}");
+		drop(conn);
+		assert_eq!(sqlx::query_scalar::<_, i64>(bodies).fetch_one(&db).await.unwrap(), held, "nothing was deleted");
+		assert_eq!(matched(&db, "n1").await, before);
+	}
+
+	/// What a prune would let go read both ways, after `cut` takes more from
+	/// what stays: how many matches were read, and how many readings differ.
+	async fn read_without(db: &SqlitePool, now: DateTime<Utc>, cut: &str) -> (usize, usize) {
+		let mut conn = db.acquire().await.unwrap();
+		let mut tx = sqlx::Connection::begin(&mut *conn).await.unwrap();
+		let mut plan = super::prune::Plan::default();
+		let games = super::prune::keep(&mut tx, now, &mut plan).await.unwrap();
+		let before = super::prune::read(&mut tx, &games, now).await.unwrap();
+		sqlx::query(cut).execute(&mut *tx).await.unwrap();
+		super::prune::shadow(&mut tx).await.unwrap();
+		let after = super::prune::read(&mut tx, &games, now).await.unwrap();
+		plan.compare(&before, &after);
+		(plan.matches, plan.differ)
+	}
+
+	/// The check can fail: with the bodies around a bite missing from what
+	/// stays its match differs, and with a game's newest missing the game.
+	#[tokio::test]
+	async fn a_prune_that_lets_go_what_a_bite_reads_is_seen() {
+		let db = pool().await;
+		let third = third_long(&plays());
+		kept_game(&db, &third).await;
+		bite(&db, "n1", Some("in.third-long"), "offered", wall(&third) + TimeDelta::seconds(20), Some(0)).await;
+		let now = wall(&third) + TimeDelta::days(30);
+		let newest = "DELETE FROM temp.prune_keep WHERE sha256 NOT IN (SELECT sha256 FROM game_feed_response WHERE kind = 'summary' ORDER BY response_id DESC LIMIT 1)";
+		for (cut, differ) in [("DELETE FROM temp.prune_keep WHERE 0", 0), (newest, 1), ("DELETE FROM temp.prune_keep", 2)] {
+			assert_eq!(read_without(&db, now, cut).await, (1, differ), "{cut}");
+		}
+	}
+
+	/// Scoreboards go, but for each day's first and last and those around a
+	/// bite, and a bite said with no game named, settled or not, on a clock
+	/// hours off or not, is placed from what stays as it is from them all;
+	/// without the boards of its week it is not, and the check sees it.
+	#[tokio::test]
+	async fn a_prune_lets_boards_go_and_places_every_day_bite_the_same() {
+		for offset in [TimeDelta::zero(), TimeDelta::hours(-10)] {
+			let db = pool().await;
+			kept_week8(&db).await;
+			let t = wall(&third_long(&plays())) + TimeDelta::seconds(30);
+			// Every two hours from the Monday before to the second after, over
+			// both of ESPN's moves, each a body of its own.
+			let monday = at("2026-10-19T00:30:00Z");
+			for tick in 0..168_usize {
+				let when = monday + TimeDelta::hours(2 * i64::try_from(tick).unwrap());
+				let week = if when < at("2026-10-21T15:00:00Z") {
+					board_of(7, &[("401873001", "2026-10-18T17:00Z", "KC", "BUF")])
+				} else if when < at("2026-10-28T15:00:00Z") {
+					week8()
+				} else {
+					board_of(9, &[("401873020", "2026-10-30T00:15Z", "KC", "BUF")])
+				};
+				keep(&db, Fetched::Scoreboard, &[week, vec![b' '; tick + 1]].concat(), when).await;
+			}
+			let ms = Some(offset.num_milliseconds());
+			day_bite(&db, "in-play", Some("in.third-long"), "just-happened", t - offset, ms).await;
+			day_bite(&db, "none", Some("in.third-long"), "just-happened", at("2026-10-27T02:00:00Z") - offset, ms).await;
+			let now = at("2026-12-23T12:00:00Z");
+			pass(&db, &mut Done::default(), now).await.unwrap();
+			assert_eq!(newest(&db, "in-play").await.unwrap().placed_in.as_deref(), Some(GAME));
+			assert_eq!(newest(&db, "none").await.unwrap().reason, Some(Reason::NoGameInPlay));
+
+			let plan = super::prune::plan(&mut db.acquire().await.unwrap(), now).await.unwrap();
+			// The one placed is matched as its game's bite, and as any other
+			// said with no game named; the other has no game to match in.
+			assert_eq!((plan.matches, plan.placings, plan.differ), (2, 2, 0), "{plan}");
+			let boards = plan.kinds.iter().find(|(kind, _, _)| kind == "scoreboard").unwrap();
+			assert!(boards.2.bodies > 100, "{plan}");
+			let cut = "DELETE FROM temp.prune_keep WHERE sha256 IN (SELECT sha256 FROM game_feed_response WHERE kind = 'scoreboard' AND fetched_at < '2026-10-31')";
+			assert!(read_without(&db, now, cut).await.1 >= 2);
+		}
+	}
+
+	/// A game is kept whole while a prune cannot know what its bites need:
+	/// its final not held, or a bite still to be placed near it; and so is
+	/// anything a week old or less.
+	#[tokio::test]
+	async fn a_prune_keeps_every_body_of_an_unsettled_or_recent_game() {
+		for case in ["no final", "to place", "placed nowhere", "recent", "no bite row", "no recording", "no time"] {
+			let db = pool().await;
+			let plays = plays();
+			let third = third_long(&plays);
+			keep(&db, Fetched::Scoreboard, &board(), at("2026-10-22T23:00:00Z")).await;
+			for tick in 0..20 {
+				let page = [live_through(&third), vec![b' '; tick + 1]].concat();
+				keep(&db, Fetched::Summary(GAME), &page, wall(&third) + TimeDelta::minutes(i64::try_from(tick).unwrap() * 5)).await;
+			}
+			let mut now = wall(&third) + TimeDelta::days(30);
+			match case {
+				"no final" => bite(&db, "n1", Some("in.third-long"), "offered", wall(&third), Some(0)).await,
+				"to place" => bite_on(&db, "day:2026-10-22", "n1", Some("in.third-long"), "every-scenario", wall(&third), Some(0)).await,
+				// Settled, but an engine bump decides it again, under the
+				// teams chosen then.
+				"placed nowhere" => {
+					// On a phone ten hours fast: only home's clock is near.
+					let fast = TimeDelta::hours(10);
+					let phone = wall(&third) + fast;
+					bite_on(&db, "day:2026-10-22", "n1", Some("in.third-long"), "every-scenario", phone, Some(-fast.num_milliseconds())).await;
+					sqlx::query(
+						"INSERT INTO bite_match (subject_id, note_id, scenario_id, method, engine_version, matched_at, reason)
+						 VALUES (?1, 'n1', 'in.third-long', 'unmatched', ?2, 'then', 'several_in_play')",
+					)
+					.bind(SUBJECT)
+					.bind(i64::from(scenario_engine::ENGINE_VERSION))
+					.execute(&db)
+					.await
+					.unwrap();
+				}
+				"recent" => now = wall(&third) + TimeDelta::days(6),
+				"no time" => {
+					bite_on(&db, "day:2026-10-22", "n1", Some("in.third-long"), "every-scenario", wall(&third), Some(0)).await;
+					sqlx::raw_sql("DROP TRIGGER game_bite_is_append_only; UPDATE game_bite SET started_at = 'soon'")
+						.execute(&db)
+						.await
+						.unwrap();
+				}
+				// Half a bite, whichever half: no matching reads it, so only
+				// its own time keeps what was near it.
+				half => {
+					// `bite` gives a note's id as its time.
+					bite(&db, &wall(&third).to_rfc3339(), Some("in.third-long"), "offered", wall(&third), Some(0)).await;
+					let gone = if half == "no bite row" { "DELETE FROM game_bite" } else { "DELETE FROM voice_note" };
+					sqlx::query(gone).execute(&db).await.unwrap();
+				}
+			}
+			let plan = super::prune::plan(&mut db.acquire().await.unwrap(), now).await.unwrap();
+			assert_eq!(plan.waiting, usize::from(case == "no final"), "{case}");
+			assert_eq!(plan.timeless, usize::from(case == "no time"), "{case}");
+			assert_eq!(
+				(plan.records.without_bite, plan.records.without_recording),
+				(i64::from(case == "no bite row"), i64::from(case == "no recording")),
+				"{case}"
+			);
+			assert_eq!((plan.goes.bodies, plan.differ), (0, 0), "{case}: {plan}");
+		}
 	}
 
 	async fn matched(db: &SqlitePool, note: &str) -> (Method, Option<String>, Option<i64>) {

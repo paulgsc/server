@@ -80,6 +80,8 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use super::{index_name, newest_transcripts, put_index, stamp_of, Computed, LastIndex, INDEX_SCHEMA};
 use crate::mailbox::pass::{Failure, Outcome};
+use crate::metrics::unanswered::record;
+use crate::unanswered::Kind;
 
 /// The routine this index is for, as its name and `routine` say.
 pub const REFLECTIONS: &str = "reflections";
@@ -321,6 +323,12 @@ struct Voice {
 	since: String,
 	/// When `waiting` turns to `missed`; `None` unless `waiting`.
 	until: Option<String>,
+	/// Since when a run could answer it: once the newest transcript of each
+	/// of its notes was there, or at the end of a wait that ran out, whichever
+	/// came first; `None` while it waits. A note heard again or set aside can
+	/// move it, by less than the wait. For `crate::unanswered`, not the index.
+	#[serde(skip)]
+	ready: Option<DateTime<Utc>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -368,6 +376,14 @@ struct ReflectionsIndex<'a> {
 	prompts: Vec<Asked>,
 }
 
+/// Since when the oldest reflection and the oldest drama prompt a run could
+/// answer have waited (`crate::unanswered`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Unanswered {
+	reflections: Option<DateTime<Utc>>,
+	prompts: Option<DateTime<Utc>>,
+}
+
 /// The moments still to come at which the index changes; the first is its
 /// `validUntil`.
 struct Moments {
@@ -390,8 +406,16 @@ impl Moments {
 
 /// How a reflection or prompt stands on its notes: each one's newest
 /// transcript, and its wait.
-fn voice_of<'a>(mut notes: impl Iterator<Item = Option<&'a HeldTranscript>>, since: DateTime<Utc>, moments: &mut Moments) -> Voice {
-	let unheard = notes.any(|transcript| transcript.is_none());
+fn voice_of<'a>(notes: impl Iterator<Item = Option<&'a HeldTranscript>>, since: DateTime<Utc>, moments: &mut Moments) -> Voice {
+	// When the last of its transcripts came, for as long as each has one.
+	let mut unheard = false;
+	let mut complete = since;
+	for transcript in notes {
+		match transcript {
+			Some(held) => complete = instant(&held.taken_at).map_or(complete, |taken| complete.max(taken)),
+			None => unheard = true,
+		}
+	}
 	let ends = since + Duration::days(VOICE_WAIT_DAYS);
 	let state = if !unheard {
 		"heard"
@@ -404,6 +428,11 @@ fn voice_of<'a>(mut notes: impl Iterator<Item = Option<&'a HeldTranscript>>, sin
 		state,
 		since: written(since),
 		until: (state == "waiting").then(|| written(ends)),
+		ready: match state {
+			"heard" => Some(complete.min(ends)),
+			"missed" => Some(ends),
+			_ => None,
+		},
 	}
 }
 
@@ -621,8 +650,9 @@ pub fn reflections_index(inputs: &ReflectionsInputs, now: DateTime<Utc>, as_of: 
 	computed_index(inputs, now, as_of).0
 }
 
-/// [`reflections_index`]'s bytes, and its `validUntil`.
-fn computed_index(inputs: &ReflectionsInputs, now: DateTime<Utc>, as_of: Option<&str>) -> (Vec<u8>, Option<String>) {
+/// [`reflections_index`]'s bytes, its `validUntil`, and since when what it
+/// lists has waited.
+fn computed_index(inputs: &ReflectionsInputs, now: DateTime<Utc>, as_of: Option<&str>) -> (Vec<u8>, Option<String>, Unanswered) {
 	let mut skipped = Vec::new();
 	let mut moments = Moments { now, first: None };
 	let mut scenes: Vec<(&HeldLesson, SceneFile)> = Vec::new();
@@ -658,6 +688,10 @@ fn computed_index(inputs: &ReflectionsInputs, now: DateTime<Utc>, as_of: Option<
 	let unopened = unopened(inputs, &mut moments, &mut skipped);
 	skipped.sort();
 	let valid_until = moments.first.map(written);
+	let unanswered = Unanswered {
+		reflections: reflections.iter().filter_map(|group| group.voice.ready).min(),
+		prompts: prompts.iter().filter_map(|asked| asked.voice.ready).min(),
+	};
 	let index = ReflectionsIndex {
 		schema: INDEX_SCHEMA,
 		routine: REFLECTIONS,
@@ -677,7 +711,7 @@ fn computed_index(inputs: &ReflectionsInputs, now: DateTime<Utc>, as_of: Option<
 	let mut body = Vec::new();
 	// Writing these structs to a `Vec` cannot fail: every key is a string.
 	let _ = serde_json::to_writer(&mut body, &index);
-	(body, valid_until)
+	(body, valid_until, unanswered)
 }
 
 /// Computes `subject`'s reflections index and puts it, when it has moved.
@@ -707,6 +741,8 @@ pub async fn put_reflections_index<T: MailboxTransport>(
 		// Nothing to count yet: no index, and the routine reads as before.
 		if as_of.is_none() {
 			last.nothing_to_count();
+			record(Kind::Reflection, None);
+			record(Kind::SceneAsk, None);
 			return Ok(());
 		}
 		// Nothing arrived, and no moment the last index carries has come.
@@ -717,7 +753,10 @@ pub async fn put_reflections_index<T: MailboxTransport>(
 		tx.commit().await.map_err(Failure::Storage)?;
 		(as_of, inputs)
 	};
-	let (body, valid_until) = computed_index(&inputs, moment, as_of.as_deref());
+	let (body, valid_until, unanswered) = computed_index(&inputs, moment, as_of.as_deref());
+	// Whatever becomes of the put. These move only when the index does.
+	record(Kind::Reflection, unanswered.reflections);
+	record(Kind::SceneAsk, unanswered.prompts);
 	let computed = Computed {
 		subject: subject.to_owned(),
 		as_of,
@@ -807,6 +846,7 @@ mod tests {
 		HeldTranscript {
 			name: String::from(name),
 			sha256: String::from("sha-of-") + name,
+			taken_at: String::from("2026-10-01T00:00:00.000Z"),
 		}
 	}
 
@@ -1073,6 +1113,40 @@ mod tests {
 				.contains("The scene I want"),
 			"never a prompt's words"
 		);
+	}
+
+	/// paulgsc/server#1713: a reflection or prompt waits for an answer from
+	/// when the mailbox took it, or from the end of its wait for a note home
+	/// never heard, and not before; an answered one doesn't.
+	#[test]
+	fn what_waits_for_an_answer_waits_from_when_a_run_could_give_one() {
+		let named = [("drama-20261030T071503120Z.voice-1.webm", "n1")];
+		let mut inputs = ReflectionsInputs {
+			reflections: vec![
+				reflection("r1", SESSION, "2026-10-28T16:00:00.000Z", "2026-10-28T16:01:00.000Z"),
+				reflection("r2", "s2", "2026-10-29T16:00:00.000Z", "2026-10-29T16:01:00.000Z"),
+			],
+			prompts: vec![prompt("drama-20261030T071503120Z", &named, "2026-10-30T07:16:00.000Z")],
+			..ReflectionsInputs::default()
+		};
+		let since = |inputs: &ReflectionsInputs, now: &str| super::computed_index(inputs, at(now), None).2;
+		let first = since(&inputs, "2026-10-31T15:00:00.000Z");
+		assert_eq!((first.reflections, first.prompts), (Some(at("2026-10-28T16:01:00.000Z")), None), "the ask waits on a note");
+		let base = index(&inputs, "2026-10-31T15:00:00.000Z")["reflections"][1]["base"].as_str().unwrap().to_owned();
+		inputs.scenes.push(scene(1, &base, "Answered", &[]));
+		let later = since(&inputs, "2026-11-01T07:16:00.000Z");
+		assert_eq!(later.reflections, Some(at("2026-10-29T16:01:00.000Z")), "the next oldest");
+		assert_eq!(later.prompts, Some(at("2026-11-01T07:16:00.000Z")), "from the end of its wait");
+		inputs.transcripts.push(transcript("transcript-n1-1.json"));
+		let mut heard = |taken: &str| {
+			inputs.transcripts[0].taken_at = String::from(taken);
+			since(&inputs, "2026-11-03T00:00:00.000Z").prompts
+		};
+		assert_eq!(heard("2026-10-30T07:10:00.000Z"), Some(at("2026-10-30T07:16:00.000Z")), "heard before it was sent");
+		assert_eq!(heard("2026-10-31T09:00:00.000Z"), Some(at("2026-10-31T09:00:00.000Z")), "from when its note was heard");
+		assert_eq!(heard("2026-11-02T09:00:00.000Z"), Some(at("2026-11-01T07:16:00.000Z")), "heard after its wait ran out");
+		inputs.dramas.push(drama(2, "drama-20261030T071503120Z"));
+		assert_eq!(since(&inputs, "2026-11-01T07:16:00.000Z").prompts, None);
 	}
 
 	/// D3 (paulgsc/some-ui epic #2368): a prompt waits no longer on a note the
