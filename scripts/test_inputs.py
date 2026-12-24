@@ -261,7 +261,7 @@ class Tests(unittest.TestCase):
             self.assertIn(f'--stage {name} "$RUNNER_TEMP/stage"\n', job)
             self.assertIn("working-directory: ${{ runner.temp }}/stage\n", job)
         self.assertIn("      rust: ${{ steps.slow.outputs.rust }}\n", text)
-        job = text.split("\n  rust_ci:\n", 1)[1].split("\n\n  infra_ci:\n", 1)[0]
+        job = text.split("\n  rust_ci:\n", 1)[1].split("\n\n  infra_ci:\n", 1)[0] + "\n"
         self.assertIn("    if: needs.determine_jobs.outputs.rust == 'true'\n", job)
         self.assertLess(job.index("run: python3 scripts/test_inputs.py --strip rust\n"), job.index("cargo "), "before anything is built")
         self.assertIn("run: cargo test --workspace --exclude envctl --verbose\n", job)
