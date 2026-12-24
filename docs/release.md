@@ -182,20 +182,28 @@ per CLAUDE.md, "Drift is loud, not silent".
   branch), no check failed, and under 90 minutes old. Any other image that
   moved, a third-party release open (RL8), a main that moved, or a failed or
   stuck release is formed again at once, with the newest render in it. A
-  render alone, as all a release would move, is not proposed, formed again or
-  armed while a server image is being published: home would deploy twice in a
-  row. Nothing records what waits (RL2): it is still Docker Hub's newest, and
-  each thing it waits on starts a run that reads it again: the release's merge
-  (`push`), a failed check of it (`workflow_run`), the publish's end (its
+  release of render alone gives way: it is not proposed or formed again, and
+  one already open is disarmed, while a server image is being published (home
+  would deploy twice in a row) or another pull request that is not a draft has
+  been armed to auto-merge for under 90 minutes (each merge puts the others
+  behind main and restarts their checks). A release that moves anything else
+  never gives way. Nothing records what waits (RL2): it is still Docker Hub's
+  newest, and each thing it waits on starts a run that reads it again: any
+  merge to main (`push`, which also forms again an open release main has
+  passed), a failed check of it (`workflow_run`), the publish's end (its
   `release` job). A failed release with nothing newer is left to be re-run,
   since forming the same set again would loop. To send a render that must not
-  wait, close the open release and dispatch `release-lock.yml`. **Gaps:** a
-  release someone closes, one that is stuck, one main has passed, and one
-  failed by a cancelled check or by `PR gate` alone (no workflow run failed)
-  wait for the next publish or dispatch, and render's moves the last only once
-  it is 90 minutes old. So does a render that waited for a publish someone
-  cancelled. Without a `RELEASE_BOT_TOKEN` neither the merge nor a failed
-  check starts a run, so what waited does too.
+  wait, close the open release, disarm the pull request it gives way to, and
+  dispatch `release-lock.yml`. **Gaps:** a release someone closes, one that is
+  stuck, and one failed by a cancelled check or by `PR gate` alone (no
+  workflow run failed) wait for the next publish or dispatch, and render's
+  moves the last only once it is 90 minutes old. So does a render that waited
+  for a publish someone cancelled, or for a pull request then closed, disarmed
+  or stuck. A pull request armed after a release of render alone is put behind
+  main once, unless a run comes first. A third-party release is still replaced
+  by render alone, armed, whatever is on its way (RL8). Without a
+  `RELEASE_BOT_TOKEN` neither the release's merge nor a failed check starts a
+  run, so what waited does too.
 
 ## Constraints
 
@@ -288,11 +296,11 @@ render carries its own stage slice. kokoro writes both labels empty.
   A daily schedule asks whether one is due by git alone, outside the
   release job's concurrency group, and stops there when it is not: no
   registry read, no pull request, and no queued run cancelled. So a
-  scheduled day with nothing due reconciles nothing: an open release pull
-  request that main has since passed waits for the next publish or dispatch
-  run to form or close it. A forced refresh made when none is due is closed
-  by the next run with no app moves (a publish's, a dispatch, or the one a
-  failed check of it starts, RL13), so force one only to merge it then. "Due" means no third-party line moved, not that no
+  scheduled day with nothing due reconciles nothing: the merge that passed an
+  open release pull request has already started the run that forms or closes
+  it (RL13). A forced refresh made when none is due is closed
+  by the next run with no app moves (any merge to main, a publish, a
+  dispatch, or a failed check of it starts one, RL13), so force one only to merge it then. "Due" means no third-party line moved, not that no
   refresh ran: a refresh that finds every digest the same commits nothing,
   so the next runs read the registries again until one moves, and an
   unreadable registry on such a day fails the run, as RL2's runs fail

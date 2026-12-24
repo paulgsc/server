@@ -34,10 +34,11 @@
 # request. A dispatch with `third_party` forces one.
 #
 # A newer render alone does not restart a release in its checks, and is not
-# proposed while a server image is publishing (RL13, #1739; `release_lock.py
-# --leaves-open` decides). Nothing remembers it: the release's merge (`push`),
-# a failed check of it (`workflow_run`) and the publish's end (its `release`
-# job) each start a run, which reads it from Docker Hub again.
+# proposed while a server image is publishing or another pull request is armed
+# to merge (RL13, #1739; `release_lock.py --leaves-open` decides). Nothing
+# remembers it: any merge to main (`push`), a failed check of the release
+# (`workflow_run`) and the publish's end (its `release` job) each start a run,
+# which reads it from Docker Hub again.
 #
 # A pull request opened with the default GITHUB_TOKEN gets its checks in an
 # approval-required state (docs/assurance.md, "A pull request the image bot …
@@ -64,10 +65,10 @@ on:
   # Whether a third-party refresh is due (C347): daily, git alone unless it is.
   schedule:
     - cron: '17 11 * * *'
-  # A release merged: form the next, if a render waited for it (RL13).
+  # Anything merged: a render may have waited for it (RL13), and an open
+  # release is now behind main, which the ruleset never merges.
   push:
     branches: [main]
-    paths: ['deploy/home/release.json']
   # A check of the release failed: a newer render that waited may be its fix.
   # The workflows gate-verdict.yml hears (`release_lock.py --self-test`).
   workflow_run:
@@ -185,7 +186,8 @@ jobs:
               if [ "$(git rev-parse origin/main)" = "$formed_on" ]; then
                 echo "::notice::Left as it is: $left."
                 echo "changed=left" >> "$GITHUB_OUTPUT"
-                case "$left" in "publishing: "*) ;; *) echo "arm=true" >> "$GITHUB_OUTPUT" ;; esac
+                case "$left" in "waiting: "*) arm=false ;; *) arm=true ;; esac
+                echo "arm=$arm" >> "$GITHUB_OUTPUT"
                 exit 0
               fi
               echo "main moved while the release formed; forming it again (attempt $attempt)."
@@ -227,14 +229,24 @@ jobs:
           if [ -n "$number" ]; then
             gh pr close "$number" --comment "main's release already names the newest published image of everything it follows (release-lock.yml)."
           fi
-      # As every run that forms one does (RL6): an earlier run may have pushed
-      # it and failed before arming it, and unarmed it would never merge.
-      - name: Ask for auto-merge on the release left as it is
-        if: steps.reconcile.outputs.arm == 'true'
+      # Armed as every run that forms one arms it (RL6): an earlier run may have
+      # pushed it and failed before that, and unarmed it would never merge.
+      # Disarmed while it gives way to a publish or a pull request (RL13).
+      - name: Arm the release left as it is, or disarm one that gives way
+        if: steps.reconcile.outputs.changed == 'left'
+        env:
+          ARM: ${{ steps.reconcile.outputs.arm }}
         run: |
           set -euo pipefail
-          number=$(gh pr list --head "$RELEASE_BRANCH" --state open --json number,isCrossRepository --jq 'map(select(.isCrossRepository | not))[0].number // empty')
-          [ -z "$number" ] || gh pr merge --auto --squash "$number"
+          open=$(gh pr list --head "$RELEASE_BRANCH" --state open --json number,isCrossRepository,autoMergeRequest --jq 'map(select(.isCrossRepository | not))[0] | values | "\(.number) \(.autoMergeRequest != null)"')
+          read -r number armed <<< "$open"
+          if [ -z "$number" ]; then
+            echo "No release is open."
+          elif [ "$ARM" = true ]; then
+            gh pr merge --auto --squash "$number"
+          elif [ "$armed" = true ]; then
+            gh pr merge --disable-auto "$number"
+          fi
       - name: Open the release pull request and ask for auto-merge
         if: steps.reconcile.outputs.changed == 'true'
         env:
