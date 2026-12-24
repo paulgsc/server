@@ -130,7 +130,7 @@ where
 			.main_sender
 			.broadcast(event)
 			.await
-			.map(|res| res.is_some() as usize)
+			.map(|_pushed_out| self.total_receivers())
 			.map_err(|e| TransportError::BroadcastFailed(e.to_string()))
 	}
 
@@ -221,7 +221,7 @@ mod tests {
 		let mut rx2 = transport.subscribe().await;
 		let mut rx3 = transport.subscribe().await;
 
-		transport.broadcast(42).await.unwrap();
+		assert_eq!(transport.broadcast(42).await.unwrap(), 3);
 
 		assert_eq!(rx1.recv().await.unwrap(), 42);
 		assert_eq!(rx2.recv().await.unwrap(), 42);

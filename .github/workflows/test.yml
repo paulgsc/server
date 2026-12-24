@@ -83,6 +83,14 @@ jobs:
             !**.md
             !**.mdx
 
+      # A move of it alone does not run rust_ci: the next change to Rust meets it.
+      - name: Read which NATS home runs
+        id: nats
+        run: |
+          set -euo pipefail
+          image=$(jq -er '.services.nats.image' deploy/home/release.json)
+          echo "image=$image" >> "$GITHUB_OUTPUT"
+
       - name: Detect Formatting-related changes
         id: format
         uses: technote-space/get-diff-action@v6
@@ -107,6 +115,7 @@ jobs:
       infra: ${{ steps.infra.outputs.diff != '' }}
       database_copy: ${{ steps.slow.outputs.database_copy }}
       render_worker: ${{ steps.slow.outputs.render_worker }}
+      nats_image: ${{ steps.nats.outputs.image }}
 
   rust_ci:
     runs-on: ubuntu-latest
@@ -114,10 +123,10 @@ jobs:
     if: needs.determine_jobs.outputs.rust == 'true'
     env:
       DATABASE_URL: sqlite://${{ github.workspace }}/test.db
-    # For some-transport's tests alone (#1751): home's version of it.
+    # For some-transport's tests alone (#1751): the image home runs, by digest.
     services:
       nats:
-        image: nats:2.15
+        image: ${{ needs.determine_jobs.outputs.nats_image }}
         ports:
           - 4222:4222
     steps:

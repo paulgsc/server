@@ -309,6 +309,12 @@ mod tests {
 		RUNTIME.block_on(test);
 	}
 
+	/// Waits for `event`, 2 s at most. The tests run side by side on one server,
+	/// so one that listens to everyone hears the others' too, and passes over them.
+	async fn hears(receiver: &mut TransportReceiver<TestEvent, NatsReceiver<TestEvent>>, event: &TestEvent) {
+		timeout(Duration::from_secs(2), async { while receiver.recv().await.unwrap() != *event {} }).await.unwrap();
+	}
+
 	/// What everyone who subscribed with `subscribe` hears.
 	async fn send_to_all(transport: &NatsTransport<TestEvent>, event: &TestEvent) {
 		transport.send_to_subject(NatsTransport::<TestEvent>::BROADCAST_SUBJECT, event.clone()).await.unwrap();
@@ -463,11 +469,8 @@ mod tests {
 		assert!(matches!(transport.broadcast(event.clone()).await, Err(TransportError::InvalidOperation(_))));
 
 		// Both receivers should get the message
-		let received1 = timeout(Duration::from_secs(2), r1.recv()).await.expect("Timeout on r1").expect("Failed to receive on r1");
-		assert_eq!(received1, event);
-
-		let received2 = timeout(Duration::from_secs(2), r2.recv()).await.expect("Timeout on r2").expect("Failed to receive on r2");
-		assert_eq!(received2, event);
+		hears(&mut r1, &event).await;
+		hears(&mut r2, &event).await;
 	}
 
 	#[tokio::test]
@@ -510,8 +513,7 @@ mod tests {
 
 		send_to_all(&transport, &event).await;
 
-		let received = timeout(Duration::from_secs(2), receiver.recv()).await.expect("Timeout").expect("Failed to receive");
-		assert_eq!(received, event);
+		hears(&mut receiver, &event).await;
 	}
 
 	#[tokio::test]
@@ -559,8 +561,7 @@ mod tests {
 
 		send_to_all(&transport, &event).await;
 
-		let received = timeout(Duration::from_secs(2), receiver.recv()).await.expect("Timeout").expect("Failed to receive");
-		assert_eq!(received, event);
+		hears(&mut receiver, &event).await;
 	}
 
 	#[tokio::test]
@@ -578,8 +579,7 @@ mod tests {
 
 		send_to_all(&transport, &event).await;
 
-		let received = timeout(Duration::from_secs(2), receiver.recv()).await.expect("Timeout").expect("Failed to receive");
-		assert_eq!(received, event);
+		hears(&mut receiver, &event).await;
 	}
 
 	#[test]
@@ -598,8 +598,7 @@ mod tests {
 
 			send_to_all(&transport, &event).await;
 
-			let received = timeout(Duration::from_secs(2), receiver.recv()).await.expect("Timeout").expect("Failed to receive");
-			assert_eq!(received, event);
+			hears(&mut receiver, &event).await;
 		});
 	}
 
@@ -610,7 +609,7 @@ mod tests {
 		let client = transport.client();
 
 		// Verify we can use the client directly
-		let result = client.publish("test.subject".to_string(), "test".into()).await;
+		let result = client.publish("test.client-getter".to_string(), "test".into()).await;
 		assert!(result.is_ok());
 	}
 

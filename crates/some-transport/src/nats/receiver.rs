@@ -134,12 +134,10 @@ mod tests {
 
 		let mut bytes = Vec::new();
 		test_event.encode(&mut bytes).unwrap();
-		client.publish("test.subject", bytes.into()).await.ok();
+		client.publish("test.subject", bytes.into()).await.unwrap();
 
-		// Give it time to arrive
-		tokio::time::sleep(tokio::time::Duration::from_millis(100)).await;
-
-		assert_eq!(transport_rx.recv().await.unwrap(), test_event);
+		let received = tokio::time::timeout(std::time::Duration::from_secs(2), transport_rx.recv()).await.unwrap();
+		assert_eq!(received.unwrap(), test_event);
 	}
 
 	#[tokio::test]
@@ -151,11 +149,9 @@ mod tests {
 		let mut transport_rx = TransportReceiver::new(receiver);
 
 		// Send invalid data
-		client.publish("test.subject.bad", "invalid data".into()).await.ok();
+		client.publish("test.subject.bad", "invalid data".into()).await.unwrap();
 
-		tokio::time::sleep(tokio::time::Duration::from_millis(100)).await;
-
-		let result = transport_rx.recv().await;
+		let result = tokio::time::timeout(std::time::Duration::from_secs(2), transport_rx.recv()).await.unwrap();
 		assert!(result.is_err());
 		if let Err(TransportError::DeserializationError(_)) = result {
 			// Expected error type

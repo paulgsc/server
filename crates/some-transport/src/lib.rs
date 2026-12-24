@@ -40,9 +40,10 @@
 //!         .await
 //!         .unwrap();
 //!     
-//!     let mut rx = transport.subscribe().await;
+//!     // `broadcast` is refused here: say which subject.
+//!     let mut rx = transport.subscribe_to_subject("greetings").await;
 //!     
-//!     transport.broadcast("Hello!".to_string()).await.ok();
+//!     transport.send_to_subject("greetings", "Hello!".to_string()).await.unwrap();
 //!     
 //!     if let Ok(msg) = rx.recv().await {
 //!         println!("Received: {}", msg);
