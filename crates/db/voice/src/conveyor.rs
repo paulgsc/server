@@ -40,8 +40,9 @@
 //!   [`crate::delete::CONVEYOR_HISTORY`] among what went).
 //! - **Written only by `POST /voice-notes/:id/station`** (`file_host`'s
 //!   `handlers::voice`), and by the mailbox poller when the routine answers
-//!   a pickup ([`pick_up`], CONVEYOR3 paulgsc/some-ui#2875): the same
-//!   [`advance`], from the ready move the answer names by number.
+//!   a pickup ([`pick_up`], CONVEYOR3 paulgsc/some-ui#2875) or no run did
+//!   before the pickup left the mailbox ([`put_back`], paulgsc/server#1706):
+//!   the same [`advance`], from the ready move named by number.
 
 use crate::{instant, VoiceError};
 use serde::Serialize;
@@ -108,6 +109,7 @@ pub struct Asked {
 	labels: Option<Vec<String>>,
 	comment: Option<String>,
 	issue: Option<String>,
+	unpicked: bool,
 }
 
 /// What a request said a move is, unchecked.
@@ -213,6 +215,7 @@ pub fn ask(said: &Said<'_>, now: &str) -> Result<Asked, Vec<(&'static str, &'sta
 			labels,
 			comment: comment.map(str::to_owned),
 			issue: said.issue.map(str::to_owned),
+			unpicked: false,
 		}),
 		_ => Err(refused),
 	}
@@ -228,7 +231,7 @@ pub struct Move {
 	pub from: Station,
 	/// Where it went.
 	pub to: Station,
-	/// When the owner moved it.
+	/// When it was moved.
 	pub at: String,
 	/// The take's labels from this move on, or `None` when it left them.
 	pub labels: Option<Vec<String>>,
@@ -236,6 +239,8 @@ pub struct Move {
 	pub comment: Option<String>,
 	/// The issue a pickup filed the take as.
 	pub issue: Option<String>,
+	/// Whether home made it, as no run picked the take up ([`put_back`]).
+	pub unpicked: bool,
 	/// When home recorded it.
 	pub stored_at: String,
 }
@@ -310,8 +315,8 @@ async fn holds_take(conn: &mut SqliteConnection, subject: &str, note_id: &str) -
 
 async fn history(conn: &mut SqliteConnection, subject: &str, note_id: &str) -> Result<Vec<Move>, VoiceError> {
 	sqlx::query!(
-		"SELECT seq, from_station, to_station, moved_at, labels, comment, issue, stored_at
-		 FROM studio_take_move WHERE subject_id = ?1 AND note_id = ?2 ORDER BY seq",
+		r#"SELECT seq, from_station, to_station, moved_at, labels, comment, issue, unpicked AS "unpicked!: bool", stored_at
+		 FROM studio_take_move WHERE subject_id = ?1 AND note_id = ?2 ORDER BY seq"#,
 		subject,
 		note_id
 	)
@@ -327,6 +332,7 @@ async fn history(conn: &mut SqliteConnection, subject: &str, note_id: &str) -> R
 			labels: labels_of(row.labels.as_deref())?,
 			comment: row.comment,
 			issue: row.issue,
+			unpicked: row.unpicked,
 			stored_at: row.stored_at,
 		})
 	})
@@ -362,8 +368,16 @@ pub async fn advance(conn: &mut SqliteConnection, subject: &str, note_id: &str, 
 	if let Some(newest) = moves.last() {
 		// A retry of the move that became the newest: it named the move
 		// before it, and says the same.
-		let same = (newest.seq - 1, newest.from, newest.to, &newest.at, &newest.labels, &newest.comment, &newest.issue)
-			== (asked.seq, asked.from, asked.to, &asked.at, &asked.labels, &asked.comment, &asked.issue);
+		let same = (
+			newest.seq - 1,
+			newest.from,
+			newest.to,
+			&newest.at,
+			&newest.labels,
+			&newest.comment,
+			&newest.issue,
+			newest.unpicked,
+		) == (asked.seq, asked.from, asked.to, &asked.at, &asked.labels, &asked.comment, &asked.issue, asked.unpicked);
 		if same {
 			return Ok(Advanced::Unchanged(TakeStation::of(note_id, moves)));
 		}
@@ -379,8 +393,8 @@ pub async fn advance(conn: &mut SqliteConnection, subject: &str, note_id: &str, 
 	let labels = asked.labels.as_ref().map(|labels| serde_json::Value::from(labels.clone()).to_string());
 	let (from, to) = (asked.from.as_str(), asked.to.as_str());
 	sqlx::query!(
-		"INSERT INTO studio_take_move (subject_id, note_id, seq, from_station, to_station, moved_at, labels, comment, issue, stored_at)
-		 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+		"INSERT INTO studio_take_move (subject_id, note_id, seq, from_station, to_station, moved_at, labels, comment, issue, stored_at, unpicked)
+		 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
 		subject,
 		note_id,
 		seq,
@@ -390,7 +404,8 @@ pub async fn advance(conn: &mut SqliteConnection, subject: &str, note_id: &str, 
 		labels,
 		asked.comment,
 		asked.issue,
-		now
+		now,
+		asked.unpicked
 	)
 	.execute(&mut *conn)
 	.await?;
@@ -402,6 +417,7 @@ pub async fn advance(conn: &mut SqliteConnection, subject: &str, note_id: &str, 
 		labels: asked.labels.clone(),
 		comment: asked.comment.clone(),
 		issue: asked.issue.clone(),
+		unpicked: asked.unpicked,
 		stored_at: now.to_owned(),
 	});
 	Ok(Advanced::Moved(TakeStation::of(note_id, moves)))
@@ -441,6 +457,41 @@ pub async fn pick_up(conn: &mut SqliteConnection, subject: &str, note_id: &str, 
 		labels: None,
 		comment: None,
 		issue: Some(issue.to_owned()),
+		unpicked: false,
+	};
+	advance(conn, subject, note_id, &asked, now).await.map(Some)
+}
+
+/// Moves `subject`'s take `note_id` back to cooking, as no run picked it up.
+///
+/// It leaves the ready-for-pickup move numbered `seq`, whose pickup the
+/// mailbox let go (paulgsc/server#1706), and home records it at `now`. It is [`advance`] with that move as the one the mover saw, as
+/// [`pick_up`] is: a take the owner moved since is [`Advanced::Stale`] and
+/// left where they put it. The move is marked [`Move::unpicked`], keeps the
+/// take's labels and has no comment: those are the owner's. `None`, writing
+/// nothing, when `seq` is no move's number.
+///
+/// Run it in a `BEGIN IMMEDIATE` transaction, as [`advance`].
+///
+/// # Errors
+/// Any `sqlx` failure, or a stored move that does not read back; nothing is
+/// written then.
+pub async fn put_back(conn: &mut SqliteConnection, subject: &str, note_id: &str, seq: i64, now: &str) -> Result<Option<Advanced>, VoiceError> {
+	if seq < 1 {
+		return Ok(None);
+	}
+	let Some(at) = instant(now) else {
+		return Ok(None);
+	};
+	let asked = Asked {
+		seq,
+		from: Station::ReadyForPickup,
+		to: Station::Cooking,
+		at,
+		labels: None,
+		comment: None,
+		issue: None,
+		unpicked: true,
 	};
 	advance(conn, subject, note_id, &asked, now).await.map(Some)
 }
@@ -465,6 +516,8 @@ pub struct AtStation {
 	pub labels: Vec<String>,
 	/// The issue it was filed as, once picked up.
 	pub issue: Option<String>,
+	/// Whether home moved it here, as no run picked it up ([`put_back`]).
+	pub unpicked: bool,
 }
 
 /// The most takes [`at_station`] answers.
@@ -500,7 +553,7 @@ pub async fn at_station(conn: &mut SqliteConnection, subject: &str, station: Sta
 	.fetch_one(&mut *conn)
 	.await?;
 	let rows = sqlx::query!(
-		r#"SELECT newest.note_id AS "note_id!", newest.seq AS "seq!: i64", note.of_ref AS "of_ref!", note.recorded_at AS "recorded_at!", newest.moved_at AS "moved_at!", newest.issue,
+		r#"SELECT newest.note_id AS "note_id!", newest.seq AS "seq!: i64", note.of_ref AS "of_ref!", note.recorded_at AS "recorded_at!", newest.moved_at AS "moved_at!", newest.issue, newest.unpicked AS "unpicked!: bool",
 		          (SELECT labelled.labels FROM studio_take_move labelled
 		           WHERE labelled.subject_id = newest.subject_id AND labelled.note_id = newest.note_id AND labelled.labels IS NOT NULL
 		           ORDER BY labelled.seq DESC LIMIT 1) AS "labels?: String"
@@ -530,6 +583,7 @@ pub async fn at_station(conn: &mut SqliteConnection, subject: &str, station: Sta
 				moved_at: Some(row.moved_at),
 				seq: row.seq,
 				issue: row.issue,
+				unpicked: row.unpicked,
 			})
 		})
 		.collect::<Result<Vec<_>, VoiceError>>()?;
@@ -596,6 +650,7 @@ async fn in_the_oven(conn: &mut SqliteConnection, subject: &str) -> Result<(Vec<
 		seq: 0,
 		labels: Vec::new(),
 		issue: None,
+		unpicked: false,
 	})
 	.collect();
 	Ok((takes, total))
@@ -603,7 +658,7 @@ async fn in_the_oven(conn: &mut SqliteConnection, subject: &str) -> Result<(Vec<
 
 #[cfg(test)]
 mod tests {
-	use super::{advance, ask, at_station, pick_up, station, Advanced, Asked, Said, Station, AT_STATION};
+	use super::{advance, ask, at_station, pick_up, put_back, station, Advanced, Asked, Said, Station, AT_STATION};
 	use sqlx::{sqlite::SqlitePoolOptions, SqlitePool};
 
 	static MIGRATOR: sqlx::migrate::Migrator = sqlx::migrate!("../../../migrations");
@@ -1093,6 +1148,41 @@ mod tests {
 		assert_eq!(tables().fetch_one(&pool).await.unwrap(), 3, "and leaves it as it was");
 	}
 
+	/// paulgsc/server#1706: home's own move back is marked, made only from the
+	/// take's newest ready move, and once made its migration's down refuses,
+	/// since dropping the mark would leave the move reading as the owner's.
+	#[tokio::test]
+	async fn home_puts_a_take_back_only_from_its_newest_ready_move_and_marks_it() {
+		const BEFORE_UNPICKED: i64 = 20_261_220_000_300;
+		let pool = pool().await;
+		take(&pool, A, "t1", "then").await;
+		go(&pool, A, "t1", &asked(0, "in-the-oven", "ready-for-pickup", NOW)).await;
+		let mut conn = pool.acquire().await.unwrap();
+		assert_eq!(put_back(&mut conn, A, "t1", 0, NOW).await.unwrap(), None);
+		assert_eq!(put_back(&mut conn, B, "t1", 1, NOW).await.unwrap(), Some(Advanced::NotHeld));
+		drop(conn);
+		MIGRATOR.undo(&pool, BEFORE_UNPICKED).await.unwrap();
+		MIGRATOR.run(&pool).await.unwrap();
+
+		let mut conn = pool.acquire().await.unwrap();
+		let Some(Advanced::Moved(back)) = put_back(&mut conn, A, "t1", 1, NOW).await.unwrap() else {
+			panic!("not moved");
+		};
+		assert_eq!((back.station, back.seq), (Station::Cooking, 2));
+		assert_eq!(back.history.iter().map(|step| step.unpicked).collect::<Vec<_>>(), [false, true]);
+		let (listed, _) = at_station(&mut conn, A, Station::Cooking).await.unwrap();
+		assert!(listed[0].unpicked);
+		assert!(matches!(put_back(&mut conn, A, "t1", 1, NOW).await.unwrap(), Some(Advanced::Unchanged(_))), "once");
+		drop(conn);
+		assert!(MIGRATOR.undo(&pool, BEFORE_UNPICKED).await.is_err());
+
+		go(&pool, A, "t1", &asked(2, "cooking", "ready-for-pickup", NOW)).await;
+		let mut conn = pool.acquire().await.unwrap();
+		assert_eq!(put_back(&mut conn, A, "t1", 1, NOW).await.unwrap(), Some(Advanced::Stale(Station::ReadyForPickup, 3)));
+		let (listed, _) = at_station(&mut conn, A, Station::ReadyForPickup).await.unwrap();
+		assert!(!listed[0].unpicked, "the owner's move after it carries no mark");
+	}
+
 	#[tokio::test]
 	async fn the_table_holds_exactly_its_described_columns() {
 		let pool = pool().await;
@@ -1112,7 +1202,8 @@ mod tests {
 				"labels",
 				"comment",
 				"issue",
-				"stored_at"
+				"stored_at",
+				"unpicked"
 			]
 		);
 	}

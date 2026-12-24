@@ -419,7 +419,7 @@
       "values": [],
       "delimiter": null,
       "secret": false,
-      "help": "Days a file stays live in the mailbox before home archives it. At least 30, the mailbox's own floor",
+      "help": "Days a file stays live in the mailbox before home archives it. At least 30, the mailbox's own floor. What the owner said or wrote goes after 30 whatever this says, except a note on an episode",
       "required_when": null,
       "bounds": {
         "min": 30.0,
