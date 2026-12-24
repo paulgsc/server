@@ -2545,7 +2545,9 @@ nowhere is marked as such and belongs to review.
     that drops or changes anything held is a `409`. None of them holds
     audio: a take or a note is named by id (invariant 23). All are read
     only by their own subject (`GET /rust-weeks/:id/record`,
-    `GET /rust-round-log/sessions[/:id]`; another subject's week is a `404`),
+    `GET /rust-round-log/sessions[/:id]`, and `GET /rust-round-log/played`,
+    which names each card, note id and paste's moment they hold, once, and
+    none of what was picked or pasted; another subject's week is a `404`),
     counted by `GET /subjects/me/kept` (invariant 33; a draft is not counted),
     never updated, and deleted only with the account, by the triggers and
     the sweep; a draft alone is also replaced, and deleted once its week is
