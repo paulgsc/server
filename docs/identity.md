@@ -211,6 +211,7 @@ above the button that deletes (invariant 22):
 | Studio's ideas, their marks and the lists they pick from | `idea_revision`, `idea_answer`, `idea_furnishing`, `idea_set_aside`, `idea_list_mark` |
 | Studio's finished videos, queued to be made | `studio_video_queued` |
 | Korean's word sets and reading records | `korean_entry` |
+| What the phone noted around each study session: its stops and why, how it was opened after, and the owner's answers at its end | `session_note` |
 | Written reflections | `written_reflection` |
 | Clock's records: what the owner told Clock, the shifts, events and notes they gave it, the plans it made, the tunes the owner decided, the modes they set, the routine steps they marked done or skipped, their answers to the changes Clock proposed, the next alarm their phone's clock will ring, which apps they had in front and for how long, the practices Clock offered them and when, and each version of their tree of modes, with the names they gave each | `clock_record` |
 | Drama prompts | `drama_prompt` |
@@ -1068,7 +1069,8 @@ nowhere is marked as such and belongs to review.
       `run-jobs-*` records for the poller's subject (invariant 24), and by
       the poller's Jobs index (`mailbox::index`), which reads `brief`: its
       digests, and the decisions and scouts files only Drive held that the
-      routine put back there once, by name, and takes when home last took in one of
+      routine put back there once, by name, and `outcome`, the outcomes and
+      applications the mail pass read, and takes when home last took in one of
       those (`jobs_as_of`) from them alone, so a list of Drive's takes
       arriving moves no index; and by its reflections index
       (`mailbox::index::reflections`), which reads `scene` and `drama`; and
@@ -1168,11 +1170,12 @@ nowhere is marked as such and belongs to review.
       and never of a note but a Jobs note the owner set aside before it was
       filed (`voice_note_set_aside`, invariant 23, read again in the
       transaction that files it). Each carries home's verdict on it
-      (`voice_transcript_verdict`, paulgsc/server#908); and a `rust-round`
-      or `interview` take home found silent, or every attempt failed on
+      (`voice_transcript_verdict`, paulgsc/server#908); and one of any of
+      these kinds home found silent, or every attempt failed on
       while no model has heard it, is filed too, with no text, no words and
-      no language beside its `nothing_said` or `failed` verdict, so the
-      week's routine stops waiting for it. All as `transcript-<note>-<n>.json` in
+      no language beside its `nothing_said` or `failed` verdict, so no
+      routine waits for words that never come (paulgsc/server#1669; a silence
+      kept before verdicts were is filed as `nothing_said`, and none is stored). All as `transcript-<note>-<n>.json` in
       `some-ui.voice-transcript/1`: the note's id, what it was said for and
       which one, when it was recorded, the text, its language and model, and
       when home heard it. That is text; nothing in it points at audio, and the
@@ -1203,7 +1206,8 @@ nowhere is marked as such and belongs to review.
       `mailbox_outgoing` that the mailbox took, and the decisions and scouts
       files only Drive held that the routine put back in `brief` once
       (`mailbox_item`; the mailbox's MB2 backfill, which it takes only under a
-      name dated before 2026-11-04, paulgsc/some-ui#2393). The index is a view of those records, not a record
+      name dated before 2026-11-04, paulgsc/some-ui#2393), and the outcomes and
+      applications the mail pass read (`mailbox_item`, folder `outcome`). The index is a view of those records, not a record
       (owner, 2026-10-31,
       https://github.com/paulgsc/server/issues/509#issuecomment-6547096403):
       no table here holds it, not `mailbox_outgoing`, `mailbox_handed` or
@@ -1219,8 +1223,16 @@ nowhere is marked as such and belongs to review.
       each track's free slots, the files no digest has read with the event
       and scout ids in them already taken in, each voice note still waited
       on by its file name, the phone's id for it and its newest transcript's
-      name and hash, and the fingerprints already picked or named. No file's
-      body beyond those fields, no note's words, and nothing that is or
+      name and hash, the fingerprints already picked or named, and
+      `applications` (paulgsc/some-ui#4295; the owner's yes of 2026-12-23), so
+      no routine needs a decisions file the mailbox has archived: for the last
+      150 days, each pick taken (its digest day, id, fingerprint, company,
+      title and place, the decision that stands and what its debrief said came
+      of it), each outcome recorded on the phone and the answer that stands
+      for each next step; for good, the id of each outcome read from mail that
+      was taken back; and how the scores did, as counts by track and tenth,
+      with no job named. No file's body beyond those fields, no note's words,
+      no reason for a no, and nothing that is or
       points at audio; the mailbox refuses a body that carries audio or a
       Drive link. It is put only when something it counts has arrived, the
       owner has deleted a Jobs note or an open pick has lapsed since the last one the mailbox answered, never
@@ -1300,14 +1312,15 @@ nowhere is marked as such and belongs to review.
       mailbox held them (they must match the listing's SHA-256), its hash,
       size, sequence number, when it was first put and when home stored it.
       Read only by the poller, to put a file back when the routine asks, to
-      ask again for a written reflection or drama prompt whose ask heard no
+      ask again for a file of the five kinds below whose ask heard no
       answer, and, by name and when it was stored only, for the reflections
       index to leave out a reflection, prompt or list of opened lessons home
       archived.
     - `mailbox_archive_answer`, written only by the poller with the archive
       token (invariant 21): the mailbox's answer each time home asked it to
-      drop a written reflection or a drama prompt home holds in
-      `mailbox_archive` (`archived`,
+      drop a written reflection, a drama prompt, a note on an episode, a
+      pickup or its answer home
+      holds in `mailbox_archive` (`archived`,
       `unchanged`, `mismatch`, `refused` or `gone`), and when. Any answer is
       final, as a hand-off's is.
 
@@ -1327,14 +1340,19 @@ nowhere is marked as such and belongs to review.
     `a_held_name_is_not_kept_twice`, `a_filed_name_is_not_filed_twice`,
     `no_row_is_ever_updated`, `nothing_is_kept_for_a_subject_with_no_account`,
     `the_copy_leaves_with_the_account`,
-    `only_heard_transcripts_wait_to_be_filed_oldest_first`,
+    `transcripts_wait_to_be_filed_oldest_first`,
     `each_transcript_of_a_note_takes_the_next_number_once`,
     `a_session_is_due_again_only_once_an_event_of_it_arrives_after_its_log`,
     `a_refused_session_moves_the_mark_and_is_due_again_only_with_a_new_event`,
     `the_due_query_reads_only_what_arrived_after_the_mark`,
     `the_jobs_index_counts_what_the_mailbox_took_and_its_time_is_the_newest_of_those`,
-    `the_reflections_index_counts_what_the_mailbox_took_and_its_time_is_the_newest_of_those`
+    `the_reflections_index_counts_what_the_mailbox_took_and_its_time_is_the_newest_of_those`,
+    `the_jobs_index_counts_the_mail_pass_outcomes_and_applications_alone`
     and `a_note_set_aside_leaves_what_the_routines_read`;
+    `mailbox::index::applications`'s
+    `the_lists_go_back_a_hundred_and_fifty_days_and_no_further`,
+    `none_of_the_owners_words_are_sent_nor_why_they_said_no` and
+    `an_entry_the_mailbox_would_refuse_is_left_out_and_its_file_named`;
     `mailbox::index`'s
     `the_same_rows_give_the_same_bytes_in_a_fixed_order`,
     `a_waiting_note_carries_its_id_and_its_newest_transcript_and_a_done_one_is_gone`,
@@ -1396,30 +1414,42 @@ nowhere is marked as such and belongs to review.
     not the record (owner, 2026-10-23). With `MAILBOX_ARCHIVE_TOKEN` (the
     Worker's `archive` role, a token apart from `MAILBOX_TOKEN`), each pass
     of `file_host`'s `mailbox` poller takes the files live in any folder for
-    `MAILBOX_ARCHIVE_DAYS` (at least 30, the mailbox's own floor), at most
-    `ITEMS_PER_PASS` of them, in every folder but `index`, `pickup`,
-    `picked` and `outcome` (`mailbox::pass::ARCHIVES`; a pickup, its answer
-    and an outcome read in mail stay live in the mailbox until archiving
-    them is decided). For each it reads the bytes, checks them
+    long enough, at most `ITEMS_PER_PASS` of them, in every folder but five
+    (`mailbox::pass::ARCHIVES`): `index`, a view home computes again; `outcome`,
+    read in mail, which stays live in the mailbox until archiving it is
+    decided; `snips`, which home keeps no copy of (paulgsc/some-ui C946); and
+    the deploy relay's `deploy` and `deployed`, which are envctl's, not
+    `file_host`'s. Long
+    enough is 30 days, the mailbox's own floor, for what the owner said or
+    wrote (`transcript`, `reflection`, `prompt`, `pickup` and
+    its answer in `picked`; the owner, 2026-12-23, paulgsc/server#850), and
+    `MAILBOX_ARCHIVE_DAYS`, at least that, for the rest, a note on an episode
+    among them while home can't tell whether the routine filed it (paulgsc/server#1713)
+    (`mailbox::pass::days_live`), each with an hour more, so that a difference under
+    an hour between the two clocks has the mailbox refuse none for good. For each it reads the bytes, checks them
     against the listing's size and SHA-256, and stores them in
     `mailbox_archive`, committed, under the deletion hold. Only then does it
     ask the mailbox to archive the file, naming that SHA-256 in `If-Match`,
     so the mailbox drops nothing but the bytes home holds. A file home could
     not store (other bytes already under its name, no account) is never asked
     for, and neither is a file from a folder home reads (`brief`, `scene`,
-    `drama`, `run`, `leetype`) that `mailbox_item` does not hold, so the phone never loses one
-    to the archive. A written reflection, a drama prompt or a note on an
-    episode is archived the same way, with two differences that keep a pass
+    `drama`, `run`, `leetype`, `picked`) that `mailbox_item` does not hold, so the phone never loses one
+    to the archive. A written reflection, a drama prompt, a note on
+    an episode or a pickup is archived the same way, with two differences that keep a pass
     with nothing to do from asking anything of its folder: the poller lists
-    `reflection`, `prompt` or `feedback` only once a file it filed there has been taken (or already held) by the
-    mailbox for `MAILBOX_ARCHIVE_DAYS` and is not in `mailbox_archive`
+    `reflection`, `prompt`, `feedback` or `pickup` only once a file it filed
+    there has been taken (or already held) by the mailbox for its folder's wait and is not in `mailbox_archive`
     (`mailbox_repo::filed_due`, which reads home's own tables), and it never
     lists the asks for one (`mailbox::pass::ASKS`), since the routine cannot
-    ask any of them back (paulgsc/some-ui `apps/mailbox`, `ASKED`); their
-    words are `written_reflection`'s, `drama_prompt`'s and `episode_note`'s
-    in any case (invariants 29, 31 and 38). Storing one makes it due no more, so a listing would never
-    find it again: the poller records the mailbox's answer to each ask to
-    archive one (`mailbox_archive_answer`), and one it stored whose ask
+    ask any of them back (paulgsc/some-ui `apps/mailbox`, `ASKED`); a
+    pickup's answer, in `picked`, goes only once the mailbox has let its
+    pickup go (`mailbox_repo::picked_due`, `pickup_gone`), so the routine
+    never finds a take without its answer; their words are
+    `written_reflection`'s, `drama_prompt`'s and `episode_note`'s in any case
+    (invariants 29, 31 and 38). Storing one makes it due no more, so a
+    listing would never find it again: the poller records the mailbox's
+    answer to each ask to archive one (`mailbox_archive_answer`), and one it
+    stored whose ask
     heard no answer (it never reached the mailbox, its answer was lost, or
     home restarted between the two) is asked for again by its name and the
     SHA-256 home holds, without listing the folder
@@ -1442,7 +1472,13 @@ nowhere is marked as such and belongs to review.
     this invariant's tables, and the next pass computes the same bytes from
     them.
     *Enforced by* `mailbox::pass`'s
-    `archiving_walks_every_folder_but_the_index_and_the_pickups`,
+    `archiving_walks_every_folder_but_the_index_and_what_is_never_archived`,
+    `the_owners_words_leave_after_thirty_days_and_nothing_else_does`,
+    `a_transcript_goes_after_thirty_days_while_a_digest_of_its_age_stays`,
+    `an_answer_is_archived_only_after_the_take_it_answers`,
+    `an_answer_whose_take_is_still_live_stays_beside_one_that_goes`,
+    `a_file_thirty_days_old_by_minutes_waits_for_the_clocks_to_agree`,
+    `a_take_and_its_answer_whose_archive_heard_no_answer_are_asked_for_again`,
     `an_idle_pass_makes_twenty_seven_requests_and_none_reaches_the_index`
     (whose fake fails any archive-token request to `index`),
     `an_old_file_is_stored_home_before_the_mailbox_drops_it_and_a_young_one_stays`,
@@ -1828,7 +1864,10 @@ nowhere is marked as such and belongs to review.
     clock: docs/conveyor.md), and its span skips every argument, and by the
     mailbox poller's `picked-up` move when the routine answers a pickup
     (`voice_repo::conveyor::pick_up`, the same `advance` from the ready move
-    the answer names by number, at home's clock; invariant 19). A take's
+    the answer names by number, at home's clock; invariant 19) or its move
+    back to `cooking` when none did before the pickup left the mailbox
+    (`voice_repo::conveyor::put_back`, paulgsc/server#1706), the one move
+    marked `unpicked`. A take's
     labels leave home in its pickup; its comments never do. A take named
     as an idea's answer, or let go of, after it moved is off the conveyor:
     no station lists it and it reads and moves as not held, its moves kept.
@@ -1913,8 +1952,8 @@ nowhere is marked as such and belongs to review.
     `recorded_at`, `stored_at`, `size`, duration, set-aside time, the words
     `GET /voice-notes/:id/heard` would answer (the same choice of hearing),
     what became of it (its receipt, if any), whether home holds its
-    recording and Drive lists it, its conveyor `station`, `stationAt` and
-    `stationSeq` (from `studio_take_move` and `idea_answer`; null off the
+    recording and Drive lists it, its conveyor `station`, `stationAt`,
+    `stationSeq` and `stationUnpicked` (from `studio_take_move` and `idea_answer`; null off the
     conveyor, docs/conveyor.md), and its `about` (`voice_repo::about`: what
     its `ref` names; for a game bite, the game's name from its newest
     summary, the bite's described fields and its newest matched play; for an
@@ -2506,7 +2545,9 @@ nowhere is marked as such and belongs to review.
     that drops or changes anything held is a `409`. None of them holds
     audio: a take or a note is named by id (invariant 23). All are read
     only by their own subject (`GET /rust-weeks/:id/record`,
-    `GET /rust-round-log/sessions[/:id]`; another subject's week is a `404`),
+    `GET /rust-round-log/sessions[/:id]`, and `GET /rust-round-log/played`,
+    which names each card, note id and paste's moment they hold, once, and
+    none of what was picked or pasted; another subject's week is a `404`),
     counted by `GET /subjects/me/kept` (invariant 33; a draft is not counted),
     never updated, and deleted only with the account, by the triggers and
     the sweep; a draft alone is also replaced, and deleted once its week is
@@ -3501,6 +3542,67 @@ the way `CLAUDE.md`'s "Drift is loud" asks.
     '*.rs' '*.sql'` shows today only `usage_is` and `body_is` checking that
     each is a word.
 
+43. **What the phone notes around a study session is append-only, bounded,
+    read no further than whose session it is, and goes nowhere but home.**
+    `session_note` keeps three kinds the phone alone held
+    (paulgsc/some-ui#4281; `session_note_repo::Kind`, a closed list): `stop`,
+    each time a session was stopped, with when and how, the reason picked and
+    how it ended; `paths`, how a finished session was opened, glanced at and
+    picked up again; and `answers`, the owner's answers at a session's end. None
+    holds words the owner typed or said: they are ids, times, counts and
+    choices from a fixed few. They are personal all the same, since they say
+    why a session was cut short and how the owner felt about it. So:
+    - **To home only.** No note is filed with the Jobs mailbox, handed to a
+      routine, or answered to anyone but its own subject's paired phone (a
+      browser's session is a `403`). A change that would read one for
+      anything else is raised first, as this file's other invariants are.
+    - **Kept as sent.** A write is a revision and every earlier one stays: no
+      row is updated (a trigger aborts an `UPDATE`), there is no route or code
+      that removes one, and nothing is deleted but with the account, by both
+      the sweep and the migration's trigger (invariant 12). A revision is the
+      subject, the kind, the phone's key (its id for the session, and for a
+      stop when it stopped), its number, the body byte for byte (the
+      whitespace around it trimmed) with its SHA-256, and when it was written.
+      Rolling back the migration that creates it fails once it holds a row.
+    - **Read no further than its session.** Home checks that a body is a JSON
+      object, that its `sessionId` is the key's, and that a `sessionCreatedAt`
+      it carries is a time (the phone's other half of matching a session home
+      knows by another id). What the rest says is the phone's to judge.
+    - **Bounded** (#1668). A body is at most
+      `session_note_repo::BODY_CEILING` (64 KiB) and a note at most
+      `MAX_REVISIONS` (200). Past that a changed note is a `409` and nothing
+      kept goes. The number of notes grows with the sessions the owner
+      studies, a few rows each; past 64 MiB of them the owner is told
+      (`storage::CEILINGS`) and nothing goes.
+    - **What home does not take stays on the phone, and is said.** When home
+      answers `409`, the phone stops sending that note, that body or any later
+      one, and keeps its own copy for good. When home answers `422`, it stops
+      sending that body, and sends again only if the note changes. Both are
+      said in Settings, where the phone shows what home hasn't taken. No
+      answer, a `401`, a `429` and a `5xx` are tried again on the next run.
+    - **A cursor is of this database.** Should home's be restored from a
+      backup, the numbers go back with it, and a phone that reads on from a
+      later one misses what is written until they pass it. So the phone reads
+      from the start once each time the app starts, and goes on from there.
+
+    *Enforced by* `session_note_repo`'s
+    `the_table_holds_exactly_its_described_columns`,
+    `every_change_is_a_new_revision_and_every_old_one_stays`,
+    `a_note_is_kept_as_sent_and_a_refused_one_names_its_fields`,
+    `a_full_note_refuses_a_change_and_keeps_what_stands`,
+    `a_read_goes_on_from_its_cursor_and_lists_only_the_latest`,
+    `the_migration_round_trips_and_refuses_to_drop_a_record` and
+    `the_record_leaves_with_the_account`; and `handlers::session_notes`'
+    `only_a_paired_phone_reads_or_writes_a_note` (which also counts the
+    routes: a third would fail it),
+    `a_paired_phone_keeps_its_notes_and_reads_what_changed_since` and
+    `a_refused_note_names_its_fields_and_a_full_one_is_a_conflict`.
+    *Not enforced:* that nothing else reads or writes the table, which
+    `git grep -n -e session_note -- '*.rs'` shows today; that a note holds no
+    typed words, what the phone does with a refusal, and that it reads from the
+    start each time it starts, which are the phone's to keep (nothing in an answer
+    says that a restore happened).
+
 ## What is still exposed
 
 - **Push endpoints.** A `push_subscriptions.endpoint` is a URL that is stable
@@ -3551,6 +3653,12 @@ the way `CLAUDE.md`'s "Drift is loud" asks.
   shows. Voice
   notes are not: an event names them by id, and their audio is the next
   item's. Deleting the account removes it; nothing else does.
+- **What is noted around a study session, and its times.** The stops say when
+  the owner broke off a session, for how long and which reason they picked
+  (a break, a person, a call); the answers say how hard it was and how they
+  felt about it; and together, to the millisecond, they are a timeline of
+  study and interruption (invariant 43). Deleting the account removes them;
+  nothing else does.
 - **Clock's phone ids.** Each alarm reading and usage stretch names the
   phone that read it by a random id its install made, so the records of one
   install share it, and stay linked once kept; a reinstall makes a new id

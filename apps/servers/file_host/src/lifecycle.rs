@@ -176,7 +176,7 @@ const TABLE_LIFECYCLE: &[(&str, Lifecycle, &str)] = &[
 	("mailbox_item", AppendOnly, "every file home read from the Jobs mailbox"),
 	("mailbox_leetype_log", AppendOnly, "each decision on a finished LeetType session"),
 	("mailbox_outgoing", AppendOnly, "every file filed with home for the mailbox"),
-	("mailbox_transcript", AppendOnly, "which heard transcripts home filed for the mailbox"),
+	("mailbox_transcript", AppendOnly, "which transcripts home filed for the mailbox, those with nothing heard included"),
 	(
 		"mood_events",
 		Legacy,
@@ -212,6 +212,7 @@ const TABLE_LIFECYCLE: &[(&str, Lifecycle, &str)] = &[
 	("rust_week_paste", AppendOnly, "each error the owner pasted in a Rust Rounds week and kept (RR14)"),
 	("rust_week_sent", AppendOnly, "RR14's archive of sent weeks, kept as it is and never written since RR22"),
 	("rust_work_span_event", AppendOnly, "each start and close of a Rust Rounds work span (RR26); deleted only with its account"),
+	("session_note", AppendOnly, "every revision of what the phone noted around each study session (some-ui#4281)"),
 	(
 		"sessions",
 		State,

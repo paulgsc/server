@@ -20,7 +20,8 @@
 //!   counted (`storage_sample_failing`, 1 until a day is sampled) and fails
 //!   nothing else.
 //! - **The windows are read on the same hourly check** ([`storage_repo::figures`]:
-//!   three sets, whatever the history's length) and exported as gauges
+//!   three sets, whatever the history's length), and once as the server
+//!   starts, before the first, and exported as gauges
 //!   (`metrics::storage`), since Prometheus keeps 32 days and a window is
 //!   90 days.
 //! - [`refresh_footprint`] is the O(1) part, on `metrics::periodic`'s 10 s
@@ -30,7 +31,7 @@
 use crate::AppState;
 use chrono::{DateTime, NaiveDate, SecondsFormat, Utc};
 use sqlx::SqlitePool;
-use std::{ffi::OsString, time::Duration};
+use std::{ffi::OsString, os::unix::fs::FileExt as _, time::Duration};
 use storage_repo::{Change, Kind, Size};
 use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
@@ -84,44 +85,50 @@ pub fn spawn(state: &AppState) {
 	crate::metrics::storage::record_pass_deadline(PASS_DEADLINE);
 	crate::metrics::storage::record_ceilings(CEILINGS);
 
-	tokio::spawn(async move {
-		info!(interval_secs = CHECK_INTERVAL.as_secs(), "storage sampler started");
-		let mut ticker = tokio::time::interval(CHECK_INTERVAL);
-		ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
-		let mut tried = Tried::default();
-		loop {
-			tokio::select! {
-				() = cancel.cancelled() => {
-					info!("storage sampler cancelled");
-					return;
-				}
-				_ = ticker.tick() => {
-					let started = Instant::now();
-					let result = check_once(&db, Utc::now(), PASS_DEADLINE, &cancel, &mut tried).await;
-					match &result {
-						Ok(Checked::Sampled(rows)) => {
-							crate::metrics::storage::record_pass_duration(started.elapsed());
-							info!(rows, elapsed_ms = started.elapsed().as_millis(), "home sampled what it keeps");
-						}
-						Ok(Checked::Held) => {}
-						Ok(Checked::Spent) => debug!("today's storage sample ran out of time earlier; not read again until tomorrow (UTC)"),
-						Ok(Checked::Cancelled) => {
-							info!("storage sample stopped for shutdown; nothing written");
-							return;
-						}
-						Err(err) => {
-							if matches!(err, PassError::Deadline { .. }) {
-								crate::metrics::storage::record_pass_duration(started.elapsed());
-							}
-							error!(error = %err, "storage sample failed; nothing written. One out of time waits for tomorrow (UTC), any other for the next hour");
-						}
+	tokio::spawn(async move { run(&db, &cancel).await });
+}
+
+/// The figures of the newest set stored, at once, then the hourly checks until
+/// shutdown. The first check may read for longer than the 15 minutes the
+/// alerts on these figures bridge, so they don't wait for it.
+async fn run(db: &SqlitePool, cancel: &CancellationToken) {
+	info!(interval_secs = CHECK_INTERVAL.as_secs(), "storage sampler started");
+	refresh_figures(db).await;
+	let mut ticker = tokio::time::interval(CHECK_INTERVAL);
+	ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+	let mut tried = Tried::default();
+	loop {
+		tokio::select! {
+			() = cancel.cancelled() => {
+				info!("storage sampler cancelled");
+				return;
+			}
+			_ = ticker.tick() => {
+				let started = Instant::now();
+				let result = check_once(db, Utc::now(), PASS_DEADLINE, cancel, &mut tried).await;
+				match &result {
+					Ok(Checked::Sampled(rows)) => {
+						crate::metrics::storage::record_pass_duration(started.elapsed());
+						info!(rows, elapsed_ms = started.elapsed().as_millis(), "home sampled what it keeps");
 					}
-					crate::metrics::storage::record_failing(failing(&result));
-					refresh_figures(&db).await;
+					Ok(Checked::Held) => {}
+					Ok(Checked::Spent) => debug!("today's storage sample ran out of time earlier; not read again until tomorrow (UTC)"),
+					Ok(Checked::Cancelled) => {
+						info!("storage sample stopped for shutdown; nothing written");
+						return;
+					}
+					Err(err) => {
+						if matches!(err, PassError::Deadline { .. }) {
+							crate::metrics::storage::record_pass_duration(started.elapsed());
+						}
+						error!(error = %err, "storage sample failed; nothing written. One out of time waits for tomorrow (UTC), any other for the next hour");
+					}
 				}
+				crate::metrics::storage::record_failing(failing(&result));
+				refresh_figures(db).await;
 			}
 		}
-	});
+	}
 }
 
 /// Whether today is left unsampled by a failure: this check's own, or the
@@ -266,27 +273,70 @@ pub async fn refresh_footprint(db: &SqlitePool) {
 pub const CEILINGS: &[(&str, i64)] = &[
 	// About 100 bytes for each summary fetched: about 6 MB when it was made.
 	("game_feed_state", 64 * 1024 * 1024),
+	// About 300 bytes a note and a few notes a session: some 5 MB a year at
+	// ten sessions a day.
+	("session_note", 64 * 1024 * 1024),
 ];
 
-/// The bytes in the WAL of the database `db` opens, or `None` for one in
+/// Whether the WAL's log is over `limit` bytes long now. Never for a database in
 /// memory.
 ///
+/// The file's length doesn't say it. On home it is Litestream that starts the
+/// log over, and it lets the file keep up to some 500 MB: one large write leaves
+/// it long for good, however short the log inside is.
+///
 /// # Errors
-/// The file's length not reading, or any storage failure.
-pub(crate) async fn wal(db: &SqlitePool) -> Result<Option<i64>, sqlx::Error> {
+/// The file not reading, or any storage failure.
+pub(crate) async fn wal_log_past(db: &SqlitePool, limit: u64) -> Result<bool, sqlx::Error> {
 	let footprint = storage_repo::footprint(&mut *db.acquire().await?).await?;
 	if footprint.file.is_empty() {
-		return Ok(None);
+		return Ok(false);
 	}
-	Ok(Some(saturating(wal_bytes(&footprint.file).map_err(sqlx::Error::Io)?)))
+	log_past(&footprint.file, limit).map_err(sqlx::Error::Io)
+}
+
+/// Each frame of the log carries the two salts of the file's header, which
+/// change as the log starts over (<https://sqlite.org/fileformat2.html>, "The
+/// Write-Ahead Log"). So the log reaches past `limit` when the frame there
+/// carries this log's.
+///
+/// Read from the file, and not asked by a checkpoint, the one statement that
+/// tells it: a checkpoint that starts just as another connection starts the log
+/// over can corrupt the database in the `SQLite` this builds with
+/// (<https://sqlite.org/wal.html>, "The WAL-Reset Bug"). `SQLite` holds no lock
+/// on this file that closing it here would drop, as it does on the `-shm`.
+fn log_past(database: &str, limit: u64) -> Result<bool, std::io::Error> {
+	/// The bytes at `at`, or `None` past the file's end.
+	fn read<const N: usize>(wal: &std::fs::File, at: u64) -> Result<Option<[u8; N]>, std::io::Error> {
+		let mut bytes = [0; N];
+		match wal.read_exact_at(&mut bytes, at) {
+			Ok(()) => Ok(Some(bytes)),
+			Err(err) if err.kind() == std::io::ErrorKind::UnexpectedEof => Ok(None),
+			Err(err) => Err(err),
+		}
+	}
+	let wal = match std::fs::File::open(wal_beside(database)) {
+		Ok(wal) => wal,
+		Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+		Err(err) => return Err(err),
+	};
+	let Some(page) = read::<4>(&wal, 8)? else { return Ok(false) };
+	let Some(salts) = read::<8>(&wal, 16)? else { return Ok(false) };
+	// The header is 32 bytes; a frame is 24 and its page, its salts at 8.
+	let frame = 24 + u64::from(u32::from_be_bytes(page));
+	Ok(read::<8>(&wal, 32 + limit / frame * frame + 8)? == Some(salts))
+}
+
+fn wal_beside(database: &str) -> OsString {
+	let mut wal = OsString::from(database);
+	wal.push("-wal");
+	wal
 }
 
 /// The `-wal` file's length beside `database`, 0 when there is none (no
 /// write since the last connection closed, or not in WAL mode).
 fn wal_bytes(database: &str) -> Result<u64, std::io::Error> {
-	let mut wal = OsString::from(database);
-	wal.push("-wal");
-	match std::fs::metadata(&wal) {
+	match std::fs::metadata(wal_beside(database)) {
 		Ok(metadata) => Ok(metadata.len()),
 		Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(0),
 		Err(err) => Err(err),
@@ -476,6 +526,31 @@ mod tests {
 		sqlx::query("DROP TRIGGER refuse").execute(&pool).await.unwrap();
 		let again = check_once(&pool, utc("2026-12-23T01:40:00Z"), DEADLINE, &cancel, &mut tried).await;
 		assert!(matches!(again, Ok(Checked::Sampled(_))), "{again:?}");
+	}
+
+	/// A start exports the sizes stored before it without waiting for its
+	/// first check, which may read for longer than the alerts bridge. Here
+	/// shutdown comes first, so no check ever finishes.
+	#[test]
+	fn a_start_tells_the_stored_sizes_before_its_first_check() {
+		let recorder = some_metrics::PrometheusBuilder::new().build_recorder();
+		let handle = recorder.handle();
+		metrics::with_local_recorder(&recorder, || {
+			let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+			runtime.block_on(async {
+				let dir = tempfile::tempdir().unwrap();
+				let pool = open(&dir.path().join("home.db")).await;
+				let cancel = CancellationToken::new();
+				check_once(&pool, utc("2026-10-28T03:00:00Z"), DEADLINE, &cancel, &mut Tried::default()).await.unwrap();
+				assert!(!handle.render().contains("storage_sample_"), "nothing exported yet");
+				cancel.cancel();
+				super::run(&pool, &cancel).await;
+			});
+		});
+		let scrape = handle.render();
+		for series in ["storage_sample_timestamp_seconds ", "storage_sample_bytes{kind=\"table\",name=\"game_feed_state\"} "] {
+			assert!(scrape.lines().any(|line| line.starts_with(series)), "{series} is scraped:\n{scrape}");
+		}
 	}
 
 	/// What `/metrics` renders after a sweep, two daily samples and a

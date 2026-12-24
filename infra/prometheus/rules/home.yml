@@ -265,9 +265,10 @@ groups:
         # fires until a day is measured. Held an hour: a machine that slept
         # through one day wakes with the old sample and measures at its next
         # hourly check. max_over_time bridges a restart of up to 15 minutes,
-        # when the series is gone until the first check ends, so a deploy
-        # neither resolves it nor starts the hour again. A home that never
-        # stored a sample has no series and is not told.
+        # when the series is gone until the server has started and read the
+        # stored set, so a deploy neither resolves it nor starts the hour
+        # again. A home that never stored a sample has no series and is not
+        # told.
         expr: |
           (time() - max(max_over_time(storage_sample_timestamp_seconds[15m]))) > 180000
         for: 1h
@@ -328,8 +329,8 @@ groups:
         # (file_host::storage::CEILINGS), by the day's sample: no series while
         # none is. Recorded so that the alert below looks a week back over this
         # alone: storage_sample_bytes is some 109 tables, each scraped every
-        # 5 s. max_over_time bridges a restart, when the ceilings are gone for
-        # a moment and the samples until the first check.
+        # 5 s. max_over_time bridges a restart, when both are gone until the
+        # server has started and read the stored set.
         expr: |
           max by (name) (max_over_time(storage_sample_bytes{kind="table"}[15m]))
           > on (name) max by (name) (max_over_time(storage_table_ceiling_bytes{kind="table"}[15m]))
@@ -1279,7 +1280,7 @@ groups:
         for: 5m
         labels:
           objective: BK3
-          says: "The second copy of home's database, on the other disk, is over 3 hours old, was not proven for 50 hours, or its time is wrong. The last one proven to restore is untouched. `docker logs --tail 20 database-copy` on home says why."
+          says: "The second copy of home's database, on the other disk, is over 3 hours old, was not proven for 50 hours, or its time is wrong; or it is current, and an older copy could not be looked at or let go. The last one proven to restore is untouched. `docker logs --tail 20 database-copy` on home says why."
       - alert: DatabaseCopyMissing
         # BK3: no copy was ever made, or its numbers are gone, which the rule
         # above reads as nothing wrong.
@@ -1289,14 +1290,15 @@ groups:
           objective: BK3
           says: "Nothing says there is a second copy of home's database on the other disk, for 3 hours now. `docker logs --tail 20 database-copy` on home says why."
       - alert: DatabaseCopyAside
-        # BK3: a copy past its time holds a row the database has not, and no
+        # BK3: a closed copy holds a row that the newest proven one did not, or
+        # could not be restored to see, and no
         # receipt says it was deleted, so it was kept. One alert each, by name, so
         # that a second one is not taken for the first.
         expr: database_copy_aside > 0
         for: 5m
         labels:
           objective: BK3
-          says: "An older copy of home's database, {{ $labels.copy }}, holds something the database no longer has, or can't be read. An account was deleted, home began again, or an older backup was put back. It is kept on the other disk until you remove it. If you miss nothing, run on home: docker exec database-copy rm -r /copy/{{ $labels.copy }}. If this is a surprise, keep it: docs/database-copy.md says how to restore it."
+          says: "A copy of home's database, {{ $labels.copy }}, was set aside: it holds something the newest copy does not, or it could not be restored to see. `docker logs database-copy` says which. An account was deleted, home began again, an older backup was put back, the backup was damaged for a while, or home's clock was wrong. It is kept on the other disk until you remove it. If you miss nothing, run on home: docker exec database-copy rm -r /copy/{{ $labels.copy }}. If this is a surprise, keep it: docs/database-copy.md says how to restore it."
 
   # The backup of home's database: Litestream's replica, on the
   # database's own disk (../../compose/litestream.yml). file-host-backup-watch asks

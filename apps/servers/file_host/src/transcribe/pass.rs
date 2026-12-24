@@ -130,7 +130,8 @@ fn first_try(guard: &Guard<(String, String)>, note: &transcript::Waiting) -> boo
 	note.urgency == Urgency::FastTrack && !excused
 }
 
-/// `run_once`, calling `heard` as soon as each note heard is kept, and
+/// `run_once`, calling `heard` as soon as each note home is done with is kept
+/// (heard, or judged with nothing heard: #1669), and
 /// with the phrase shelf's index beside the model, looking each heard hunch
 /// up (the module doc).
 ///
@@ -241,7 +242,9 @@ pub(crate) async fn run_once_telling<H: Hear>(
 				crate::metrics::transcribe::record_verdict(verdict.kind);
 			}
 			pass.kept.push(kind);
-			if kind == "heard" {
+			// Heard, or judged with nothing heard: either is the mailbox's to
+			// file now (#1669). A failure to be tried again has no verdict.
+			if kind == "heard" || verdict.is_some() {
 				heard();
 			}
 		}
@@ -927,9 +930,10 @@ mod tests {
 		);
 	}
 
-	/// Each note heard is told as soon as it is kept, once, and a note that
-	/// was silent or unreadable is not: the mailbox's pass wakes per
-	/// transcript, not when the batch ends (MBP2).
+	/// Each note home is done with is told as soon as it is kept, once: one
+	/// heard, one silent, and one whose last try failed, but not a failure to
+	/// be tried again. The mailbox's pass wakes per transcript, not when the
+	/// batch ends (MBP2), so a routine that runs soon after is answered (#1669).
 	#[tokio::test]
 	async fn each_note_heard_is_told_as_it_is_kept() {
 		let pool = pool().await;
@@ -954,7 +958,23 @@ mod tests {
 		.await
 		.unwrap();
 		assert_eq!(done.kept, ["unreadable", "silent", "heard"]);
-		assert_eq!(*told.lock().unwrap(), [3], "told once, for the one heard, after it was heard");
+		assert_eq!(*told.lock().unwrap(), [2, 3], "told of the silence, then of the words, each as it was kept");
+		for _ in 1..ATTEMPTS {
+			super::run_once_telling(
+				&pool,
+				&fake,
+				(None, None),
+				&DeletionLock::default(),
+				Duration::from_secs(60),
+				(&mut calm(), &mut super::Turn::unbounded()),
+				&cancel,
+				&|| String::from("2026-10-25T16:00:00.000Z"),
+				&|| told.lock().unwrap().push(fake.heard().len()),
+			)
+			.await
+			.unwrap();
+		}
+		assert_eq!(*told.lock().unwrap(), [2, 3, 5], "and of the noise once, at its last try");
 	}
 
 	/// #1184: an engine that panics is one failure counted, kept as one failed

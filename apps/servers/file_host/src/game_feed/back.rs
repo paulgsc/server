@@ -8,9 +8,9 @@
 //! home held on 2026-12-23, and nothing once all are read.
 //!
 //! It gives way to everything: no batch while a chosen game is near or in
-//! play, in a wake that fetched, while the feed is paused, or while the WAL is
-//! past what ordinary writes leave. It is not a batch job for the lane
-//! (docs/home-compute.md, invariant 1): it is the feed's own upkeep, a few
+//! play, in a wake that fetched, while the feed is paused, or while the
+//! WAL's log is past what ordinary writes leave. It is not a batch job for the
+//! lane (docs/home-compute.md, invariant 1): it is the feed's own upkeep, a few
 //! answers a wake as a live game's fetches are, in `file_host` because it
 //! writes the database.
 
@@ -58,9 +58,9 @@ impl Back {
 	}
 
 	async fn batch(&mut self, db: &SqlitePool) -> Result<(), sqlx::Error> {
-		let over = crate::storage::wal(db).await?.is_some_and(|wal| wal > crate::db::WAL_SIZE_LIMIT_BYTES);
+		let over = crate::storage::wal_log_past(db, crate::db::WAL_SIZE_LIMIT_BYTES.unsigned_abs()).await?;
 		if over && !self.held {
-			warn!("game feed: reading back waits until the WAL is checkpointed");
+			warn!("game feed: reading back waits until the WAL's log starts over");
 		}
 		self.held = over;
 		if over {
@@ -86,7 +86,7 @@ mod tests {
 	use crate::game_feed::pass::Schedule;
 	use game_feed_repo::{Fetched, Response};
 	use nfl_feed::scoreboard;
-	use sqlx::sqlite::SqlitePoolOptions;
+	use sqlx::{sqlite::SqlitePoolOptions, ConnectOptions as _};
 
 	static MIGRATOR: sqlx::migrate::Migrator = sqlx::migrate!("../../../migrations");
 	const BOARD: &[u8] = include_bytes!("../../../../../crates/nfl_feed/testdata/scoreboard-2026-week8.json");
@@ -180,20 +180,34 @@ mod tests {
 		let (schedule, idle) = (week(now), Pass::default());
 		let mut back = Back::default();
 
-		// One write larger than ordinary traffic leaves, not yet checkpointed.
-		sqlx::raw_sql("PRAGMA wal_autocheckpoint = 0; CREATE TABLE big (b BLOB); INSERT INTO big VALUES (zeroblob(70000000))")
+		// One write larger than ordinary traffic leaves, which a reader from
+		// before it keeps from being copied into the database.
+		let mut reader = crate::db::connect_options(&["sqlite://", file.to_str().unwrap()].concat())
+			.unwrap()
+			.connect()
+			.await
+			.unwrap();
+		sqlx::raw_sql("BEGIN; SELECT COUNT(*) FROM game_feed_state").execute(&mut reader).await.unwrap();
+		sqlx::raw_sql("CREATE TABLE big (b BLOB); INSERT INTO big VALUES (zeroblob(70000000))")
 			.execute(&db)
 			.await
 			.unwrap();
 		back.step(&db, &schedule, &teams, &idle, now).await;
 		assert_eq!((rows(&db).await, back.held), (0, true));
-		sqlx::raw_sql("PRAGMA wal_checkpoint(TRUNCATE); ALTER TABLE game_feed_state RENAME TO aside")
+
+		// Copied once the reader is done, and the next write starts the log
+		// over, but in a file that keeps its length, as Litestream leaves it on
+		// home: that is nothing to wait for.
+		sqlx::raw_sql("ROLLBACK").execute(&mut reader).await.unwrap();
+		sqlx::raw_sql("PRAGMA journal_size_limit = -1; PRAGMA wal_checkpoint(PASSIVE); ALTER TABLE game_feed_state RENAME TO aside")
 			.execute(&db)
 			.await
 			.unwrap();
 
 		back.step(&db, &schedule, &teams, &idle, now).await;
-		assert_eq!(back.not_before, Some(now + AGAIN), "a failed batch waits");
+		let wal = std::fs::metadata(dir.path().join("home.db-wal")).unwrap().len();
+		assert!(wal > u64::try_from(crate::db::WAL_SIZE_LIMIT_BYTES).unwrap(), "the file is still long: {wal}");
+		assert_eq!((back.held, back.not_before), (false, Some(now + AGAIN)), "it goes on, and a failed batch waits");
 		sqlx::raw_sql("ALTER TABLE aside RENAME TO game_feed_state").execute(&db).await.unwrap();
 		back.step(&db, &schedule, &teams, &idle, now + TimeDelta::minutes(9)).await;
 		assert_eq!(rows(&db).await, 0);

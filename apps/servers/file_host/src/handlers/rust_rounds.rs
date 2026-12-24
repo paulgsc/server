@@ -605,7 +605,7 @@ mod tests {
 		let state = state().await;
 		let browser = session(&state, A, Carrier::Cookie).await;
 		let app = module().into_table_router().with_state(state);
-		assert_eq!(module().descriptors().count(), 15);
+		assert_eq!(module().descriptors().count(), 16);
 		let body = round("indexing-01", "fn main() {}\n");
 		for (method, path) in [
 			(Method::GET, "/rust-rounds"),
@@ -620,6 +620,7 @@ mod tests {
 			(Method::PUT, "/rust-round-log/sessions/s1"),
 			(Method::GET, "/rust-round-log/sessions"),
 			(Method::GET, "/rust-round-log/sessions/s1"),
+			(Method::GET, "/rust-round-log/played"),
 			(Method::POST, "/rust-work-spans/start"),
 			(Method::POST, "/rust-work-spans/close"),
 			(Method::GET, "/rust-work-spans?week=2026-w47"),
@@ -1836,6 +1837,57 @@ mod tests {
 		let (_, _, other) = call(&app, Method::GET, "/rust-round-log/sessions", Some(&theirs), None, b"").await;
 		assert_eq!(other["sessions"], json!([]));
 		assert_eq!(call(&app, Method::GET, PATH, Some(&theirs), None, b"").await.0, StatusCode::NOT_FOUND);
+	}
+
+	/// What the sessions say was played, once each, with a tag that a phone
+	/// that has it sends back for a `304`, until a session grows.
+	#[tokio::test]
+	async fn what_was_played_is_folded_from_the_log_and_tagged() {
+		const PATH: &str = "/rust-round-log/played";
+		let state = state().await;
+		let phone = session(&state, A, Carrier::Bearer).await;
+		let theirs = session(&state, B, Carrier::Bearer).await;
+		let app = module().into_table_router().with_state(state);
+		let empty = json!({ "cards": [], "notes": [], "pastes": [] });
+		let (status, none, answer) = call(&app, Method::GET, PATH, Some(&phone), None, b"").await;
+		assert_eq!((status, &answer), (StatusCode::OK, &empty));
+		let card =
+			|at: &str, note: Option<&str>| json!({ "round": "indexing-01", "card": "c1", "at": at, "picked": null, "note": note, "refines": null, "skipped": false, "rustc": null });
+		let put = |cards: Value| {
+			json!({
+				"schema": "some-ui.rust-round-log/1", "id": "s1", "startedAt": "2026-10-30T07:59:00.000Z",
+				"cards": cards, "pinned": [], "tutorGuessedWrong": [],
+				"fromMyDesk": [{ "at": "2026-10-30T08:05:00.000Z", "pasted": "error[E0502]", "note": null }],
+			})
+			.to_string()
+		};
+		let first = card("2026-10-30T08:00:00.000Z", Some("n-2"));
+		call(&app, Method::PUT, "/rust-round-log/sessions/s1", Some(&phone), None, put(json!([first])).as_bytes()).await;
+		let (_, tag, answer) = call(&app, Method::GET, PATH, Some(&phone), None, b"").await;
+		assert_eq!(
+			answer,
+			json!({
+				"cards": [{ "round": "indexing-01", "card": "c1", "lastAt": "2026-10-30T08:00:00.000Z" }],
+				"notes": ["n-2"], "pastes": ["2026-10-30T08:05:00.000Z"],
+			})
+		);
+		assert_ne!(tag, none);
+		let tag = tag.unwrap();
+		let (status, same, _) = call(&app, Method::GET, PATH, Some(&phone), Some((IF_NONE_MATCH, &tag)), b"").await;
+		assert_eq!((status, same.as_deref()), (StatusCode::NOT_MODIFIED, Some(tag.as_str())));
+
+		let grown = put(json!([first, card("2026-10-31T08:00:00.000Z", Some("n-1"))]));
+		call(&app, Method::PUT, "/rust-round-log/sessions/s1", Some(&phone), None, grown.as_bytes()).await;
+		let (status, _, answer) = call(&app, Method::GET, PATH, Some(&phone), Some((IF_NONE_MATCH, &tag)), b"").await;
+		assert_eq!(
+			(status, &answer["notes"], &answer["cards"][0]["lastAt"]),
+			(StatusCode::OK, &json!(["n-1", "n-2"]), &json!("2026-10-31T08:00:00.000Z"))
+		);
+		assert_eq!(
+			call(&app, Method::GET, PATH, Some(&theirs), None, b"").await.2,
+			empty,
+			"another subject's log says nothing of it"
+		);
 	}
 
 	/// paulgsc/server#1584: a paste that arrives after the `try` ask naming

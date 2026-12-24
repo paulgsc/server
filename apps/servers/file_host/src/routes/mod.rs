@@ -30,6 +30,7 @@ pub mod readiness;
 pub mod renders;
 pub mod routine;
 pub mod rust_rounds;
+pub mod session_notes;
 pub mod shelf;
 pub mod signals;
 pub mod studio_log;
