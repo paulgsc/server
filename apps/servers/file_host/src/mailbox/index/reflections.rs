@@ -324,7 +324,8 @@ struct PromptNote {
 struct Voice {
 	/// `heard` when each of its notes has a transcript (or it has none),
 	/// `waiting` while one has none and its wait is on, `missed` once that
-	/// wait is over: answer it from what it says in writing.
+	/// wait is over: answer it from what was written, and
+	/// from the notes home did hear.
 	state: &'static str,
 	/// When its wait counts from: when the mailbox took it (a group's newest
 	/// written one), or when home took the newest note of one only spoken.
