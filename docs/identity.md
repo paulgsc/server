@@ -1261,9 +1261,10 @@ nowhere is marked as such and belongs to review.
       dictionary form, the latest three scenes' names, bases, folder names,
       levels and genres, how many of the routine's lessons wait unopened and
       which, by `<folder>/<name>`, and the name of the list of opened
-      lessons it went by, each group of written reflections no scene answers
-      (its base, session id, day, its reflections' names, when the newest was
-      written and whether two hours have passed since) and each drama prompt
+      lessons it went by, each group of reflections, written or spoken, no
+      scene answers (its base, session id, day, its written reflections'
+      names, when the newest was written or said and whether two hours have
+      passed since) and each drama prompt
       no drama answers (its name and stamp), each with the ids of its voice
       notes (and, for a prompt, their file names), each note's newest
       transcript's name and hash, and whether it still waits on one, since

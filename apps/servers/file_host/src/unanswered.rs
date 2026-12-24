@@ -14,15 +14,20 @@
 //! - a **take**, from the move that made it ready (`voice_repo::conveyor::ready_since`),
 //!   whether or not home has heard it or the mailbox has taken its pickup;
 //! - a **reflection** or a **next-scene ask**, from when the mailbox took it,
-//!   or from when home had heard its voice notes, or stopped waiting for them.
+//!   or from when home had heard its voice notes, or stopped waiting for them;
+//!   a reflection only spoken (paulgsc/some-ui#4415), from when home took its
+//!   newest note, or had heard them, and only once home heard words in one.
 //!   The reflections index works these out, and records them as it is
 //!   computed (`crate::mailbox::index::reflections`);
 //! - a **Rust Rounds ask**, from when it was due, or from when the mailbox took
 //!   it and what was said in its take, if that is later
 //!   (`drama_prompt_repo::unanswered_since`).
 //!
-//! The last three count only while the mailbox holds them: no run can answer
-//! one it does not, and home archives none before it has been there a month.
+//! The last three, but for a reflection only spoken, count only while the
+//! mailbox holds them: no run can answer one it does not, and home archives none
+//! before it has been there a month. One only spoken is listed from the notes home
+//! keeps, so it counts until a scene home holds answers it, or the owner sets its
+//! notes aside or deletes them.
 //!
 //! **Not here:** a note on an episode, since the routine files it as an issue
 //! and home is never told; one of the last three the mailbox refused for good
@@ -50,7 +55,7 @@ impl Kind {
 	pub(crate) const fn name(self) -> &'static str {
 		match self {
 			Self::Take => "take made ready for pickup",
-			Self::Reflection => "written reflection",
+			Self::Reflection => "reflection",
 			Self::SceneAsk => "next-scene ask",
 			Self::RustAsk => "Rust Rounds ask",
 		}

@@ -38,11 +38,12 @@
 //! index is a pure function of those rows and the moment it is computed. Only
 //! three rules read the clock, each at a moment the rows fix:
 //!
-//! - a group of written reflections settles [`SETTLE_HOURS`] after its
-//!   newest was written (`settled`);
+//! - a group of reflections settles [`SETTLE_HOURS`] after its newest was
+//!   written or said (`settled`);
 //! - a reflection or prompt waiting on a voice note home has not heard
-//!   stops waiting [`VOICE_WAIT_DAYS`] after the mailbox took it (`voice`
-//!   turns from `waiting` to `missed`);
+//!   stops waiting [`VOICE_WAIT_DAYS`] after the mailbox took it, or, only
+//!   spoken, after home took its newest note (`voice` turns from `waiting`
+//!   to `missed`);
 //! - a lesson stops counting as unopened [`UNOPENED_DAYS`] after home took it
 //!   in, or [`UNOPENED_DAYS_BEFORE_OPENED`] while the phone has filed no list
 //!   of opened lessons.
@@ -58,6 +59,12 @@
 //! time something it counts arrives, and once each time a moment it carries
 //! passes. An idle pass puts none, and the index adds no listing.
 //!
+//! **Written, spoken or both** (paulgsc/some-ui#4415). A group is one session's
+//! reflections on one day, however they were given: one only spoken names no
+//! file in `reflections`, only its `notes`. It is listed once home has heard
+//! words in one of them. Before that there is nothing to answer, and one home
+//! heard nothing in is under Takes, "Needs your attention".
+//!
 //! **What it carries, and what it never does.** File names, reflection and
 //! session ids, bases, stamps, scene titles, word ids with their dictionary
 //! forms, note ids, and transcripts' names and hashes: what the routine needs
@@ -66,7 +73,7 @@
 //! and nothing that is or points at audio (docs/identity.md invariant 19).
 //!
 //! **The rules are `packages/ui/topik/ROUTINE.md`'s.** Step 3 (grouping and
-//! naming written reflections, and their two-hour wait), step 4 (word-id
+//! naming reflections, and their two-hour wait), step 4 (word-id
 //! reuse, genre and level), step 7 (which prompts are answered), "Voice
 //! notes" (the two-day wait) and Part D (unopened lessons); a change to one
 //! there is a change here. The tests port them.
@@ -86,7 +93,7 @@ use crate::unanswered::Kind;
 /// The routine this index is for, as its name and `routine` say.
 pub const REFLECTIONS: &str = "reflections";
 
-/// The zone the routine's days are in: a written reflection's group is "the
+/// The zone the routine's days are in: a reflection's group is "the
 /// day of their `at` in `America/Los_Angeles`" (`ROUTINE.md` step 3).
 pub const REFLECTIONS_ZONE: chrono_tz::Tz = chrono_tz::America::Los_Angeles;
 
@@ -318,8 +325,8 @@ struct Voice {
 	/// `waiting` while one has none and its wait is on, `missed` once that
 	/// wait is over: answer it from what it says in writing.
 	state: &'static str,
-	/// When its wait counts from: when the mailbox took it (a group's
-	/// newest).
+	/// When its wait counts from: when the mailbox took it (a group's newest
+	/// written one), or when home took the newest note of one only spoken.
 	since: String,
 	/// When `waiting` turns to `missed`; `None` unless `waiting`.
 	until: Option<String>,
@@ -336,7 +343,8 @@ struct Group {
 	base: String,
 	session: String,
 	day: String,
-	/// Its reflections' names in the mailbox, in the order they were written.
+	/// Its written reflections' names in the mailbox, in the order they were
+	/// written; empty when it was only spoken.
 	reflections: Vec<String>,
 	#[serde(rename = "newestAt")]
 	newest_at: String,
@@ -370,7 +378,7 @@ struct ReflectionsIndex<'a> {
 	words: Vec<WordUsed>,
 	recent: Vec<Recent>,
 	unopened: Unopened,
-	/// The groups of written reflections no scene answers, newest first.
+	/// The groups of reflections no scene answers, newest first.
 	reflections: Vec<Group>,
 	/// The drama prompts no drama answers, oldest first.
 	prompts: Vec<Asked>,
@@ -443,20 +451,41 @@ fn transcript_of(held: &HeldTranscript) -> Transcript {
 	}
 }
 
-/// One group of written reflections as it is read: by session and day.
+/// One group of reflections as it is read: by session and day.
 struct Gathering<'a> {
 	session: String,
 	day: String,
 	/// `(at, name)` of each.
 	written: Vec<(DateTime<Utc>, &'a str)>,
-	/// When the mailbox took its newest.
+	/// The notes said for its session that day, in the order of `notes`.
+	said: Vec<&'a HeldNote>,
+	/// When its newest was written or said.
+	newest_at: DateTime<Utc>,
+	/// When the mailbox took its newest written one; when nothing is written,
+	/// when home took its newest note.
 	since: DateTime<Utc>,
 }
 
-/// The written reflections grouped by session and day (step 3), and the names
-/// of those that do not read. Keyed by the whole session id and the day, never
+impl<'a> Gathering<'a> {
+	fn new(session: &str, day: &str, at: DateTime<Utc>, taken: DateTime<Utc>) -> Self {
+		Self {
+			session: session.to_owned(),
+			day: day.to_owned(),
+			written: Vec::new(),
+			said: Vec::new(),
+			newest_at: at,
+			since: taken,
+		}
+	}
+}
+
+/// The reflections, written and spoken, grouped by session and day (step 3), and
+/// the names of the files that do not read. Keyed by the whole session id and the day, never
 /// by the base: two sessions may share a base, and each stays its own group.
-fn gather<'a>(reflections: &'a [TakenFile], skipped: &mut Vec<String>) -> Vec<Gathering<'a>> {
+///
+/// A group with nothing written and no words heard has nothing to answer yet, and
+/// is left out.
+fn gather<'a>(reflections: &'a [TakenFile], notes: &'a [HeldNote], skipped: &mut Vec<String>) -> Vec<Gathering<'a>> {
 	let mut groups: BTreeMap<(String, String), Gathering<'a>> = BTreeMap::new();
 	for file in reflections {
 		let (Some((reflection, at)), Some(taken)) = (reflection_of(file), instant(&file.handed_at)) else {
@@ -464,22 +493,43 @@ fn gather<'a>(reflections: &'a [TakenFile], skipped: &mut Vec<String>) -> Vec<Ga
 			continue;
 		};
 		let day = day_of(at);
-		let group = groups.entry((reflection.session.clone(), day.clone())).or_insert_with(|| Gathering {
-			session: reflection.session,
-			day,
-			written: Vec::new(),
-			since: taken,
-		});
+		let made = Gathering::new(&reflection.session, &day, at, taken);
+		let group = groups.entry((reflection.session, day)).or_insert(made);
 		group.written.push((at, file.name.as_str()));
+		group.newest_at = group.newest_at.max(at);
 		group.since = group.since.max(taken);
+	}
+	for note in notes.iter().filter(|note| note.of_kind == "reflection") {
+		let (Some(at), Some(taken)) = (instant(&note.recorded_at), instant(&note.stored_at)) else {
+			continue;
+		};
+		let day = day_of(at);
+		let made = Gathering::new(&note.of_ref, &day, at, taken);
+		let group = groups.entry((note.of_ref.clone(), day)).or_insert(made);
+		group.said.push(note);
+		group.newest_at = group.newest_at.max(at);
+		if group.written.is_empty() {
+			group.since = group.since.max(taken);
+		}
 	}
 	groups
 		.into_values()
+		.filter(|group| !group.written.is_empty() || group.said.iter().any(|note| note.heard))
 		.map(|mut group| {
 			group.written.sort_unstable();
 			group
 		})
 		.collect()
+}
+
+/// Whether `scene`, a base a scene home holds answers, is of the days the phone
+/// shared a session's reflections to Drive in one file, written and spoken:
+/// `<day>_<the session's name>_<session8>` (paulgsc/some-ui `reflectionsBase`).
+/// That day is the session's own, so it may not be a group's.
+fn from_drive(scene: &str, session: &str) -> bool {
+	let letters = session_letters(session);
+	let session8: String = letters[letters.len().saturating_sub(8)..].iter().collect();
+	!session8.is_empty() && scene.strip_suffix(&session8).is_some_and(|rest| rest.ends_with('_') && !rest.ends_with("_reflection_"))
 }
 
 /// The groups no scene answers, newest first, each with its notes: the
@@ -489,38 +539,50 @@ fn gather<'a>(reflections: &'a [TakenFile], skipped: &mut Vec<String>) -> Vec<Ga
 /// base ([`earlier_base_of`]) while no other group of that day has the same
 /// earlier base: one old scene then can't tell which of them it answered, so
 /// it hides none of them.
+///
+/// A group only spoken was named to no run before paulgsc/some-ui#4415, so an old
+/// scene is of its session's Drive file ([`from_drive`]), or of what was written
+/// beside it and has since left the mailbox. The first answers it if home took
+/// the scene after the group's newest note was said, since a file shared before
+/// then did not hold it; so does the
+/// second, under the earlier base, when no other group listed that day, written
+/// or spoken, has the same one. It counts for nothing in telling written groups
+/// apart, so it makes none of them be answered again.
 fn waiting_groups(
 	gathered: Vec<Gathering<'_>>,
-	answered: &BTreeSet<String>,
-	(notes, newest): (&[HeldNote], &HashMap<&str, (u64, &HeldTranscript)>),
+	(answered, scenes): (&BTreeSet<String>, &[(&HeldLesson, SceneFile)]),
+	newest: &HashMap<&str, (u64, &HeldTranscript)>,
 	moments: &mut Moments,
 ) -> Vec<Group> {
-	let mut sharing: HashMap<String, usize> = HashMap::new();
+	let shared = |group: &Gathering<'_>| {
+		let later = |lesson: &HeldLesson| instant(&lesson.pulled_at).is_some_and(|taken| taken > group.newest_at);
+		scenes.iter().any(|(lesson, scene)| from_drive(&scene.answers, &group.session) && later(lesson))
+	};
+	// How many groups have each earlier base: the written ones, and all of them.
+	let mut sharing: HashMap<String, (usize, usize)> = HashMap::new();
 	for group in &gathered {
-		*sharing.entry(earlier_base_of(&group.day, &group.session)).or_default() += 1;
+		let (written, all) = sharing.entry(earlier_base_of(&group.day, &group.session)).or_default();
+		*written += usize::from(!group.written.is_empty());
+		*all += 1;
 	}
 	let mut groups: Vec<Group> = gathered
 		.into_iter()
 		.map(|group| (base_of(&group.day, &group.session), group))
 		.filter(|(base, group)| {
 			let earlier = earlier_base_of(&group.day, &group.session);
-			let alone = sharing.get(&earlier) == Some(&1);
 			let answers = |base: &String| answered.contains(base);
-			let is_answered = answers(base) || (alone && answers(&earlier));
+			let spoken = group.written.is_empty();
+			let alone = sharing.get(&earlier).is_some_and(|(written, all)| if spoken { *all == 1 } else { *written == 1 });
+			let is_answered = answers(base) || (alone && answers(&earlier)) || (spoken && shared(group));
 			!is_answered
 		})
 		.map(|(base, group)| {
-			let said: Vec<&HeldNote> = notes
-				.iter()
-				.filter(|note| note.of_kind == "reflection" && note.of_ref == group.session)
-				.filter(|note| instant(&note.recorded_at).is_some_and(|at| day_of(at) == group.day))
-				.collect();
 			let heard = |note: &HeldNote| newest.get(note.note_id.as_str()).map(|(_, held)| *held);
-			let newest_at = group.written.last().map_or(group.since, |(at, _)| *at);
-			let settled = moments.passed(newest_at + Duration::hours(SETTLE_HOURS));
+			let settled = moments.passed(group.newest_at + Duration::hours(SETTLE_HOURS));
 			Group {
-				voice: voice_of(said.iter().map(|note| heard(note)), group.since, moments),
-				notes: said
+				voice: voice_of(group.said.iter().map(|note| heard(note)), group.since, moments),
+				notes: group
+					.said
 					.iter()
 					.map(|note| GroupNote {
 						note: note.note_id.clone(),
@@ -528,7 +590,7 @@ fn waiting_groups(
 					})
 					.collect(),
 				reflections: group.written.iter().map(|(_, name)| String::from(*name)).collect(),
-				newest_at: written(newest_at),
+				newest_at: written(group.newest_at),
 				settled,
 				base,
 				session: group.session,
@@ -682,8 +744,8 @@ fn computed_index(inputs: &ReflectionsInputs, now: DateTime<Utc>, as_of: Option<
 		})
 		.collect();
 	let newest = newest_transcripts(&inputs.transcripts);
-	let gathered = gather(&inputs.reflections, &mut skipped);
-	let reflections = waiting_groups(gathered, &answered, (&inputs.notes, &newest), &mut moments);
+	let gathered = gather(&inputs.reflections, &inputs.notes, &mut skipped);
+	let reflections = waiting_groups(gathered, (&answered, &scenes), &newest, &mut moments);
 	let prompts = waiting_prompts(&inputs.prompts, &dramas, (&newest, &inputs.set_aside), &mut moments, &mut skipped);
 	let unopened = unopened(inputs, &mut moments, &mut skipped);
 	skipped.sort();
@@ -839,6 +901,8 @@ mod tests {
 			of_kind: String::from(of_kind),
 			of_ref: String::from(of_ref),
 			recorded_at: String::from(recorded_at),
+			stored_at: String::from(recorded_at),
+			heard: false,
 		}
 	}
 
@@ -1078,6 +1142,131 @@ mod tests {
 		assert_eq!(index(&inputs, "2026-10-30T15:00:00.000Z")["reflections"][0]["voice"]["state"], "heard");
 	}
 
+	/// A note home heard words in, whose transcript the mailbox took.
+	fn heard(id: &str, session: &str, recorded_at: &str) -> HeldNote {
+		HeldNote {
+			heard: true,
+			..note(id, "reflection", session, recorded_at)
+		}
+	}
+
+	/// paulgsc/some-ui#4415: what was only spoken about a session is a group
+	/// too, with no file to name, once home heard words in one of its notes. It
+	/// settles and waits as a written one does, and home's word that nothing
+	/// was said lists none.
+	#[test]
+	fn a_session_reflected_on_only_by_voice_is_a_group_once_home_heard_words() {
+		let mut inputs = ReflectionsInputs {
+			notes: vec![
+				note("v1", "reflection", SESSION, "2026-10-29T16:30:00.000Z"),
+				note("v2", "reflection", SESSION, "2026-10-29T17:00:00.000Z"),
+				note("a-scene", "scene", SESSION, "2026-10-29T16:40:00.000Z"),
+			],
+			..ReflectionsInputs::default()
+		};
+		let unheard = index(&inputs, "2026-10-29T18:00:00.000Z");
+		assert_eq!((&unheard["reflections"], &unheard["validUntil"]), (&json!([]), &Value::Null), "nothing heard yet");
+		inputs.transcripts.push(transcript("transcript-v2-1.json"));
+		assert_eq!(
+			index(&inputs, "2026-10-29T18:00:00.000Z")["reflections"],
+			json!([]),
+			"a transcript that says nothing was said"
+		);
+
+		inputs.notes[0].heard = true;
+		inputs.transcripts = vec![transcript("transcript-v1-1.json")];
+		let young = index(&inputs, "2026-10-29T18:00:00.000Z");
+		assert_eq!(
+			young["reflections"],
+			json!([{
+				"base": "2026-10-29_reflection_2a4b6c01", "session": SESSION, "day": "2026-10-29", "reflections": [],
+				"newestAt": "2026-10-29T17:00:00.000Z", "settled": false,
+				"notes": [
+					{ "note": "v1", "transcript": { "name": "transcript-v1-1.json", "sha256": "sha-of-transcript-v1-1.json" } },
+					{ "note": "v2", "transcript": null }
+				],
+				"voice": { "state": "waiting", "since": "2026-10-29T17:00:00.000Z", "until": "2026-10-31T17:00:00.000Z" }
+			}])
+		);
+		assert_eq!(young["validUntil"], "2026-10-29T19:00:00.000Z", "the end of its two hours");
+		let missed = index(&inputs, "2026-10-31T17:00:00.000Z");
+		assert_eq!(missed["reflections"][0]["settled"], true);
+		assert_eq!(missed["reflections"][0]["voice"]["state"], "missed");
+		inputs.transcripts.push(transcript("transcript-v2-1.json"));
+		assert_eq!(index(&inputs, "2026-10-30T15:00:00.000Z")["reflections"][0]["voice"]["state"], "heard");
+	}
+
+	/// The same group, written and spoken: one said after the last was written
+	/// is its newest, and it is still one group under one base, which waits from
+	/// when the mailbox took what was written. One said after its scene was
+	/// made lists nothing again.
+	#[test]
+	fn written_and_spoken_of_one_session_and_day_are_one_group() {
+		let mut inputs = ReflectionsInputs {
+			reflections: vec![reflection("r1", SESSION, "2026-10-29T16:00:00.000Z", "2026-10-29T16:01:00.000Z")],
+			notes: vec![heard("v1", SESSION, "2026-10-29T17:30:00.000Z")],
+			transcripts: vec![transcript("transcript-v1-1.json")],
+			..ReflectionsInputs::default()
+		};
+		let value = index(&inputs, "2026-10-29T18:30:00.000Z");
+		assert_eq!(value["reflections"].as_array().unwrap().len(), 1);
+		let group = &value["reflections"][0];
+		assert_eq!((&group["reflections"], &group["notes"][0]["note"]), (&json!(["reflection-r1.json"]), &json!("v1")));
+		assert_eq!((&group["newestAt"], &group["settled"]), (&json!("2026-10-29T17:30:00.000Z"), &json!(false)));
+		assert_eq!(group["voice"]["since"], "2026-10-29T16:01:00.000Z");
+		inputs.scenes.push(scene(1, "2026-10-29_reflection_2a4b6c01", "TOPIK 1 · everyday · One", &[]));
+		inputs.notes.push(heard("v2", SESSION, "2026-10-29T20:00:00.000Z"));
+		for written in [inputs.reflections.clone(), Vec::new()] {
+			inputs.reflections = written;
+			assert_eq!(index(&inputs, "2026-10-30T18:30:00.000Z")["reflections"], json!([]), "answered already");
+		}
+	}
+
+	/// A group only spoken is answered by its base, by an earlier-rule scene of
+	/// its day, or by the scene that answered its session's Drive file; not by
+	/// that session's scene of another day. It never makes a written group's
+	/// earlier-rule scene stop answering it.
+	#[test]
+	fn a_scene_from_before_answers_what_was_only_spoken() {
+		const OTHER: &str = "session-0c9e1b77-3f2a-4d5e-8a6b-71c2d3e4f5a6";
+		let listed = |scenes: &[&str], written: Vec<TakenFile>| -> Vec<String> {
+			let inputs = ReflectionsInputs {
+				scenes: scenes.iter().zip(1..).map(|(answers, seq)| scene(seq, answers, "TOPIK 1 · everyday · One", &[])).collect(),
+				reflections: written,
+				notes: vec![heard("v1", SESSION, "2026-10-29T16:30:00.000Z")],
+				..ReflectionsInputs::default()
+			};
+			let value = index(&inputs, "2026-10-31T19:00:00.000Z");
+			let groups = value["reflections"].as_array().unwrap();
+			groups.iter().map(|group| String::from(group["base"].as_str().unwrap())).collect()
+		};
+		let spoken = "2026-10-29_reflection_2a4b6c01";
+		assert_eq!(listed(&[], Vec::new()), [spoken]);
+		for answers in [spoken, "2026-10-29_reflection_session-", "2026-10-28_morning-drama_2a4b6c01"] {
+			assert!(listed(&[answers], Vec::new()).is_empty(), "{answers}");
+		}
+		for other in ["2026-10-28_reflection_2a4b6c01", "2026-10-29_morning-drama_d3e4f5a6", "2026-10-30_stock_1"] {
+			assert_eq!(listed(&[other], Vec::new()), [spoken], "{other}");
+		}
+		// The scenes of these tests reached home on 2026-10-30 at 15:00.
+		let later = ReflectionsInputs {
+			scenes: vec![scene(1, "2026-10-28_morning-drama_2a4b6c01", "TOPIK 1 · everyday · One", &[])],
+			notes: vec![heard("v1", SESSION, "2026-10-30T15:00:00.000Z")],
+			..ReflectionsInputs::default()
+		};
+		assert_eq!(
+			index(&later, "2026-10-31T19:00:00.000Z")["reflections"][0]["base"],
+			"2026-10-30_reflection_2a4b6c01",
+			"said once the session's Drive file was answered"
+		);
+		let written = vec![reflection("r2", OTHER, "2026-10-29T18:00:00.000Z", "2026-10-29T18:01:00.000Z")];
+		assert_eq!(
+			listed(&["2026-10-29_reflection_session-"], written),
+			[spoken],
+			"the old scene answers the written group, and can't be told to be the spoken one's"
+		);
+	}
+
 	/// Step 7 and "Voice notes": a prompt's notes are those its `notes` line
 	/// names, in the order said, each waited on as a reflection's is.
 	#[test]
@@ -1147,6 +1336,35 @@ mod tests {
 		assert_eq!(heard("2026-11-02T09:00:00.000Z"), Some(at("2026-11-01T07:16:00.000Z")), "heard after its wait ran out");
 		inputs.dramas.push(drama(2, "drama-20261030T071503120Z"));
 		assert_eq!(since(&inputs, "2026-11-01T07:16:00.000Z").prompts, None);
+	}
+
+	/// MI9 (the owner, 2026-12-24, paulgsc/some-ui#4415): a session reflected on
+	/// only by voice waits for an answer as a written one does, from when home
+	/// took its note or the mailbox its transcript, whichever is later, until a
+	/// scene answers it or its note is gone; one home heard no words in never.
+	#[test]
+	fn a_session_only_spoken_about_waits_for_an_answer_too() {
+		let mut inputs = ReflectionsInputs {
+			notes: vec![HeldNote {
+				stored_at: String::from("2026-10-29T16:31:00.000Z"),
+				..note("v1", "reflection", SESSION, "2026-10-29T16:30:00.000Z")
+			}],
+			transcripts: vec![transcript("transcript-v1-1.json")],
+			..ReflectionsInputs::default()
+		};
+		let since = |inputs: &ReflectionsInputs| super::computed_index(inputs, at("2026-12-24T15:00:00.000Z"), None).2.reflections;
+		assert_eq!(since(&inputs), None, "home heard no words");
+		inputs.notes[0].heard = true;
+		assert_eq!(since(&inputs), Some(at("2026-10-29T16:31:00.000Z")), "from when home took it");
+		inputs.transcripts[0].taken_at = String::from("2026-10-29T16:50:00.000Z");
+		assert_eq!(since(&inputs), Some(at("2026-10-29T16:50:00.000Z")), "from when a run could read it");
+		let gone = ReflectionsInputs {
+			notes: Vec::new(),
+			..inputs.clone()
+		};
+		assert_eq!(since(&gone), None, "set aside or deleted");
+		inputs.scenes.push(scene(1, "2026-10-29_reflection_2a4b6c01", "TOPIK 1 · everyday · One", &[]));
+		assert_eq!(since(&inputs), None, "answered");
 	}
 
 	/// D3 (paulgsc/some-ui epic #2368): a prompt waits no longer on a note the
