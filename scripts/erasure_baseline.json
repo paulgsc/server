@@ -2842,16 +2842,6 @@
       }
     }
   },
-  "crates/some-transport/src/nats/receiver.rs": {
-    "clippy::disallowed_methods": {
-      "fn test_nats_receiver_deserialization_error": {
-        "client.publish(\"test.subject.bad\", \"invalid data\".into()).await.ok();": 1
-      },
-      "fn test_nats_receiver_recv": {
-        "client.publish(\"test.subject\", bytes.into()).await.ok();": 1
-      }
-    }
-  },
   "crates/study_domain/src/signal.rs": {
     "clippy::disallowed_methods": {
       "fn delta": {

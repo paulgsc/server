@@ -136,8 +136,8 @@ mod tests {
 		test_event.encode(&mut bytes).unwrap();
 		client.publish("test.subject", bytes.into()).await.unwrap();
 
-		let received = tokio::time::timeout(std::time::Duration::from_secs(2), transport_rx.recv()).await.unwrap();
-		assert_eq!(received.unwrap(), test_event);
+		let answer = tokio::time::timeout(std::time::Duration::from_secs(2), transport_rx.recv()).await.unwrap();
+		assert_eq!(answer.unwrap(), test_event);
 	}
 
 	#[tokio::test]
