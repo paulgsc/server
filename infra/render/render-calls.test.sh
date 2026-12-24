@@ -2,7 +2,7 @@
 # The render worker's own guarantees (CW5, CW6; paulgsc/some-ui#2659), for the
 # call's job, one pass at a time: render-calls.sh is sourced over a temporary
 # ROOT, and tsx is a fake recorder that takes the call's real arguments. CI
-# runs it (test.yml, metric_contract_ci). Each case says the guarantee it holds:
+# runs it (test.yml, render_worker_ci). Each case says the guarantee it holds:
 #
 # - a failed attempt leaves no folder in renders/call, keeps its work, and
 #   the next pass reuses it;
@@ -2356,8 +2356,9 @@ check "the render waits on the speaker, for every job alike" \
   test "$(awk '/^  render:/ { r = 1; next } r && /^  [a-z]/ { r = 0 }
     r && /^    depends_on:/ { d = 1; next } r && d && /^    [a-z]/ { d = 0 }
     r && d' "$COMPOSE" | grep -A1 -xF '      kokoro:' | sed -n 2p | tr -d ' ')" = "condition:service_started"
-check "the stage is the image's own, never a container beside it" \
-  test -z "$(grep -E '^  call-stage:|"call-stage"|--app ' "$COMPOSE" "$RELEASE" "$HERE/render-calls.sh")"
+# 1 is that no line matches; a file that is not there is 2.
+grep -qE '^  call-stage:|"call-stage"|--app ' "$COMPOSE" "$RELEASE" "$HERE/render-calls.sh"
+check "the stage is the image's own, never a container beside it" test $? -eq 1
 
 # Promise RA1, with renders_again's tests. An asset alone (`renders_again`):
 # file_host's ask for a finished episode's
