@@ -214,7 +214,7 @@ pub struct Listing {
 /// Any `sqlx` failure.
 pub async fn list(conn: &mut SqliteConnection, subject: &str) -> Result<Listing, ConversationError> {
 	// `!`: the column is NOT NULL, which sqlx 0.9 does not see past the GROUP BY.
-	// A NULL would still be an error, neither a panic nor a conversation left out.
+	// (A NULL would be read as an empty id: only the schema rules it out.)
 	let ids = sqlx::query_scalar!(
 		r#"SELECT conversation_id AS "conversation_id!" FROM conversation_event WHERE subject_id = ?1 GROUP BY conversation_id ORDER BY MAX(rowid) DESC LIMIT ?2"#,
 		subject,

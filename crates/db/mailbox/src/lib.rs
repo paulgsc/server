@@ -2289,7 +2289,7 @@ async fn held_lessons(conn: &mut SqliteConnection, subject: &str, folder: &str) 
 /// with when the mailbox first took it.
 ///
 /// `!`: both columns are NOT NULL, which sqlx 0.9 does not see past the GROUP
-/// BY. A NULL would still be an error, neither a panic nor a file left out.
+/// BY. (A NULL would be read as empty: only the schema rules it out.)
 async fn taken_live(conn: &mut SqliteConnection, subject: &str, folder: &str) -> Result<Vec<TakenFile>, MailboxError> {
 	let files = sqlx::query_as!(
 		TakenFile,
