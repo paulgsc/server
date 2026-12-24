@@ -1,0 +1,12 @@
+{
+  "source_sha": "cb3f6da6e89c5e1a85fce2b3bfb9eaa9fe45a4c8",
+  "include": [
+    {
+      "name": "file_host",
+      "dockerfile": "./infra/docker/Dockerfile.server",
+      "repo_suffix": "server",
+      "needs_sqlx": true,
+      "needs_migrations": true
+    }
+  ]
+}
