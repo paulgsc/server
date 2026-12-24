@@ -35,7 +35,9 @@
 //! `game_feed_body` shadowed by a temporary view of only what would stay. The
 //! production reads name the table unqualified and `SQLite` looks a name up in
 //! `temp` first, so the second is the same code reading what the prune would
-//! leave. For every game, whether its whole final is held; for every bite a
+//! leave. What each summary said (`game_feed_state`) is hidden with its body,
+//! though a prune would leave it: so what stays is shown to be enough alone,
+//! and those rows are a second protection. For every game, whether its whole final is held; for every bite a
 //! game holds, its match; for every bite said with no game named, all that
 //! placing it reads ([`super::place::Placer`]) and its match in each game it
 //! could be placed in, whatever became of it. Any difference is counted
@@ -559,11 +561,15 @@ pub(super) async fn read(conn: &mut SqliteConnection, games: &[String], now: Dat
 	Ok(reading)
 }
 
-/// From here `conn` reads only the bodies in `temp.prune_keep`.
+/// From here `conn` reads only the bodies in `temp.prune_keep`, and only their
+/// own rows of what each said.
 pub(super) async fn shadow(conn: &mut SqliteConnection) -> Result<(), VoiceError> {
 	sqlx::raw_sql(
 		"CREATE TEMP VIEW game_feed_body AS
-		 SELECT b.sha256, b.body FROM main.game_feed_body b WHERE b.sha256 IN (SELECT sha256 FROM temp.prune_keep)",
+		 SELECT b.sha256, b.body FROM main.game_feed_body b WHERE b.sha256 IN (SELECT sha256 FROM temp.prune_keep);
+		 CREATE TEMP VIEW game_feed_state AS
+		 SELECT s.* FROM main.game_feed_state s JOIN main.game_feed_response r ON r.response_id = s.response_id
+		 WHERE r.sha256 IN (SELECT sha256 FROM temp.prune_keep)",
 	)
 	.execute(&mut *conn)
 	.await?;

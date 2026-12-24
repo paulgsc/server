@@ -32,6 +32,14 @@ pub fn record_pass_deadline(deadline: Duration) {
 	metrics::gauge!("storage_sample_pass_deadline_seconds").set(deadline.as_secs_f64());
 }
 
+/// What each table is meant to hold at most, published once at spawn beside
+/// what it holds (`storage_sample_bytes`).
+pub fn record_ceilings(ceilings: &[(&str, i64)]) {
+	for (table, ceiling) in ceilings {
+		metrics::gauge!("storage_table_ceiling_bytes", "kind" => Kind::Table.as_str(), "name" => String::from(*table)).set(bytes(*ceiling));
+	}
+}
+
 /// How long the last pass that measured took, kept or stopped.
 pub fn record_pass_duration(elapsed: Duration) {
 	metrics::gauge!("storage_sample_last_pass_duration_seconds").set(elapsed.as_secs_f64());

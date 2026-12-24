@@ -1,0 +1,251 @@
+//! What a summary said of its game at that moment, kept apart from it.
+//!
+//! `game_feed_state` (call C2910, paulgsc/server#1668): one row per summary
+//! kept with a 200 and per version of the reading. It holds everything a
+//! reader takes of a summary but its plays, which are the play log's.
+
+use crate::{read, Fetched, Read};
+use chrono::{DateTime, SecondsFormat, Utc};
+use nfl_feed::{situation::Situation, summary::Summary, GameState, Status, Weather};
+use sqlx::{Connection, SqliteConnection};
+
+/// The version of the reading that makes a [`Standing`] of a summary.
+///
+/// **Raise it when a summary would read otherwise:** a new field here, or a
+/// change to `nfl_feed::summary::parse` that moves one of these. The answers
+/// home still holds are then read again into rows of their own
+/// ([`read_states`]). A row of an older version stays, and a field added since
+/// is unknown in it: nothing can fill it in once its answer is gone. A new
+/// field therefore says, in its doc, the version that first read it, and its
+/// reader asks [`Standing::reading`] before taking `None` for absent.
+/// `tests::a_changed_reading_raises_its_version` fails on a change unsaid.
+pub const READING: i64 = 1;
+
+/// How many answers' ids one call of [`read_states`] looks at.
+const SPAN: i64 = 1_000;
+
+/// Where a game stood in one summary: all of it but the plays.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Standing {
+	/// The version of the reading that read it ([`READING`]): a field added
+	/// after it is unknown here, not absent.
+	pub reading: i64,
+	pub status: Status,
+	/// The snap to come, while the game is live.
+	pub situation: Option<Situation>,
+	/// Before kickoff only: a final game's summary carries none.
+	pub weather: Option<Weather>,
+	/// How many plays it held ([`crate::whole_final`]).
+	pub plays: i64,
+	/// The teams and the kickoff, from the header.
+	pub home: Option<String>,
+	pub away: Option<String>,
+	pub kickoff: Option<DateTime<Utc>>,
+}
+
+impl From<&Summary> for Standing {
+	fn from(summary: &Summary) -> Self {
+		Self {
+			reading: READING,
+			status: summary.status.clone(),
+			situation: summary.situation.clone(),
+			weather: summary.weather.clone(),
+			plays: summary.plays.iter().map(|_| 1).sum(),
+			home: summary.home.clone(),
+			away: summary.away.clone(),
+			kickoff: summary.kickoff,
+		}
+	}
+}
+
+impl Standing {
+	/// What a summary's response read as, or `None` when it did not read.
+	pub(crate) fn read(read: &Read) -> Option<Self> {
+		match read {
+			Read::Summary(summary) => Some(Self::from(&**summary)),
+			_ => None,
+		}
+	}
+}
+
+/// A row: the version that read the answer, and what it read, `None` when the
+/// answer did not read.
+pub(crate) struct Kept {
+	pub reading: i64,
+	pub standing: Option<Standing>,
+}
+
+/// The row of `response` by the newest version that read it.
+pub(crate) async fn kept(conn: &mut SqliteConnection, response: i64) -> Result<Option<Kept>, sqlx::Error> {
+	let row = sqlx::query!(
+		r#"SELECT reading, readable AS "readable: bool", state, completed AS "completed: bool", period, clock, plays, home, away, kickoff,
+		          snap AS "snap: bool", possession, down, distance, yard_line, yards_to_endzone, home_timeouts, away_timeouts,
+		          weather AS "weather: bool", temperature, condition_id, display, gust, precipitation
+		   FROM game_feed_state WHERE response_id = ?1 ORDER BY reading DESC LIMIT 1"#,
+		response
+	)
+	.fetch_optional(&mut *conn)
+	.await?;
+	let Some(row) = row else { return Ok(None) };
+	// A readable row has its plays (its CHECK), so an unreadable one has none.
+	let Some(plays) = row.plays.filter(|_| row.readable) else {
+		return Ok(Some(Kept {
+			reading: row.reading,
+			standing: None,
+		}));
+	};
+	let kickoff = row.kickoff.map(|at| DateTime::parse_from_rfc3339(&at)).transpose();
+	let standing = Standing {
+		reading: row.reading,
+		status: Status {
+			state: row.state.as_deref().and_then(GameState::from_espn),
+			completed: row.completed,
+			period: row.period,
+			clock: row.clock,
+		},
+		situation: (row.snap == Some(true)).then_some(Situation {
+			possession: row.possession,
+			down: row.down,
+			distance: row.distance,
+			yard_line: row.yard_line,
+			yards_to_endzone: row.yards_to_endzone,
+			home_timeouts: row.home_timeouts,
+			away_timeouts: row.away_timeouts,
+		}),
+		weather: (row.weather == Some(true)).then_some(Weather {
+			temperature: row.temperature,
+			condition_id: row.condition_id,
+			display: row.display,
+			gust: row.gust,
+			precipitation: row.precipitation,
+		}),
+		plays,
+		home: row.home,
+		away: row.away,
+		kickoff: kickoff.map_err(|err| sqlx::Error::Decode(Box::new(err)))?.map(|at| at.to_utc()),
+	};
+	Ok(Some(Kept {
+		reading: row.reading,
+		standing: Some(standing),
+	}))
+}
+
+/// Keep what `response` read as by [`READING`], `None` when it did not read;
+/// one already kept stays (the table's trigger).
+pub(crate) async fn keep(conn: &mut SqliteConnection, response: i64, standing: Option<&Standing>) -> Result<(), sqlx::Error> {
+	let readable = standing.is_some();
+	let status = standing.map(|standing| &standing.status);
+	let state = status.and_then(|status| status.state).map(GameState::as_str);
+	let completed = status.and_then(|status| status.completed);
+	let period = status.and_then(|status| status.period);
+	let clock = status.and_then(|status| status.clock.as_deref());
+	let plays = standing.map(|standing| standing.plays);
+	let home = standing.and_then(|standing| standing.home.as_deref());
+	let away = standing.and_then(|standing| standing.away.as_deref());
+	let kickoff = standing
+		.and_then(|standing| standing.kickoff)
+		.map(|kickoff| kickoff.to_rfc3339_opts(SecondsFormat::AutoSi, true));
+	let snap = standing.map(|standing| standing.situation.is_some());
+	let situation = standing.and_then(|standing| standing.situation.clone()).unwrap_or_default();
+	let gave_weather = standing.map(|standing| standing.weather.is_some());
+	let weather = standing.and_then(|standing| standing.weather.clone()).unwrap_or_default();
+	sqlx::query!(
+		"INSERT INTO game_feed_state
+		   (response_id, reading, readable, state, completed, period, clock, plays, home, away, kickoff,
+		    snap, possession, down, distance, yard_line, yards_to_endzone, home_timeouts, away_timeouts,
+		    weather, temperature, condition_id, display, gust, precipitation)
+		 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25)",
+		response,
+		READING,
+		readable,
+		state,
+		completed,
+		period,
+		clock,
+		plays,
+		home,
+		away,
+		kickoff,
+		snap,
+		situation.possession,
+		situation.down,
+		situation.distance,
+		situation.yard_line,
+		situation.yards_to_endzone,
+		situation.home_timeouts,
+		situation.away_timeouts,
+		gave_weather,
+		weather.temperature,
+		weather.condition_id,
+		weather.display,
+		weather.gust,
+		weather.precipitation
+	)
+	.execute(&mut *conn)
+	.await?;
+	Ok(())
+}
+
+/// What one call of [`read_states`] did.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ReadBack {
+	/// Rows it kept.
+	pub kept: usize,
+	/// Where the next call starts, or `None` once every answer was looked at.
+	pub after: Option<i64>,
+}
+
+/// Keep the rows [`READING`] has not made yet, for at most `most` of the
+/// summaries kept after `after` whose bodies home holds.
+///
+/// Oldest first, over a bounded span of ids: a call that finds every row there
+/// reads no body. The bodies are read and parsed before the write, so it holds
+/// the write lock only for the rows, in a transaction of its own: `conn` must
+/// not be in one.
+///
+/// # Errors
+/// Any `sqlx` failure; nothing is written then.
+pub async fn read_states(conn: &mut SqliteConnection, after: i64, most: usize) -> Result<ReadBack, sqlx::Error> {
+	let upto = after.saturating_add(SPAN);
+	let due = sqlx::query!(
+		r#"SELECT response_id AS "response_id!", sha256 FROM game_feed_response r
+		   WHERE response_id > ?1 AND response_id <= ?2 AND kind = 'summary' AND status = 200
+		     AND NOT EXISTS (SELECT 1 FROM game_feed_state s WHERE s.response_id = r.response_id AND s.reading = ?3)
+		     AND EXISTS (SELECT 1 FROM game_feed_body b WHERE b.sha256 = r.sha256)
+		   ORDER BY response_id"#,
+		after,
+		upto,
+		READING
+	)
+	.fetch_all(&mut *conn)
+	.await?;
+	let mut read_now = Vec::with_capacity(most.min(due.len()));
+	for row in due.iter().take(most) {
+		// Let go since the row above was read: there is nothing to read.
+		if let Some(body) = sqlx::query_scalar!("SELECT body FROM game_feed_body WHERE sha256 = ?1", row.sha256)
+			.fetch_optional(&mut *conn)
+			.await?
+		{
+			read_now.push((row.response_id, Standing::read(&read(Fetched::Summary(""), 200, &body))));
+		}
+	}
+	if !read_now.is_empty() {
+		let mut tx = conn.begin_with("BEGIN IMMEDIATE").await?;
+		for (response, standing) in &read_now {
+			keep(&mut tx, *response, standing.as_ref()).await?;
+		}
+		tx.commit().await?;
+	}
+	let newest = sqlx::query_scalar!(r#"SELECT MAX(response_id) AS "newest?: i64" FROM game_feed_response"#)
+		.fetch_one(&mut *conn)
+		.await?;
+	let reached = if due.len() > most {
+		due.iter().take(most).next_back().map_or(after, |row| row.response_id)
+	} else {
+		upto
+	};
+	Ok(ReadBack {
+		kept: read_now.len(),
+		after: newest.filter(|newest| reached < *newest).map(|_| reached),
+	})
+}

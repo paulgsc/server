@@ -396,6 +396,21 @@ impl Schedule {
 			.any(|track| track.near(now, margin) && track.kickoff.is_some_and(|kickoff| now - kickoff < POST_GRACE))
 	}
 
+	/// Whether no chosen game is near or in play at `now`, by a scoreboard read
+	/// in this run: what the feed's own upkeep waits for ([`super::back`]). One
+	/// in play counts however long ago it kicked off, and with no kickoff.
+	pub(super) fn quiet(&self, now: DateTime<Utc>, teams: &Teams, margin: Duration) -> bool {
+		let in_play = self.chosen(teams).any(|track| track.state == Some(GameState::In) && !track.done);
+		self.read_at.is_some() && !in_play && !self.holds_seasons(now, teams, span(margin))
+	}
+
+	/// The week as a scoreboard read at `now` gives it, with no game done.
+	#[cfg(test)]
+	pub(super) fn learned(&mut self, board: &Scoreboard, now: DateTime<Utc>) {
+		self.learn(board, &[], now, &Teams::default());
+		self.read_at = Some(now);
+	}
+
 	/// How many games the newest summary called final short of their plays
 	/// (#1350): each is read again, backing off, until a whole final is kept.
 	#[must_use]
@@ -573,7 +588,7 @@ pub async fn run_once<F: Fetch>(
 				// The summary's own word, not the scoreboard's: the
 				// scoreboard can say `post` before the summary has the
 				// last plays.
-				track.done = game_feed_repo::whole_final(&summary);
+				track.done = game_feed_repo::whole_final(&game_feed_repo::Standing::from(&*summary));
 				// A final short of its plays (#1350) is read again, backing
 				// off from the live cadence, never taken as the game's end.
 				track.short_final = summary.status.is_final() && !track.done;

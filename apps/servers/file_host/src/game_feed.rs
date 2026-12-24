@@ -40,10 +40,11 @@
 //!
 //! - **Every response is kept, raw, before it is read** (GW10), in
 //!   `game_feed_response`, its bytes once by SHA-256 in `game_feed_body`,
-//!   and the play log (`game_feed_play`) is appended from it in the same
-//!   transaction. All three tables are append-only; nothing here updates or
+//!   and the play log (`game_feed_play`) and what a summary said of its game
+//!   (`game_feed_state`) are appended from it in the same
+//!   transaction. All four tables are append-only; nothing here updates or
 //!   deletes, and a revised play is a new row.
-//! - **It reads ESPN's public API and writes only those three tables.** The
+//! - **It reads ESPN's public API and writes only those four tables.** The
 //!   paired phone's live game day (`websocket::game_live`, GWB4) reads them
 //!   to make its offers, and is told after each pass that kept something;
 //!   `routes::games` serves a game's moment log and each chosen team's
@@ -67,6 +68,7 @@
 //! cannot read is an error, and that pass is skipped rather than run on a
 //! guess.
 
+mod back;
 pub mod pass;
 
 use crate::settings::{self, GameFeed, GameTeams};
@@ -215,6 +217,7 @@ fn spawn(state: &AppState, context: GameFeedContext) {
 		let mut seen = Seen::default();
 		// The teams the last pass read, for the count a skipped pass says.
 		let mut chosen = settings::Teams::default();
+		let mut back = back::Back::default();
 		loop {
 			tokio::select! {
 				() = cancel.cancelled() => {
@@ -281,6 +284,9 @@ fn spawn(state: &AppState, context: GameFeedContext) {
 						live.fed();
 					}
 					log_pass(&result);
+					if let Ok(done) = &result {
+						back.step(&db, &schedule, &teams, done, now).await;
+					}
 				}
 			}
 		}

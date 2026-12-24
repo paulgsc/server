@@ -96,7 +96,7 @@ async fn keep(db: &SqlitePool, fetched: Fetched<'_>, body: &[u8], fetched_at: Da
 }
 
 /// GF6: the board can be ten minutes behind the summary, so where a summary's
-/// body was let go the board's snap to come is not told as that time's; where
+/// body and its reading were let go the board's snap to come is not told as that time's; where
 /// none was ever fetched it is all home knew, and is.
 #[tokio::test]
 async fn a_boards_snap_to_come_never_stands_in_for_a_summary_let_go() {
@@ -111,6 +111,9 @@ async fn a_boards_snap_to_come_never_stands_in_for_a_summary_let_go() {
 
 	keep(&db, Fetched::Summary(LIVE), SUMMARY, then).await;
 	let read = game(db.clone()).await;
+	let_the_answer_go(&db).await;
+	let kept = game(db.clone()).await;
+	assert_eq!((&kept.situation, &kept.status), (&read.situation, &read.status), "its reading outlives it");
 	let_the_summary_go(&db).await;
 	let gone = game(db).await;
 	assert_eq!((gone.situation, &gone.home, &gone.away), (None, &read.home, &read.away));
@@ -144,6 +147,8 @@ async fn a_phone_is_never_offered_a_boards_snap_for_a_summary_let_go() {
 		keep(&db, Fetched::Scoreboard, &board, then).await;
 		keep(&db, Fetched::Summary(LIVE), SUMMARY, then).await;
 		let read = offered(db.clone()).await;
+		let_the_answer_go(&db).await;
+		assert_eq!(offered(db.clone()).await, read, "its reading outlives it");
 		let_the_summary_go(&db).await;
 		let now = offered(db).await;
 		assert_ne!(now, read, "the snap to come shows in an offer");
@@ -152,8 +157,16 @@ async fn a_phone_is_never_offered_a_boards_snap_for_a_summary_let_go() {
 	assert_eq!(gone[0], gone[1]);
 }
 
-/// What a prune of the game's summary would leave.
+/// Let what the game's summary said go with it.
 async fn let_the_summary_go(db: &SqlitePool) {
+	sqlx::raw_sql("DROP TRIGGER game_feed_state_no_delete; DELETE FROM game_feed_state")
+		.execute(db)
+		.await
+		.unwrap();
+}
+
+/// What a prune of the game's summary would leave.
+async fn let_the_answer_go(db: &SqlitePool) {
 	sqlx::raw_sql(
 		"PRAGMA foreign_keys = OFF;
 		 DROP TRIGGER game_feed_body_no_delete;

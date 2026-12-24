@@ -6,7 +6,8 @@
 
 use super::wire::{self, Hello, State};
 use chrono::{DateTime, SecondsFormat, Utc};
-use nfl_feed::{scoreboard, summary::Summary};
+use game_feed_repo::Standing;
+use nfl_feed::scoreboard;
 use scenario_engine::{Reading, Situation};
 use sqlx::{SqliteConnection, SqlitePool};
 
@@ -115,7 +116,7 @@ async fn on_the_board(conn: &mut SqliteConnection, game: &scoreboard::Game, list
 
 /// The engine's view of a listed game, from its newest summary when there is
 /// one, else the scoreboard's.
-fn engine_game(game: &scoreboard::Game, listed: &wire::Game, summary: Option<Summary>, now: DateTime<Utc>) -> scenario_engine::Game {
+fn engine_game(game: &scoreboard::Game, listed: &wire::Game, summary: Option<Standing>, now: DateTime<Utc>) -> scenario_engine::Game {
 	let (status, situation, weather) = match summary {
 		Some(summary) => (summary.status, summary.situation, summary.weather.or_else(|| game.weather.clone())),
 		None => (game.status.clone(), game.situation.clone(), game.weather.clone()),

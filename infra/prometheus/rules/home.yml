@@ -304,6 +304,42 @@ groups:
           objective: MI9
           says: "Something you sent has had no answer for three days or more: a {{ $labels.kind }}. You're told again on Mondays while one waits."
 
+      - record: storage:table_past_ceiling:bytes
+        # Each table past the most it states it is meant to hold
+        # (file_host::storage::CEILINGS), by the day's sample: no series while
+        # none is. Recorded so that the alert below looks a week back over this
+        # alone: storage_sample_bytes is some 109 tables, each scraped every
+        # 5 s. max_over_time bridges a restart, when the ceilings are gone for
+        # a moment and the samples until the first check.
+        expr: |
+          max by (name) (max_over_time(storage_sample_bytes{kind="table"}[15m]))
+          > on (name) max by (name) (max_over_time(storage_table_ceiling_bytes{kind="table"}[15m]))
+
+      - alert: StorageTablePastCeiling
+        # KP12 (#1668): a table past its ceiling. Nothing is deleted: the owner
+        # decides, and that may take a while. So it fires as SentUnanswered
+        # does, never all along (SR1, which is every alert's): for about an
+        # hour when a table is found past with none so, of any table, in the
+        # week before, and for the hour from 17:00 UTC on a Monday while one
+        # is: some six hours a month at worst, however many are. So a second
+        # table that week is told on the Monday, or the next one home is on
+        # for. A restart is no first time, nor an outage of less than a week;
+        # found past as home comes back, it is told then.
+        expr: |
+          (
+            storage:table_past_ceiling:bytes
+            unless on ()
+            max(max_over_time(storage:table_past_ceiling:bytes[7d] offset 1h))
+          )
+          or
+          (
+            storage:table_past_ceiling:bytes
+            and on () (day_of_week() == 1 and hour() == 17)
+          )
+        labels:
+          objective: KP12
+          says: "Home's table {{ $labels.name }} holds more than the most it was meant to; nothing is deleted. STORAGE shows how fast it grows. You're told again on Mondays while it does."
+
       - alert: CallWeeksStale
         # CW2 (some-ui#2635, server#684): the call weeks worker reads
         # paulgsc/testing's index every hour (call_weeks::INTERVAL), sooner

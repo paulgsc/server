@@ -134,6 +134,7 @@ const TABLE_LIFECYCLE: &[(&str, Lifecycle, &str)] = &[
 	("game_feed_body", AppendOnly, "each distinct ESPN body, once by hash; never deleted"),
 	("game_feed_play", AppendOnly, "each version of a play read from the feed; a revision is a new row; never deleted"),
 	("game_feed_response", AppendOnly, "each fetch from ESPN's feed; never deleted"),
+	("game_feed_state", AppendOnly, "what each summary said of its game, by version of the reading; never deleted"),
 	("idea_answer", AppendOnly, "each answer to an idea's questions (ST26)"),
 	("idea_furnishing", AppendOnly, "each change of whether an idea is still being furnished; the newest stands (ST26)"),
 	("idea_list_mark", AppendOnly, "each entry added to or taken off an idea list (ST26)"),
@@ -298,6 +299,12 @@ const DECLARED_REFERENCES: &[(&str, &str, &str, &str)] = &[
 		"a revision names the version it revises, in the same append-only table",
 	),
 	("game_feed_response", "sha256", "game_feed_body", "a fetch names its body by hash; a body is never deleted"),
+	(
+		"game_feed_state",
+		"response_id",
+		"game_feed_response",
+		"a reading names the fetch it was read from; a fetch is never deleted",
+	),
 	(
 		"leetype_round_run",
 		"round_id",

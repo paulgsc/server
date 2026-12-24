@@ -1,10 +1,10 @@
 //! Home's record of ESPN's NFL feed (paulgsc/some-ui#2076, GWB2):
-//! `game_feed_response`, `game_feed_body` and `game_feed_play`.
+//! `game_feed_response`, `game_feed_body`, `game_feed_play` and `game_feed_state`.
 //!
 //! `20261028000200_create_game_feed.up.sql`,
-//! `20261029000200_store_each_game_feed_body_once.up.sql` and
-//! `20261207000100_add_schedule_to_game_feed_response.up.sql` record the design;
-//! in short:
+//! `20261029000200_store_each_game_feed_body_once.up.sql`,
+//! `20261207000100_add_schedule_to_game_feed_response.up.sql` and
+//! `20261224000100_create_game_feed_state.up.sql` record the design; in short:
 //!
 //! - **Every response is kept, first.** [`keep`] stores the bytes as they
 //!   arrived (a 429 and an HTML error page included), then reads them, then
@@ -22,10 +22,11 @@
 //! - **Replayable** (GW10). Which responses are read, and how, is one rule
 //!   ([`read`]), so [`replay`] over the kept responses gives the log [`log`]
 //!   reads back, `seen_at` included: it is the response's `fetched_at`.
-//! - **The snap to come is read, not stored** (paulgsc/server#570).
-//!   [`situation`] reads it from the newest summary kept for a game by a
-//!   given time; no row holds it, so it adds nothing to what is kept and
-//!   replays like the log does.
+//! - **What a summary said of its game is a row** ([`Standing`], call C2910).
+//!   Its status, the snap to come (paulgsc/server#570), the weather and the
+//!   teams, beside the plays: `game_feed_state`, one row per answer and
+//!   version of the reading ([`READING`]). [`summary`] reads that row, so it
+//!   says the same once the answer itself is gone.
 //! - **A team's season is kept like any fetch** (paulgsc/server#1346, CLK8).
 //!   A `schedule` response is one team's season, found again by its URL
 //!   ([`schedule`]); it adds nothing to the play log.
@@ -41,7 +42,10 @@ use nfl_feed::{
 };
 use sha2::{Digest, Sha256};
 use sqlx::SqliteConnection;
+pub use standing::{read_states, ReadBack, Standing, READING};
 use std::collections::HashMap;
+
+mod standing;
 
 /// What was fetched.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -151,6 +155,9 @@ pub async fn keep(conn: &mut SqliteConnection, response: &Response<'_>) -> Resul
 	.await?
 	.last_insert_rowid();
 	let read = read(response.fetched, response.status, response.body);
+	if response.status == 200 && kind == "summary" {
+		standing::keep(conn, response_id, Standing::read(&read).as_ref()).await?;
+	}
 	let added = match (&read, game_id) {
 		(Read::Summary(summary), Some(game)) => append(conn, game, response_id, response.fetched_at, &summary.plays).await?,
 		_ => 0,
@@ -255,25 +262,48 @@ async fn append(conn: &mut SqliteConnection, game: &str, response_id: i64, seen_
 	Ok(added.len())
 }
 
+/// What the newest summary kept for a game says of it.
+enum Newest {
+	/// None was kept with a 200.
+	Never,
+	/// It did not read, by [`read`]'s rule.
+	Unreadable,
+	/// Home holds neither its reading nor its body (GF6).
+	Gone,
+	Read(Box<Standing>),
+}
+
 /// The newest summary kept for `game` with a 200 and fetched at or before
-/// `as_of` (ISO-8601 UTC, in `fetched_at`'s spelling), read by [`read`]'s
-/// rule; `None` when there is none, its body does not read, or home no longer
-/// holds its body (GF6): never an older one in its place.
-async fn newest_summary(conn: &mut SqliteConnection, game: &str, as_of: &str) -> Result<Option<Summary>, sqlx::Error> {
-	let body = sqlx::query_scalar!(
-		r#"SELECT b.body AS "body?" FROM game_feed_response r LEFT JOIN game_feed_body b ON b.sha256 = r.sha256
-		 WHERE r.game_id = ?1 AND r.kind = 'summary' AND r.status = 200 AND r.fetched_at <= ?2
-		 ORDER BY r.response_id DESC LIMIT 1"#,
+/// `as_of` (ISO-8601 UTC, in `fetched_at`'s spelling): never an older one in
+/// its place (GF6). Its row by this version of the reading, or a later one;
+/// else its body, read now; else its row by the last version that read it,
+/// which leaves unknown what that version did not read.
+async fn newest_summary(conn: &mut SqliteConnection, game: &str, as_of: &str) -> Result<Newest, sqlx::Error> {
+	let newest = sqlx::query!(
+		r#"SELECT response_id AS "response_id!", sha256 FROM game_feed_response
+		 WHERE game_id = ?1 AND kind = 'summary' AND status = 200 AND fetched_at <= ?2
+		 ORDER BY response_id DESC LIMIT 1"#,
 		game,
 		as_of
 	)
 	.fetch_optional(&mut *conn)
-	.await?
-	.flatten();
-	Ok(body.and_then(|body| match read(Fetched::Summary(game), 200, &body) {
-		Read::Summary(summary) => Some(*summary),
-		_ => None,
-	}))
+	.await?;
+	let Some(newest) = newest else { return Ok(Newest::Never) };
+	let kept = standing::kept(conn, newest.response_id).await?;
+	let standing = match kept {
+		Some(kept) if kept.reading >= READING => kept.standing,
+		older => {
+			let body = sqlx::query_scalar!("SELECT body FROM game_feed_body WHERE sha256 = ?1", newest.sha256)
+				.fetch_optional(&mut *conn)
+				.await?;
+			match (body, older) {
+				(Some(body), _) => Standing::read(&read(Fetched::Summary(game), 200, &body)),
+				(None, Some(older)) => older.standing,
+				(None, None) => return Ok(Newest::Gone),
+			}
+		}
+	};
+	Ok(standing.map_or(Newest::Unreadable, |standing| Newest::Read(Box::new(standing))))
 }
 
 /// The latest time a `fetched_at` can be: every kept response is at or
@@ -288,13 +318,13 @@ pub const ANY_TIME: &str = "9999";
 /// the feed reads nothing of a game once its final is held, and every bite
 /// of it would be matched against what is missing. Policy, not a deployment
 /// constant.
-pub const MIN_FINAL_PLAYS: usize = 60;
+pub const MIN_FINAL_PLAYS: i64 = 60;
 
 /// Whether `summary` is the game's whole end: final, and holding at least
 /// [`MIN_FINAL_PLAYS`] plays.
 #[must_use]
-pub fn whole_final(summary: &Summary) -> bool {
-	summary.status.is_final() && summary.plays.len() >= MIN_FINAL_PLAYS
+pub fn whole_final(summary: &Standing) -> bool {
+	summary.status.is_final() && summary.plays >= MIN_FINAL_PLAYS
 }
 
 /// Whether the newest summary kept for `game` with a 200 says the game is
@@ -304,7 +334,7 @@ pub fn whole_final(summary: &Summary) -> bool {
 /// # Errors
 /// Any `sqlx` failure.
 pub async fn holds_final(conn: &mut SqliteConnection, game: &str) -> Result<bool, sqlx::Error> {
-	Ok(newest_summary(conn, game, ANY_TIME).await?.is_some_and(|summary| whole_final(&summary)))
+	Ok(summary(conn, game, ANY_TIME).await?.is_some_and(|summary| whole_final(&summary)))
 }
 
 /// The newest row of `game`'s play log, if it has one: it grows with every
@@ -337,54 +367,46 @@ pub async fn fetched_summary(conn: &mut SqliteConnection, game: &str) -> Result<
 	.await
 }
 
-/// The snap to come in `game` as of `as_of` (paulgsc/server#570).
+/// What the newest summary kept for `game` with a 200 and fetched by `as_of`
+/// says of it.
 ///
-/// `as_of` is ISO-8601 UTC, in `fetched_at`'s spelling
-/// (`2026-10-23T00:36:50.000Z`). It is the situation of the newest summary
-/// kept for the game with a 200 and fetched by then; `None` when the game was
-/// not live in it, or nothing readable was kept.
+/// Its status, the snap to come and the rest of [`Standing`] (GWB4 reads the
+/// status, which moves every live fetch, where the scoreboard's moves every
+/// ten minutes). `as_of` is ISO-8601 UTC, in `fetched_at`'s spelling
+/// (`2026-10-23T00:36:50.000Z`): GWB4 passes now, and a replay at a bite's
+/// time (GWB7) passes that time and gets what the phone could have been shown
+/// then. `None` when none was kept, it did not read, or it was let go
+/// ([`summary_let_go`]).
 ///
-/// GWB4 passes `now`; a replay at a bite's time (GWB7) passes that time and
-/// gets what the phone could have been shown then.
+/// # Errors
+/// Any `sqlx` failure.
+pub async fn summary(conn: &mut SqliteConnection, game: &str, as_of: &str) -> Result<Option<Standing>, sqlx::Error> {
+	Ok(match newest_summary(conn, game, as_of).await? {
+		Newest::Read(standing) => Some(*standing),
+		Newest::Never | Newest::Unreadable | Newest::Gone => None,
+	})
+}
+
+/// The snap to come in `game` as of `as_of` (paulgsc/server#570): the
+/// [`summary`]'s, `None` when the game was not live in it.
 ///
 /// # Errors
 /// Any `sqlx` failure.
 pub async fn situation(conn: &mut SqliteConnection, game: &str, as_of: &str) -> Result<Option<Situation>, sqlx::Error> {
-	Ok(newest_summary(conn, game, as_of).await?.and_then(|summary| summary.situation))
-}
-
-/// The newest summary kept for `game` with a 200 and fetched by `as_of`.
-///
-/// It is read: its status, plays and the snap to come (GWB4 reads the status,
-/// which moves every live fetch, where the scoreboard's moves every ten
-/// minutes).
-///
-/// # Errors
-/// Any `sqlx` failure.
-pub async fn summary(conn: &mut SqliteConnection, game: &str, as_of: &str) -> Result<Option<Summary>, sqlx::Error> {
-	newest_summary(conn, game, as_of).await
+	Ok(summary(conn, game, as_of).await?.and_then(|summary| summary.situation))
 }
 
 /// Whether the newest summary of `game` as of `as_of` was let go.
 ///
-/// It is the newest kept with a 200 and fetched by then, and home no longer
-/// holds its body: [`summary`] then says `None`, as it
+/// It is the newest kept with a 200 and fetched by then, and home holds
+/// neither its body nor its reading: [`summary`] then says `None`, as it
 /// does for a game never fetched, and a reader that has something older to
 /// fall back to asks this first (GF6).
 ///
 /// # Errors
 /// Any `sqlx` failure.
 pub async fn summary_let_go(conn: &mut SqliteConnection, game: &str, as_of: &str) -> Result<bool, sqlx::Error> {
-	let held = sqlx::query_scalar!(
-		r#"SELECT EXISTS (SELECT 1 FROM game_feed_body b WHERE b.sha256 = r.sha256) AS "held!: bool" FROM game_feed_response r
-		 WHERE r.game_id = ?1 AND r.kind = 'summary' AND r.status = 200 AND r.fetched_at <= ?2
-		 ORDER BY r.response_id DESC LIMIT 1"#,
-		game,
-		as_of
-	)
-	.fetch_optional(&mut *conn)
-	.await?;
-	Ok(held == Some(false))
+	Ok(matches!(newest_summary(conn, game, as_of).await?, Newest::Gone))
 }
 
 /// The week, as the newest scoreboard kept with a 200 and fetched by `as_of` says.
@@ -767,7 +789,16 @@ mod tests {
 		.execute(&mut *conn)
 		.await
 		.unwrap();
+		let told = Standing::from(&summary::parse(FINAL).unwrap());
+		assert_eq!(super::summary(&mut conn, GAME, ANY_TIME).await.unwrap(), Some(told), "its reading outlives it");
+		assert!(holds_final(&mut conn, GAME).await.unwrap());
+		assert!(!summary_let_go(&mut conn, GAME, ANY_TIME).await.unwrap());
 
+		// With its reading gone too, nothing older stands in for it.
+		sqlx::raw_sql("DROP TRIGGER game_feed_state_no_delete; DELETE FROM game_feed_state")
+			.execute(&mut *conn)
+			.await
+			.unwrap();
 		assert_eq!(super::summary(&mut conn, GAME, ANY_TIME).await.unwrap(), None);
 		assert!(summary_let_go(&mut conn, GAME, ANY_TIME).await.unwrap());
 		assert!(!summary_let_go(&mut conn, GAME, THEN).await.unwrap());
@@ -855,7 +886,234 @@ mod tests {
 		assert_eq!(super::summary(&mut conn, GAME, "2026-10-23T03:29:59.000Z").await.unwrap(), None);
 	}
 
-	async fn summary_at(conn: &mut SqliteConnection, as_of: &str) -> Summary {
+	/// The version of the reading by which each fixture was read as pinned
+	/// here. A change to any line means the reading moved: raise [`READING`],
+	/// so the answers home still holds are read again and a row made before
+	/// says which reading made it.
+	#[test]
+	fn a_changed_reading_raises_its_version() {
+		use nfl_feed::{GameState, Status, Weather};
+		let read = |body| Standing::from(&summary::parse(body).unwrap());
+		let team = |team: &str| Some(String::from(team));
+		assert_eq!(READING, 1);
+		let live = Standing {
+			reading: 1,
+			status: Status {
+				state: Some(GameState::In),
+				completed: Some(false),
+				period: Some(3),
+				clock: Some(String::from("14:52")),
+			},
+			situation: Some(Situation {
+				possession: team("FLA"),
+				down: Some(2),
+				distance: Some(10),
+				yard_line: Some(92),
+				yards_to_endzone: Some(92),
+				home_timeouts: Some(2),
+				away_timeouts: Some(2),
+			}),
+			weather: None,
+			plays: 2,
+			home: team("UGA"),
+			away: team("FLA"),
+			kickoff: None,
+		};
+		assert_eq!(read(LIVE), live);
+		let before = Standing {
+			reading: 1,
+			status: Status {
+				state: Some(GameState::Pre),
+				completed: Some(false),
+				..Status::default()
+			},
+			weather: Some(Weather {
+				temperature: Some(52),
+				condition_id: Some(String::from("38")),
+				display: None,
+				gust: Some(13),
+				precipitation: Some(13),
+			}),
+			home: team("GB"),
+			away: team("CAR"),
+			kickoff: "2026-10-30T00:15:00Z".parse().map(Some).unwrap(),
+			..Standing::default()
+		};
+		assert_eq!(read(PRE), before);
+		let over = Standing {
+			reading: 1,
+			status: Status {
+				state: Some(GameState::Post),
+				completed: Some(true),
+				..Status::default()
+			},
+			plays: 180,
+			home: team("CHI"),
+			away: team("NE"),
+			kickoff: "2026-10-23T00:15:00Z".parse().map(Some).unwrap(),
+			..Standing::default()
+		};
+		assert_eq!(read(FINAL), over);
+	}
+
+	/// Each column holds its own field: every value here differs, and a snap or
+	/// weather given empty is not one not given.
+	#[tokio::test]
+	async fn every_field_of_a_reading_comes_back_as_itself() {
+		use nfl_feed::{GameState, Status, Weather};
+		let text = |text: &str| Some(String::from(text));
+		let whole = Standing {
+			reading: READING,
+			status: Status {
+				state: Some(GameState::In),
+				completed: Some(false),
+				period: Some(1),
+				clock: text("clock"),
+			},
+			situation: Some(Situation {
+				possession: text("possession"),
+				down: Some(2),
+				distance: Some(3),
+				yard_line: Some(4),
+				yards_to_endzone: Some(5),
+				home_timeouts: Some(6),
+				away_timeouts: Some(7),
+			}),
+			weather: Some(Weather {
+				temperature: Some(8),
+				condition_id: text("condition"),
+				display: text("display"),
+				gust: Some(9),
+				precipitation: Some(10),
+			}),
+			plays: 11,
+			home: text("home"),
+			away: text("away"),
+			kickoff: "2026-10-30T00:15:00.25Z".parse().map(Some).unwrap(),
+		};
+		let empty = Standing {
+			reading: READING,
+			situation: Some(Situation::default()),
+			weather: Some(Weather::default()),
+			..Standing::default()
+		};
+		let none = Standing {
+			reading: READING,
+			..Standing::default()
+		};
+		let pool = pool().await;
+		for (standing, at) in [(whole, "2026-10-23T00:10:00.000Z"), (empty, "2026-10-23T00:10:15.000Z"), (none, "2026-10-23T00:10:30.000Z")] {
+			let response = keep_one(&pool, &summary(PRE, at)).await.response_id;
+			let mut conn = pool.acquire().await.unwrap();
+			sqlx::raw_sql("DROP TRIGGER IF EXISTS game_feed_state_no_delete; DELETE FROM game_feed_state")
+				.execute(&mut *conn)
+				.await
+				.unwrap();
+			super::standing::keep(&mut conn, response, Some(&standing)).await.unwrap();
+			assert_eq!(super::summary(&mut conn, GAME, at).await.unwrap(), Some(standing));
+		}
+	}
+
+	/// Every field, both ways through the table: with the row deleted from
+	/// under it the body is read, and with the body deleted the row is, and
+	/// the two say the same.
+	#[tokio::test]
+	async fn what_a_summary_said_is_read_the_same_from_its_row_and_its_body() {
+		const AT: &str = "2026-10-23T00:10:00.000Z";
+		for body in [LIVE, PRE, FINAL, b"<html>busy</html>"] {
+			let pool = pool().await;
+			keep_one(&pool, &summary(body, AT)).await;
+			let mut conn = pool.acquire().await.unwrap();
+			sqlx::raw_sql("PRAGMA foreign_keys = OFF; DROP TRIGGER game_feed_body_no_delete; DROP TRIGGER game_feed_state_no_delete")
+				.execute(&mut *conn)
+				.await
+				.unwrap();
+			let said = Standing::read(&read(Fetched::Summary(GAME), 200, body));
+			sqlx::raw_sql("DELETE FROM game_feed_state").execute(&mut *conn).await.unwrap();
+			assert_eq!(super::summary(&mut conn, GAME, AT).await.unwrap(), said, "from the body");
+			assert_eq!(read_states(&mut conn, 0, 10).await.unwrap(), ReadBack { kept: 1, after: None });
+			sqlx::raw_sql("DELETE FROM game_feed_body").execute(&mut *conn).await.unwrap();
+			assert_eq!(super::summary(&mut conn, GAME, AT).await.unwrap(), said, "from the row");
+			assert!(!summary_let_go(&mut conn, GAME, AT).await.unwrap(), "one that never read is not one let go");
+		}
+	}
+
+	/// A row of an older reading stands only where the body is gone, and a row
+	/// of this one is never read over.
+	#[tokio::test]
+	async fn an_older_reading_stands_only_once_the_answer_is_gone() {
+		const AT: &str = "2026-10-23T00:10:00.000Z";
+		let pool = pool().await;
+		keep_one(&pool, &summary(FINAL, AT)).await;
+		let mut conn = pool.acquire().await.unwrap();
+		// As a version before this one left it: `plays` tells them apart.
+		sqlx::raw_sql(
+			"PRAGMA foreign_keys = OFF; PRAGMA ignore_check_constraints = ON;
+			 DROP TRIGGER game_feed_body_no_delete; DROP TRIGGER game_feed_state_no_update;
+			 UPDATE game_feed_state SET reading = reading - 1, plays = 7;",
+		)
+		.execute(&mut *conn)
+		.await
+		.unwrap();
+		let plays = |standing: Option<Standing>| standing.unwrap().plays;
+		assert_eq!(plays(super::summary(&mut conn, GAME, AT).await.unwrap()), 180, "the answer in hand is read by this reading");
+		assert_eq!(read_states(&mut conn, 0, 10).await.unwrap().kept, 1, "so it gets a row of its own");
+		let rows: Vec<(i64, i64)> = sqlx::query_as("SELECT reading, plays FROM game_feed_state ORDER BY reading")
+			.fetch_all(&mut *conn)
+			.await
+			.unwrap();
+		assert_eq!(rows, [(READING - 1, 7), (READING, 180)], "and the older one stays");
+
+		sqlx::raw_sql("DROP TRIGGER game_feed_state_no_delete; DELETE FROM game_feed_state WHERE plays = 180; DELETE FROM game_feed_body")
+			.execute(&mut *conn)
+			.await
+			.unwrap();
+		let older = super::summary(&mut conn, GAME, AT).await.unwrap().unwrap();
+		assert_eq!((older.reading, older.plays), (READING - 1, 7), "and it says which reading it is");
+		let left = read_states(&mut conn, 0, 10).await.unwrap();
+		assert_eq!(left, ReadBack { kept: 0, after: None }, "nothing to read it from");
+	}
+
+	/// The answers kept before the table are read a few at a time, oldest
+	/// first, each once, and no other kind of answer.
+	#[tokio::test]
+	async fn the_answers_kept_before_are_read_a_few_at_a_time() {
+		let pool = pool().await;
+		for (body, at) in [
+			(PRE, "2026-10-23T00:10:00.000Z"),
+			(b"<html>busy</html>".as_slice(), "2026-10-23T00:10:15.000Z"),
+			(LIVE, "2026-10-23T00:10:30.000Z"),
+			(FINAL, "2026-10-23T03:30:00.000Z"),
+			(FINAL, "2026-10-23T03:30:15.000Z"),
+		] {
+			keep_one(&pool, &summary(body, at)).await;
+		}
+		let refused = Response {
+			status: 429,
+			..summary(b"Too Many Requests", "2026-10-23T03:30:30.000Z")
+		};
+		keep_one(&pool, &refused).await;
+		let mut conn = pool.acquire().await.unwrap();
+		let rows = "SELECT response_id, readable, plays FROM game_feed_state ORDER BY response_id";
+		let kept: Vec<(i64, bool, Option<i64>)> = sqlx::query_as(rows).fetch_all(&mut *conn).await.unwrap();
+		assert_eq!(
+			kept.iter().map(|row| (row.0, row.1)).collect::<Vec<_>>(),
+			[(1, true), (2, false), (3, true), (4, true), (5, true)]
+		);
+		sqlx::raw_sql("DROP TRIGGER game_feed_state_no_delete; DELETE FROM game_feed_state WHERE response_id <> 3")
+			.execute(&mut *conn)
+			.await
+			.unwrap();
+
+		let first = read_states(&mut conn, 0, 2).await.unwrap();
+		assert_eq!(first, ReadBack { kept: 2, after: Some(2) });
+		let second = read_states(&mut conn, 2, 2).await.unwrap();
+		assert_eq!(second, ReadBack { kept: 2, after: None });
+		assert_eq!(sqlx::query_as::<_, (i64, bool, Option<i64>)>(rows).fetch_all(&mut *conn).await.unwrap(), kept);
+		assert_eq!(read_states(&mut conn, 0, 2).await.unwrap(), ReadBack { kept: 0, after: None }, "each once");
+	}
+
+	async fn summary_at(conn: &mut SqliteConnection, as_of: &str) -> Standing {
 		super::summary(conn, GAME, as_of).await.unwrap().unwrap()
 	}
 
@@ -890,6 +1148,8 @@ mod tests {
 			"DELETE FROM game_feed_play",
 			"UPDATE game_feed_body SET body = x'00'",
 			"DELETE FROM game_feed_body",
+			"UPDATE game_feed_state SET plays = 1",
+			"DELETE FROM game_feed_state",
 		] {
 			let err = sqlx::query(statement).execute(&mut *conn).await.unwrap_err();
 			assert!(err.to_string().contains("append-only"), "{statement}: {err}");
