@@ -59,9 +59,11 @@ in free disk and a shorter runway, while the database's own rows stay the same.
   windows are measured in days, and about 280 rows a day (some 10 MB a year)
   keeps all of the history. Hourly at most, because the issue says so: a
   sample reads every page of every b-tree but the largest.
-- **The windows, every hour** (`storage::refresh_figures`). After each check
-  the server reads the newest set and the oldest set inside each window, so a
-  restart republishes the figures without sampling again. That is three range
+- **The windows, every hour** (`storage::refresh_figures`). As it starts, and
+  after each check, the server reads the newest set and the oldest set inside
+  each window, so a restart republishes the figures within seconds, without
+  sampling again and without waiting for its first check, which may take
+  longer than the 15 minutes the alerts on them bridge. That is three range
   reads on the primary key, whatever the length of the history.
 
 ## A table's ceiling
