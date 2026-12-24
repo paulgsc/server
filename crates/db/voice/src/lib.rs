@@ -141,6 +141,9 @@ const MAX_REF_CHARS: usize = 200;
 /// The enum, [`Of::ALL`] and [`Of::as_str`] are made from this one list, so
 /// a kind added here is in every walk of `ALL` (the transcriber's backfill
 /// test among them, C976) and has its stored name, by the compiler.
+/// The mailbox refuses the phones' index while home holds a kind it doesn't
+/// list, so a new one goes to paulgsc/some-ui's Worker first
+/// (`file_host`'s `mailbox::index::phones`).
 macro_rules! kinds {
 	($($(#[$doc:meta])* $kind:ident => $name:literal,)*) => {
 		#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -882,6 +885,21 @@ impl From<sqlx::Error> for VoiceError {
 	fn from(err: sqlx::Error) -> Self {
 		Self::Storage(err)
 	}
+}
+
+/// How many notes home holds of `subject`'s, by what each was said for, for
+/// each kind it holds any of.
+///
+/// # Errors
+/// Any `sqlx` failure.
+pub async fn held_by_kind(conn: &mut SqliteConnection, subject: &str) -> Result<Vec<(String, u64)>, sqlx::Error> {
+	let held = sqlx::query!(
+		r#"SELECT of_kind, COUNT(*) AS "held!: u64" FROM voice_note WHERE subject_id = ?1 GROUP BY of_kind ORDER BY of_kind"#,
+		subject
+	)
+	.fetch_all(&mut *conn)
+	.await?;
+	Ok(held.into_iter().map(|kind| (kind.of_kind, kind.held)).collect())
 }
 
 /// Whether `subject` holds note `note_id` now: false once it left with the

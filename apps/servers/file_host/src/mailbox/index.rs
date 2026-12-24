@@ -90,6 +90,10 @@
 //!
 //! **The interview essay routine's index** is [`interview`]'s: each final
 //! interview week's record, built the same way (paulgsc/some-ui#2935, IW4).
+//!
+//! **The phones' index** is [`phones`]'s, for no routine but the owner's
+//! sessions: each paired phone's build and counts of recordings
+//! (paulgsc/some-ui#4345).
 
 use chrono::{DateTime, NaiveDate, Utc};
 use mailbox_kit::{Folder, Mailbox, MailboxError, MailboxTransport, Put};
@@ -105,11 +109,13 @@ use super::pass::{Failure, Outcome, MAILBOX_BODY_CEILING};
 mod applications;
 pub mod call;
 pub mod interview;
+pub mod phones;
 pub mod reflections;
 pub mod rust;
 
 pub(super) use call::put_call_index;
 pub(super) use interview::put_interview_index;
+pub(super) use phones::put_phones_index;
 pub(super) use reflections::put_reflections_index;
 pub(super) use rust::put_rust_index;
 
@@ -824,9 +830,10 @@ impl Computed {
 /// put again until what the index counts moves, so it stays open until then,
 /// a level the pass reports in `failures_open` ([`LastIndexes::open`], #1201).
 /// The flag is atomic, apart from the lock, so reading or clearing it never
-/// recovers a poisoned lock (an erasure, #1202).
+/// recovers a poisoned lock (an erasure, #1202). So is whether any was
+/// answered at all ([`Self::answered`]).
 #[derive(Debug, Default)]
-pub struct LastIndex(Mutex<Option<Computed>>, AtomicBool);
+pub struct LastIndex(Mutex<Option<Computed>>, AtomicBool, AtomicBool);
 
 impl LastIndex {
 	fn holds(&self, subject: &str, as_of: Option<&str>, within: impl FnOnce(&str) -> bool) -> bool {
@@ -842,6 +849,7 @@ impl LastIndex {
 	/// whether its answer was a failure.
 	fn remember(&self, computed: Computed, failed: bool) {
 		self.1.store(failed, Ordering::Relaxed);
+		self.2.store(true, Ordering::Relaxed);
 		*self.0.lock().unwrap_or_else(PoisonError::into_inner) = Some(computed);
 	}
 
@@ -850,6 +858,11 @@ impl LastIndex {
 	/// moves what it counts, so a new one is put.
 	pub(super) fn nothing_to_count(&self) {
 		self.1.store(false, Ordering::Relaxed);
+	}
+
+	/// Whether this process has had an answer to an index of this routine's.
+	fn answered(&self) -> bool {
+		self.2.load(Ordering::Relaxed)
 	}
 
 	/// Whether the last index the mailbox answered was refused, conflicted
@@ -867,6 +880,7 @@ pub struct LastIndexes {
 	pub call: LastIndex,
 	pub rust: LastIndex,
 	pub interview: LastIndex,
+	pub phones: LastIndex,
 	/// Whether a pass of this process has queued the programs of every week
 	/// of Rust Rounds home holds (`pass::queue_held_weeks`, RR25): once per
 	/// process, so the first pass after an upgrade queues a week an older
@@ -884,7 +898,7 @@ impl LastIndexes {
 	/// failure that persists until what it counts moves (#1201).
 	#[must_use]
 	pub fn open(&self) -> usize {
-		[&self.jobs, &self.reflections, &self.call, &self.rust, &self.interview]
+		[&self.jobs, &self.reflections, &self.call, &self.rust, &self.interview, &self.phones]
 			.into_iter()
 			.filter(|last| last.failed())
 			.count()
