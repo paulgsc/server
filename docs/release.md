@@ -186,24 +186,28 @@ per CLAUDE.md, "Drift is loud, not silent".
   one already open is disarmed, while a server image is being published (home
   would deploy twice in a row) or another pull request that is not a draft has
   been armed to auto-merge for under 90 minutes (each merge puts the others
-  behind main and restarts their checks). A release that moves anything else
-  never gives way. Nothing records what waits (RL2): it is still Docker Hub's
-  newest, and each thing it waits on starts a run that reads it again: any
-  merge to main (`push`, which also forms again an open release main has
-  passed), a failed check of it (`workflow_run`), the publish's end (its
-  `release` job). A failed release with nothing newer is left to be re-run,
-  since forming the same set again would loop. To send a render that must not
-  wait, close the open release, disarm the pull request it gives way to, and
-  dispatch `release-lock.yml`. **Gaps:** a release someone closes, one that is
-  stuck, and one failed by a cancelled check or by `PR gate` alone (no
-  workflow run failed) wait for the next publish or dispatch, and render's
-  moves the last only once it is 90 minutes old. So does a render that waited
-  for a publish someone cancelled, or for a pull request then closed, disarmed
-  or stuck. A pull request armed after a release of render alone is put behind
-  main once, unless a run comes first. A third-party release is still replaced
-  by render alone, armed, whatever is on its way (RL8). Without a
-  `RELEASE_BOT_TOKEN` neither the release's merge nor a failed check starts a
-  run, so what waited does too.
+  behind main and restarts their checks). The next pull request is armed a
+  minute or two after a merge, so a run about to propose render alone first
+  waits until main has been still for 4 minutes, and looks again; other runs
+  queue behind it that long. A release that moves anything else never gives
+  way. Nothing records what waits (RL2): it is still Docker Hub's newest, and
+  each thing it waits on starts a run that reads it again: any merge to main
+  (`push`, which also forms again an open release main has passed), a failed
+  check of it (`workflow_run`), the publish's end (its `release` job). A
+  failed release with nothing newer is left to be re-run, since forming the
+  same set again would loop. To send a render that must not wait, close the
+  open release, disarm the pull request it gives way to, and dispatch
+  `release-lock.yml`. **Gaps:** a release someone closes, one that is stuck,
+  and one failed by a cancelled check or by `PR gate` alone (no workflow run
+  failed) wait for the next publish or dispatch, and render's moves the last
+  only once it is 90 minutes old. So does a render that waited for a publish
+  someone cancelled, or for a pull request then closed, disarmed or stuck. A
+  pull request armed later than those 4 minutes can still be put behind main
+  once, unless a run comes first. While pull requests are armed back to back,
+  render waits for a release that carries a server image, however long that
+  takes. A third-party release is still replaced by render alone, armed,
+  whatever is on its way (RL8). Without a `RELEASE_BOT_TOKEN` neither the
+  release's merge nor a failed check starts a run, so what waited does too.
 
 ## Constraints
 
@@ -298,13 +302,15 @@ render carries its own stage slice. kokoro writes both labels empty.
   registry read, no pull request, and no queued run cancelled. So a
   scheduled day with nothing due reconciles nothing: the merge that passed an
   open release pull request has already started the run that forms or closes
-  it (RL13). A forced refresh made when none is due is closed
-  by the next run with no app moves (any merge to main, a publish, a
-  dispatch, or a failed check of it starts one, RL13), so force one only to merge it then. "Due" means no third-party line moved, not that no
-  refresh ran: a refresh that finds every digest the same commits nothing,
-  so the next runs read the registries again until one moves, and an
-  unreadable registry on such a day fails the run, as RL2's runs fail
-  loudly. caddy runs at NixOS level and is not in the release.
+  it (RL13). A forced refresh made when none is due is closed by the next run
+  with no app moves (any merge to main, a publish, a dispatch, or a failed
+  check of it starts one, RL13), so force one only to merge it then; one still
+  queued when another run starts is dropped, and is forced again by hand.
+  "Due" means no third-party line moved, not that no refresh ran: a refresh
+  that finds every digest the same commits nothing, so the next runs read the
+  registries again until one moves, and an unreadable registry on such a day
+  fails the run, as RL2's runs fail loudly. caddy runs at NixOS level and is
+  not in the release.
 
 ## The relay (RELAY, #787)
 

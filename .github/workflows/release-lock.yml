@@ -17,8 +17,9 @@
 # have. Only a run that reconciles enters the group (a scheduled one only
 # when a refresh is due), so none that skips can cancel one that would not.
 #
-# It runs after server's images are pushed (publish-image-changesets.yml's
-# `release` job), when some-ui's render, www and resume-render publishes
+# It runs after every merge to main, after server's images are pushed
+# (publish-image-changesets.yml's `release` job), when a check of the release
+# fails, when some-ui's render, www and resume-render publishes
 # dispatch it (U1, #791, `gh workflow run release-lock.yml` with a token
 # some-ui holds), and by hand. A dispatch is only a reason to
 # look: render joins SOURCES with R4 (#793), once file-host is pinned by
@@ -31,14 +32,16 @@
 # --third-party` moves each to its tag's current digest. One branch is one
 # serial at a time. The daily schedule only asks whether a refresh is due,
 # by git alone, and stops there when it is not: no registry read, no pull
-# request. A dispatch with `third_party` forces one.
+# request. A dispatch with `third_party` forces one; that alone is the run's
+# own, so a forced run cancelled while queued is to be dispatched again.
 #
 # A newer render alone does not restart a release in its checks, and is not
 # proposed while a server image is publishing or another pull request is armed
 # to merge (RL13, #1739; `release_lock.py --leaves-open` decides). Nothing
 # remembers it: any merge to main (`push`), a failed check of the release
 # (`workflow_run`) and the publish's end (its `release` job) each start a run,
-# which reads it from Docker Hub again.
+# which reads it from Docker Hub again. Just after a merge that run first
+# waits, up to 4 minutes, for the next pull request to be armed.
 #
 # A pull request opened with the default GITHUB_TOKEN gets its checks in an
 # approval-required state (docs/assurance.md, "A pull request the image bot …
@@ -180,6 +183,12 @@ jobs:
             open_head=$(gh pr list --head "$RELEASE_BRANCH" --state open --json headRefOid,isCrossRepository --jq 'map(select(.isCrossRepository | not))[0].headRefOid // empty')
             [ -z "$open_head" ] || git fetch -q origin "$open_head"
             left=$(GH_TOKEN="$READ_TOKEN" python3 scripts/release_lock.py --leaves-open "$open_head")
+            if [[ "$left" = "settle: "* ]]; then
+              sleep "${left#"settle: "}"
+              git checkout -q -- deploy/home/release.json
+              echo "Looked before main had settled; forming it again (attempt $attempt)."
+              continue
+            fi
             if [ -n "$left" ]; then
               git checkout -q -- deploy/home/release.json
               git fetch -q origin main

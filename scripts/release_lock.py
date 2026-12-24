@@ -81,7 +81,7 @@ import urllib.parse
 import urllib.request
 from collections.abc import Callable
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import datetime, timezone
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
@@ -172,8 +172,13 @@ THIRD_PARTY = frozenset(
 WAITS = frozenset({"render"})
 RELEASE_BRANCH = "automation/release"
 # How long a release may be in its checks, a publish be running or a pull
-# request be armed before it is taken as stuck and no longer waited on. PR gate fails a run an hour old.
+# request be armed before it is taken as stuck and no longer waited on. PR
+# gate fails a run an hour old.
 WAIT_LIMIT_SECONDS = 90 * 60
+# How long main must have been still before render alone is proposed: the next
+# pull request was armed 33 to 137 seconds after a merge (2026-12-24), later
+# than the merge's own run looks.
+SETTLE_SECONDS = 4 * 60
 PASSING = frozenset({"success", "skipped", "neutral"})
 # `[host[:port]/]path:tag[@digest]`; the tag is what follows the last colon
 # after the last slash, so a registry's port is never read as one.
@@ -422,6 +427,8 @@ def failed(runs: list[dict]) -> bool:
 # What `leaves` begins its reason with when the open release, if any, is to be
 # disarmed: it gives way to what it waits for.
 WAITING = "waiting: "
+# What `why_left` answers, with the seconds, when the run is to look again then.
+SETTLE = "settle: "
 
 
 def leaves(on_main: dict, formed: dict, main: str, opened: Open | None, ahead: str | None, now: float) -> str | None:
@@ -492,13 +499,21 @@ def gives_way_to(repo: Path, slug: str, now: float) -> str | None:
     return None if number is None else f"#{number} is armed to merge, and a release merging first would restart its checks"
 
 
+def settling(merged_at: float, now: float) -> int:
+    """Seconds left until main has been still long enough for the next pull request to be armed."""
+    return max(0, round(SETTLE_SECONDS - (now - merged_at)))
+
+
 def why_left(repo: Path, head: str, formed: dict) -> str | None:
     slug, now = os.environ["GITHUB_REPOSITORY"], time.time()
     on_main = json.loads(output(repo, "git", "show", f"HEAD:{RELEASE.relative_to(REPO_ROOT)}"))
-    # Read only for render alone, so nothing else depends on the answer.
-    ahead = gives_way_to(repo, slug, now) if moved(on_main, formed) <= WAITS else None
-    main_commit = output(repo, "git", "rev-parse", "HEAD").strip()
-    return leaves(on_main, formed, main_commit, opened_at(repo, head, slug) if head else None, ahead, now)
+    # Read only for render alone, so a server release never waits on the answer.
+    alone = moved(on_main, formed) <= WAITS
+    ahead = gives_way_to(repo, slug, now) if alone else None
+    main_commit, merged_at = output(repo, "git", "show", "-s", "--format=%H %ct", "HEAD").split()
+    left = leaves(on_main, formed, main_commit, opened_at(repo, head, slug) if head else None, ahead, now)
+    wait = settling(float(merged_at), now) if alone else 0
+    return f"{SETTLE}{wait}" if left is None and wait else left
 
 
 def render(release: dict) -> str:
@@ -829,6 +844,40 @@ class Tests(unittest.TestCase):
         self.assertIsNone(armed([{**pull, "headRefName": RELEASE_BRANCH}], 1000), "never itself")
         self.assertIsNone(armed([pull], WAIT_LIMIT_SECONDS + 1), "stuck")
 
+    def test_only_render_alone_reads_what_is_ahead_and_lets_main_settle(self) -> None:
+        from unittest import mock
+
+        main = sample()
+        now = time.time()
+        stamp = datetime.fromtimestamp(now, timezone.utc).isoformat()
+        pull = {"number": 9, "headRefName": "claude/x", "isDraft": False, "autoMergeRequest": {"enabledAt": stamp}}
+        publish = {"id": 7, "status": "in_progress", "created_at": stamp}
+
+        def answer(formed: dict, pulls: list[dict], publishes: list[dict], age: float) -> tuple[str | None, list[tuple[str, ...]]]:
+            asked: list[tuple[str, ...]] = []
+
+            def fake(_repo: Path, *command: str) -> str:
+                asked.append(command)
+                if command[:2] == ("gh", "pr"):
+                    return json.dumps(pulls)
+                if command[0] == "gh":
+                    return json.dumps({"workflow_runs": publishes})
+                return f"{A} {now - age}" if "-s" in command else render(main)
+
+            with mock.patch(f"{__name__}.output", fake), mock.patch.dict(os.environ, {"GITHUB_REPOSITORY": "o/r", "GITHUB_RUN_ID": "1"}):
+                return why_left(REPO_ROOT, "", formed), asked
+
+        only_render = json.loads(json.dumps(main))
+        only_render["services"]["render"]["image"] = f"pgathondu/render:{C}@{DC}"
+        self.assertIn("#9 is armed", answer(only_render, [pull], [], 1000)[0] or "")
+        self.assertIn("being published", answer(only_render, [], [publish], 1000)[0] or "")
+        self.assertIsNone(answer(only_render, [], [], 1000)[0])
+        self.assertRegex(answer(only_render, [], [], 40)[0] or "", f"^{SETTLE}(199|200)$")
+        # A server image goes at once, whatever is ahead, and asks GitHub nothing.
+        left, asked = answer(self.formed(main, (A, DA), (C, DC)), [pull], [publish], 0)
+        self.assertIsNone(left)
+        self.assertFalse([command for command in asked if command[0] == "gh"])
+
     def test_what_waited_has_a_run_that_forms_it(self) -> None:
         """RL13: any merge to main, the release's failed check and a publish's end each start a run."""
         workflows = REPO_ROOT / ".github" / "workflows"
@@ -843,7 +892,12 @@ class Tests(unittest.TestCase):
         self.assertEqual(heard(lock), heard((workflows / "gate-verdict.yml").read_text()), "every workflow a pull request here runs")
         self.assertIn("    types: [completed]\n    branches: [automation/release]\n", lock)
         self.assertIn("""contains(fromJSON('["failure", "timed_out", "startup_failure"]'), github.event.workflow_run.conclusion)""", lock)
-        self.assertIn(f'"{WAITING}"*', lock, "the reason the workflow disarms on")
+        self.assertIn(f'case "$left" in "{WAITING}"*) arm=false ;; *) arm=true ;; esac', lock)
+        self.assertIn(f'if [[ "$left" = "{SETTLE}"* ]]; then\n              sleep "${{left#"{SETTLE}"}}"\n', lock)
+        self.assertIn('''elif [ "$ARM" = true ]; then
+            gh pr merge --auto --squash "$number"
+          elif [ "$armed" = true ]; then
+            gh pr merge --disable-auto "$number"''', lock)
         self.assertIn(f"RELEASE_BRANCH: {RELEASE_BRANCH}\n", lock)
         publish = (workflows / "publish-image-changesets.yml").read_text()
         self.assertRegex(publish, r"\n  release:\n    needs: \[changesets, publish\]\n(    #.*\n)*    if: always\(\)\n    permissions:\n      actions: read\n")
