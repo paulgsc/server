@@ -334,8 +334,10 @@ struct Voice {
 	until: Option<String>,
 	/// Since when a run could answer it: once the newest transcript of each
 	/// of its notes was there, or at the end of a wait that ran out, whichever
-	/// came first; `None` while it waits. A note heard again or set aside can
-	/// move it, by less than the wait. For `crate::unanswered`, not the index.
+	/// came first; `None` while it waits. One only spoken is ready no sooner
+	/// than the mailbox took the first words home heard in it, since no run is
+	/// told of it before. A note heard again or set aside can move it, by less
+	/// than the wait. For `crate::unanswered`, not the index.
 	#[serde(skip)]
 	ready: Option<DateTime<Utc>>,
 }
@@ -582,8 +584,14 @@ fn waiting_groups(
 		.map(|(base, group)| {
 			let heard = |note: &HeldNote| newest.get(note.note_id.as_str()).map(|(_, held)| *held);
 			let settled = moments.passed(group.newest_at + Duration::hours(SETTLE_HOURS));
+			let mut voice = voice_of(group.said.iter().map(|note| heard(note)), group.since, moments);
+			if group.written.is_empty() {
+				// No run was told of it before home's first words reached the mailbox.
+				let words = group.said.iter().filter(|note| note.heard).filter_map(|note| instant(note.words_at.as_deref()?)).min();
+				voice.ready = voice.ready.max(voice.ready.and(words));
+			}
 			Group {
-				voice: voice_of(group.said.iter().map(|note| heard(note)), group.since, moments),
+				voice,
 				notes: group
 					.said
 					.iter()
@@ -907,6 +915,7 @@ mod tests {
 			recorded_at: String::from(recorded_at),
 			stored_at: String::from(recorded_at),
 			heard: false,
+			words_at: None,
 		}
 	}
 
@@ -1150,6 +1159,7 @@ mod tests {
 	fn heard(id: &str, session: &str, recorded_at: &str) -> HeldNote {
 		HeldNote {
 			heard: true,
+			words_at: Some(String::from(recorded_at)),
 			..note(id, "reflection", session, recorded_at)
 		}
 	}
@@ -1371,9 +1381,22 @@ mod tests {
 		let since = |inputs: &ReflectionsInputs| super::computed_index(inputs, at("2026-12-24T15:00:00.000Z"), None).2.reflections;
 		assert_eq!(since(&inputs), None, "home heard no words");
 		inputs.notes[0].heard = true;
+		inputs.notes[0].words_at = Some(String::from("2026-10-29T16:31:00.000Z"));
 		assert_eq!(since(&inputs), Some(at("2026-10-29T16:31:00.000Z")), "from when home took it");
 		inputs.transcripts[0].taken_at = String::from("2026-10-29T16:50:00.000Z");
 		assert_eq!(since(&inputs), Some(at("2026-10-29T16:50:00.000Z")), "from when a run could read it");
+		// Heard with words only days after its wait ended: no run could answer
+		// it before, so it has not waited since.
+		let mut late = inputs.clone();
+		late.transcripts[0].taken_at = String::from("2026-11-08T09:00:00.000Z");
+		late.notes[0].words_at = Some(String::from("2026-11-08T09:00:00.000Z"));
+		assert_eq!(since(&late), Some(at("2026-11-08T09:00:00.000Z")), "from the first words, not the end of its wait");
+		// Heard again since: it has waited from the first time all the same.
+		late.transcripts[0].taken_at = String::from("2026-12-20T09:00:00.000Z");
+		assert_eq!(since(&late), Some(at("2026-11-08T09:00:00.000Z")));
+		// Another note of it never heard: the end of its wait, or the words.
+		late.notes.push(note("v2", "reflection", SESSION, "2026-10-29T16:40:00.000Z"));
+		assert_eq!(since(&late), Some(at("2026-11-08T09:00:00.000Z")));
 		let gone = ReflectionsInputs {
 			notes: Vec::new(),
 			..inputs.clone()

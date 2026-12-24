@@ -16,7 +16,8 @@
 //! - a **reflection** or a **next-scene ask**, from when the mailbox took it,
 //!   or from when home had heard its voice notes, or stopped waiting for them;
 //!   a reflection only spoken (paulgsc/some-ui#4415), from when home took its
-//!   newest note, or had heard them, and only once home heard words in one.
+//!   newest note, or had heard them, and never before the mailbox took the first
+//!   words home heard in one, since no run is told of it sooner.
 //!   The reflections index works these out, and records them as it is
 //!   computed (`crate::mailbox::index::reflections`);
 //! - a **Rust Rounds ask**, from when it was due, or from when the mailbox took

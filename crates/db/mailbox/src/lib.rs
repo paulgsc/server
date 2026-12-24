@@ -2174,6 +2174,8 @@ pub struct HeldNote {
 	pub stored_at: String,
 	/// Whether the newest of its transcripts the mailbox took has words.
 	pub heard: bool,
+	/// When the mailbox first took a transcript of it with words.
+	pub words_at: Option<String>,
 }
 
 /// Everything the reflections index is computed from, each list in a fixed
@@ -2229,7 +2231,17 @@ pub async fn reflections_inputs(conn: &mut SqliteConnection, subject: &str) -> R
 		               WHERE handed.subject_id = filed.subject_id AND handed.folder = filed.folder AND handed.name = filed.name
 		                 AND handed.answer IN ('added', 'unchanged')
 		             )
-		           ORDER BY heard.n DESC LIMIT 1), 0) AS "heard!: bool"
+		           ORDER BY heard.n DESC LIMIT 1), 0) AS "heard!: bool",
+		          (SELECT MIN(took.handed_at)
+		           FROM mailbox_transcript AS spoken
+		           JOIN mailbox_outgoing AS filed
+		             ON filed.subject_id = spoken.subject_id AND filed.folder = 'transcript'
+		            AND filed.name = 'transcript-' || spoken.note_id || '-' || spoken.n || '.json'
+		           JOIN mailbox_handed AS took
+		             ON took.subject_id = filed.subject_id AND took.folder = filed.folder AND took.name = filed.name
+		            AND took.answer IN ('added', 'unchanged')
+		           WHERE spoken.subject_id = note.subject_id AND spoken.note_id = note.note_id
+		             AND CASE WHEN json_valid(CAST(filed.body AS TEXT)) THEN json_extract(CAST(filed.body AS TEXT), '$.text') <> '' END) AS "words_at?: String"
 		   FROM voice_note AS note
 		   WHERE subject_id = ?1 AND of_kind IN ('reflection', 'scene')
 		     AND NOT EXISTS (
@@ -3465,6 +3477,7 @@ mod tests {
 			("words", &["", "words"][..], 2),
 			("silent", &["words", ""], 2),
 			("untaken", &["words"], 0),
+			("again", &["", "words", "words"], 3),
 			("newer-untaken", &["words", ""], 1),
 			("unread", &[], 0),
 		] {
@@ -3476,7 +3489,16 @@ mod tests {
 				file_transcript(&mut conn, A, (id, &model, n), ("sha", body.as_bytes()), NOW).await.unwrap();
 				if n <= taken {
 					let name = super::transcript_name(id, n);
-					record_handed(&mut conn, A, "transcript", &name, Answer::Added, "2026-10-26T09:00:00.000Z").await.unwrap();
+					record_handed(
+						&mut conn,
+						A,
+						"transcript",
+						&name,
+						Answer::Added,
+						&(String::from("2026-10-2") + &(n + 5).to_string() + "T09:00:00.000Z"),
+					)
+					.await
+					.unwrap();
 				}
 			}
 		}
@@ -3484,13 +3506,27 @@ mod tests {
 		let notes = reflections_inputs(&mut conn, A).await.unwrap().notes;
 		assert!(notes.iter().all(|held| held.stored_at == STORED));
 		let heard: Vec<&str> = notes.iter().filter(|held| held.heard).map(|held| held.note_id.as_str()).collect();
-		assert_eq!(heard, ["newer-untaken", "words"]);
+		assert_eq!(heard, ["again", "newer-untaken", "words"]);
+		let words: Vec<(&str, Option<&str>)> = notes.iter().map(|held| (held.note_id.as_str(), held.words_at.as_deref())).collect();
+		let (first, second) = (Some("2026-10-26T09:00:00.000Z"), Some("2026-10-27T09:00:00.000Z"));
+		assert_eq!(
+			words,
+			[
+				("again", second),
+				("newer-untaken", first),
+				("silent", first),
+				("unread", None),
+				("untaken", None),
+				("words", second)
+			],
+			"the first with words the mailbox took"
+		);
 		drop(conn);
 
 		for (subject, id, kind, at) in [
-			(A, "gone", "reflection", "2026-10-27T09:00:00.000Z"),
-			(A, "job", "jobs", "2026-10-28T09:00:00.000Z"),
-			(B, "theirs", "reflection", "2026-10-29T09:00:00.000Z"),
+			(A, "gone", "reflection", "2026-10-30T09:00:00.000Z"),
+			(A, "job", "jobs", "2026-10-31T09:00:00.000Z"),
+			(B, "theirs", "reflection", "2026-11-01T09:00:00.000Z"),
 		] {
 			sqlx::query(
 				"INSERT INTO voice_note_deletion (subject_id, note_id, of_kind, recorded_at, size, stored_at, deleted_at, went, stayed)
@@ -3505,7 +3541,7 @@ mod tests {
 			.unwrap();
 		}
 		let mut conn = pool.acquire().await.unwrap();
-		assert_eq!(reflections_as_of(&mut conn, A).await.unwrap().as_deref(), Some("2026-10-27T09:00:00.000Z"));
+		assert_eq!(reflections_as_of(&mut conn, A).await.unwrap().as_deref(), Some("2026-10-30T09:00:00.000Z"));
 		assert_eq!(reflections_inputs(&mut conn, A).await.unwrap().set_aside, ["gone"], "no prompt waits on it any more");
 	}
 
