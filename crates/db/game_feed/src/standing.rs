@@ -4,10 +4,11 @@
 //! kept with a 200 and per version of the reading. It holds everything a
 //! reader takes of a summary but its plays, which are the play log's.
 
-use crate::{read, Fetched, Read};
+use crate::{log, read, Fetched, Read};
 use chrono::{DateTime, SecondsFormat, Utc};
-use nfl_feed::{situation::Situation, summary::Summary, GameState, Status, Weather};
+use nfl_feed::{log::Entry, situation::Situation, summary::Summary, GameState, Status, Weather};
 use sqlx::{Connection, SqliteConnection};
+use std::collections::HashMap;
 
 /// The version of the reading that makes a [`Standing`] of a summary.
 ///
@@ -248,4 +249,99 @@ pub async fn read_states(conn: &mut SqliteConnection, after: i64, most: usize) -
 		kept: read_now.len(),
 		after: newest.filter(|newest| reached < *newest).map(|_| reached),
 	})
+}
+
+/// What every summary said, against what is kept of it.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Proof {
+	/// The summaries kept with a 200.
+	pub summaries: usize,
+	/// Of them, whose bodies home still holds: each was read.
+	pub checked: usize,
+	/// Of them all, with nothing kept of what they said: no row by [`READING`],
+	/// or, once the body has gone, by no reading at all.
+	pub missing: usize,
+	/// Of those read, whose row says otherwise than the body.
+	pub differ: usize,
+	/// Of those read, that did not read as a summary.
+	pub unreadable: usize,
+	/// The plays in those read that the play log does not tell as they do: the
+	/// version it had by then is another, or was seen at another time.
+	pub plays_differ: usize,
+}
+
+impl Proof {
+	/// Whether all a reader takes of every summary is kept without its body.
+	#[must_use]
+	pub const fn holds(&self) -> bool {
+		self.missing == 0 && self.differ == 0 && self.plays_differ == 0
+	}
+}
+
+/// Read every summary home holds against what is kept of it: its row, and
+/// each of its plays in the log, the version it had by then.
+///
+/// It reads and parses the body of each, one at a time, so on home it takes
+/// minutes. It holds no snapshot: no table it reads has a row that changes,
+/// and what is fetched after it starts is left out. It asks nothing of one body
+/// that needs another, so it can hold after some have gone.
+///
+/// # Errors
+/// Any `sqlx` failure.
+pub async fn prove(conn: &mut SqliteConnection) -> Result<Proof, sqlx::Error> {
+	let newest = sqlx::query_scalar!(r#"SELECT MAX(response_id) AS "newest?: i64" FROM game_feed_response"#)
+		.fetch_one(&mut *conn)
+		.await?;
+	let mut proof = Proof::default();
+	let Some(newest) = newest else { return Ok(proof) };
+	// Each play's versions, oldest first.
+	let mut plays: HashMap<(String, String), Vec<Entry>> = HashMap::new();
+	for entry in log(conn).await? {
+		plays.entry((entry.game_id.clone(), entry.play.id.clone())).or_default().push(entry);
+	}
+	let mut after = 0;
+	while after < newest {
+		let upto = after.saturating_add(SPAN).min(newest);
+		let rows = sqlx::query!(
+			r#"SELECT response_id AS "response_id!", game_id AS "game_id!", fetched_at, sha256 FROM game_feed_response
+			   WHERE response_id > ?1 AND response_id <= ?2 AND kind = 'summary' AND status = 200 ORDER BY response_id"#,
+			after,
+			upto
+		)
+		.fetch_all(&mut *conn)
+		.await?;
+		for row in rows {
+			proof.summaries += 1;
+			let kept = kept(conn, row.response_id).await?;
+			let body = sqlx::query_scalar!("SELECT body FROM game_feed_body WHERE sha256 = ?1", row.sha256)
+				.fetch_optional(&mut *conn)
+				.await?;
+			let Some(body) = body else {
+				proof.missing += usize::from(kept.is_none());
+				continue;
+			};
+			proof.checked += 1;
+			let kept = kept.filter(|kept| kept.reading == READING);
+			proof.missing += usize::from(kept.is_none());
+			let said = read(Fetched::Summary(&row.game_id), 200, &body);
+			proof.differ += usize::from(kept.is_some_and(|kept| kept.standing != Standing::read(&said)));
+			let Read::Summary(summary) = said else {
+				proof.unreadable += 1;
+				continue;
+			};
+			for play in summary.plays {
+				let versions = plays.get(&(row.game_id.clone(), play.id.clone()));
+				let by_then = versions.and_then(|versions| versions.iter().rfind(|version| version.response_id <= row.response_id));
+				let told = match by_then {
+					// This answer logged it, so it was seen at its time.
+					Some(version) if version.response_id == row.response_id => version.play == play && version.seen_at == row.fetched_at,
+					Some(version) => version.play == play,
+					None => false,
+				};
+				proof.plays_differ += usize::from(!told);
+			}
+		}
+		after = upto;
+	}
+	Ok(proof)
 }
