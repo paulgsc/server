@@ -620,12 +620,30 @@ nowhere is marked as such and belongs to review.
    `infra/compose/litestream.yml`), which every migrating run requires
    caught up first (`file_host::migrate`, AS16 #563): a snapshot of the
    whole database a day, and every transaction between, each snapshot
-   deleted once it is older than the retention
-   (`infra/litestream/litestream.yml`, a discard site; 3 days, the owner's,
-   C1623). A deleted account's rows stay in the replica until the last
-   snapshot that held them has aged out. Of the copies the server took of
-   the whole database before that, to `backups/` (the newest 5 kept, the
-   owner's count, 2026-11-10), the owner keeps the newest and removes the
+   deleted at the first pass (daily at 00:00 UTC, and as Litestream starts)
+   that finds it older than the retention (`infra/litestream/litestream.yml`,
+   a discard site; 3 days, the owner's, C1623, set as 71 hours since
+   2026-12-23: "yes, delete old backup copies after 71 hours"). That is the
+   third daily pass after it was taken, or the fourth for one taken more than
+   an hour after its own pass, as after a restart. The transactions written
+   between it and the next snapshot go when that next one does. So a deleted
+   account's rows are gone from the replica within 4 days of their deletion,
+   and a day more for each snapshot that was late or missed. The exception, a
+   snapshot Litestream was stopped while writing, never ages out, so the ones
+   a stop leaves are removed as it next starts, or, if that fails, at a later
+   start (`infra/litestream/start.sh`, a discard site, #1675; the owner,
+   2026-12-23: "yes, delete the half-finished backup copies"). Since #1664 the
+   newest snapshot and what follows it are also on home's other disk
+   (docs/database-copy.md; the owner, 2026-12-23: "yes, set up the second copy
+   on the other disk"). An older copy there goes after the same 71 hours, once a
+   newer one is proven to restore and to hold every row it does of the
+   account's records; the last two proven stay however old. While
+   that can't be shown it stays, or is set aside until a person lets it go, and
+   the owner is told of both. Deleting an account takes its recordings with no
+   receipt, so the copies from before it are set aside, and its rows are gone
+   from there once those are let go. Of the copies the
+   server took of the whole database before that, to `backups/` (the newest 5
+   kept, the owner's count, 2026-11-10), the owner keeps the newest and removes the
    other four by hand once the first deploy with Litestream has succeeded
    (2026-11-28); no run on home copies or prunes any more, so the one kept
    stays until the owner removes it. Whether it should first make a durable copy, or stay as it is on
@@ -1150,11 +1168,12 @@ nowhere is marked as such and belongs to review.
       and never of a note but a Jobs note the owner set aside before it was
       filed (`voice_note_set_aside`, invariant 23, read again in the
       transaction that files it). Each carries home's verdict on it
-      (`voice_transcript_verdict`, paulgsc/server#908); and a `rust-round`
-      or `interview` take home found silent, or every attempt failed on
+      (`voice_transcript_verdict`, paulgsc/server#908); and one of any of
+      these kinds home found silent, or every attempt failed on
       while no model has heard it, is filed too, with no text, no words and
-      no language beside its `nothing_said` or `failed` verdict, so the
-      week's routine stops waiting for it. All as `transcript-<note>-<n>.json` in
+      no language beside its `nothing_said` or `failed` verdict, so no
+      routine waits for words that never come (paulgsc/server#1669; a silence
+      kept before verdicts were is filed as `nothing_said`, and none is stored). All as `transcript-<note>-<n>.json` in
       `some-ui.voice-transcript/1`: the note's id, what it was said for and
       which one, when it was recorded, the text, its language and model, and
       when home heard it. That is text; nothing in it points at audio, and the
@@ -1178,7 +1197,9 @@ nowhere is marked as such and belongs to review.
       audio.
       The poller puts the Jobs index as `index-jobs-<stamp>.json` in
       `some-ui.routine-index/1` (paulgsc/server#509, HF7), computed from this
-      invariant's own tables and nothing else: the digests in `mailbox_item`,
+      invariant's own tables and the ids of the Jobs notes the owner deleted
+      (`voice_note_deletion`), which it waits for no more unless a transcript
+      was filed first (#1702), and nothing else: the digests in `mailbox_item`,
       the decisions and scouts files and Jobs notes' transcripts in
       `mailbox_outgoing` that the mailbox took, and the decisions and scouts
       files only Drive held that the routine put back in `brief` once
@@ -1211,8 +1232,8 @@ nowhere is marked as such and belongs to review.
       with no job named. No file's body beyond those fields, no note's words,
       no reason for a no, and nothing that is or
       points at audio; the mailbox refuses a body that carries audio or a
-      Drive link. It is put only when something it counts has arrived or an
-      open pick has lapsed since the last one the mailbox answered, never
+      Drive link. It is put only when something it counts has arrived, the
+      owner has deleted a Jobs note or an open pick has lapsed since the last one the mailbox answered, never
       for the day turning alone, so an idle pass puts none.
       The poller puts the reflections index as
       `index-reflections-<stamp>.json` in the same schema, a view of the same
@@ -1289,14 +1310,15 @@ nowhere is marked as such and belongs to review.
       mailbox held them (they must match the listing's SHA-256), its hash,
       size, sequence number, when it was first put and when home stored it.
       Read only by the poller, to put a file back when the routine asks, to
-      ask again for a written reflection or drama prompt whose ask heard no
+      ask again for a file of the five kinds below whose ask heard no
       answer, and, by name and when it was stored only, for the reflections
       index to leave out a reflection, prompt or list of opened lessons home
       archived.
     - `mailbox_archive_answer`, written only by the poller with the archive
       token (invariant 21): the mailbox's answer each time home asked it to
-      drop a written reflection or a drama prompt home holds in
-      `mailbox_archive` (`archived`,
+      drop a written reflection, a drama prompt, a note on an episode, a
+      pickup or its answer home
+      holds in `mailbox_archive` (`archived`,
       `unchanged`, `mismatch`, `refused` or `gone`), and when. Any answer is
       final, as a hand-off's is.
 
@@ -1390,30 +1412,42 @@ nowhere is marked as such and belongs to review.
     not the record (owner, 2026-10-23). With `MAILBOX_ARCHIVE_TOKEN` (the
     Worker's `archive` role, a token apart from `MAILBOX_TOKEN`), each pass
     of `file_host`'s `mailbox` poller takes the files live in any folder for
-    `MAILBOX_ARCHIVE_DAYS` (at least 30, the mailbox's own floor), at most
-    `ITEMS_PER_PASS` of them, in every folder but `index`, `pickup`,
-    `picked` and `outcome` (`mailbox::pass::ARCHIVES`; a pickup, its answer
-    and an outcome read in mail stay live in the mailbox until archiving
-    them is decided). For each it reads the bytes, checks them
+    long enough, at most `ITEMS_PER_PASS` of them, in every folder but five
+    (`mailbox::pass::ARCHIVES`): `index`, a view home computes again; `outcome`,
+    read in mail, which stays live in the mailbox until archiving it is
+    decided; `snips`, which home keeps no copy of (paulgsc/some-ui C946); and
+    the deploy relay's `deploy` and `deployed`, which are envctl's, not
+    `file_host`'s. Long
+    enough is 30 days, the mailbox's own floor, for what the owner said or
+    wrote (`transcript`, `reflection`, `prompt`, `pickup` and
+    its answer in `picked`; the owner, 2026-12-23, paulgsc/server#850), and
+    `MAILBOX_ARCHIVE_DAYS`, at least that, for the rest, a note on an episode
+    among them while home can't tell whether the routine filed it (paulgsc/server#1713)
+    (`mailbox::pass::days_live`), each with an hour more, so that a difference under
+    an hour between the two clocks has the mailbox refuse none for good. For each it reads the bytes, checks them
     against the listing's size and SHA-256, and stores them in
     `mailbox_archive`, committed, under the deletion hold. Only then does it
     ask the mailbox to archive the file, naming that SHA-256 in `If-Match`,
     so the mailbox drops nothing but the bytes home holds. A file home could
     not store (other bytes already under its name, no account) is never asked
     for, and neither is a file from a folder home reads (`brief`, `scene`,
-    `drama`, `run`, `leetype`) that `mailbox_item` does not hold, so the phone never loses one
-    to the archive. A written reflection, a drama prompt or a note on an
-    episode is archived the same way, with two differences that keep a pass
+    `drama`, `run`, `leetype`, `picked`) that `mailbox_item` does not hold, so the phone never loses one
+    to the archive. A written reflection, a drama prompt, a note on
+    an episode or a pickup is archived the same way, with two differences that keep a pass
     with nothing to do from asking anything of its folder: the poller lists
-    `reflection`, `prompt` or `feedback` only once a file it filed there has been taken (or already held) by the
-    mailbox for `MAILBOX_ARCHIVE_DAYS` and is not in `mailbox_archive`
+    `reflection`, `prompt`, `feedback` or `pickup` only once a file it filed
+    there has been taken (or already held) by the mailbox for its folder's wait and is not in `mailbox_archive`
     (`mailbox_repo::filed_due`, which reads home's own tables), and it never
     lists the asks for one (`mailbox::pass::ASKS`), since the routine cannot
-    ask any of them back (paulgsc/some-ui `apps/mailbox`, `ASKED`); their
-    words are `written_reflection`'s, `drama_prompt`'s and `episode_note`'s
-    in any case (invariants 29, 31 and 38). Storing one makes it due no more, so a listing would never
-    find it again: the poller records the mailbox's answer to each ask to
-    archive one (`mailbox_archive_answer`), and one it stored whose ask
+    ask any of them back (paulgsc/some-ui `apps/mailbox`, `ASKED`); a
+    pickup's answer, in `picked`, goes only once the mailbox has let its
+    pickup go (`mailbox_repo::picked_due`, `pickup_gone`), so the routine
+    never finds a take without its answer; their words are
+    `written_reflection`'s, `drama_prompt`'s and `episode_note`'s in any case
+    (invariants 29, 31 and 38). Storing one makes it due no more, so a
+    listing would never find it again: the poller records the mailbox's
+    answer to each ask to archive one (`mailbox_archive_answer`), and one it
+    stored whose ask
     heard no answer (it never reached the mailbox, its answer was lost, or
     home restarted between the two) is asked for again by its name and the
     SHA-256 home holds, without listing the folder
@@ -1436,7 +1470,13 @@ nowhere is marked as such and belongs to review.
     this invariant's tables, and the next pass computes the same bytes from
     them.
     *Enforced by* `mailbox::pass`'s
-    `archiving_walks_every_folder_but_the_index_and_the_pickups`,
+    `archiving_walks_every_folder_but_the_index_and_what_is_never_archived`,
+    `the_owners_words_leave_after_thirty_days_and_nothing_else_does`,
+    `a_transcript_goes_after_thirty_days_while_a_digest_of_its_age_stays`,
+    `an_answer_is_archived_only_after_the_take_it_answers`,
+    `an_answer_whose_take_is_still_live_stays_beside_one_that_goes`,
+    `a_file_thirty_days_old_by_minutes_waits_for_the_clocks_to_agree`,
+    `a_take_and_its_answer_whose_archive_heard_no_answer_are_asked_for_again`,
     `an_idle_pass_makes_twenty_seven_requests_and_none_reaches_the_index`
     (whose fake fails any archive-token request to `index`),
     `an_old_file_is_stored_home_before_the_mailbox_drops_it_and_a_young_one_stays`,
@@ -1822,7 +1862,10 @@ nowhere is marked as such and belongs to review.
     clock: docs/conveyor.md), and its span skips every argument, and by the
     mailbox poller's `picked-up` move when the routine answers a pickup
     (`voice_repo::conveyor::pick_up`, the same `advance` from the ready move
-    the answer names by number, at home's clock; invariant 19). A take's
+    the answer names by number, at home's clock; invariant 19) or its move
+    back to `cooking` when none did before the pickup left the mailbox
+    (`voice_repo::conveyor::put_back`, paulgsc/server#1706), the one move
+    marked `unpicked`. A take's
     labels leave home in its pickup; its comments never do. A take named
     as an idea's answer, or let go of, after it moved is off the conveyor:
     no station lists it and it reads and moves as not held, its moves kept.
@@ -1907,8 +1950,8 @@ nowhere is marked as such and belongs to review.
     `recorded_at`, `stored_at`, `size`, duration, set-aside time, the words
     `GET /voice-notes/:id/heard` would answer (the same choice of hearing),
     what became of it (its receipt, if any), whether home holds its
-    recording and Drive lists it, its conveyor `station`, `stationAt` and
-    `stationSeq` (from `studio_take_move` and `idea_answer`; null off the
+    recording and Drive lists it, its conveyor `station`, `stationAt`,
+    `stationSeq` and `stationUnpicked` (from `studio_take_move` and `idea_answer`; null off the
     conveyor, docs/conveyor.md), and its `about` (`voice_repo::about`: what
     its `ref` names; for a game bite, the game's name from its newest
     summary, the bite's described fields and its newest matched play; for an
@@ -2724,11 +2767,11 @@ nowhere is marked as such and belongs to review.
     /rust-weeks/:id/replies` answers the `ref` of the caller's own `reading`
     asks of one week, below; `GET /routine/files` answers the stamp of the
     caller's newest `drama-` prompt as `asked`, so either phone says when the
-    next scene was asked for (HS5, paulgsc/some-ui#4050; any session of the
-    caller's own reads it, a browser's too: a moment, no words); and no `GET`
-    answers anything else of a row:
-    Claude's decision, 2026-12-22, paulgsc/some-ui#4156; before it no `GET`
-    answered a row's contents), and
+    next scene was asked for (C2860, Claude's decision, 2026-12-23, HS5,
+    paulgsc/some-ui#4050; any session of the caller's own reads it, a
+    browser's too: a moment, no words); and no `GET` answers anything else of
+    a row: Claude's decision, 2026-12-22, paulgsc/some-ui#4156; before it no
+    `GET` answered a row's contents), and
     deleted with the account by both the sweep and the migration's trigger
     (invariant 12). Rolling back the
     migration that creates it fails once it holds a row, rather than

@@ -674,7 +674,7 @@ pub const PROMPT: &str = "prompt";
 pub const FEEDBACK: &str = "feedback";
 
 /// Whether one of the files `subject`'s home filed itself in `folder` is due
-/// to be archived: the [`REFLECTION`], [`PROMPT`] and [`FEEDBACK`] folders,
+/// to be archived: the [`REFLECTION`], [`PROMPT`], [`FEEDBACK`] and `pickup` folders,
 /// whose files the routine cannot ask back.
 ///
 /// That is one home filed, which the mailbox took (or already held) at
@@ -710,6 +710,57 @@ pub async fn filed_due(conn: &mut SqliteConnection, subject: &str, folder: &str,
 	.fetch_one(&mut *conn)
 	.await?;
 	Ok(due)
+}
+
+/// Whether an answer to a take made ready is due to be archived.
+///
+/// That is a `picked-<note>-<seq>.json` home read at `cutoff` or before and
+/// has not archived, whose take the mailbox has let go ([`pickup_gone`]).
+///
+/// Home reads only its own tables here, as [`filed_due`] does.
+///
+/// # Errors
+/// Any `sqlx` failure.
+pub async fn picked_due(conn: &mut SqliteConnection, subject: &str, cutoff: &str) -> Result<bool, MailboxError> {
+	let due = sqlx::query_scalar!(
+		r#"SELECT EXISTS (
+		     SELECT 1 FROM mailbox_item AS answer
+		     JOIN mailbox_archive_answer AS gone
+		       ON gone.subject_id = answer.subject_id AND gone.folder = 'pickup'
+		      AND gone.name = 'pickup-' || substr(answer.name, length('picked-') + 1)
+		      AND gone.answer IN ('archived', 'unchanged', 'gone')
+		     WHERE answer.subject_id = ?1 AND answer.folder = 'picked' AND answer.pulled_at <= ?2
+		       AND NOT EXISTS (
+		         SELECT 1 FROM mailbox_archive AS archived
+		         WHERE archived.subject_id = answer.subject_id AND archived.folder = answer.folder AND archived.name = answer.name
+		       )
+		   ) AS "due!: bool""#,
+		subject,
+		cutoff
+	)
+	.fetch_one(&mut *conn)
+	.await?;
+	Ok(due)
+}
+
+/// Whether the mailbox has let go of the take that `picked` (an answer's name)
+/// answers: it said so when home asked it to archive the pickup.
+///
+/// # Errors
+/// Any `sqlx` failure.
+pub async fn pickup_gone(conn: &mut SqliteConnection, subject: &str, picked: &str) -> Result<bool, MailboxError> {
+	let gone = sqlx::query_scalar!(
+		r#"SELECT EXISTS (
+		     SELECT 1 FROM mailbox_archive_answer
+		     WHERE subject_id = ?1 AND folder = 'pickup' AND name = 'pickup-' || substr(?2, length('picked-') + 1)
+		       AND answer IN ('archived', 'unchanged', 'gone')
+		   ) AS "gone!: bool""#,
+		subject,
+		picked
+	)
+	.fetch_one(&mut *conn)
+	.await?;
+	Ok(gone)
 }
 
 /// One file `subject`'s archive holds, as the mailbox listed it when home
@@ -802,19 +853,20 @@ pub struct Heard {
 	pub heard_at: String,
 }
 
-/// `subject`'s transcripts that heard something and are not filed yet.
+/// `subject`'s transcripts a routine reads that are not filed yet.
 ///
-/// Oldest heard first, at most `limit`. A note heard as nothing at all, or
-/// not heard, is never one: the routine reads that from the absence. The
-/// exception is a Rust Rounds or interview take (paulgsc/server#908,
-/// HEARD1), which the week's routine and its essay must not wait on: one
+/// Oldest heard first, at most `limit`. A note home is done with and heard
+/// nothing in is one too, whatever kind a routine reads it as, so no routine
+/// waits for words that never come (paulgsc/server#1669; first for a Rust
+/// Rounds or interview take, paulgsc/server#908, HEARD1): one
 /// home found silent, or heard as nothing but blank text (paulgsc/server#913),
-/// judged `nothing_said`, while no model has heard words in it, and one every attempt failed on as
-/// its last attempt (judged `failed`) while no model has ended the note, so
-/// neither is ever filed after, and numbered above, a hearing; each with no
-/// text and no language, its verdict saying which. Blank is [`BLANK`]'s, as
-/// `judge`'s is: Unicode white space. One judged otherwise, or kept before
-/// verdicts were, is never filed; a failure is filed once judged
+/// not judged otherwise than `nothing_said` (one kept before verdicts were
+/// has no verdict), while no model has heard words in it, and one every
+/// attempt failed on as its last attempt (judged `failed`) while no model
+/// has ended the note, so neither is ever filed after, and numbered above, a
+/// hearing; each with no text and no language, its verdict saying which.
+/// Blank is [`BLANK`]'s, as `judge`'s is: Unicode white space. One judged
+/// otherwise is never filed; a failure is filed once judged
 /// (20261122004001 judged those that ran out before verdicts were). Only
 /// a note said for a kind a routine reads is one (`reflection`, `jobs`,
 /// `scene`, `studio`, `rust-round`, which a Rust Rounds tutor reads:
@@ -849,22 +901,20 @@ pub async fn unfiled_transcripts(conn: &mut SqliteConnection, subject: &str, lim
 		   FROM voice_transcript AS heard
 		   JOIN voice_note AS note ON note.subject_id = heard.subject_id AND note.note_id = heard.note_id
 		   WHERE heard.subject_id = ?1
+		     AND note.of_kind IN ('reflection', 'jobs', 'scene', 'studio', 'rust-round', 'interview')
 		     AND ((heard.outcome = 'heard'
-		           AND trim(heard.text, char(9, 10, 11, 12, 13, 32, 133, 160, 5760, 8192, 8193, 8194, 8195, 8196, 8197, 8198, 8199, 8200, 8201, 8202, 8232, 8233, 8239, 8287, 12288)) <> ''
-		           AND note.of_kind IN ('reflection', 'jobs', 'scene', 'studio', 'rust-round', 'interview'))
-		          OR (note.of_kind IN ('rust-round', 'interview')
-		              AND (heard.outcome = 'silent' OR (heard.outcome = 'heard' AND trim(heard.text, char(9, 10, 11, 12, 13, 32, 133, 160, 5760, 8192, 8193, 8194, 8195, 8196, 8197, 8198, 8199, 8200, 8201, 8202, 8232, 8233, 8239, 8287, 12288)) = ''))
-		              AND EXISTS (
+		           AND trim(heard.text, char(9, 10, 11, 12, 13, 32, 133, 160, 5760, 8192, 8193, 8194, 8195, 8196, 8197, 8198, 8199, 8200, 8201, 8202, 8232, 8233, 8239, 8287, 12288)) <> '')
+		          OR ((heard.outcome = 'silent' OR (heard.outcome = 'heard' AND trim(heard.text, char(9, 10, 11, 12, 13, 32, 133, 160, 5760, 8192, 8193, 8194, 8195, 8196, 8197, 8198, 8199, 8200, 8201, 8202, 8232, 8233, 8239, 8287, 12288)) = ''))
+		              AND NOT EXISTS (
 		                SELECT 1 FROM voice_transcript_verdict AS judged
 		                WHERE judged.subject_id = heard.subject_id AND judged.note_id = heard.note_id
-		                  AND judged.model = heard.model AND judged.attempt = heard.attempt AND judged.verdict = 'nothing_said')
+		                  AND judged.model = heard.model AND judged.attempt = heard.attempt AND judged.verdict <> 'nothing_said')
 		              AND NOT EXISTS (
 		                SELECT 1 FROM voice_transcript AS spoken
 		                WHERE spoken.subject_id = heard.subject_id AND spoken.note_id = heard.note_id
 		                  AND spoken.outcome = 'heard' AND trim(spoken.text, char(9, 10, 11, 12, 13, 32, 133, 160, 5760, 8192, 8193, 8194, 8195, 8196, 8197, 8198, 8199, 8200, 8201, 8202, 8232, 8233, 8239, 8287, 12288)) <> ''
 		                  AND NOT EXISTS (SELECT 1 FROM voice_note_superseded sup WHERE sup.subject_id = spoken.subject_id AND sup.note_id = spoken.note_id AND sup.model = spoken.model)))
-		          OR (note.of_kind IN ('rust-round', 'interview')
-		              AND EXISTS (
+		          OR (EXISTS (
 		                SELECT 1 FROM voice_transcript_verdict AS judged
 		                WHERE judged.subject_id = heard.subject_id AND judged.note_id = heard.note_id
 		                  AND judged.model = heard.model AND judged.attempt = heard.attempt AND judged.verdict = 'failed')
@@ -1041,6 +1091,56 @@ pub async fn unfiled_pickups(conn: &mut SqliteConnection, subject: &str, limit: 
 	.fetch_all(&mut *conn)
 	.await?;
 	Ok(ready)
+}
+
+/// A take whose pickup left the mailbox with no run having answered it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Unpicked {
+	pub note_id: String,
+	/// The ready-for-pickup move's number.
+	pub seq: i64,
+}
+
+/// `subject`'s takes still at the ready move whose pickup the mailbox let go
+/// at `before` or earlier and no run answered, oldest first (paulgsc/server#1706).
+///
+/// No run can see such a pickup again. `before` leaves a run that read it
+/// just before it went the time to answer. A take off the conveyor
+/// (docs/conveyor.md invariant 3) is left where it is, as `put_back` would.
+///
+/// # Errors
+/// Any `sqlx` failure.
+pub async fn unpicked(conn: &mut SqliteConnection, subject: &str, before: &str, limit: i64) -> Result<Vec<Unpicked>, MailboxError> {
+	let takes = sqlx::query_as!(
+		Unpicked,
+		r#"SELECT newest.note_id AS "note_id!", newest.seq AS "seq!: i64"
+		   FROM studio_take_move newest
+		   JOIN voice_note note ON note.subject_id = newest.subject_id AND note.note_id = newest.note_id
+		   WHERE newest.subject_id = ?1 AND newest.to_station = 'ready-for-pickup'
+		     AND newest.seq = (SELECT MAX(later.seq) FROM studio_take_move later WHERE later.subject_id = newest.subject_id AND later.note_id = newest.note_id)
+		     AND note.of_kind = 'studio' AND substr(note.of_ref, 1, 5) <> 'idea:'
+		     AND NOT EXISTS (SELECT 1 FROM idea_answer answer WHERE answer.subject_id = note.subject_id AND answer.note_id = note.note_id)
+		     AND NOT EXISTS (SELECT 1 FROM voice_note_set_aside aside WHERE aside.subject_id = note.subject_id AND aside.note_id = note.note_id)
+		     AND EXISTS (
+		       SELECT 1 FROM mailbox_archive_answer gone
+		       WHERE gone.subject_id = newest.subject_id AND gone.folder = 'pickup'
+		         AND gone.name = 'pickup-' || newest.note_id || '-' || newest.seq || '.json'
+		         AND gone.answer IN ('archived', 'unchanged', 'gone') AND gone.answered_at <= ?2
+		     )
+		     AND NOT EXISTS (
+		       SELECT 1 FROM mailbox_item answered
+		       WHERE answered.subject_id = newest.subject_id AND answered.folder = 'picked'
+		         AND answered.name = 'picked-' || newest.note_id || '-' || newest.seq || '.json'
+		     )
+		   ORDER BY newest.stored_at, newest.note_id
+		   LIMIT ?3"#,
+		subject,
+		before,
+		limit
+	)
+	.fetch_all(&mut *conn)
+	.await?;
+	Ok(takes)
 }
 
 /// What a pickup's `heard` must hold more than.
@@ -1869,6 +1969,8 @@ pub struct HeldFile {
 pub struct HeldTranscript {
 	pub name: String,
 	pub sha256: String,
+	/// When the mailbox first took it.
+	pub taken_at: String,
 }
 
 /// Everything the Jobs index is computed from, each list by name.
@@ -1881,7 +1983,8 @@ pub struct JobsInputs {
 	pub decisions: Vec<HeldFile>,
 	/// Every scouts file the mailbox took, likewise.
 	pub scouts: Vec<HeldFile>,
-	/// Every transcript of a Jobs voice note the mailbox took, likewise.
+	/// Every transcript of a Jobs voice note the mailbox took, likewise, of one
+	/// the owner deleted since too: what was filed of it stays there.
 	pub transcripts: Vec<HeldTranscript>,
 	/// Every decisions file only Drive held that the routine put back in
 	/// `brief` once (`decisions-*.json`; MB2's backfill, paulgsc/server#509).
@@ -1893,6 +1996,9 @@ pub struct JobsInputs {
 	/// Every outcome and application the mail pass read that home kept from
 	/// `outcome` (`outcome-*.json`, `applied-*.json`).
 	pub mail: Vec<HeldFile>,
+	/// Every Jobs voice note the owner deleted, by its id: a transcript not
+	/// filed before that never will be (paulgsc/server#1702).
+	pub deleted: Vec<String>,
 }
 
 /// What the Jobs index for `subject` is computed from.
@@ -1909,21 +2015,34 @@ pub async fn jobs_inputs(conn: &mut SqliteConnection, subject: &str) -> Result<J
 	mail.extend(kept_items(conn, subject, "outcome", "outcome-").await?);
 	let decisions = taken_files(conn, subject, "decisions").await?;
 	let scouts = taken_files(conn, subject, "scout").await?;
+	// `CROSS JOIN` holds SQLite to reading the transcripts first, then each
+	// one's file by its name. Left to choose, with no statistics kept, it reads
+	// every transcript again for each file, on every pass (`jobs_as_of` too).
 	let transcripts = sqlx::query_as!(
 		HeldTranscript,
-		r#"SELECT filed.name AS "name!: String", filed.sha256 AS "sha256!: String"
+		r#"SELECT filed.name AS "name!: String", filed.sha256 AS "sha256!: String",
+		          (SELECT MIN(took.handed_at) FROM mailbox_handed AS took
+		           WHERE took.subject_id = filed.subject_id AND took.folder = filed.folder AND took.name = filed.name
+		             AND took.answer IN ('added', 'unchanged')) AS "taken_at!: String"
 		   FROM mailbox_transcript AS heard
-		   JOIN voice_note AS note ON note.subject_id = heard.subject_id AND note.note_id = heard.note_id
-		   JOIN mailbox_outgoing AS filed
+		   CROSS JOIN mailbox_outgoing AS filed
 		     ON filed.subject_id = heard.subject_id AND filed.folder = 'transcript'
 		    AND filed.name = 'transcript-' || heard.note_id || '-' || heard.n || '.json'
-		   WHERE heard.subject_id = ?1 AND note.of_kind = 'jobs'
+		   WHERE heard.subject_id = ?1
+		     AND (EXISTS (SELECT 1 FROM voice_note AS note WHERE note.subject_id = heard.subject_id AND note.note_id = heard.note_id AND note.of_kind = 'jobs')
+		       OR EXISTS (SELECT 1 FROM voice_note_deletion AS gone WHERE gone.subject_id = heard.subject_id AND gone.note_id = heard.note_id AND gone.of_kind = 'jobs'))
 		     AND EXISTS (
 		       SELECT 1 FROM mailbox_handed AS handed
 		       WHERE handed.subject_id = filed.subject_id AND handed.folder = filed.folder AND handed.name = filed.name
 		         AND handed.answer IN ('added', 'unchanged')
 		     )
 		   ORDER BY filed.name"#,
+		subject
+	)
+	.fetch_all(&mut *conn)
+	.await?;
+	let deleted = sqlx::query_scalar!(
+		"SELECT note_id FROM voice_note_deletion WHERE subject_id = ?1 AND of_kind = 'jobs' ORDER BY note_id",
 		subject
 	)
 	.fetch_all(&mut *conn)
@@ -1936,6 +2055,7 @@ pub async fn jobs_inputs(conn: &mut SqliteConnection, subject: &str) -> Result<J
 		backfill_decisions,
 		backfill_scouts,
 		mail,
+		deleted,
 	})
 }
 
@@ -1981,8 +2101,9 @@ async fn taken_files(conn: &mut SqliteConnection, subject: &str, folder: &str) -
 /// That is a digest it read (or a decisions or scouts file the routine's
 /// backfill put in `brief`; never another kind of file there, such as a
 /// list of the takes Drive holds, which the index does not count), an outcome
-/// or application the mail pass read, or the mailbox's answer taking a decisions
-/// file, a scouts file or a Jobs note's transcript home handed it. Every
+/// or application the mail pass read, the mailbox's answer taking a decisions
+/// file, a scouts file or a Jobs note's transcript home handed it, or the
+/// owner deleting a Jobs note. Every
 /// input [`jobs_inputs`] reads arrives with a time at least this, so an index
 /// stamped with it (`asOf`) is out of date exactly when this moves.
 ///
@@ -2002,12 +2123,15 @@ pub async fn jobs_as_of(conn: &mut SqliteConnection, subject: &str) -> Result<Op
 		     UNION ALL
 		     SELECT handed.handed_at AS at
 		     FROM mailbox_transcript AS heard
-		     JOIN voice_note AS note ON note.subject_id = heard.subject_id AND note.note_id = heard.note_id
-		     JOIN mailbox_handed AS handed
+		     CROSS JOIN mailbox_handed AS handed
 		       ON handed.subject_id = heard.subject_id AND handed.folder = 'transcript'
 		      AND handed.name = 'transcript-' || heard.note_id || '-' || heard.n || '.json'
 		      AND handed.answer IN ('added', 'unchanged')
-		     WHERE heard.subject_id = ?1 AND note.of_kind = 'jobs'
+		     WHERE heard.subject_id = ?1
+		       AND (EXISTS (SELECT 1 FROM voice_note AS note WHERE note.subject_id = heard.subject_id AND note.note_id = heard.note_id AND note.of_kind = 'jobs')
+		         OR EXISTS (SELECT 1 FROM voice_note_deletion AS gone WHERE gone.subject_id = heard.subject_id AND gone.note_id = heard.note_id AND gone.of_kind = 'jobs'))
+		     UNION ALL
+		     SELECT deleted_at AS at FROM voice_note_deletion WHERE subject_id = ?1 AND of_kind = 'jobs'
 		   )"#,
 		subject
 	)
@@ -2111,7 +2235,10 @@ pub async fn reflections_inputs(conn: &mut SqliteConnection, subject: &str) -> R
 	.await?;
 	let transcripts = sqlx::query_as!(
 		HeldTranscript,
-		r#"SELECT filed.name AS "name!: String", filed.sha256 AS "sha256!: String"
+		r#"SELECT filed.name AS "name!: String", filed.sha256 AS "sha256!: String",
+		          (SELECT MIN(took.handed_at) FROM mailbox_handed AS took
+		           WHERE took.subject_id = filed.subject_id AND took.folder = filed.folder AND took.name = filed.name
+		             AND took.answer IN ('added', 'unchanged')) AS "taken_at!: String"
 		   FROM mailbox_transcript AS heard
 		   JOIN voice_note AS note ON note.subject_id = heard.subject_id AND note.note_id = heard.note_id
 		   JOIN mailbox_outgoing AS filed
@@ -2760,7 +2887,7 @@ mod tests {
 	}
 
 	#[tokio::test]
-	async fn only_heard_transcripts_wait_to_be_filed_oldest_first() {
+	async fn transcripts_wait_to_be_filed_oldest_first() {
 		let pool = pool().await;
 		heard(&pool, A, ("n2", "small", 1), "heard", Some("둘"), "2026-10-25T09:02:00.000Z").await;
 		heard(&pool, A, ("n1", "small", 1), "failed", None, "2026-10-25T09:00:00.000Z").await;
@@ -2770,13 +2897,17 @@ mod tests {
 		heard(&pool, B, ("n9", "small", 1), "heard", Some("b"), "2026-10-25T09:00:00.000Z").await;
 		assert_eq!(
 			unfiled(&pool, A).await,
-			[(String::from("n1"), String::from("small")), (String::from("n2"), String::from("small"))],
-			"oldest heard first; never a failure, a silence or nothing but blanks, nor another subject's"
+			["n1", "n2", "n3", "n4"].map(|note| (String::from(note), String::from("small"))),
+			"oldest heard first, a silence and blanks kept before verdicts were among them; never an attempt to be made again, nor another subject's"
 		);
 		let all = unfiled_transcripts(&mut pool.acquire().await.unwrap(), A, 10).await.unwrap();
 		assert_eq!((all[0].text.as_str(), all[0].language.as_deref().unwrap(), all[0].of_kind.as_str()), ("하나", "ko", "jobs"));
 		file_next(&pool, A, "n1", "small").await.unwrap();
-		assert_eq!(unfiled(&pool, A).await, [(String::from("n2"), String::from("small"))], "a filed one waits no more");
+		assert_eq!(
+			unfiled(&pool, A).await,
+			["n2", "n3", "n4"].map(|note| (String::from(note), String::from("small"))),
+			"a filed one waits no more"
+		);
 	}
 
 	/// A game bite leaves home only in the weekly bundle, and a soundbite, a
@@ -3105,6 +3236,35 @@ mod tests {
 			Some("2026-10-25T09:15:00.000Z"),
 			"the newest of what it counts: not the conflict, the opened filing or the reflection's transcript"
 		);
+	}
+
+	/// paulgsc/server#1702: a Jobs note the owner deleted is named as deleted,
+	/// and deleting it moves the index's time, so the next index leaves it out;
+	/// another kind's note, or another subject's, does neither.
+	#[tokio::test]
+	async fn a_deleted_jobs_note_is_named_and_moves_the_index_time() {
+		let pool = pool().await;
+		keep(&pool, A, &digest("2026-10-22"), 1, "d22").await.unwrap();
+		for (subject, note, kind, at) in [
+			(A, "gone", "jobs", "2026-12-20T09:00:00.000Z"),
+			(A, "thought", "reflection", "2026-12-21T09:00:00.000Z"),
+			(B, "theirs", "jobs", "2026-12-22T09:00:00.000Z"),
+		] {
+			sqlx::query(
+				"INSERT INTO voice_note_deletion (subject_id, note_id, of_kind, recorded_at, size, stored_at, deleted_at, went, stayed)
+				 VALUES (?1, ?2, ?3, 'then', 1, 'then', ?4, '[]', '[]')",
+			)
+			.bind(subject)
+			.bind(note)
+			.bind(kind)
+			.bind(at)
+			.execute(&pool)
+			.await
+			.unwrap();
+		}
+		let mut conn = pool.acquire().await.unwrap();
+		assert_eq!(jobs_inputs(&mut conn, A).await.unwrap().deleted, ["gone"]);
+		assert_eq!(jobs_as_of(&mut conn, A).await.unwrap().as_deref(), Some("2026-12-20T09:00:00.000Z"));
 	}
 
 	/// HF11 (paulgsc/some-ui#2401): a list of the takes Drive holds, kept

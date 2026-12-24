@@ -95,6 +95,88 @@ async fn keep(db: &SqlitePool, fetched: Fetched<'_>, body: &[u8], fetched_at: Da
 	tx.commit().await.unwrap();
 }
 
+/// GF6: the board can be ten minutes behind the summary, so where a summary's
+/// body and its reading were let go the board's snap to come is not told as that time's; where
+/// none was ever fetched it is all home knew, and is.
+#[tokio::test]
+async fn a_boards_snap_to_come_never_stands_in_for_a_summary_let_go() {
+	const LIVE: &str = "401856734";
+	const BOARD: &[u8] = include_bytes!("../../../../../../crates/nfl_feed/testdata/cfb-scoreboard-2026-10-31-live.json");
+	const SUMMARY: &[u8] = include_bytes!("../../../../../../crates/nfl_feed/testdata/cfb-summary-401856734-live.json");
+	let db = pool().await;
+	let then = at("2026-10-31T21:38:00Z");
+	keep(&db, Fetched::Scoreboard, BOARD, then).await;
+	let game = |db: SqlitePool| async move { offer::game_at(&mut db.acquire().await.unwrap(), LIVE, then + TimeDelta::minutes(1)).await.unwrap().unwrap() };
+	assert!(game(db.clone()).await.situation.is_some(), "never fetched");
+
+	keep(&db, Fetched::Summary(LIVE), SUMMARY, then).await;
+	let read = game(db.clone()).await;
+	let_the_answer_go(&db).await;
+	let kept = game(db.clone()).await;
+	assert_eq!((&kept.situation, &kept.status), (&read.situation, &read.status), "its reading outlives it");
+	let_the_summary_go(&db).await;
+	let gone = game(db).await;
+	assert_eq!((gone.situation, &gone.home, &gone.away), (None, &read.home, &read.away));
+}
+
+/// GF6, on the phone's own path: with a summary let go, the offer it is sent
+/// is the one a board with no snap to come gives, never the older board's.
+#[tokio::test]
+async fn a_phone_is_never_offered_a_boards_snap_for_a_summary_let_go() {
+	const LIVE: &str = "401856734";
+	const BOARD: &[u8] = include_bytes!("../../../../../../crates/nfl_feed/testdata/cfb-scoreboard-2026-10-31-live.json");
+	const SUMMARY: &[u8] = include_bytes!("../../../../../../crates/nfl_feed/testdata/cfb-summary-401856734-live.json");
+	let then = at("2026-10-31T21:38:00Z");
+	let mut said = hello(None);
+	said["gameId"] = json!(LIVE);
+	said["watching"] = json!({ LIVE: true });
+	let Ok(wire::Inbound::Hello(said)) = wire::read(&said.to_string()) else {
+		panic!("{said}")
+	};
+	let offered = |db: SqlitePool| {
+		let said = said.clone();
+		async move { offer::state(&db, &said, then + TimeDelta::minutes(1), true).await.unwrap().offer.unwrap() }
+	};
+	let mut no_snap: Value = serde_json::from_slice(BOARD).unwrap();
+	for event in no_snap["events"].as_array_mut().unwrap() {
+		event["competitions"][0].as_object_mut().unwrap().remove("situation");
+	}
+	let mut gone = Vec::new();
+	for board in [BOARD.to_vec(), no_snap.to_string().into_bytes()] {
+		let db = pool().await;
+		keep(&db, Fetched::Scoreboard, &board, then).await;
+		keep(&db, Fetched::Summary(LIVE), SUMMARY, then).await;
+		let read = offered(db.clone()).await;
+		let_the_answer_go(&db).await;
+		assert_eq!(offered(db.clone()).await, read, "its reading outlives it");
+		let_the_summary_go(&db).await;
+		let now = offered(db).await;
+		assert_ne!(now, read, "the snap to come shows in an offer");
+		gone.push(now);
+	}
+	assert_eq!(gone[0], gone[1]);
+}
+
+/// Let what the game's summary said go with it.
+async fn let_the_summary_go(db: &SqlitePool) {
+	sqlx::raw_sql("DROP TRIGGER game_feed_state_no_delete; DELETE FROM game_feed_state")
+		.execute(db)
+		.await
+		.unwrap();
+}
+
+/// What a prune of the game's summary would leave.
+async fn let_the_answer_go(db: &SqlitePool) {
+	sqlx::raw_sql(
+		"PRAGMA foreign_keys = OFF;
+		 DROP TRIGGER game_feed_body_no_delete;
+		 DELETE FROM game_feed_body WHERE sha256 = (SELECT sha256 FROM game_feed_response WHERE kind = 'summary');",
+	)
+	.execute(db)
+	.await
+	.unwrap();
+}
+
 /// A paired phone's session: its `Authorization`, and the token.
 async fn paired(auth: &AuthContext, db: &SqlitePool) -> (HeaderMap, String) {
 	sqlx::query("INSERT INTO account (subject_id, user_handle) VALUES ('subject-a', x'01')")

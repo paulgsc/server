@@ -73,7 +73,11 @@ link and a let-go receipt are still written for an episode rendered before (`fee
    none of the three, a `rust-` row all three and an empty text, is held by
    `drama_prompt_repo::Asked` and its one writer, `put_prompt`, which `file_host`'s
    `drama_prompt_has_one_production_writer_which_holds_its_rule` holds the same way. #512 stays open for every other
-   table's lists. This invariant holds either way. *It does
+   table's lists. This invariant holds either way. The second copy of the
+   database finds the account's append-only tables by that trigger, to hold an older copy back while
+   a row of one is missing (`infra/database-copy/rows.sql`, docs/database-copy.md); *held by*
+   `the_second_copy_compares_every_append_only_table_of_the_accounts`, which also fails a production
+   delete from one with no receipt to account for it. *It does
    not cover* what deletes a trigger allows: most append-only tables let their rows go with the
    account, by design.
 3. **No production SQL rewrites an append-only table, except at a listed discard site.**
@@ -110,12 +114,13 @@ link and a let-go receipt are still written for an episode rendered before (`fee
    from the parent and goes with it (`ON DELETE CASCADE`). Every one is in `DECLARED_REFERENCES`
    with why, a composite key as its columns in key order, and the same test fails on one that is
    not listed, one that is listed but gone, or one that breaks either rule. #511 found the LeeType
-   pair undocumented. There are 18 now, on 15 tables:
+   pair undocumented. There are 19 now, on 16 tables:
 
    | Child | Parent | Why |
    |---|---|---|
    | `leetype_round_run.round_id`, `leetype_round_witness.round_id` | `leetype_round` | Derived from the round's body, rewritten with it, and gone with it (`CASCADE`). |
    | `game_feed_response.sha256` | `game_feed_body` | A fetch names its body by hash. A body is never deleted (STORAGE4, #555). |
+   | `game_feed_state.response_id` | `game_feed_response` | A reading names the fetch it was read from. A fetch is never deleted. |
    | `game_feed_play.response_id`, `game_feed_play.supersedes` | `game_feed_response`, `game_feed_play` | A play version names its fetch and the version it revises. None is ever deleted. |
    | `rust_round_run.source_seq`, `rust_round_drop.source_seq` | `rust_round_source` | A run or drop names its program. A program is never deleted (`rust_round_source_is_kept`). |
    | `call_week_revision`, `call_video_link`, `call_video_deletion`, `call_part_link`, `call_part_deletion` (`week_from`) | `call_week` | Each names the week it is about. A kept week is never deleted. |
@@ -152,10 +157,15 @@ link and a let-go receipt are still written for an episode rendered before (`fee
 
 This doc keeps no list of its own. paulgsc/some-ui's `docs/discard-sites.md`, "On home", names
 every site where home deletes or rewrites what it keeps, with the owner's ruling where one
-exists (paulgsc/some-ui#2265 holds the rest). Two of them hold whole copies of the database,
-not rows: `file_host::migrate`'s prune of its `backups/` copies beyond the newest 5, and,
+exists (paulgsc/some-ui#2265 holds the rest). Four of them hold whole copies of the database,
+not rows: `file_host::migrate`'s prune of its `backups/` copies beyond the newest 5;
 since C1620, Litestream's retention of its replica's snapshots (`infra/litestream/litestream.yml`;
-docs/identity.md, invariant 9). The two history sweeps it listed (`activity_outcome` after 365
+docs/identity.md, invariant 9); as Litestream starts, the copies it was stopped while writing
+(`infra/litestream/start.sh`, only `ltx/<level>/<min>-<max>.ltx.tmp`; #1675, the owner,
+2026-12-23: "yes, delete the half-finished backup copies"); and `infra/database-copy/copy.sh`,
+which lets go of the second copy's snapshots after the same 71 hours, once a newer one is proven to
+hold every row they do of the account's append-only tables (#1664, #1710).
+The two history sweeps it listed (`activity_outcome` after 365
 days, `intervention_log` after 90) are gone: S12 call 1 (#492), the owner, 2026-11-29, "Stop
 deleting, keep all". Invariant 3 is what this repository
 adds to that list: an append-only table has no discard site except deletion with its account
@@ -175,6 +185,11 @@ A new table needs all of these in the PR that creates it. Each fails a check unt
 A rebuild of an existing table (to widen a `CHECK`, say) recreates every trigger it dropped,
 both `<t>_is_append_only` and `<t>_leaves_with_account`. Each rule above fails one it forgets.
 
+Every migration takes a version no other has, in this tree or in an open pull request
+(`scripts/check_migration_versions.py`, `lint.yml`'s `Migration versions`). Of two open ones that
+clash, the one with the higher number renames its files. When GitHub doesn't answer, the check
+across open ones is skipped with a warning: re-run `Migration versions`.
+
 ## Baselines (re-measured at `3d3739d`, 2026-11-22)
 
 | Measure | At the recon (`4acfe90`, 10-26) | Now |
@@ -183,5 +198,5 @@ both `<t>_is_append_only` and `<t>_leaves_with_account`. Each rule above fails o
 | Append-only tables, held by a trigger | 15 | 75 (59 `<t>_is_append_only`, 16 `<t>_no_update`) |
 | `AFTER DELETE ON account` triggers | 15 | 51 |
 | Tables declaring `REFERENCES` | 2 | 15 (18 references) |
-| Discard sites on home | 6 (named in #511) | 32 rows in some-ui's `docs/discard-sites.md`, "On home" |
+| Discard sites on home | 6 (named in #511) | 34 rows in some-ui's `docs/discard-sites.md`, "On home" |
 | Production rewrites of an append-only table | not measured | 7 tables, all at My data's delete and the interview retake let-go, each listed |

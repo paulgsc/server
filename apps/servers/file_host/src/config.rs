@@ -276,6 +276,14 @@ pub struct Config {
 	#[arg(long, default_value_t = false, help_heading = "Migrate")]
 	pub migrate: bool,
 
+	/// Print what a prune of the saved ESPN answers would let go and what
+	/// would stay, and read every bite with and without it, then exit
+	/// (`reconcile::prune`, paulgsc/server#1668). Read-only: it deletes
+	/// nothing. Exits 1 if any reads differently. For the owner's
+	/// hand, inside the running container; a flag, as `--health-check` is.
+	#[arg(long, default_value_t = false, conflicts_with_all = ["migrate", "job"], help_heading = "Game feed")]
+	pub game_feed_prune_plan: bool,
+
 	/// Run one job that runs alone instead of serving (`job`, S15 #1280):
 	/// its own compose service on this image (`infra/compose/file_host.yml`),
 	/// serving only its `/metrics` and `/ready`.
@@ -531,7 +539,8 @@ pub struct Config {
 	pub mailbox_archive_token: Option<String>,
 
 	/// Days a file stays live in the mailbox before home archives it. At
-	/// least 30, the mailbox's own floor.
+	/// least 30, the mailbox's own floor. What the owner said or wrote goes
+	/// after 30 whatever this says, except a note on an episode.
 	#[arg(long, env = "MAILBOX_ARCHIVE_DAYS", default_value = "90", help_heading = "Jobs mailbox")]
 	pub mailbox_archive_days: u64,
 

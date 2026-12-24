@@ -487,7 +487,16 @@ rest of envctl; home has no python, and nothing home runs needs it):
    Litestream's replica at TXID …`). It copies nothing (C1620:
    on 2026-11-28 the 6.68 GB copy the server took as it started outlasted
    the healthcheck and rolled release 186 back). A replica not caught up
-   within 15 minutes is refused. Litestream's retention is a discard site:
+   within 15 minutes is refused. So is one with a file missing or cut short
+   between its snapshot and that TXID, once that has stood for 90 seconds or
+   the 15 minutes end: Litestream would refuse to restore it. Its next daily
+   snapshot, begun at 00:00 UTC, mends it; restarting Litestream may not
+   (#1673). The release is skipped as for any refusal, so mended or not, home
+   waits for a newer one. Between deploys
+   `file-host-backup-watch` asks Litestream every minute whether the replica is current: BACKUP AGE on
+   the STORAGE dashboard, and `DatabaseBackupStale` or
+   `DatabaseBackupUnknown` on Slack within an hour without a yes
+   (`apps/servers/file_host/src/backup_watch.rs`). Litestream's retention is a discard site:
    a deleted account's rows live in the replica's snapshots until they age
    out (`infra/litestream/litestream.yml`; `docs/identity.md`, invariant 9).
    The step refuses a missing or never-migrated database file, which is
@@ -558,7 +567,11 @@ then stop Litestream (`make compose ARGS="stop litestream"`), move the live `${S
 among its own), move `${STORAGE}/restored.db` to `${STORAGE}/hopium.db`,
 move `${STORAGE}/litestream` and `${STORAGE}/.hopium.db-litestream` aside
 too (the replica of the history you restored away from: a later migrating
-run must not take a TXID from it as its backup), and `make up`, which starts
+run must not take a TXID from it as its backup), set the second copy's
+folders aside, so that what this restore leaves out stays there too until you
+let it go
+(`docker exec database-copy sh -c 'cd /copy && for one in 2*; do mv -nT "$one" "before-$one"; done; ls'`, which lists
+none that begins with a 2; docs/database-copy.md), and `make up`, which starts
 the release last applied (the one `make home-deploy` printed as serving),
 not the checkout's; Litestream then replicates the restored database into a
 new replica. Once the restored database is confirmed good, delete the
@@ -568,6 +581,9 @@ database, a deleted account's rows included, past the retention
 took before 2026-11-28 (`${STORAGE}/backups/hopium-<UTC>-before-<version>.db`)
 restores the same way, copied to `${STORAGE}/hopium.db` instead. When a run
 ends with exit 3 it names the backup its migrate step took.
+
+When the data disk itself is lost, the second copy, on the other disk, is
+what to restore from (docs/database-copy.md).
 
 This is not a zero-downtime deploy: the old container stops before the new
 one proves itself. Two instances behind Caddy is #409 (deferred) and AS20
@@ -632,7 +648,7 @@ relay, step 6). The deploy itself polls nothing (the owner's ask,
    2 hours). They reach the owner like home's other alerts (`infra/prometheus/rules/home.yml`). The STORAGE
    dashboard's Deploy row draws the pattern's footprint: asks by answer,
    runs by outcome, pulls per 6 hours against Docker Hub's limit and their
-   projection, bytes pulled, and the backups against the disk.
+   projection, and bytes pulled.
 6. **The relay** (RELAY, #787; docs/release.md, "The relay"). The owner
    (2026-12-05): "The coordinator knows a new release is out and writes it to
    the mailbox. Home, on a lazy cron, sees the ask and runs the deploy

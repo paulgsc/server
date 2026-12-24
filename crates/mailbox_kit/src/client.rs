@@ -78,8 +78,7 @@ pub enum Folder {
 impl Folder {
 	/// Every folder. A pass's archiving walks all of them but [`Self::Index`],
 	/// home's index, a view the mailbox keeps only the latest of,
-	/// [`Self::Pickup`], [`Self::Picked`] and [`Self::Outcome`], which it does
-	/// not archive yet, [`Self::Snips`], which the mailbox never archives,
+	/// [`Self::Outcome`], which it does not archive yet, [`Self::Snips`], which the mailbox never archives,
 	/// and the deploy relay's two, which envctl reads and puts, not
 	/// `file_host` (`file_host`'s `mailbox::pass::ARCHIVES`).
 	pub const ALL: [Self; 20] = [

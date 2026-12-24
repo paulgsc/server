@@ -802,6 +802,57 @@ pub async fn ring(conn: &mut SqliteConnection) -> Result<Vec<Due>, sqlx::Error> 
 	Ok(due)
 }
 
+/// Since when `subject`'s oldest unanswered Rust Rounds ask could have been
+/// answered, or `None` when none waits.
+///
+/// That is the latest of when it was due, when the mailbox took it and, for one
+/// about a take (`focus`, `reading`), when the mailbox took what home heard in
+/// that take. One is answered as [`ring`] says. Left out, since no run can
+/// answer it and so none could end its wait: one the mailbox has not taken, one
+/// home has archived, and one about a take the owner deleted, home has not
+/// heard, or whose words the mailbox has not taken (paulgsc/server#1713; a
+/// file refused for good is #1712's).
+///
+/// `CROSS JOIN` keeps each ask's reads in this order: its take by
+/// `voice_note_by_ref`, then that take's transcripts. Left to choose, with no
+/// statistics kept, it reads every transcript for each ask.
+///
+/// # Errors
+/// Any `sqlx` failure.
+pub async fn unanswered_since(conn: &mut SqliteConnection, subject: &str) -> Result<Option<String>, sqlx::Error> {
+	sqlx::query_scalar!(
+		r#"SELECT MIN(MAX(ask.due, ask.taken_at, CASE WHEN ask.ask = 'try' THEN ask.due ELSE ask.heard_at END)) AS "since?: String" FROM (
+		     SELECT asked.subject_id, asked.stamp, asked.due, asked.ask,
+		       (SELECT MIN(handed.handed_at) FROM mailbox_handed AS handed
+		        WHERE handed.subject_id = asked.subject_id AND handed.folder = 'prompt' AND handed.name = asked.stamp || '.prompt.json'
+		          AND handed.answer IN ('added', 'unchanged')) AS taken_at,
+		       (SELECT MIN(handed.handed_at)
+		        FROM voice_note AS take
+		        CROSS JOIN mailbox_transcript AS heard ON heard.subject_id = take.subject_id AND heard.note_id = take.note_id
+		        CROSS JOIN mailbox_handed AS handed
+		          ON handed.subject_id = heard.subject_id AND handed.folder = 'transcript'
+		         AND handed.name = 'transcript-' || heard.note_id || '-' || heard.n || '.json'
+		         AND handed.answer IN ('added', 'unchanged')
+		        WHERE take.of_kind = 'rust-round' AND take.of_ref = asked.ref AND take.subject_id = asked.subject_id) AS heard_at
+		     FROM drama_prompt AS asked
+		     WHERE asked.subject_id = ?1 AND asked.stamp >= 'rust-' AND asked.stamp < 'rust.' AND asked.due IS NOT NULL
+		   ) AS ask
+		   WHERE ask.taken_at IS NOT NULL AND (ask.ask = 'try' OR ask.heard_at IS NOT NULL)
+		     AND NOT EXISTS (
+		       SELECT 1 FROM mailbox_item AS answer
+		       WHERE answer.subject_id = ask.subject_id AND answer.folder = 'brief'
+		         AND answer.name = 'rust-answer-' || substr(ask.stamp, 6) || '.json'
+		     )
+		     AND NOT EXISTS (
+		       SELECT 1 FROM mailbox_archive AS gone
+		       WHERE gone.subject_id = ask.subject_id AND gone.folder = 'prompt' AND gone.name = ask.stamp || '.prompt.json'
+		     )"#,
+		subject
+	)
+	.fetch_one(&mut *conn)
+	.await
+}
+
 #[cfg(test)]
 mod tests {
 	use super::{

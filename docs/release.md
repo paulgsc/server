@@ -44,16 +44,22 @@ per CLAUDE.md, "Drift is loud, not silent".
 - **RL4. Bytes, not names.** A reference CI writes always carries its digest.
   A tag alone can move under a release. A service that runs another's image
   runs it by the same reference: `file-host-migrate`, file_host's migrate
-  step, is `file-host`'s (C1620). `release_lock.py` follows both from the
-  same changesets, and `envctl check` refuses a release where they differ
-  (`release::SAME_IMAGE`).
+  step, is `file-host`'s (C1620), and `database-copy` is `litestream`'s
+  (#1664). `release_lock.py` follows the first from the same changesets and
+  refreshes the second with it, and `envctl check` refuses a release where
+  they differ (`release::SAME_IMAGE`).
 - **RL5. Held entries do not move.** An entry in `HELD` keeps whatever main
   says. `file-host` was freed by R4 (#793), which pinned it by digest once
   the deploy applies whole releases; www and resume-render, held since R8
   (#853), were freed on 2026-11-20 (C740) once their images wrote the labels
   RL7 needs. An entry the
   release does not follow keeps whatever main says, and a third-party entry
-  moves only by RL8.
+  moves only by RL8, or by hand when home needs a version now: a reviewed
+  change like any other, made with `release_lock.py`'s own
+  `refresh_third_party` for that name (and any that runs its image, RL4) and
+  no other, which says what was wrong and what was tried on the new image
+  (Litestream 0.5.21, #1691: the refresh would have come up to 30 days later,
+  and moved every other image with it).
 - **RL6. No approval of its own.** Forming the set adds no human step
   (C119). Each image keeps the one approval it has where it is published, and
   the release pull request auto-merges once its checks pass. **Planned:**
@@ -196,6 +202,7 @@ it, which a test holds equal to the Dockerfile's label:
 |---|---|---|---|
 | `contract` | file_host | (clients, through `/compat`) | `CONTRACT_EPOCH`, `apps/servers/file_host/src/contract.rs` |
 | `render-folders` | file_host | render (some-ui, U2 #792); the tree, for every folder its compose files bind from `${STORAGE}` (#1433) | `RENDER_FOLDERS_EPOCH` and `BOUND_FOLDERS`, same file; the tree's `infra/compose/requires.txt` |
+| `file-host-jobs` | file_host | the tree, for every service that runs `file_host --job <name>` (#1664) | `JOBS_EPOCH`, `apps/servers/file_host/src/job.rs`; the tree's `infra/compose/requires.txt` |
 | `rust-runner-protocol` | rust-runner | file_host | `protocol::EPOCH`, `crates/rust_rounds_wire/src/protocol.rs` |
 | `nats-subjects` (subjects and payloads; only subjects are pinned by a test) | orchestrator | file_host | `NATS_SUBJECTS_EPOCH`, `crates/ws-events/src/events/common/event_type.rs` |
 | `resume-api` (since 2026-11-20, some-ui#3275) | resume-render | www (its `/api/resume/` proxy) | some-ui's, beside `packages/ui/resume/scripts/serve.mjs` |

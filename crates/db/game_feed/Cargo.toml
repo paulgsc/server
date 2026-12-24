@@ -12,6 +12,7 @@ license.workspace = true
 edition.workspace = true
 
 [dependencies]
+chrono = { workspace = true }
 hex = "0.4.3"
 nfl_feed = { workspace = true }
 sha2 = "0.10.9"

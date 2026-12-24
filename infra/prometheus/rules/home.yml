@@ -4,7 +4,7 @@
 # no Alertmanager, so Grafana reads the firing ones from `ALERTS` and sends
 # them to the owner (infra/grafana/provisioning/alerting/home-alerts.yml).
 #
-# `promtool test rules home.test.yml` proves each fires when its behaviour
+# `promtool test rules home*.test.yml` proves each fires when its behaviour
 # breaks and stays quiet when it holds, in CI (test.yml, metric_contract_ci).
 #
 # Each alert's words are its `says` label, not an annotation: `ALERTS`, all
@@ -256,6 +256,26 @@ groups:
           objective: RC1
           says: "Home's Rust Rounds recorder has not woken for 12 minutes (it wakes every minute), so no program is recorded."
 
+      - alert: StorageSampleStale
+        # KP11 (#1665): home measures what its database keeps once a UTC day,
+        # within an hour of the day's start while it is up. A day missed leaves
+        # the last sample about 49 hours old at most, so past 50 a second went
+        # unmeasured too, or the machine slept, and STORAGE's sampled panels
+        # say "no data" from that age (grafana/dashboards/lib/daily-sample.libsonnet). It
+        # fires until a day is measured. Held an hour: a machine that slept
+        # through one day wakes with the old sample and measures at its next
+        # hourly check. max_over_time bridges a restart of up to 15 minutes,
+        # when the series is gone until the server has started and read the
+        # stored set, so a deploy neither resolves it nor starts the hour
+        # again. A home that never stored a sample has no series and is not
+        # told.
+        expr: |
+          (time() - max(max_over_time(storage_sample_timestamp_seconds[15m]))) > 180000
+        for: 1h
+        labels:
+          objective: KP11
+          says: "Home has not measured its database for over two days, so STORAGE says no growth, runway or table sizes: file-host-server's log says why (storage sample failed)."
+
       - alert: RoutineRunOverdue
         # RR2: 30 minutes after a routine was due, home holds no run that
         # started for it. A run counts for a due time if it started no more
@@ -272,6 +292,73 @@ groups:
         labels:
           objective: RR2
           says: "A routine was due more than 30 minutes ago, and home has no record of its run."
+
+      - alert: SentUnanswered
+        # MI9 (#1706, #1713): something the owner sent a routine that no run
+        # has answered, one series a kind (`crate::unanswered`). The
+        # reflections routine runs daily, so three days is about three runs
+        # that left it, or a queue they can't clear; the one for Rust Rounds
+        # asks is started as each falls due, and on Mondays. RoutineRunOverdue
+        # sees only a run that never started. A file leaves the mailbox in the
+        # end, answered or not, and no run sees it after that, so this is told
+        # long before. The gauge is the oldest of its kind, 0 when none waits.
+        # It fires for about an hour when one first is three days old with
+        # none so, of any kind, in the week before, and for the hour from
+        # 17:00 UTC on a Monday while any is. Never all along: a run comes
+        # once a day, so a standing alert would spend SR1's 7.2 hours a month
+        # (slack-red.yml); this is about six at worst, however many wait, and
+        # SR1 is every alert's. Its resolved message says the hour is over,
+        # not that an answer came.
+        expr: |
+          (
+            (time() - (unanswered_since_timestamp_seconds > 0)) > 3 * 86400
+            unless on ()
+            max(max_over_time(((time() - (unanswered_since_timestamp_seconds > 0)) > 3 * 86400)[7d:15m] offset 1h))
+          )
+          or
+          (
+            (time() - (unanswered_since_timestamp_seconds > 0)) > 3 * 86400
+            and on () (day_of_week() == 1 and hour() == 17)
+          )
+        labels:
+          objective: MI9
+          says: "Something you sent has had no answer for three days or more: a {{ $labels.kind }}. You're told again on Mondays while one waits."
+
+      - record: storage:table_past_ceiling:bytes
+        # Each table past the most it states it is meant to hold
+        # (file_host::storage::CEILINGS), by the day's sample: no series while
+        # none is. Recorded so that the alert below looks a week back over this
+        # alone: storage_sample_bytes is some 109 tables, each scraped every
+        # 5 s. max_over_time bridges a restart, when both are gone until the
+        # server has started and read the stored set.
+        expr: |
+          max by (name) (max_over_time(storage_sample_bytes{kind="table"}[15m]))
+          > on (name) max by (name) (max_over_time(storage_table_ceiling_bytes{kind="table"}[15m]))
+
+      - alert: StorageTablePastCeiling
+        # KP12 (#1668): a table past its ceiling. Nothing is deleted: the owner
+        # decides, and that may take a while. So it fires as SentUnanswered
+        # does, never all along (SR1, which is every alert's): for about an
+        # hour when a table is found past with none so, of any table, in the
+        # week before, and for the hour from 17:00 UTC on a Monday while one
+        # is: some six hours a month at worst, however many are. So a second
+        # table that week is told on the Monday, or the next one home is on
+        # for. A restart is no first time, nor an outage of less than a week;
+        # found past as home comes back, it is told then.
+        expr: |
+          (
+            storage:table_past_ceiling:bytes
+            unless on ()
+            max(max_over_time(storage:table_past_ceiling:bytes[7d] offset 1h))
+          )
+          or
+          (
+            storage:table_past_ceiling:bytes
+            and on () (day_of_week() == 1 and hour() == 17)
+          )
+        labels:
+          objective: KP12
+          says: "Home's table {{ $labels.name }} holds more than the most it was meant to; nothing is deleted. STORAGE shows how fast it grows. You're told again on Mondays while it does."
 
       - alert: CallWeeksStale
         # CW2 (some-ui#2635, server#684): the call weeks worker reads
@@ -1163,3 +1250,95 @@ groups:
         labels:
           objective: BK1
           says: "Home has reported nothing about its GitHub backup for 36 hours, so it may not be running. `systemctl status github-backup.timer github-backup` on home says whether it is."
+
+  # The second copy of home's database, on the other disk: every hour
+  # ../../database-copy/copy.sh copies what the backup holds, and writes
+  # these series to a file node_exporter reads (../../compose/database-copy.yml,
+  # server#1664). They are times it was so, kept on that disk, so a restart
+  # loses none. Whether the backup itself keeps up is BK2's to tell.
+  - name: database-copy
+    rules:
+      - alert: DatabaseCopyStale
+        # BK3: for three hours no copy that is proven to restore has held
+        # what the backup does: no room, the other disk gone, a damaged
+        # snapshot, another database's, or the container stopped. Three, so
+        # neither one hour that a slow disk spoiled is told, nor the daily one
+        # that copies a whole snapshot and restores it. Not in the first two
+        # hours after home boots, when the last copy is from before it was off.
+        # A time still to come is a clock's that was wrong, and is told too. So
+        # is a copy that keeps up while none was proven for 50 hours: Litestream
+        # takes no new snapshot, and what is copied is not tried.
+        expr: |
+          (
+            (
+              (time() - max(database_copy_timestamp_seconds) > 3 * 3600)
+              or (time() - max(database_copy_proven_timestamp_seconds) > 50 * 3600)
+            )
+            unless on() (time() - max(node_boot_time_seconds) < 2 * 3600)
+          )
+          or (max(database_copy_timestamp_seconds) - time() > 600)
+        for: 5m
+        labels:
+          objective: BK3
+          says: "The second copy of home's database, on the other disk, is over 3 hours old, was not proven for 50 hours, or its time is wrong. The last one proven to restore is untouched. `docker logs --tail 20 database-copy` on home says why."
+      - alert: DatabaseCopyMissing
+        # BK3: no copy was ever made, or its numbers are gone, which the rule
+        # above reads as nothing wrong.
+        expr: absent(database_copy_timestamp_seconds)
+        for: 3h
+        labels:
+          objective: BK3
+          says: "Nothing says there is a second copy of home's database on the other disk, for 3 hours now. `docker logs --tail 20 database-copy` on home says why."
+      - alert: DatabaseCopyAside
+        # BK3: a copy past its time holds a row the database has not, and no
+        # receipt says it was deleted, so it was kept. One alert each, by name, so
+        # that a second one is not taken for the first.
+        expr: database_copy_aside > 0
+        for: 5m
+        labels:
+          objective: BK3
+          says: "An older copy of home's database, {{ $labels.copy }}, holds something the database no longer has, or can't be read. An account was deleted, home began again, or an older backup was put back. It is kept on the other disk until you remove it. If you miss nothing, run on home: docker exec database-copy rm -r /copy/{{ $labels.copy }}. If this is a surprise, keep it: docs/database-copy.md says how to restore it."
+
+  # The backup of home's database: Litestream's replica, on the
+  # database's own disk (../../compose/litestream.yml). file-host-backup-watch asks
+  # Litestream every minute whether the replica holds the database's newest
+  # transaction, and only a yes moves
+  # database_backup_current_timestamp_seconds (backup_watch.rs, server#1664).
+  # Litestream's own metrics can't say it: a replica it can't write leaves
+  # them all reading well.
+  - name: database-backup
+    rules:
+      - alert: DatabaseBackupStale
+        # BK2: the replica has not held the newest transaction for 50
+        # minutes: Litestream stopped, hangs, can't write, or can't keep up.
+        # 50 and the 5 below, so Slack says it within the hour. Not less: a
+        # restart can start a whole new copy (#1302), and on home, at 6.68 GB,
+        # the longest part of one took about 30 minutes. A copy that outlasts
+        # this (the database was 16.8 GiB on 2026-12-23) is told too, and
+        # truly: until it ends, what was written since the last yes is in no
+        # backup. It clears by itself.
+        # The newest yes of the last 6 hours, so a release, which restarts
+        # the watcher and Litestream both, neither resets the time nor starts
+        # it. Past 6 hours with no yes, DatabaseBackupUnknown holds.
+        # Not in the first 50 minutes after home boots, when the last yes is from
+        # before it was off; with no boot time to read, it is told.
+        # The 5 minutes are for a pause with no boot (the services stopped and
+        # started, the machine suspended): the last yes is old until the next,
+        # a minute or two on. One that finds more to copy than 5 minutes hold
+        # is told, as above.
+        expr: |
+          (time() - max(max_over_time(database_backup_current_timestamp_seconds[6h])) > 3000)
+          unless on() (time() - max(node_boot_time_seconds) < 3000)
+        for: 5m
+        labels:
+          objective: BK2
+          says: "Nothing has confirmed the backup of home's database for over 50 minutes, so what was written since may have no second copy. `docker logs --tail 50 file-host-backup-watch`, then the same for litestream, on home says why."
+      - alert: DatabaseBackupUnknown
+        # BK2: nothing has said yes since the watcher started, or it is not
+        # there to ask: the rule above reads that as nothing wrong once its 6
+        # hours pass, or if there never was a yes. 50 minutes, as above.
+        expr: absent(database_backup_current_timestamp_seconds)
+        for: 50m
+        labels:
+          objective: BK2
+          says: "Nothing has confirmed the backup of home's database for 50 minutes, so it may have stopped. `docker logs --tail 50 file-host-backup-watch`, then the same for litestream, on home says which."

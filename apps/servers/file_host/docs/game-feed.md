@@ -15,7 +15,9 @@ same API `apps/playoff_delta_job` reads.
 | `migrations/20261029000200_store_each_game_feed_body_once.up.sql` | `game_feed_body` (each body once, by SHA-256); `game_feed_response` names its body by hash. |
 | `migrations/20261207000100_add_schedule_to_game_feed_response.up.sql` | `game_feed_response` takes a `schedule` kind: a chosen team's season (CLK8). |
 | `migrations/20261207000600_index_scoreboards_by_time.up.sql` | `game_feed_response_scoreboard_by_time`: the scoreboards kept with a 200, by `fetched_at` (paulgsc/server#1390, call C1870), so `week(as_of)` and the reconciler's reads of a week are one seek. |
+| `migrations/20261224000100_create_game_feed_state.up.sql` | `game_feed_state`: what each summary said of its game at that moment, one row per summary and version of the reading (paulgsc/server#1668, C2910). |
 | `src/game_feed.rs`, `src/game_feed/pass.rs` | The worker: configuration, the schedule, one pass, the `Fetch` port. |
+| `src/game_feed/back.rs` | Its upkeep: reads the summaries kept before `game_feed_state` into it, a few a wake. |
 | `src/metrics/game_feed.rs` | Its metrics. |
 
 One HTTP route serves what they keep of a team's season, `GET
@@ -149,7 +151,7 @@ the week is live. The worker's own share is at most one cadence plus one wake,
   `game_feed_body` row that SHA-256 names, written in the transaction that
   appends the plays read from it (`game_feed_repo::keep`). A fetch with no
   answer (timeout, connection refused) stores nothing and is logged by kind.
-- **GF2: append-only.** No row of any of the three tables is updated or
+- **GF2: append-only.** No row of any of the four tables is updated or
   deleted; their triggers abort it. An insert of a body already held, whatever
   its conflict clause, keeps the first (`INSERT OR REPLACE` cannot swap it).
   A response names a body already kept, at that body's length (a trigger).
@@ -167,10 +169,36 @@ the week is live. The worker's own share is at most one cadence plus one wake,
   included (`game_feed_repo`'s tests, one of them over the migration that
   moved the bodies, and `game_feed::pass`'s end-to-end test).
 - **GF4: public data only.** The worker reads ESPN's public API, sends no
-  credential, and writes only these three tables; none holds anything about
+  credential, and writes only these four tables; none holds anything about
   a person, so none is subject-scoped (`privacy::NOT_SUBJECT_SCOPED`).
 - **GF5: logs and metrics carry counts and kinds,** never a URL, a body or a
   play's text.
+- **GF6: a body home no longer holds is never read as an older one.** A read
+  of a game or the week as of a time (`game_feed_repo::summary`, `week`) picks
+  the newest response by then, and only then what it said. If home holds
+  neither its body nor, for a summary, its row (GF7), it
+  says it has none; the one before would be an earlier state told as that
+  time's. The phone's offer and `offer::game_at`, which fall
+  back to the week's board by one function, then leave
+  the snap to come unknown (`summary_let_go`; the status stays the board's),
+  since the board can be ten minutes behind. A read that says how old its
+  answer is passes over a body let go to the next one held: a walk over the
+  boards (`board_before`, `board_after`) and a team's season; and a game's two
+  teams, the same in every body, are read from the newest held
+  (`voice_repo::about`). Nothing lets a body go today (GF2); this holds before
+  anything may (paulgsc/server#1668).
+- **GF7: what a summary said of its game outlives it.** Every summary kept with
+  a 200 since that table was made has, and each kept before gets once read back, a `game_feed_state` row (`game_feed_repo::Standing`): the status,
+  the snap to come, the weather, how many plays it held, the teams and the
+  kickoff, which with the play log is all any reader takes of a summary. It is
+  written in the transaction that keeps the answer, and `summary` reads it, so
+  it says the same with the body gone. Each row carries the version of the
+  reading that made it (`game_feed_repo::READING`), raised whenever a summary
+  would read otherwise. The answers home still holds are then read again, into
+  rows of their own; a field an older version never read stays unknown for an
+  answer already gone, and is never guessed (`Standing::reading`). A body may
+  go only if its own summaries have their rows: the read-back can be part done,
+  so whatever deletes checks each one.
 
 ## Storage: unique bodies per followed game
 
@@ -180,7 +208,7 @@ replayed (GW10); nothing is deleted, no cap limits the games followed, and no
 window ages old weeks out.
 
 What grows, then, is one small row per fetch (kind, game, URL, time, status,
-hash, size) and one `game_feed_body` row per **distinct** body. The bytes the
+hash, size), one smaller per summary (`game_feed_state`) and one `game_feed_body` row per **distinct** body. The bytes the
 feed keeps are the unique bodies per followed game, plus the scoreboards that
 changed, plus each chosen team's season about once a day (about 330 KB each;
 ESPN's `timestamp` makes each one a new body). ESPN caches a summary for 5 s and a play comes about every 40 s, so
@@ -201,6 +229,98 @@ held: their bodies into `game_feed_body`, then `game_feed_response` rebuilt
 without `body`, every row and `response_id` kept and its triggers recreated.
 It aborts if a response's bytes differ from the body its hash names, or if a
 row did not come back.
+
+### What each summary said, kept (C2910)
+
+A bite is matched against the game as it stood when the bite was said, and a
+bite can reach home weeks late. ESPN still serves a finished game's plays, but
+never again the snap to come, the clock or the weather as they were at one
+moment. So those are kept, in `game_feed_state`, one row of about 100 bytes per
+summary, against about 380 KB for the summary itself.
+
+The answers kept before the table are read back by the feed's own worker
+(`game_feed::back`), 10 at each wake: about 4 MB each 5 s, so some 9 hours for
+the 56,000 home held on 2026-12-23. It waits while a chosen game is within an
+hour of its kickoff or in play, while the feed is paused, in a wake that
+fetched, and while the WAL is over 64 MiB. It keeps no place: after a restart
+it looks again from the first answer, 1,000 ids a wake, and reads only what has
+no row. When it has read them all it logs `every answer kept before is read
+back`.
+
+**Bounded:** about 6 MB for what home held, then a few MB a season for one
+team. Its ceiling is 64 MiB (`storage::CEILINGS`); past it the owner is told
+(`StorageTablePastCeiling`) and nothing is deleted.
+
+### What a prune would let go
+
+The owner wants the saved answers gone but for what their bites need
+(2026-12-23, paulgsc/server#1668). **Nothing deletes them yet.** This prints
+what would go and what would stay, and deletes nothing: it opens the database
+read-only. On home:
+
+```sh
+docker exec file-host-server timeout 3600 nice -n 10 file_host --game-feed-prune-plan
+```
+
+It reads some 18 GB beside the server, so four things hold when it is run:
+
+- **When:** no live game, no deploy, and not around 00:00 UTC, when Litestream
+  takes its daily snapshot and holds the WAL back itself.
+- **Before it starts:** the container's memory, its file cache not counted, is
+  under 3.5 of its 4 GB, and `hopium.db-wal` is under 64 MB.
+- **While it runs:** watch `sqlite_wal_bytes`, and stop it at 256 MB. Its last
+  part holds one snapshot, so the WAL can't start over until it ends; at some
+  500 MB (its default, `TruncatePageN`) Litestream forces a checkpoint that
+  makes writes wait.
+- **Its end:** an hour at most, by the `timeout` above; past that it has given
+  no list. To stop it sooner, on the host: `sudo pkill -f -- --game-feed-prune-plan`.
+  Ctrl-C may leave it running in the container, and the name `file_host` is the
+  live server's too. Stopping it is safe at any moment.
+
+Measured on 2026-12-24 on 18 GB of made-up answers with 168 bites, in a 4 GB
+limit and beside about 1 MB/s of other writes: 4 minutes, 76 MB of memory of
+its own, a snapshot held for the last 12 seconds, the WAL at 13 MB at most, and
+no write waiting over 0.03 s. Home's disk is slower: reading the bodies alone took
+it 5 to 22 minutes in December 2026 (docs/storage.md).
+
+It first reads every summary home holds, some minutes on home, against what is
+kept of it (GF7): its row by this version of the reading, and each of its plays
+as the play log told it by then. Then it reads each game's final, and each bite home has, its
+match, and for one said with no game named all that placing it reads; once with
+everything kept, and once with only what would stay. It exits 1 if
+anything differs or is not kept yet, as while the read-back is part done, or if
+home holds no bite at all: then they have not reached it, and what is around
+them would go.
+
+A run that holds ends with the list's **code**: the time the list is as of, and
+a hash of every body that would go, of the version of the reading and of the
+engine's. One that does not hold has none. A delete is of one list: it makes
+this whole run again as of that time, and refuses unless that holds too and
+gives the same code, since a bite may have come in between.
+
+The rule is `reconcile::prune`'s, and whatever deletes must follow it whole:
+
+- **Never touched:** every bite, recording, match and mapping, the play log,
+  what each summary said, each fetch's row, every scoreboard, every season and
+  every refusal. The scoreboards are 0.42 of the 18 GB home held on 2026-12-23;
+  they place a bite said with no game named, and hold the weather.
+- **Of the summaries kept with a 200, these stay:** the last 7
+  days (`RECENT`); each game's newest, and its newest when it last
+  gained a play; every one that did not read, since nothing it said is kept and
+  a later reading may read it; everything within 5
+  minutes (`AROUND`) of a bite that names a game or was placed in one, and the
+  newest before that; every summary of a game with a bite and no whole final,
+  or with a bite whose row does not read;
+  and everything within 8 hours (`POST_GRACE`) of a bite said with no game
+  named, a recording with no bite row, or a bite row with no recording, by the
+  phone's clock and by home's; one of those whose time does not read keeps
+  everything.
+- **What is lost for good:** whatever else a summary said at any other moment.
+  What a reader takes of one is kept (GF7), so a bite that reaches home
+  more than 7 days late is matched as if nothing had gone. The replay (GF3)
+  goes: the play log can no longer be rebuilt
+  from its answers, so a play field read later could be filled in only from
+  each final, and a field of the moment never.
 
 ## Turning it on
 
@@ -286,9 +406,8 @@ are those responses.
 Read from the live API on 2026-10-31, on college games (no NFL game was live;
 it is the same site API and spelling). `nfl_feed::situation` reads it, and
 `game_feed_repo::situation(conn, game, as_of)` returns it from the newest
-summary kept for the game by `as_of`. Nothing new is fetched or stored: it is
-read from the summaries the worker already keeps, so each distinct body is
-still stored once.
+summary kept for the game by `as_of`. Nothing new is fetched for it, and it
+is kept in the summary's own row (GF7).
 
 - The scoreboard carries it whole, as a live competition's `situation`. The
   summary has no such object: the newest play's `end` holds the down,

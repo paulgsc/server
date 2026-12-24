@@ -52,7 +52,8 @@
 //!      <it>` gives back the database as it was before the migrations, for
 //!      as long as Litestream's retention keeps it
 //!      (`infra/litestream/litestream.yml`, a discard site). A replica not
-//!      sealed within [`REPLICA_WITHIN`] refuses the run.
+//!      sealed within [`REPLICA_WITHIN`] refuses the run, and one with a
+//!      file missing on the way to that TXID sooner (#1673).
 //!    - **Elsewhere, a copy** ([`Backup::Copy`], `make dev`'s small
 //!      database, which no replicator watches): `VACUUM INTO` writes a
 //!      consistent copy to `<database dir>/backups/<stem>-<UTC
@@ -87,7 +88,7 @@
 //! automatically (owner, 2026-11-10); restoring a backup is README.md's
 //! manual step, "Deploying to home".
 
-mod replica;
+pub(crate) mod replica;
 
 use crate::schema::{drift, Drift};
 use chrono::{DateTime, Utc};
@@ -460,33 +461,6 @@ async fn migrate(pool: &SqlitePool, path: &Path, existed: bool, options: &Option
 		applied: before.pending,
 		pruned,
 	})
-}
-
-/// How many of its own backups `database_url`'s backup directory holds,
-/// and their bytes: what `metrics::deploy` exports. `(0, 0)` when there is
-/// none or it cannot be read.
-#[must_use]
-pub fn backups_held(database_url: &str) -> (u64, u64) {
-	let Ok(connect) = SqliteConnectOptions::from_str(database_url) else {
-		return (0, 0);
-	};
-	let path = connect.get_filename();
-	let dir = path.parent().unwrap_or_else(|| Path::new(".")).join(BACKUP_DIR);
-	let stem = path.file_stem().map_or_else(|| String::from("database"), |stem| stem.to_string_lossy().into_owned());
-	let Ok(entries) = std::fs::read_dir(dir) else {
-		return (0, 0);
-	};
-	let mut held = (0, 0);
-	for entry in entries.flatten() {
-		let mine = entry.file_name().to_str().is_some_and(|name| is_backup_of(name, &stem));
-		if let (true, Ok(meta)) = (mine, entry.metadata()) {
-			if meta.is_file() {
-				held.0 += 1;
-				held.1 += meta.len();
-			}
-		}
-	}
-	held
 }
 
 /// The file name a backup taken at `now`, before `first_pending`, gets.
@@ -907,10 +881,10 @@ mod tests {
 		let level_one = dir.join("litestream").join("ltx").join("1");
 		std::fs::create_dir_all(&level_one).unwrap();
 		let name = ["0000000000000001-", &replica::Txid(sealed).to_string(), ".ltx"].concat();
-		std::fs::write(level_one.join(name), "ltx").unwrap();
+		std::fs::write(level_one.join(name), [0; 100]).unwrap();
 		let snapshots = dir.join("litestream").join("ltx").join("9");
 		std::fs::create_dir_all(&snapshots).unwrap();
-		std::fs::write(snapshots.join("0000000000000001-0000000000000001.ltx"), "ltx").unwrap();
+		std::fs::write(snapshots.join("0000000000000001-0000000000000001.ltx"), [0; 100]).unwrap();
 		Options {
 			backup: Backup::Replica {
 				socket: dir.join("control.sock"),
@@ -1040,20 +1014,6 @@ mod tests {
 		pool.close().await;
 		let refused = require_current(&options.database_url, &MIGRATOR).await.unwrap_err();
 		assert!(matches!(refused, Refused::Drift(_)), "{refused}");
-	}
-
-	/// What the metrics sweep reads: only this module's backups count.
-	#[test]
-	fn backups_held_counts_only_its_own() {
-		let dir = tempfile::tempdir().unwrap();
-		let options = options(dir.path());
-		assert_eq!(backups_held(&options.database_url), (0, 0));
-		let backup_dir = dir.path().join(BACKUP_DIR);
-		std::fs::create_dir(&backup_dir).unwrap();
-		std::fs::write(backup_dir.join(backup_name("hopium", "1", at(1))), "four").unwrap();
-		std::fs::write(backup_dir.join(backup_name("hopium", "2", at(2))), "sixsix").unwrap();
-		std::fs::write(backup_dir.join("hopium-by-hand.db"), "the owner's").unwrap();
-		assert_eq!(backups_held(&options.database_url), (2, 10));
 	}
 
 	#[test]

@@ -1,0 +1,327 @@
+# promtool test rules home-ceiling.test.yml: home.yml's StorageTablePastCeiling
+# (KP12), whose days are too long to step through at home.test.yml's 15 s. Time
+# starts on a Thursday at 00:00 UTC, so Mondays at 17:00 are 113 h and 281 h.
+rule_files:
+  - home.yml
+evaluation_interval: 15m
+tests:
+  - name: a table past the most it was meant to hold is told once, then on Mondays while it is (KP12)
+    # At its ceiling, then one page past from 10 h. Home restarts at 40 h and is
+    # off from 60 h to 70 h; neither tells it again. Back under from 290 h. The
+    # biggest table states no ceiling, so it is never told.
+    interval: 15m
+    input_series:
+      - series: 'storage_sample_bytes{job="file_host", kind="table", name="game_feed_state"}'
+        values: '67108864x39 67112960x119 _ 67112960x78 _x40 67112960x878 60000000x700'
+      - series: 'storage_table_ceiling_bytes{job="file_host", kind="table", name="game_feed_state"}'
+        values: '67108864x159 _ 67108864x78 _x40 67108864x1600'
+      - series: 'storage_sample_bytes{job="file_host", kind="table", name="game_feed_body"}'
+        values: '18000000000x1900'
+    alert_rule_test:
+      - eval_time: 9h
+        alertname: StorageTablePastCeiling
+        exp_alerts: []
+      - eval_time: 10h30m
+        alertname: StorageTablePastCeiling
+        exp_alerts:
+          - exp_labels:
+              name: game_feed_state
+              objective: KP12
+              says: "Home's table game_feed_state holds more than the most it was meant to; nothing is deleted. STORAGE shows how fast it grows. You're told again on Mondays while it does."
+      - eval_time: 12h
+        alertname: StorageTablePastCeiling
+        exp_alerts: []
+      - eval_time: 40h
+        alertname: StorageTablePastCeiling
+        exp_alerts: []
+      - eval_time: 41h
+        alertname: StorageTablePastCeiling
+        exp_alerts: []
+      - eval_time: 70h30m
+        alertname: StorageTablePastCeiling
+        exp_alerts: []
+      - eval_time: 112h
+        alertname: StorageTablePastCeiling
+        exp_alerts: []
+      - eval_time: 113h
+        alertname: StorageTablePastCeiling
+        exp_alerts:
+          - exp_labels:
+              name: game_feed_state
+              objective: KP12
+              says: "Home's table game_feed_state holds more than the most it was meant to; nothing is deleted. STORAGE shows how fast it grows. You're told again on Mondays while it does."
+      - eval_time: 114h
+        alertname: StorageTablePastCeiling
+        exp_alerts: []
+      - eval_time: 281h
+        alertname: StorageTablePastCeiling
+        exp_alerts:
+          - exp_labels:
+              name: game_feed_state
+              objective: KP12
+              says: "Home's table game_feed_state holds more than the most it was meant to; nothing is deleted. STORAGE shows how fast it grows. You're told again on Mondays while it does."
+      - eval_time: 282h
+        alertname: StorageTablePastCeiling
+        exp_alerts: []
+      - eval_time: 449h
+        alertname: StorageTablePastCeiling
+        exp_alerts: []
+
+  - name: a second table past its own in the same week is told on the Monday (KP12)
+    interval: 15m
+    input_series:
+      - series: 'storage_sample_bytes{job="file_host", kind="table", name="a"}'
+        values: '20x900'
+      - series: 'storage_table_ceiling_bytes{job="file_host", kind="table", name="a"}'
+        values: '10x900'
+      - series: 'storage_sample_bytes{job="file_host", kind="table", name="b"}'
+        values: '5x119 20x700'
+      - series: 'storage_table_ceiling_bytes{job="file_host", kind="table", name="b"}'
+        values: '10x900'
+    alert_rule_test:
+      - eval_time: 30m
+        alertname: StorageTablePastCeiling
+        exp_alerts:
+          - exp_labels:
+              name: a
+              objective: KP12
+              says: "Home's table a holds more than the most it was meant to; nothing is deleted. STORAGE shows how fast it grows. You're told again on Mondays while it does."
+      - eval_time: 29h
+        alertname: StorageTablePastCeiling
+        exp_alerts: []
+      - eval_time: 30h30m
+        alertname: StorageTablePastCeiling
+        exp_alerts: []
+      - eval_time: 113h
+        alertname: StorageTablePastCeiling
+        exp_alerts:
+          - exp_labels:
+              name: a
+              objective: KP12
+              says: "Home's table a holds more than the most it was meant to; nothing is deleted. STORAGE shows how fast it grows. You're told again on Mondays while it does."
+          - exp_labels:
+              name: b
+              objective: KP12
+              says: "Home's table b holds more than the most it was meant to; nothing is deleted. STORAGE shows how fast it grows. You're told again on Mondays while it does."
+      - eval_time: 114h
+        alertname: StorageTablePastCeiling
+        exp_alerts: []
+
+  - name: a table back under and past again within the week waits for Monday, and after a week is told anew (KP12)
+    # Past at first, under from 2 h, past again from 48 h; under from 120 h and
+    # past from 312 h, more than a week after; under from 337 h and past from
+    # 487 h, more than six days after.
+    interval: 15m
+    input_series:
+      - series: 'storage_sample_bytes{job="file_host", kind="table", name="a"}'
+        values: '20x7 5x183 20x287 5x767 20x99 5x599 20x100'
+      - series: 'storage_table_ceiling_bytes{job="file_host", kind="table", name="a"}'
+        values: '10x2200'
+    alert_rule_test:
+      - eval_time: 30m
+        alertname: StorageTablePastCeiling
+        exp_alerts:
+          - exp_labels:
+              name: a
+              objective: KP12
+              says: "Home's table a holds more than the most it was meant to; nothing is deleted. STORAGE shows how fast it grows. You're told again on Mondays while it does."
+      - eval_time: 48h30m
+        alertname: StorageTablePastCeiling
+        exp_alerts: []
+      - eval_time: 113h
+        alertname: StorageTablePastCeiling
+        exp_alerts:
+          - exp_labels:
+              name: a
+              objective: KP12
+              says: "Home's table a holds more than the most it was meant to; nothing is deleted. STORAGE shows how fast it grows. You're told again on Mondays while it does."
+      - eval_time: 281h
+        alertname: StorageTablePastCeiling
+        exp_alerts: []
+      - eval_time: 312h30m
+        alertname: StorageTablePastCeiling
+        exp_alerts:
+          - exp_labels:
+              name: a
+              objective: KP12
+              says: "Home's table a holds more than the most it was meant to; nothing is deleted. STORAGE shows how fast it grows. You're told again on Mondays while it does."
+      - eval_time: 314h
+        alertname: StorageTablePastCeiling
+        exp_alerts: []
+      - eval_time: 487h30m
+        alertname: StorageTablePastCeiling
+        exp_alerts: []
+
+  - name: a restart in the first hour neither ends the telling nor starts it again (KP12)
+    # Past from 10 h; home restarts at 10 h 25 m and measures again within 10
+    # minutes.
+    interval: 5m
+    input_series:
+      - series: 'storage_sample_bytes{job="file_host", kind="table", name="a"}'
+        values: '5x119 20x4 _x2 20x200'
+      - series: 'storage_table_ceiling_bytes{job="file_host", kind="table", name="a"}'
+        values: '10x124 _x2 10x200'
+    alert_rule_test:
+      - eval_time: 10h15m
+        alertname: StorageTablePastCeiling
+        exp_alerts:
+          - exp_labels:
+              name: a
+              objective: KP12
+              says: "Home's table a holds more than the most it was meant to; nothing is deleted. STORAGE shows how fast it grows. You're told again on Mondays while it does."
+      - eval_time: 10h30m
+        alertname: StorageTablePastCeiling
+        exp_alerts:
+          - exp_labels:
+              name: a
+              objective: KP12
+              says: "Home's table a holds more than the most it was meant to; nothing is deleted. STORAGE shows how fast it grows. You're told again on Mondays while it does."
+      - eval_time: 10h45m
+        alertname: StorageTablePastCeiling
+        exp_alerts:
+          - exp_labels:
+              name: a
+              objective: KP12
+              says: "Home's table a holds more than the most it was meant to; nothing is deleted. STORAGE shows how fast it grows. You're told again on Mondays while it does."
+      - eval_time: 11h45m
+        alertname: StorageTablePastCeiling
+        exp_alerts: []
+      - eval_time: 13h
+        alertname: StorageTablePastCeiling
+        exp_alerts: []
+
+  - name: a table found past as home comes back is told then (KP12)
+    # Under until home goes off at 10 h; back at 40 h, where the day's
+    # measuring finds it past.
+    interval: 15m
+    input_series:
+      - series: 'storage_sample_bytes{job="file_host", kind="table", name="a"}'
+        values: '5x39 _x120 20x200'
+      - series: 'storage_table_ceiling_bytes{job="file_host", kind="table", name="a"}'
+        values: '10x39 _x120 10x200'
+    alert_rule_test:
+      - eval_time: 9h
+        alertname: StorageTablePastCeiling
+        exp_alerts: []
+      - eval_time: 20h
+        alertname: StorageTablePastCeiling
+        exp_alerts: []
+      - eval_time: 40h30m
+        alertname: StorageTablePastCeiling
+        exp_alerts:
+          - exp_labels:
+              name: a
+              objective: KP12
+              says: "Home's table a holds more than the most it was meant to; nothing is deleted. STORAGE shows how fast it grows. You're told again on Mondays while it does."
+      - eval_time: 42h
+        alertname: StorageTablePastCeiling
+        exp_alerts: []
+
+  - name: an outage of over a week with a table past is told anew when home is back (KP12)
+    # Off from 10 h to 200 h.
+    interval: 15m
+    input_series:
+      - series: 'storage_sample_bytes{job="file_host", kind="table", name="a"}'
+        values: '20x39 _x760 20x100'
+      - series: 'storage_table_ceiling_bytes{job="file_host", kind="table", name="a"}'
+        values: '10x39 _x760 10x100'
+    alert_rule_test:
+      - eval_time: 30m
+        alertname: StorageTablePastCeiling
+        exp_alerts:
+          - exp_labels:
+              name: a
+              objective: KP12
+              says: "Home's table a holds more than the most it was meant to; nothing is deleted. STORAGE shows how fast it grows. You're told again on Mondays while it does."
+      - eval_time: 9h
+        alertname: StorageTablePastCeiling
+        exp_alerts: []
+      - eval_time: 113h
+        alertname: StorageTablePastCeiling
+        exp_alerts: []
+      - eval_time: 200h30m
+        alertname: StorageTablePastCeiling
+        exp_alerts:
+          - exp_labels:
+              name: a
+              objective: KP12
+              says: "Home's table a holds more than the most it was meant to; nothing is deleted. STORAGE shows how fast it grows. You're told again on Mondays while it does."
+      - eval_time: 202h
+        alertname: StorageTablePastCeiling
+        exp_alerts: []
+
+  - name: a ceiling raised above the table ends it, in the first hour and on a Monday (KP12)
+    # Past from the start, raised at 30 m; past the new one from 100 h, raised
+    # again at 113 h 30 m.
+    interval: 15m
+    input_series:
+      - series: 'storage_sample_bytes{job="file_host", kind="table", name="a"}'
+        values: '20x399 40x800'
+      - series: 'storage_table_ceiling_bytes{job="file_host", kind="table", name="a"}'
+        values: '10x1 30x451 50x700'
+    alert_rule_test:
+      - eval_time: 15m
+        alertname: StorageTablePastCeiling
+        exp_alerts:
+          - exp_labels:
+              name: a
+              objective: KP12
+              says: "Home's table a holds more than the most it was meant to; nothing is deleted. STORAGE shows how fast it grows. You're told again on Mondays while it does."
+      - eval_time: 1h
+        alertname: StorageTablePastCeiling
+        exp_alerts: []
+      - eval_time: 100h30m
+        alertname: StorageTablePastCeiling
+        exp_alerts: []
+      - eval_time: 113h15m
+        alertname: StorageTablePastCeiling
+        exp_alerts:
+          - exp_labels:
+              name: a
+              objective: KP12
+              says: "Home's table a holds more than the most it was meant to; nothing is deleted. STORAGE shows how fast it grows. You're told again on Mondays while it does."
+      - eval_time: 113h30m
+        alertname: StorageTablePastCeiling
+        exp_alerts: []
+      - eval_time: 281h
+        alertname: StorageTablePastCeiling
+        exp_alerts: []
+
+  - name: a table back under during Monday's hour ends it (KP12)
+    interval: 15m
+    input_series:
+      - series: 'storage_sample_bytes{job="file_host", kind="table", name="a"}'
+        values: '20x452 5x100'
+      - series: 'storage_table_ceiling_bytes{job="file_host", kind="table", name="a"}'
+        values: '10x600'
+    alert_rule_test:
+      - eval_time: 113h
+        alertname: StorageTablePastCeiling
+        exp_alerts:
+          - exp_labels:
+              name: a
+              objective: KP12
+              says: "Home's table a holds more than the most it was meant to; nothing is deleted. STORAGE shows how fast it grows. You're told again on Mondays while it does."
+      - eval_time: 113h30m
+        alertname: StorageTablePastCeiling
+        exp_alerts: []
+
+  - name: a raised ceiling holds from its first reading, not once the old one is forgotten (KP12)
+    # Raised at 25 m.
+    interval: 5m
+    input_series:
+      - series: 'storage_sample_bytes{job="file_host", kind="table", name="a"}'
+        values: '20x30'
+      - series: 'storage_table_ceiling_bytes{job="file_host", kind="table", name="a"}'
+        values: '10x4 30x25'
+    alert_rule_test:
+      - eval_time: 15m
+        alertname: StorageTablePastCeiling
+        exp_alerts:
+          - exp_labels:
+              name: a
+              objective: KP12
+              says: "Home's table a holds more than the most it was meant to; nothing is deleted. STORAGE shows how fast it grows. You're told again on Mondays while it does."
+      - eval_time: 30m
+        alertname: StorageTablePastCeiling
+        exp_alerts: []

@@ -41,7 +41,9 @@
 //!   account unless `MAILBOX_SUBJECT` names another ([`pass_subject`]), and
 //!   writes only `mailbox_item`, through [`pass::run_once`], and, for an
 //!   answer to a pickup, the take's `picked-up` move
-//!   (`voice_repo::conveyor::pick_up`), and, for an application, an outcome,
+//!   (`voice_repo::conveyor::pick_up`), and, for a pickup no run answered
+//!   before it left the mailbox, the take's move back to `cooking`
+//!   (`voice_repo::conveyor::put_back`), and, for an application, an outcome,
 //!   a reply waiting on the owner or a step settled the Jobs routine read in
 //!   mail, the Jobs record's `applied`, `outcome`, `mail-waiting` or
 //!   `step-settled` event with
@@ -68,13 +70,18 @@
 //!
 //! **Archiving** (docs/identity.md invariant 21). The mailbox is where the
 //! routine and home meet, not the record, so with `MAILBOX_ARCHIVE_TOKEN` a
-//! pass also moves each file live there for `MAILBOX_ARCHIVE_DAYS` into
-//! `mailbox_archive`, then has the mailbox drop its bytes, and puts an
+//! pass also moves each file live there for 30 days (the owner's words) or
+//! `MAILBOX_ARCHIVE_DAYS` (the rest; a few folders never go,
+//! [`pass::ARCHIVES`]) into `mailbox_archive`, then has the mailbox drop its bytes, and puts an
 //! archived file back when the routine asks (`pass`'s module doc).
 //!
 //! **Expected runs** (`routine_watch`). After each pass, home says when each
 //! routine in `ROUTINE_SCHEDULE` was last due and when its newest run started,
 //! so an alert can tell a run that never came from a quiet morning.
+//!
+//! **What waits for an answer** (`unanswered`). With it, home says since when
+//! the oldest thing the owner sent a routine has waited, so an alert can tell a
+//! run that left something from one with nothing to do.
 //!
 //! **The arrival notice** (`jobs_notice`). With `FCM_SERVICE_ACCOUNT_FILE`,
 //! each pass is followed by one of [`crate::jobs_notice::run_once`], which
@@ -482,16 +489,16 @@ where
 	}
 }
 
-/// Between passes: stamp the routine watch for the pass's subject, so a
-/// routine that was due moves its gauge without waiting for the hourly pass.
-/// Reads home's own tables only; no request to the mailbox.
+/// Between passes: stamp the routine watch and what waits for an answer for
+/// the pass's subject, so neither gauge waits for the hourly pass. Reads
+/// home's own tables only; no request to the mailbox.
 async fn watch(db: &SqlitePool, context: &MailboxContext) {
-	if context.schedules.is_empty() {
-		return;
-	}
 	match pass_subject(db, context.subject.as_deref()).await {
-		Ok(Owner::Subject(subject)) => crate::routine_watch::stamp(db, &subject, &context.schedules, chrono::Utc::now()).await,
-		Ok(Owner::NoAccount | Owner::Several) => {}
+		Ok(Owner::Subject(subject)) => {
+			crate::routine_watch::stamp(db, &subject, &context.schedules, chrono::Utc::now()).await;
+			crate::unanswered::stamp(db, &subject).await;
+		}
+		Ok(Owner::NoAccount | Owner::Several) => crate::unanswered::nothing_waits(),
 		Err(err) => error!(error = %err, "could not read whose routines to watch"),
 	}
 }
@@ -723,6 +730,7 @@ async fn tick(db: &SqlitePool, context: &MailboxContext, cause: bell::Cause) -> 
 		// the Jobs notice is open (Codex on #1230). Account deletion took its
 		// phones and records with it.
 		crate::jobs_notice::nothing_open();
+		crate::unanswered::nothing_waits();
 		if context.notice.is_some() {
 			crate::metrics::mailbox::record_jobs_notice_pass(false);
 		}
@@ -734,6 +742,7 @@ async fn tick(db: &SqlitePool, context: &MailboxContext, cause: bell::Cause) -> 
 		return settled && !snips_failed;
 	};
 	crate::routine_watch::stamp(db, &subject, &context.schedules, chrono::Utc::now()).await;
+	crate::unanswered::after_pass(db, &subject, &result).await;
 	// A pass that kept a file may have kept the on-call routine's answer to
 	// a Rust Rounds ask (`rust-answer-…` in `brief`), which takes the ask
 	// out of the ring marker (paulgsc/server#1584). Any file kept, not only

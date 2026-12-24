@@ -6,8 +6,8 @@
 //! - `sqlite_db_bytes`, `sqlite_freelist_bytes` and `sqlite_wal_bytes`, set
 //!   on `metrics::periodic`'s sweep. The WAL is its own series so a checkpoint's rise and fall never reads as the
 //!   database growing.
-//! - `storage_*`, set from `storage_sample` after each hourly check. The
-//!   90-day window is longer than Prometheus keeps (32 days), so the server
+//! - `storage_*`, set from `storage_sample` as the server starts and after
+//!   each hourly check. The 90-day window is longer than Prometheus keeps (32 days), so the server
 //!   reads both windows (7 and 90 days) from the table and exports the
 //!   results; Grafana only divides. Labels are a kind and a table's or index's name: the schema's,
 //!   bounded by it, never anything a person wrote.
@@ -30,6 +30,14 @@ pub fn record_footprint(database: i64, freelist: i64, wal: Option<u64>) {
 /// draws the pass's cost against its bound rather than a default.
 pub fn record_pass_deadline(deadline: Duration) {
 	metrics::gauge!("storage_sample_pass_deadline_seconds").set(deadline.as_secs_f64());
+}
+
+/// What each table is meant to hold at most, published once at spawn beside
+/// what it holds (`storage_sample_bytes`).
+pub fn record_ceilings(ceilings: &[(&str, i64)]) {
+	for (table, ceiling) in ceilings {
+		metrics::gauge!("storage_table_ceiling_bytes", "kind" => Kind::Table.as_str(), "name" => String::from(*table)).set(bytes(*ceiling));
+	}
 }
 
 /// How long the last pass that measured took, kept or stopped.
