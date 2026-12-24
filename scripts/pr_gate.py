@@ -78,7 +78,8 @@ expects that never appears fails the gate, while one whose paths did not
 change is not expected and not waited on. Inside a run, a job skipped by its
 `if:` passes; every `if:` on a pull-request job here reads either the
 event (`sync`, `stage`: not pull-request jobs) or a path diff
-(`determine_jobs`), and a job skipped because one it `needs` failed is
+(`determine_jobs`), but `migration_versions_open`'s, which skips when GitHub
+did not answer (docs/assurance.md says why that is safe), and a job skipped because one it `needs` failed is
 reported through that one. A new `if:` that skips for any other reason is a
 review question, not one this script can answer.
 

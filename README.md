@@ -487,8 +487,13 @@ rest of envctl; home has no python, and nothing home runs needs it):
    Litestream's replica at TXID …`). It copies nothing (C1620:
    on 2026-11-28 the 6.68 GB copy the server took as it started outlasted
    the healthcheck and rolled release 186 back). A replica not caught up
-   within 15 minutes is refused. Between deploys `file-host-backup-watch`
-   asks Litestream every minute whether the replica is current: BACKUP AGE on
+   within 15 minutes is refused. So is one with a file missing or cut short
+   between its snapshot and that TXID, once that has stood for 90 seconds or
+   the 15 minutes end: Litestream would refuse to restore it. Its next daily
+   snapshot, begun at 00:00 UTC, mends it; restarting Litestream may not
+   (#1673). The release is skipped as for any refusal, so mended or not, home
+   waits for a newer one. Between deploys
+   `file-host-backup-watch` asks Litestream every minute whether the replica is current: BACKUP AGE on
    the STORAGE dashboard, and `DatabaseBackupStale` or
    `DatabaseBackupUnknown` on Slack within an hour without a yes
    (`apps/servers/file_host/src/backup_watch.rs`). Litestream's retention is a discard site:

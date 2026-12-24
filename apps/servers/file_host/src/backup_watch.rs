@@ -118,7 +118,7 @@ mod tests {
 			std::fs::create_dir_all(&level).unwrap();
 			std::fs::write(
 				level.join([Txid(*min).to_string(), "-".to_owned(), Txid(*max).to_string(), ".ltx".to_owned()].concat()),
-				"ltx",
+				[0; 100],
 			)
 			.unwrap();
 		}
