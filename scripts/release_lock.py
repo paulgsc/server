@@ -417,13 +417,18 @@ def failed(runs: list[dict]) -> bool:
     return any(run["status"] == "completed" and run["conclusion"] not in PASSING for run in latest.values())
 
 
+# What `leaves` begins its reason with when the open release, if any, is not to
+# be armed: the publish it waits for is about to replace it.
+PUBLISHING = "publishing: "
+
+
 def leaves(on_main: dict, formed: dict, main: str, opened: Open | None, publishing: bool, now: float) -> str | None:
     """Why the release just formed waits and what is proposed stays as it is; None to propose it (RL13)."""
     newer = moved(on_main if opened is None else opened.release, formed)
     if not newer <= WAITS:
         return None
-    if publishing:
-        return "a server image is being published, and that run forms the release when it ends"
+    if publishing and moved(on_main, formed) <= WAITS:
+        return PUBLISHING + "a server image is being published, and that run forms the release when it ends"
     # main's ruleset merges only a branch that is up to date, so a release
     # formed on an older main can never merge as it is.
     if opened is None or opened.base != main:
@@ -743,6 +748,8 @@ class Tests(unittest.TestCase):
         in_checks = Open("m1", 0, self.formed(main, (A, DA), (B, DB)), self.CHECKING)
         self.assertIsNone(leaves(main, self.formed(main, (C, DC), (B, DB)), "m1", in_checks, False, 1000))
         self.assertIsNone(leaves(main, self.formed(main, (C, DC), (C, DC)), "m1", in_checks, True, 1000), "even while another publishes")
+        # A server release open is never render alone, so a publish does not keep one that can't merge.
+        self.assertIsNone(leaves(main, self.formed(main, (A, DA), (C, DC)), "m2", in_checks, True, 1000))
         # RL8: an app move, render's included, replaces a third-party release not yet merged.
         third_party = sample()
         third_party["services"]["redis"]["image"] = f"redis:8.10@{DB}"
@@ -780,6 +787,9 @@ class Tests(unittest.TestCase):
         later = self.formed(main, (A, DA), (C, DC))
         self.assertIn("being published", leaves(main, later, "m1", None, True, 1000) or "")
         self.assertIsNone(leaves(main, later, "m1", None, False, 1000))
+        # One already open stays too, whatever its state, and is not armed: the publish's end replaces it.
+        opened = Open("m0", 0, self.formed(main, (A, DA), (B, DB)), self.RED)
+        self.assertTrue((leaves(main, later, "m1", opened, True, 1000) or "").startswith(PUBLISHING))
         run = {"id": 7, "status": "in_progress", "created_at": "1970-01-01T00:00:00Z"}
         self.assertTrue(still_publishing([run], "8", 1000))
         self.assertFalse(still_publishing([run], "7", 1000), "the publish that called this run has pushed its images")
@@ -798,8 +808,27 @@ class Tests(unittest.TestCase):
             return re.findall(r"- (.+)", block[1])
 
         self.assertEqual(heard(lock), heard((workflows / "gate-verdict.yml").read_text()), "every workflow a pull request here runs")
+        self.assertIn("    types: [completed]\n    branches: [automation/release]\n", lock)
+        self.assertIn("""contains(fromJSON('["failure", "timed_out", "startup_failure"]'), github.event.workflow_run.conclusion)""", lock)
+        self.assertIn(f'"{PUBLISHING}"*', lock, "the reason the workflow does not arm on")
         publish = (workflows / "publish-image-changesets.yml").read_text()
-        self.assertRegex(publish, r"\n  release:\n    needs: \[changesets, publish\]\n(    #.*\n)*    if: always\(\)\n")
+        self.assertRegex(publish, r"\n  release:\n    needs: \[changesets, publish\]\n(    #.*\n)*    if: always\(\)\n    permissions:\n      actions: read\n")
+
+    def test_the_open_release_is_read_at_its_own_head(self) -> None:
+        from unittest import mock
+
+        asked = []
+
+        def answer(_repo: Path, *command: str) -> str:
+            asked.append(command)
+            if command[0] == "gh":
+                return json.dumps({"workflow_runs": self.RED})
+            return f"{A} 1000\n" if "-s" in command else render(sample())
+
+        with mock.patch(f"{__name__}.output", answer):
+            self.assertEqual(opened_at(REPO_ROOT, B, "o/r"), Open(A, 1000, sample(), self.RED))
+        self.assertIn(("gh", "api", f"repos/o/r/actions/runs?head_sha={B}&per_page=100"), asked)
+        self.assertIn(("git", "show", f"{B}:deploy/home/release.json"), asked)
 
     def test_a_repository_is_read_where_docker_pulls_it_from(self) -> None:
         self.assertEqual(located("redis"), (None, "library/redis"))
