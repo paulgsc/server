@@ -171,31 +171,31 @@ per CLAUDE.md, "Drift is loud, not silent".
   `deploy::applied_stack`). Only the deploy's own `up`, which names its state
   directory, runs on a release's tree under that directory's `releases/` as
   given; any other `up` or `compose` run from such a tree is refused.
-- **RL13. A newer render alone does not restart a release's checks**
-  (#1739). some-ui publishes render on nearly every merge, often before the
-  release's checks finish (13 to 17 minutes), and each new head starts them
-  over: of the nine #1737 got in two hours on 2026-12-24, five moved render
-  alone, on a main that had not moved. So when the set a run
-  forms differs from the open release only in render (`WAITS` in
-  `release_lock.py`), the open one stays, and is asked to auto-merge as every
-  run asks (RL6), while it can still merge as it is:
+- **RL13. A newer render alone does not restart a release's checks** (#1739).
+  some-ui publishes render on nearly every merge, often before the release's
+  checks finish (13 to 17 minutes), and each new head starts them over: of the
+  nine #1737 got in two hours on 2026-12-24, five moved render alone, on a
+  main that had not moved. So when the set a run forms differs from the open
+  release only in render (`WAITS` in `release_lock.py`), the open one stays,
+  and is asked to auto-merge again (RL6), while it can still merge as it is:
   formed on main's current commit (the ruleset merges only an up-to-date
   branch), no check failed, and under 90 minutes old. Any other image that
   moved, a third-party release open (RL8), a main that moved, or a failed or
   stuck release is formed again at once, with the newest render in it. A
-  render alone, as all a release would move, is not proposed or formed again
-  while a server image is being published: home would deploy twice in a row. Nothing records what waits (RL2):
-  it is still Docker Hub's newest, and each thing it waits on starts a run
-  that reads it again: the release's merge (`push`), a failed check of it
-  (`workflow_run`), the publish's end (its `release` job). A failed release
-  with nothing newer is left to be re-run, since forming the same set again
-  would loop. To send a render that must not wait, close the open release and
-  dispatch `release-lock.yml`. **Gaps:** a release someone closes, one that
-  is stuck, one main has passed, and one failed by a cancelled check or by
-  `PR gate` alone (no workflow run failed) wait for the next publish or
-  dispatch, as before; so does a render that waited for a publish someone
-  cancelled. Without a `RELEASE_BOT_TOKEN` neither the merge nor a
-  failed check starts a run, so what waited does too.
+  render alone, as all a release would move, is not proposed, formed again or
+  armed while a server image is being published: home would deploy twice in a
+  row. Nothing records what waits (RL2): it is still Docker Hub's newest, and
+  each thing it waits on starts a run that reads it again: the release's merge
+  (`push`), a failed check of it (`workflow_run`), the publish's end (its
+  `release` job). A failed release with nothing newer is left to be re-run,
+  since forming the same set again would loop. To send a render that must not
+  wait, close the open release and dispatch `release-lock.yml`. **Gaps:** a
+  release someone closes, one that is stuck, one main has passed, and one
+  failed by a cancelled check or by `PR gate` alone (no workflow run failed)
+  wait for the next publish or dispatch, and render's moves the last only once
+  it is 90 minutes old. So does a render that waited for a publish someone
+  cancelled. Without a `RELEASE_BOT_TOKEN` neither the merge nor a failed
+  check starts a run, so what waited does too.
 
 ## Constraints
 
