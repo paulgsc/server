@@ -20,10 +20,20 @@ what it names could change unseen.
 
 `rust_ci` builds too much to run from a folder of its own, so it does the
 same the other way round (#1748): `--strip` deletes, from the checkout it
-builds in, every tracked file it does not declare. Before that its list was
+builds in, every tracked file it does not declare, and each folder that
+leaves empty. Before that its list was
 kept by hand, and lacked most of what the Rust tests read outside the crates.
 envctl's tests are not among them: they read the whole of home's setup, build
 in about a minute, and run on every pull request (`lint.yml`, `Deploy script`).
+
+What this can't see:
+
+- **A walk over a folder declared in part** (`infra/docker/`, say) meets only
+  the files declared, and can pass on those. A test that walks a folder has the
+  whole folder declared, or says how many files it must find.
+- **An ending never read** (`never`): a `.md` a walk of `apps/` or `crates/`
+  comes to depend on is gone as if it were not there.
+- **Git.** `.git` still holds every file, for a test that asks it.
 
 `deploy/home/release.json` changes with every release, so a test names the
 services whose image it reads. In the staged copy every service still stands
@@ -132,8 +142,8 @@ def touched(test: Inputs, changed: list[str], before: dict | None, after: dict |
     return declared(test, before) != declared(test, after)
 
 
-def git(*command: str) -> str:
-    return subprocess.run(["git", *command], cwd=REPO_ROOT, check=True, capture_output=True, text=True).stdout
+def git(*command: str, root: Path = REPO_ROOT) -> str:
+    return subprocess.run(["git", *command], cwd=root, check=True, capture_output=True, text=True).stdout
 
 
 def release_at(commit: str) -> dict | None:
@@ -166,11 +176,16 @@ def stage(name: str, folder: Path, root: Path = REPO_ROOT) -> None:
     (folder / RELEASE).write_text(render(declared(test, json.loads((root / RELEASE).read_text()))))
 
 
-def strip(name: str) -> int:
-    """Deletes every tracked file the test does not declare, and says how many."""
-    unread = [path for path in git("ls-files", "-z").split("\0") if path and not reads(TESTS[name], path)]
+def strip(name: str, root: Path = REPO_ROOT) -> int:
+    """Deletes every tracked file the test does not declare, with the folders that leaves empty, and says how many."""
+    unread = [path for path in git("ls-files", "-z", root=root).split("\0") if path and not reads(TESTS[name], path)]
     for path in unread:
-        (REPO_ROOT / path).unlink(missing_ok=True)
+        (root / path).unlink(missing_ok=True)
+        # So that a walk over it fails, and does not find nothing.
+        for folder in (root / path).parents:
+            if folder == root or not folder.is_dir() or any(folder.iterdir()):
+                break
+            folder.rmdir()
     return len(unread)
 
 
@@ -251,6 +266,22 @@ class Tests(unittest.TestCase):
             with self.assertRaises(SystemExit):
                 stage("database_copy", Path(scratch) / "linked", root)
 
+    def test_a_stripped_checkout_holds_what_is_declared_and_nothing_else(self) -> None:
+        kept = {"Cargo.toml", "apps/x/src/main.rs", "docs/identity.md", "infra/docker/Dockerfile.server", "untracked/build"}
+        gone = {"README.md", "apps/x/README.md", "docs/storage.md", "infra/docker/Dockerfile.kokoro", "deploy/home/release.json", "nix/a/b.nix"}
+        with tempfile.TemporaryDirectory() as scratch:
+            root = Path(scratch)
+            for path in kept | gone:
+                (root / path).parent.mkdir(parents=True, exist_ok=True)
+                (root / path).write_text("x")
+            git("init", "-q", root=root)
+            git("add", *sorted((kept | gone) - {"untracked/build"}), root=root)
+            self.assertEqual(strip("rust", root), len(gone))
+            left = {str(path.relative_to(root)) for path in root.rglob("*") if ".git" not in path.parts}
+            self.assertEqual({path for path in left if (root / path).is_file()}, kept)
+            for folder in ("deploy", "nix"):
+                self.assertNotIn(folder, left, "a walk over it must fail")
+
     def test_the_workflow_runs_each_from_its_stage_and_only_when_asked(self) -> None:
         text = (REPO_ROOT / ALWAYS[1]).read_text()
         for name in STAGED:
@@ -262,14 +293,18 @@ class Tests(unittest.TestCase):
             self.assertIn("working-directory: ${{ runner.temp }}/stage\n", job)
         self.assertIn("      rust: ${{ steps.slow.outputs.rust }}\n", text)
         job = text.split("\n  rust_ci:\n", 1)[1].split("\n\n  infra_ci:\n", 1)[0] + "\n"
-        self.assertIn("    if: needs.determine_jobs.outputs.rust == 'true'\n", job)
-        self.assertLess(job.index("run: python3 scripts/test_inputs.py --strip rust\n"), job.index("cargo "), "before anything is built")
+        self.assertIn("    needs: determine_jobs\n    if: needs.determine_jobs.outputs.rust == 'true'\n", job)
+        stripped = "      - name: Leave only what the Rust tests are said to read\n        run: python3 scripts/test_inputs.py --strip rust\n"
+        self.assertLess(job.index(stripped), job.index("cargo "), "before anything is built")
+        self.assertNotIn("continue-on-error", job)
+        self.assertIn("asked=$'" + "\\n".join(f"{name}=true" for name in TESTS) + "'\n", text, "a release runs them all")
         self.assertIn("run: cargo test --workspace --exclude envctl --verbose\n", job)
         # What that leaves out runs on every pull request.
         lint = (REPO_ROOT / ".github/workflows/lint.yml").read_text()
         job = lint.split("\n  deploy_script:\n", 1)[1].split("\n\n  ", 1)[0]
         self.assertIn("    if: github.event.pull_request.draft != true\n", job)
-        self.assertIn("run: cargo test -q -p envctl\n", job)
+        self.assertIn("      - name: envctl's tests, with those two\n        run: cargo test -q -p envctl\n", job)
+        self.assertNotIn("continue-on-error", job)
 
     def test_every_test_s_paths_are_there(self) -> None:
         for name, test in TESTS.items():
