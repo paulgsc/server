@@ -64,6 +64,7 @@ pub mod subject;
 pub(crate) mod take_uses;
 pub mod trace;
 pub(crate) mod transcribe;
+pub(crate) mod unanswered;
 pub mod utils;
 pub mod websocket;
 
@@ -77,6 +78,7 @@ pub use config::*;
 pub use handlers::utterance::UtteranceMetadata;
 pub use health::perform_health_check;
 pub use metrics::{ObservabilityError, OtelGuard};
+pub use reconcile::prune::{plan_at as prune_plan, GameLine, Plan as PrunePlan, Weight};
 pub use some_cache::{CacheConfig, CacheStore, DedupCache};
 
 /// Core: defines the universe - stable, global, rarely changes

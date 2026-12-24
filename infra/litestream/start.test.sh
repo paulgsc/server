@@ -49,6 +49,8 @@ until_true() {
 		sleep 0.1
 	done
 }
+# "$1" is how it sums up what it looked at.
+summed_up() { grep -qx "start.sh: looked in $replica/ltx for unfinished copies: $1" "$dir/log" || fail "it did not say: $1"; }
 finished() { find "$replica/ltx" -name '*.ltx' | sort; }
 
 unfinished() { find "$replica/ltx" -name '*.ltx.tmp' | sort; }
@@ -91,6 +93,7 @@ stubbed "$shared" "$replica" replicate -config a
 grep -qx "called: replicate -config a" "$dir/log" || fail "Litestream was not given its arguments"
 said=$(sed -n 's/^start.sh: removing an unfinished copy, [0-9][0-9]* bytes: //p' "$dir/log" | sort)
 [ "$said" = "$left" ] || fail "it said it removed: $said, not $left"
+summed_up "$(echo "$left" | wc -l) found, 0 left"
 for gone in $left; do
 	[ ! -e "$gone" ] || fail "an unfinished copy is still there: $gone"
 done
@@ -160,13 +163,23 @@ pid=
 
 # A removal that fails is said, and Litestream starts all the same.
 PATH="$dir/stuck:$PATH" stubbed "$shared" "$replica" replicate
-grep -q "could not be removed" "$dir/log" || fail "a failed removal was not said"
+grep -q "not every unfinished copy could be" "$dir/log" || fail "a failed removal was not said"
+grep -q "but not all of it could be read" "$dir/log" || fail "it summed up what it could not read as all there is"
+# One that can be read and not removed is still there, and it says so.
+printf '#!/bin/sh\ncase "$*" in *-delete) exit 1 ;; esac\nexec /usr/bin/find "$@"\n' >"$dir/stuck/find"
+PATH="$dir/stuck:$PATH" stubbed "$shared" "$replica" replicate
+summed_up "1 found, 1 left"
 
 # The one that ran has stopped, so its lock is free again.
 stubbed "$shared" "$replica" replicate
 [ ! -e "$snapshots/0000000000000001-00000000000000ff.ltx.tmp" ] || fail "an unfinished copy was left once it stopped"
+summed_up "1 found, 0 left"
+# None there: it says that it looked.
+stubbed "$shared" "$replica" replicate
+summed_up "0 found, 0 left"
 
-# No replica yet, a first start: nothing to say.
+# No replica yet, a first start: it says so.
 stubbed "$shared" "$dir/none" replicate
-[ "$(cat "$dir/log")" = "called: replicate" ] || fail "a first start said something"
+[ "$(cat "$dir/log")" = "start.sh: $dir/none/ltx is not there, or can't be reached, so no unfinished copy was looked for
+called: replicate" ] || fail "a first start did not say there is no replica yet"
 echo "start.sh: every case holds"

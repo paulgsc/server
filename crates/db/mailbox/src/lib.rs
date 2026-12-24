@@ -1869,6 +1869,8 @@ pub struct HeldFile {
 pub struct HeldTranscript {
 	pub name: String,
 	pub sha256: String,
+	/// When the mailbox first took it.
+	pub taken_at: String,
 }
 
 /// Everything the Jobs index is computed from, each list by name.
@@ -1913,7 +1915,10 @@ pub async fn jobs_inputs(conn: &mut SqliteConnection, subject: &str) -> Result<J
 	// every transcript again for each file, on every pass (`jobs_as_of` too).
 	let transcripts = sqlx::query_as!(
 		HeldTranscript,
-		r#"SELECT filed.name AS "name!: String", filed.sha256 AS "sha256!: String"
+		r#"SELECT filed.name AS "name!: String", filed.sha256 AS "sha256!: String",
+		          (SELECT MIN(took.handed_at) FROM mailbox_handed AS took
+		           WHERE took.subject_id = filed.subject_id AND took.folder = filed.folder AND took.name = filed.name
+		             AND took.answer IN ('added', 'unchanged')) AS "taken_at!: String"
 		   FROM mailbox_transcript AS heard
 		   CROSS JOIN mailbox_outgoing AS filed
 		     ON filed.subject_id = heard.subject_id AND filed.folder = 'transcript'
@@ -2120,7 +2125,10 @@ pub async fn reflections_inputs(conn: &mut SqliteConnection, subject: &str) -> R
 	.await?;
 	let transcripts = sqlx::query_as!(
 		HeldTranscript,
-		r#"SELECT filed.name AS "name!: String", filed.sha256 AS "sha256!: String"
+		r#"SELECT filed.name AS "name!: String", filed.sha256 AS "sha256!: String",
+		          (SELECT MIN(took.handed_at) FROM mailbox_handed AS took
+		           WHERE took.subject_id = filed.subject_id AND took.folder = filed.folder AND took.name = filed.name
+		             AND took.answer IN ('added', 'unchanged')) AS "taken_at!: String"
 		   FROM mailbox_transcript AS heard
 		   JOIN voice_note AS note ON note.subject_id = heard.subject_id AND note.note_id = heard.note_id
 		   JOIN mailbox_outgoing AS filed
