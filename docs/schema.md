@@ -187,7 +187,8 @@ A rebuild of an existing table (to widen a `CHECK`, say) recreates every trigger
 both `<t>_is_append_only` and `<t>_leaves_with_account`. Each rule above fails one it forgets.
 
 Every migration takes a version no other has, in this tree or in an open pull request
-(`scripts/check_migration_versions.py`, `lint.yml`'s `Migration versions`). Of two open ones that
+(`scripts/check_migration_versions.py`, `lint.yml`'s `Migration versions`). A version is the number
+sqlx reads, so a leading zero makes no other (`02_a` and `2_b` clash). Of two open ones that
 clash, the one with the higher number renames its files. When GitHub doesn't answer, the check
 across open ones is skipped with a warning: re-run `Migration versions`.
 
