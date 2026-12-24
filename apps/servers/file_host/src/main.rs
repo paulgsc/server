@@ -98,6 +98,26 @@ async fn migrate_step(config: &Config) -> Result<()> {
 	Ok(())
 }
 
+/// What this process was started to do instead of serving, then exit.
+async fn run_once(config: &Config) -> Result<()> {
+	if config.migrate {
+		migrate_step(config).await
+	} else {
+		prune_plan(config).await
+	}
+}
+
+/// `file_host --game-feed-prune-plan`: what a prune of the saved ESPN answers
+/// would let go, on stdout. Read-only; an error if any game or
+/// bite reads differently without it, since then nothing may be deleted.
+async fn prune_plan(config: &Config) -> Result<()> {
+	use std::io::Write as _;
+	let plan = file_host::prune_plan(&config.database_url, chrono::Utc::now()).await?;
+	write!(std::io::stdout(), "{plan}")?;
+	anyhow::ensure!(plan.differ == 0, "some games or bites would read differently: nothing may be deleted");
+	Ok(())
+}
+
 /// What is said before `Config` is parsed.
 ///
 /// `file_host --contract-epoch` prints the contract epoch this build serves,
@@ -192,8 +212,8 @@ async fn main() -> Result<()> {
 
 	// The migrate step is its own process (`file-host-migrate`), which
 	// compose runs to completion before it starts the server.
-	if config.migrate {
-		return migrate_step(&config).await;
+	if config.migrate || config.game_feed_prune_plan {
+		return run_once(&config).await;
 	}
 
 	// Installs the global `metrics` recorder — see #139 (P1). Every

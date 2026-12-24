@@ -4,7 +4,7 @@
 # no Alertmanager, so Grafana reads the firing ones from `ALERTS` and sends
 # them to the owner (infra/grafana/provisioning/alerting/home-alerts.yml).
 #
-# `promtool test rules home.test.yml` proves each fires when its behaviour
+# `promtool test rules home*.test.yml` proves each fires when its behaviour
 # breaks and stays quiet when it holds, in CI (test.yml, metric_contract_ci).
 #
 # Each alert's words are its `says` label, not an annotation: `ALERTS`, all
@@ -272,6 +272,37 @@ groups:
         labels:
           objective: RR2
           says: "A routine was due more than 30 minutes ago, and home has no record of its run."
+
+      - alert: SentUnanswered
+        # MI9 (#1706, #1713): something the owner sent a routine that no run
+        # has answered, one series a kind (`crate::unanswered`). The
+        # reflections routine runs daily, so three days is about three runs
+        # that left it, or a queue they can't clear; the one for Rust Rounds
+        # asks is started as each falls due, and on Mondays. RoutineRunOverdue
+        # sees only a run that never started. A file leaves the mailbox in the
+        # end, answered or not, and no run sees it after that, so this is told
+        # long before. The gauge is the oldest of its kind, 0 when none waits.
+        # It fires for about an hour when one first is three days old with
+        # none so, of any kind, in the week before, and for the hour from
+        # 17:00 UTC on a Monday while any is. Never all along: a run comes
+        # once a day, so a standing alert would spend SR1's 7.2 hours a month
+        # (slack-red.yml); this is about six at worst, however many wait, and
+        # SR1 is every alert's. Its resolved message says the hour is over,
+        # not that an answer came.
+        expr: |
+          (
+            (time() - (unanswered_since_timestamp_seconds > 0)) > 3 * 86400
+            unless on ()
+            max(max_over_time(((time() - (unanswered_since_timestamp_seconds > 0)) > 3 * 86400)[7d:15m] offset 1h))
+          )
+          or
+          (
+            (time() - (unanswered_since_timestamp_seconds > 0)) > 3 * 86400
+            and on () (day_of_week() == 1 and hour() == 17)
+          )
+        labels:
+          objective: MI9
+          says: "Something you sent has had no answer for three days or more: a {{ $labels.kind }}. You're told again on Mondays while one waits."
 
       - alert: CallWeeksStale
         # CW2 (some-ui#2635, server#684): the call weeks worker reads

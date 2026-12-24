@@ -784,6 +784,52 @@ enum Settled {
 	Gone,
 }
 
+/// Everything placing a day bite reads, whatever the teams chosen: what a
+/// prune compares, over every body and over only what would stay
+/// ([`super::prune`]).
+#[derive(Debug, PartialEq, Eq)]
+pub(super) struct Placing(Basis);
+
+impl Placing {
+	/// The games it could be placed in.
+	pub(super) fn games(&self) -> impl Iterator<Item = &str> {
+		self.0.games.iter().map(|game| game.id.as_str())
+	}
+}
+
+/// The calendars and boards read so far, for the bites of one run that reads
+/// one snapshot.
+#[derive(Debug, Default)]
+pub(super) struct Placer {
+	calendars: Calendars,
+	weeks: HashMap<Week, Seen>,
+}
+
+impl Placer {
+	/// What placing a bite said at `at` reads as of `now`, with no bound on
+	/// its reads: for a run of its own, never a pass.
+	///
+	/// # Errors
+	/// Any storage failure.
+	pub(super) async fn placing(&mut self, conn: &mut SqliteConnection, at: DateTime<Utc>, now: DateTime<Utc>) -> Result<Placing, VoiceError> {
+		self.calendars.refresh(conn, &mut Budget(usize::MAX)).await?;
+		let mut looking = Looking {
+			conn,
+			weeks: &mut self.weeks,
+			open: HashMap::new(),
+			budget: Budget(usize::MAX),
+			read: HashMap::new(),
+		};
+		// None only while an older season's calendar may yet be read: each
+		// try reads one more, or finds there is none.
+		loop {
+			if let Some(basis) = looking.basis(&mut self.calendars, at, now).await? {
+				return Ok(Placing(basis));
+			}
+		}
+	}
+}
+
 /// Write `decision` for the bite `key`, read again first by its key so a
 /// bite deleted, or settled, since it was listed is let go.
 async fn settle(conn: &mut SqliteConnection, key: &BiteKey, decision: Decision, now: DateTime<Utc>) -> Result<Settled, VoiceError> {

@@ -1320,6 +1320,7 @@ mod tests {
 			.map(|name| HeldTranscript {
 				name: String::from(name),
 				sha256: String::from("sha-of-") + name,
+				taken_at: String::from("2026-10-19T08:00:00.000Z"),
 			})
 			.collect();
 		let value = index(&held, "2026-10-19");
@@ -1347,6 +1348,7 @@ mod tests {
 		held.transcripts = vec![HeldTranscript {
 			name: String::from("transcript-n1-1.json"),
 			sha256: String::from("sha-1"),
+			taken_at: String::from("2026-10-19T08:00:00.000Z"),
 		}];
 		let waiting = |held: &JobsInputs| -> Vec<String> {
 			let value = index(held, "2026-10-19");
@@ -1365,6 +1367,7 @@ mod tests {
 		held.transcripts = vec![HeldTranscript {
 			name: String::from("transcript-0b6f0f8e-1f2a-4c55-9d7e-3a1b2c3d4e5f-1.json"),
 			sha256: String::from("sha-1"),
+			taken_at: String::from("2026-10-19T08:00:00.000Z"),
 		}];
 		let value = index(&held, "2026-10-19");
 		assert_eq!(
