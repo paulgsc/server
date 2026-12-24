@@ -3459,8 +3459,8 @@ mod tests {
 	/// mailbox has not taken. The owner deleting one moves the index's time.
 	#[tokio::test]
 	async fn a_note_is_heard_by_its_newest_taken_transcript_and_its_deletion_moves_the_time() {
-		let pool = pool().await;
 		const STORED: &str = "2026-10-25T09:30:00.000Z";
+		let pool = pool().await;
 		for (id, texts, taken) in [
 			("words", &["", "words"][..], 2),
 			("silent", &["words", ""], 2),
@@ -3471,10 +3471,11 @@ mod tests {
 			note(&pool, A, (id, "reflection", "s1"), "2026-10-25T09:00:00.000Z", STORED).await;
 			let mut conn = pool.acquire().await.unwrap();
 			for (n, text) in (1..).zip(texts) {
-				let body = format!(r#"{{"text":"{text}"}}"#);
-				file_transcript(&mut conn, A, (id, &format!("model-{n}"), n), ("sha", body.as_bytes()), NOW).await.unwrap();
+				let body = String::from(r#"{"text":""#) + text + r#""}"#;
+				let model = String::from("model-") + &n.to_string();
+				file_transcript(&mut conn, A, (id, &model, n), ("sha", body.as_bytes()), NOW).await.unwrap();
 				if n <= taken {
-					let name = format!("transcript-{id}-{n}.json");
+					let name = super::transcript_name(id, n);
 					record_handed(&mut conn, A, "transcript", &name, Answer::Added, "2026-10-26T09:00:00.000Z").await.unwrap();
 				}
 			}

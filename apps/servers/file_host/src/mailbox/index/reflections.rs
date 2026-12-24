@@ -467,7 +467,7 @@ struct Gathering<'a> {
 	since: DateTime<Utc>,
 }
 
-impl<'a> Gathering<'a> {
+impl Gathering<'_> {
 	fn new(session: &str, day: &str, at: DateTime<Utc>, taken: DateTime<Utc>) -> Self {
 		Self {
 			session: session.to_owned(),
