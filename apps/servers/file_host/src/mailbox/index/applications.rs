@@ -210,17 +210,22 @@ fn passes_scan(text: &str) -> bool {
 	!["data:", "drive.google.com", "docs.google.com"].iter().any(|carried| plain.contains(carried)) && text.split_whitespace().all(|word| word.len() < 256)
 }
 
-/// A posting's three parts, none empty: some-ui's `FingerprintSchema`.
-fn is_fingerprint(text: &str) -> bool {
-	text.split('|').count() == 3 && text.split('|').all(|part| !part.is_empty()) && passes_scan(text)
-}
-
 /// Most characters of a posting's company, title or place the mailbox takes.
 const POSTING_PART_MAX: usize = 300;
 
 /// A posting's part the mailbox takes: one line, trimmed.
 fn is_posting_part(text: &str) -> bool {
-	!text.is_empty() && text.trim() == text && text.chars().count() <= POSTING_PART_MAX && !text.chars().any(char::is_control) && passes_scan(text)
+	!text.is_empty()
+		&& text.trim() == text
+		&& text.chars().count() <= POSTING_PART_MAX
+		&& !text.chars().any(|c| c.is_control() || matches!(c, '\u{2028}' | '\u{2029}'))
+		&& passes_scan(text)
+}
+
+/// A posting's fingerprint the mailbox takes: its three parts, each held as
+/// the posting's own are.
+fn is_fingerprint(text: &str) -> bool {
+	text.split('|').count() == 3 && text.split('|').all(is_posting_part)
 }
 
 /// An instant as the mailbox reads one: RFC 3339 with a `T`, to at most
@@ -765,9 +770,14 @@ mod tests {
 			file
 		};
 		let counts = |value: &Value| ["picks", "outcomes", "takenBack", "answers"].map(|list| value[list].as_array().unwrap().len());
-		let good = of(&from(Vec::new(), &[("decisions-2026-12-01.json", whole())]));
-		assert_eq!((counts(&good), &good["unread"]), ([1, 1, 1, 1], &json!([])));
-		let breaks: [(&str, Value, [usize; 4]); 18] = [
+		let mut longest = whole();
+		let part = "ab ".repeat(99) + "abc";
+		longest["picks"][0]["fingerprint"] = json!([part.as_str(); 3].join("|"));
+		for file in [whole(), longest] {
+			let good = of(&from(Vec::new(), &[("decisions-2026-12-01.json", file)]));
+			assert_eq!((counts(&good), &good["unread"]), ([1, 1, 1, 1], &json!([])));
+		}
+		let breaks: [(&str, Value, [usize; 4]); 21] = [
 			("/picks/0/day", json!("2026-02-30"), [0, 1, 1, 1]),
 			("/picks/0/day", json!("+2026-1-10"), [0, 1, 1, 1]),
 			("/picks/0/pickId", json!(""), [0, 1, 1, 1]),
@@ -780,6 +790,9 @@ mod tests {
 			("/outcomes/0/id", json!("Dana said"), [1, 0, 1, 1]),
 			("/outcomes/0/fingerprint", json!("a||b"), [1, 0, 1, 1]),
 			("/outcomes/0/fingerprint", json!("a|data:audio/webm;|c"), [1, 0, 1, 1]),
+			("/outcomes/0/fingerprint", json!("a|b\nDana called|c"), [1, 0, 1, 1]),
+			("/outcomes/0/fingerprint", json!("a|b\u{2028}Dana called|c"), [1, 0, 1, 1]),
+			("/picks/0/fingerprint", json!(["a|", &"ab ".repeat(100), "c|d"].concat()), [0, 1, 1, 1]),
 			("/nextSteps/0/id", json!("Dana said"), [1, 1, 1, 0]),
 			("/nextSteps/0/answer", json!("maybe"), [1, 1, 1, 0]),
 			("/nextSteps/0/at", json!("2026-12-02 09:00:00Z"), [1, 1, 1, 0]),
