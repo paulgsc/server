@@ -1068,7 +1068,8 @@ nowhere is marked as such and belongs to review.
       `run-jobs-*` records for the poller's subject (invariant 24), and by
       the poller's Jobs index (`mailbox::index`), which reads `brief`: its
       digests, and the decisions and scouts files only Drive held that the
-      routine put back there once, by name, and takes when home last took in one of
+      routine put back there once, by name, and `outcome`, the outcomes and
+      applications the mail pass read, and takes when home last took in one of
       those (`jobs_as_of`) from them alone, so a list of Drive's takes
       arriving moves no index; and by its reflections index
       (`mailbox::index::reflections`), which reads `scene` and `drama`; and
@@ -1338,13 +1339,13 @@ nowhere is marked as such and belongs to review.
     `a_held_name_is_not_kept_twice`, `a_filed_name_is_not_filed_twice`,
     `no_row_is_ever_updated`, `nothing_is_kept_for_a_subject_with_no_account`,
     `the_copy_leaves_with_the_account`,
-    `only_heard_transcripts_wait_to_be_filed_oldest_first`,
+    `transcripts_wait_to_be_filed_oldest_first`,
     `each_transcript_of_a_note_takes_the_next_number_once`,
     `a_session_is_due_again_only_once_an_event_of_it_arrives_after_its_log`,
     `a_refused_session_moves_the_mark_and_is_due_again_only_with_a_new_event`,
     `the_due_query_reads_only_what_arrived_after_the_mark`,
     `the_jobs_index_counts_what_the_mailbox_took_and_its_time_is_the_newest_of_those`,
-    `the_reflections_index_counts_what_the_mailbox_took_and_its_time_is_the_newest_of_those`
+    `the_reflections_index_counts_what_the_mailbox_took_and_its_time_is_the_newest_of_those`,
     `the_jobs_index_counts_the_mail_pass_outcomes_and_applications_alone`
     and `a_note_set_aside_leaves_what_the_routines_read`;
     `mailbox::index::applications`'s

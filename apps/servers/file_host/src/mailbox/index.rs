@@ -48,14 +48,15 @@
 //! what the last index the mailbox answered was computed from ([`LastIndex`])
 //! and today, in [`JOBS_ZONE`], is no later than that index's `validThrough`,
 //! nothing is computed or put: the inputs are append-only and a name holds
-//! one body, so nothing it counts can have changed, and the only part of the
-//! index the day moves is the queue, which moves only when an open pick no
-//! decision answers lapses. `validThrough` is the day before the first such
+//! one body, so nothing it counts can have changed, and the only part whose
+//! move with the day calls for a new index is the queue (what ages out of
+//! `applications` waits for the next one), which moves only when an open pick
+//! no decision answers lapses. `validThrough` is the day before the first such
 //! lapse, or `null` when no open pick can lapse. Otherwise it computes and
 //! puts a new name, `index-jobs-<stamp>.json`: once each time a digest, a
-//! file or a Jobs transcript arrives or the owner deletes a Jobs note, and
-//! once on a day a pick lapses. A day
-//! with neither puts none; `day` in the body is the day it was computed, and
+//! file, a Jobs transcript, or an outcome or application read from mail
+//! arrives or the owner deletes a Jobs note, and once on a day a pick lapses.
+//! A day with neither puts none; `day` in the body is the day it was computed, and
 //! the routine reads it as standing through `validThrough`. Every answer is
 //! final (a refusal is not put again until what it counts moves); only a failure
 //! to reach the mailbox leaves the next pass to try. A body over the
