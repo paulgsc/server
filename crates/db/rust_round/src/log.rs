@@ -17,12 +17,17 @@
 //!   account stands, deleted (the migration's triggers).
 //! - **Notes are named by id; the log never holds audio** (the format's own
 //!   rule). A card's `rustc` is what rustc printed for the tutor's program.
+//! - **What was played, folded** ([`played`]): the cards, notes and pastes
+//!   every session names, once each, so a phone can keep this answer in place
+//!   of the sessions (paulgsc/some-ui#4050).
 //! - **Per subject.** Every query takes the subject and filters on it.
 
 use crate::round::Problem;
 use crate::{content_hash, RoundError};
+use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use sqlx::SqliteConnection;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// The format's tag.
 pub const LOG_SCHEMA: &str = "some-ui.rust-round-log/1";
@@ -174,6 +179,11 @@ pub fn read_session(body: &[u8], id: &str) -> Result<Session, Vec<Problem>> {
 			}
 		}
 	}
+	// A key said twice passes the above (the last one stands there), and
+	// [`played`], which takes each it reads once, could not read it back.
+	if problems.is_empty() && serde_json::from_str::<Said>(text).is_err() {
+		problems.push((String::from("body"), "says a key twice"));
+	}
 	if !problems.is_empty() {
 		return Err(problems);
 	}
@@ -290,9 +300,173 @@ pub async fn session(conn: &mut SqliteConnection, subject: &str, id: &str) -> Re
 	.await
 }
 
+/// How [`played`] folds, as a number: raised with any change to what it
+/// answers for the same sessions, so that [`Heads::tag`] moves with it.
+const FOLD: &str = "played/1";
+
+/// One session's last revision: which, and the hash of its bytes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Head {
+	id: String,
+	revision: i64,
+	sha256: String,
+}
+
+/// Each session a subject holds, by its last revision.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Heads(Vec<Head>);
+
+impl Heads {
+	/// One value for sessions of these bytes and no others, so the same value
+	/// is the same answer from [`played`], known without reading a session.
+	///
+	/// By the hash, not the revision's number: another account, or a database
+	/// restored from a backup, can hold other bytes under the same number, and
+	/// a phone told that its answer still stands would let go of what home does
+	/// not have.
+	#[must_use]
+	pub fn tag(&self) -> String {
+		let mut text = String::from(FOLD);
+		for head in &self.0 {
+			// No id holds a space or a line's end ([`is_session_id`]).
+			text.push('\n');
+			text.push_str(&head.id);
+			text.push(' ');
+			text.push_str(&head.sha256);
+		}
+		content_hash(text.as_bytes())
+	}
+}
+
+/// The sessions `subject` holds and each one's last revision, read from the
+/// index `rust_round_log_heads` alone, never a body.
+///
+/// # Errors
+/// Any `sqlx` failure.
+pub async fn heads(conn: &mut SqliteConnection, subject: &str) -> Result<Heads, sqlx::Error> {
+	let rows = sqlx::query!(
+		// A bare column beside MAX is the row's that has it (SQLite, "Bare
+		// columns in an aggregate query").
+		r#"SELECT session_id AS "id!: String", MAX(revision) AS "revision!: i64", sha256 AS "sha256!: String"
+		   FROM rust_round_log WHERE subject_id = ?1 GROUP BY session_id ORDER BY session_id"#,
+		subject
+	)
+	.fetch_all(&mut *conn)
+	.await?;
+	Ok(Heads(
+		rows
+			.into_iter()
+			.map(|row| Head {
+				id: row.id,
+				revision: row.revision,
+				sha256: row.sha256,
+			})
+			.collect(),
+	))
+}
+
+/// A card played, whichever session it was in.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PlayedCard {
+	pub round: String,
+	pub card: String,
+	/// The latest `at` among the card's events, by its text, as the phone
+	/// wrote it.
+	pub last_at: String,
+}
+
+/// What a subject's sessions say was played.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Played {
+	/// Each card once, a skipped one too, by round and then card.
+	pub cards: Vec<PlayedCard>,
+	/// Each voice note a card or a paste names, once, by its id.
+	pub notes: BTreeSet<String>,
+	/// When each error was pasted from the owner's own code, once.
+	pub pastes: BTreeSet<String>,
+}
+
+/// What [`played`] reads of a stored session.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Said {
+	cards: Vec<SaidCard>,
+	from_my_desk: Vec<SaidPaste>,
+}
+
+#[derive(Deserialize)]
+struct SaidCard {
+	round: String,
+	card: String,
+	at: String,
+	note: Option<String>,
+	refines: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct SaidPaste {
+	at: String,
+	note: Option<String>,
+}
+
+/// The cards, notes and pastes of every session in `heads`, each once and in
+/// the order of its text, so the same sessions give the same answer whatever
+/// order they arrived in.
+///
+/// Every session's last revision is read, one at a time, so what is held at
+/// once is one session (at most [`SESSION_CEILING`]) and the answer. Run it in
+/// the transaction that read `heads`.
+///
+/// # Errors
+/// Any `sqlx` failure, and [`sqlx::Error::Protocol`] for a stored session that
+/// does not read back, naming its place and none of its text.
+pub async fn played(conn: &mut SqliteConnection, subject: &str, heads: &Heads) -> Result<Played, sqlx::Error> {
+	let mut cards: BTreeMap<(String, String), String> = BTreeMap::new();
+	let (mut notes, mut pastes) = (BTreeSet::new(), BTreeSet::new());
+	for head in &heads.0 {
+		let body = sqlx::query_scalar!(
+			"SELECT body FROM rust_round_log WHERE subject_id = ?1 AND session_id = ?2 AND revision = ?3",
+			subject,
+			head.id,
+			head.revision
+		)
+		.fetch_one(&mut *conn)
+		.await?;
+		let said: Said = serde_json::from_str(&body).map_err(|err| {
+			sqlx::Error::Protocol(
+				[
+					"a stored session does not read back, at line ",
+					&err.line().to_string(),
+					" column ",
+					&err.column().to_string(),
+				]
+				.concat(),
+			)
+		})?;
+		for card in said.cards {
+			notes.extend(card.note);
+			notes.extend(card.refines);
+			let last = cards.entry((card.round, card.card)).or_default();
+			if card.at > *last {
+				*last = card.at;
+			}
+		}
+		for paste in said.from_my_desk {
+			notes.extend(paste.note);
+			pastes.insert(paste.at);
+		}
+	}
+	Ok(Played {
+		cards: cards.into_iter().map(|((round, card), last_at)| PlayedCard { round, card, last_at }).collect(),
+		notes,
+		pastes,
+	})
+}
+
 #[cfg(test)]
 mod tests {
-	use super::{put_session, read_session, session, sessions, LogChange};
+	use super::{heads, played, put_session, read_session, session, sessions, LogChange};
 	use crate::RoundError;
 	use serde_json::{json, Value};
 	use sqlx::sqlite::SqlitePoolOptions;
@@ -427,5 +601,82 @@ mod tests {
 		sqlx::query("DELETE FROM account WHERE subject_id = ?1").bind(A).execute(&mut *conn).await.unwrap();
 		let left: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM rust_round_log").fetch_one(&mut *conn).await.unwrap();
 		assert_eq!(left, 0);
+	}
+
+	/// The histories both sides are held to, byte for byte the file
+	/// paulgsc/some-ui keeps as `play/__tests__/played.fixture.json`: what to
+	/// put, in order, and what home must answer then.
+	#[tokio::test]
+	async fn what_was_played_is_what_the_phone_works_out_too() {
+		#[derive(serde::Deserialize)]
+		struct History {
+			name: String,
+			puts: Vec<Value>,
+			answer: Value,
+		}
+		let histories: Vec<History> = serde_json::from_str(include_str!("../testdata/played.fixture.json")).unwrap();
+		assert_eq!(histories.len(), 19);
+		for history in histories {
+			let pool = pool().await;
+			let mut conn = pool.acquire().await.unwrap();
+			for put in &history.puts {
+				let id = put["id"].as_str().unwrap();
+				let read = read_session(put.to_string().as_bytes(), id).unwrap();
+				put_session(&mut conn, A, &read, NOW).await.unwrap();
+			}
+			let held = heads(&mut conn, A).await.unwrap();
+			let answer = serde_json::to_value(played(&mut conn, A, &held).await.unwrap()).unwrap();
+			assert_eq!(answer, history.answer, "{}", history.name);
+			let theirs = heads(&mut conn, B).await.unwrap();
+			assert_eq!(
+				serde_json::to_value(played(&mut conn, B, &theirs).await.unwrap()).unwrap(),
+				json!({ "cards": [], "notes": [], "pastes": [] }),
+				"{}: another subject's sessions say nothing of theirs",
+				history.name
+			);
+		}
+	}
+
+	/// The tag moves with a session that arrives or grows, or holds other bytes
+	/// under the same number, and with nothing else; and an index covers it.
+	#[tokio::test]
+	async fn the_tag_moves_with_what_the_sessions_hold_and_an_index_covers_it() {
+		let pool = pool().await;
+		let mut conn = pool.acquire().await.unwrap();
+		let mut tags = vec![heads(&mut conn, A).await.unwrap().tag()];
+		for (cards, moves) in [(&["a"][..], true), (&["a"], false), (&["a", "b"], true)] {
+			let read = read_session(body(cards).to_string().as_bytes(), ID).unwrap();
+			put_session(&mut conn, A, &read, NOW).await.unwrap();
+			let tag = heads(&mut conn, A).await.unwrap().tag();
+			assert_eq!(!tags.contains(&tag), moves, "{cards:?}");
+			tags.push(tag);
+		}
+		assert_eq!(heads(&mut conn, B).await.unwrap().tag(), tags[0], "another subject's is as it was");
+		let fewer = read_session(body(&["a"]).to_string().as_bytes(), ID).unwrap();
+		put_session(&mut conn, B, &fewer, NOW).await.unwrap();
+		let theirs = heads(&mut conn, B).await.unwrap().tag();
+		assert_eq!(theirs, tags[1], "the same sessions, the same tag");
+		sqlx::query("DELETE FROM account WHERE subject_id = ?1").bind(A).execute(&mut *conn).await.unwrap();
+		let other = read_session(body(&["z"]).to_string().as_bytes(), ID).unwrap();
+		put_session(&mut conn, A, &other, NOW).await.unwrap();
+		assert!(!tags.contains(&heads(&mut conn, A).await.unwrap().tag()), "other bytes under the same id and number");
+		let plan: Vec<(i64, i64, i64, String)> =
+			sqlx::query_as("EXPLAIN QUERY PLAN SELECT session_id, MAX(revision), sha256 FROM rust_round_log WHERE subject_id = 'a' GROUP BY session_id ORDER BY session_id")
+				.fetch_all(&mut *conn)
+				.await
+				.unwrap();
+		assert!(plan.iter().all(|(_, _, _, step)| step.contains("COVERING INDEX")), "{plan:?}");
+	}
+
+	/// A key [`played`] reads, said twice, is refused as it arrives, so no
+	/// session stored from here on is one it can't read.
+	#[test]
+	fn a_session_that_says_a_key_twice_is_refused() {
+		let sent = body(&["a"]).to_string();
+		for (key, twice) in [("\"card\":\"a\"", "\"card\":\"b\",\"card\":\"a\""), ("\"cards\":[", "\"cards\":[],\"cards\":[")] {
+			let twice = sent.replacen(key, twice, 1);
+			assert_ne!(twice, sent);
+			assert_eq!(read_session(twice.as_bytes(), ID).unwrap_err(), [(String::from("body"), "says a key twice")]);
+		}
 	}
 }
