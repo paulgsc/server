@@ -103,7 +103,8 @@ says what holds it, or **Planned** with its issue where nothing does yet.
    run one after another. The bound is 12 folders a day (`MOST` in
    `infra/database-copy/copy.sh`), so 11 divisions and 24 restores if none
    fails: at 17 GB each (2026-12-23), some 400 GB written and read. One that
-   fails is tried up to three times, an hour apart, so 72 at the very most. Agreed with
+   fails is tried up to three times, an hour apart, so 72; one cut off
+   because the container was stopped is not counted, and is begun again. Agreed with
    the session coordinating paulgsc/some-ui#4193, 2026-12-24, since stopping
    sooner would leave the day's new recordings on one disk. If it waited for
    room, the only copy off the data disk could be days old. The owner's, 2026-12-23: "yes, set up the second copy on the

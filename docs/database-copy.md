@@ -109,13 +109,14 @@ What it can't see:
   - **In the folder in use,** damaged in the backup when it was copied, or gone bad on the copy's own
     disk since: the hours go on saying that the copy holds everything. It is seen when that folder is
     next restored, once a newer one is proven: up to about a day later while snapshots are daily, and
-    not for as long as none is (`DatabaseCopyStale` tells of that after 50 hours). Until then nothing from that file on
-    can be restored from it, and what came between its proof and that file only by hand ("The hours in
-    between", below). If the file was there at the proof, `restore.sh` gives nothing of that folder,
+    not for as long as none is (`DatabaseCopyStale` tells of that after 50 hours). Until then nothing
+    from that file on can be restored from it, and what came between its proof and that file only by
+    hand ("The hours in between", below). If the file was there at the proof, `restore.sh` gives nothing of that folder,
     and by hand only what came before the file is to be had; if it is the snapshot, nothing. That is
-    lost if the data disk dies meanwhile, or the database is replaced or loses it. Putting the backup right does not mend that folder; the next
-    one takes the file anew, or has no need of it. What went bad on the copy's own disk can mend
-    itself: Litestream merges the good one into a larger file, which is copied and used in its place.
+    lost if the data disk dies meanwhile, or the database is replaced or loses it. Putting the backup
+    right does not by itself mend that folder; the next one takes the file anew, or has no need of it.
+    But either way it can mend itself, if the backup's is good or is put right: Litestream may still
+    merge that one into a larger file, which is copied into the same folder and used in its place.
     A snapshot, or a whole database, already damaged when it was copied is seen at once, since its
     folder is restored then.
   - **In the backup alone, after it was copied:** the copy keeps the good one, and all of it can be

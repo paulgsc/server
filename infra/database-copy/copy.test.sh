@@ -819,7 +819,9 @@ gives "one gone bad in the backup" || fail "one gone bad in the backup: the copy
 cp -p "$dir/aside/good" "$bad"
 # Before it is copied: it joins the day. What came before it can be restored, as
 # the guide says under "The hours in between"; and all of it from the next
-# folder, once the backup is right.
+# folder, once the backup is right. The same folder stays damaged here because
+# Litestream merges into one level in this test. Home has more: there a file put
+# right can be merged into a larger one, which the same folder takes.
 case_of "before one damaged inside"
 adds "one damaged inside"
 was=$(folders)
