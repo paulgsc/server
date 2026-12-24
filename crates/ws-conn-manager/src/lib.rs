@@ -16,8 +16,8 @@
 //!
 //! Each acquired connection returns a [`ConnectionPermit`] that holds both
 //! a global semaphore slot and a per-client active slot. When the permit is
-//! dropped, cleanup happens asynchronously via `tokio::spawn`: the per-client
-//! counter is decremented and the next queued waiter (if any) is woken.
+//! dropped, the per-client counter is decremented and the next queued waiter
+//! (if any) is woken.
 //!
 //! ## Design Goals
 //!
@@ -65,21 +65,13 @@
 //!    - **Future improvement:** integrate structured metrics (e.g. via
 //!      `metrics` crate or Prometheus exporter) for consistent sampling.
 //!
-//! 6. **Async Drop via `tokio::spawn`**
-//!    - The `Drop` impl spawns a new task to perform cleanup, which adds
-//!      latency and relies on the tokio runtime being available.
-//!    - Cleanup is fire-and-forget; there is no guarantee of immediate
-//!      execution or completion before process exit.
-//!    - **Future improvement:** explore explicit async cleanup methods or
-//!      structured concurrency patterns that avoid spawning in Drop.
-//!
-//! 7. **Lock contention on per-client state**
+//! 6. **Lock contention on per-client state**
 //!    - `DashMap` entries require mutable access for queue modifications.
 //!      Under heavy per-client load, this can create contention bottlenecks.
 //!    - **Future improvement:** replace `VecDeque` with lock-free concurrent
 //!      queue (e.g. `crossbeam::queue::SegQueue`) or per-client channels.
 //!
-//! 8. **Global semaphore held during queue await**
+//! 7. **Global semaphore held during queue await**
 //!    - If a request must queue, it holds the global semaphore permit while
 //!      waiting, which can reduce effective global capacity.
 //!    - **Future improvement:** release and re-acquire global permit around
@@ -118,7 +110,6 @@
 //! - Implement an optional *hierarchical semaphore* model to separate
 //!   global from per-client resource pools.
 //! - Expose structured diagnostics for testing invariants under load.
-//! - Replace `tokio::spawn` in Drop with explicit async cleanup method.
 //! - Benchmark and optimize lock-free alternatives to `VecDeque` + `DashMap`.
 //!
 //! ---
@@ -163,11 +154,9 @@ pub struct ConnectionPermit {
 }
 
 impl ConnectionPermit {
-	/// Explicit async cleanup (instead of spawning in Drop)
-	pub fn release(self) {
-		// Call internal cleanup before dropping self
-		self.cleanup();
-	}
+	/// Give the slot back now. Dropping the permit does the same, so one whose
+	/// socket never opened (an upgrade that failed) is given back too.
+	pub fn release(self) {}
 
 	fn cleanup(&self) {
 		if let Some(mut client_state) = self.guard.clients.get_mut(&self.client_id) {
@@ -188,6 +177,12 @@ impl ConnectionPermit {
 				debug!("idle client state cleaned up");
 			}
 		}
+	}
+}
+
+impl Drop for ConnectionPermit {
+	fn drop(&mut self) {
+		self.cleanup();
 	}
 }
 

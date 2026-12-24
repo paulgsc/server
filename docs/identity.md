@@ -399,6 +399,23 @@ everywhere or deleting the account closes it within a minute. Nothing the
 phone says on it (its mode, the game, its watching flags, its UTC offset) is
 stored or logged; it decides one offer of public game data.
 
+Which routes one of the owner's phones used, other than to read, is told to
+their others on a second such socket (`GET /ws/moved`, `websocket::moved`;
+paulgsc/some-ui#4277), opened the same way (`moved.v1, bearer.<token>`), by the
+same phones, and closed within a minute of an unpairing by the same look. That
+is every `POST`, `PUT`, `PATCH` and `DELETE` a paired phone sends, for which
+home looks up whose it is and answers 2xx, whether or not it keeps anything: a
+record written, and also a phrase looked up (`POST /phrases/lookup`) or a
+phone's report of itself (`PUT /phone/running`). A phone signing itself out
+(`POST /auth/sign-out`) is not told of. The rest is told within about a second, so
+another phone that listens learns that one is in use, and for what. It
+carries the route's name alone (`PUT /clock/records/:id`), never an id, a query
+or contents, nor which phone it was, and goes only to phones of the same
+account. A batch names its items' routes instead, for those home kept. While it is open, home holds the account's
+subject id and the phone's token in memory, for that and nothing else, and no
+hold on deletion. Neither is logged, nor which routes were told; nothing is
+stored.
+
 A game's moment log (`GET /games/:id/moments`, `routes::games`) is the same
 public game data as a list: every play home kept of a game, as the scenarios
 it was. It holds nothing of the person and keeps no take, but it is a

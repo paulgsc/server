@@ -11,7 +11,7 @@
 //! `stage` is `"http"` or `"ws"`. `reason` is one of:
 //!
 //!   http: `timeout`, `load_shed`, `body_limit`, `pool_timeout`
-//!   ws:   `global_capacity`, `queue_full`, `permit_timeout`
+//!   ws:   `global_capacity`, `queue_full`, `permit_timeout`, `account_full`
 //!
 //! A full concurrency limit is counted as `load_shed`: the load shed sits
 //! directly over the limit and answers busy the moment it is full
@@ -21,7 +21,7 @@
 use metrics::counter;
 
 /// Every `(stage, reason)` pair this module can record — the table above.
-pub const REASONS: [(&str, &str); 7] = [
+pub const REASONS: [(&str, &str); 8] = [
 	("http", "timeout"),
 	("http", "load_shed"),
 	("http", "body_limit"),
@@ -29,6 +29,7 @@ pub const REASONS: [(&str, &str); 7] = [
 	("ws", "global_capacity"),
 	("ws", "queue_full"),
 	("ws", "permit_timeout"),
+	("ws", "account_full"),
 ];
 
 /// Start every refusal series at 0, once at boot.
