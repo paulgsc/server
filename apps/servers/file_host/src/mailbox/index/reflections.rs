@@ -201,6 +201,15 @@ fn drama_of(lesson: &HeldLesson) -> Option<DramaFile> {
 	(drama.schema == "some-ui.routine-drama/1").then_some(drama)
 }
 
+/// The bases `run` says Drive answered, and up to when.
+fn drive_answered_of(run: &HeldLesson) -> Option<(Vec<String>, DateTime<Utc>)> {
+	let Ok(read) = serde_json::from_slice::<RunFile>(&run.body) else {
+		return None;
+	};
+	let until = instant(&read.answered_in_drive.as_of)?.min(instant(&run.pulled_at)?);
+	(read.schema == "some-ui.routine-run/1").then_some((read.answered_in_drive.bases, until))
+}
+
 /// What each run said Drive answered: by the group's base, up to when.
 ///
 /// That is the `asOf` of the index the run read, so what reached the mailbox
@@ -209,18 +218,13 @@ fn drama_of(lesson: &HeldLesson) -> Option<DramaFile> {
 fn answered_in_drive(runs: &[HeldLesson], skipped: &mut Vec<String>) -> HashMap<String, DateTime<Utc>> {
 	let mut told: HashMap<String, DateTime<Utc>> = HashMap::new();
 	for run in runs {
-		let read = serde_json::from_slice::<RunFile>(&run.body);
-		let Some((said, as_of, taken)) = read
-			.ok()
-			.filter(|run| run.schema == "some-ui.routine-run/1")
-			.and_then(|read| Some((read.answered_in_drive.bases, instant(&read.answered_in_drive.as_of)?, instant(&run.pulled_at)?)))
-		else {
+		let Some((bases, until)) = drive_answered_of(run) else {
 			skipped.push(run.name.clone());
 			continue;
 		};
-		for base in said {
-			let until = told.entry(base).or_default();
-			*until = as_of.min(taken).max(*until);
+		for base in bases {
+			let latest = told.entry(base).or_default();
+			*latest = until.max(*latest);
 		}
 	}
 	told
@@ -614,7 +618,8 @@ fn from_drive(scene: &str, session: &str) -> bool {
 /// ([`answered_in_drive`]), for what had reached the mailbox by then.
 fn waiting_groups(
 	gathered: Vec<Gathering<'_>>,
-	(answered, scenes, in_drive): (&BTreeSet<String>, &[(&HeldLesson, SceneFile)], &HashMap<String, DateTime<Utc>>),
+	(answered, scenes): (&BTreeSet<String>, &[(&HeldLesson, SceneFile)]),
+	in_drive: &HashMap<String, DateTime<Utc>>,
 	newest: &HashMap<&str, (u64, &HeldTranscript)>,
 	moments: &mut Moments,
 ) -> Vec<Group> {
@@ -819,7 +824,7 @@ fn computed_index(inputs: &ReflectionsInputs, now: DateTime<Utc>, as_of: Option<
 	let newest = newest_transcripts(&inputs.transcripts);
 	let gathered = gather(&inputs.reflections, &inputs.notes, &mut skipped);
 	let in_drive = answered_in_drive(&inputs.runs, &mut skipped);
-	let reflections = waiting_groups(gathered, (&answered, &scenes, &in_drive), &newest, &mut moments);
+	let reflections = waiting_groups(gathered, (&answered, &scenes), &in_drive, &newest, &mut moments);
 	let prompts = waiting_prompts(&inputs.prompts, &dramas, (&newest, &inputs.set_aside), &mut moments, &mut skipped);
 	let unopened = unopened(inputs, &mut moments, &mut skipped);
 	skipped.sort();

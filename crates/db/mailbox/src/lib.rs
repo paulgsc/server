@@ -2217,16 +2217,7 @@ pub struct ReflectionsInputs {
 pub async fn reflections_inputs(conn: &mut SqliteConnection, subject: &str) -> Result<ReflectionsInputs, MailboxError> {
 	let scenes = held_lessons(conn, subject, "scene").await?;
 	let dramas = held_lessons(conn, subject, "drama").await?;
-	let runs = sqlx::query_as!(
-		HeldLesson,
-		"SELECT name, seq, pulled_at, body FROM mailbox_item
-		 WHERE subject_id = ?1 AND folder = 'run' AND substr(name, 1, 16) = 'run-reflections-'
-		   AND instr(CAST(body AS TEXT), '\"answeredInDrive\"') > 0
-		 ORDER BY seq",
-		subject
-	)
-	.fetch_all(&mut *conn)
-	.await?;
+	let runs = runs_naming_drive(conn, subject).await?;
 	let reflections = taken_live(conn, subject, "reflection").await?;
 	let prompts = taken_live(conn, subject, "prompt").await?;
 	let opened = taken_live(conn, subject, "opened").await?.pop();
@@ -2318,6 +2309,22 @@ pub async fn reflections_inputs(conn: &mut SqliteConnection, subject: &str) -> R
 		transcripts,
 		set_aside,
 	})
+}
+
+/// `subject`'s records of the reflections routine's runs that name what Drive
+/// answered, by `seq`.
+async fn runs_naming_drive(conn: &mut SqliteConnection, subject: &str) -> Result<Vec<HeldLesson>, MailboxError> {
+	let runs = sqlx::query_as!(
+		HeldLesson,
+		"SELECT name, seq, pulled_at, body FROM mailbox_item
+		 WHERE subject_id = ?1 AND folder = 'run' AND substr(name, 1, 16) = 'run-reflections-'
+		   AND instr(CAST(body AS TEXT), '\"answeredInDrive\"') > 0
+		 ORDER BY seq",
+		subject
+	)
+	.fetch_all(&mut *conn)
+	.await?;
+	Ok(runs)
 }
 
 /// `subject`'s lessons kept from `folder` (`scene` or `drama`), by `seq`.
