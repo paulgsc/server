@@ -18,7 +18,7 @@ a claim can be checked against code rather than taken on faith.
 | **WebSockets** | Connections with heartbeat/staleness detection and broadcast isolation; shutdown disconnects every tracked connection and gives cleanup a fixed grace window (individual removals aren't themselves timeout-bounded). State is in-memory only — a restart drops every connection and subscription, with no resume token or reconnection path (unlike the NATS client, which does reconnect automatically, a separate mechanism this doesn't extend to WebSockets) | [`apps/servers/file_host/src/websocket`](./apps/servers/file_host/src/websocket), [`crates/ws-connection`](./crates/ws-connection), [`crates/ws-conn-manager`](./crates/ws-conn-manager) |
 | **Overload controls** | Token-bucket rate limiting, load shedding, and timeouts, with rejection tracked as a first-class fault condition rather than inferred from resource pressure | [`apps/servers/file_host/src/rate_limiter`](./apps/servers/file_host/src/rate_limiter), [fault conditions](./docs/fault-conditions.md) |
 | **Observability** | Prometheus metrics and dashboards that render missing data as *unknown*, never as healthy by default | [`apps/servers/file_host/src/metrics`](./apps/servers/file_host/src/metrics), [dashboard honesty](./docs/dashboard-honesty.md) |
-| **Tests against real dependencies** | Real SQLite databases and in-memory WebSocket-actor tests run directly, not mocked. NATS integration tests exist but skip themselves when no broker is reachable, and neither NATS nor Redis is provisioned in this repo's CI — see Status and limitations | [`crates/db/activity/tests`](./crates/db/activity/tests), [`crates/ws-connection/tests`](./crates/ws-connection/tests) |
+| **Tests against real dependencies** | Real SQLite databases and in-memory WebSocket-actor tests run directly, not mocked. The NATS integration tests run in CI against a real server, the image home runs. No Rust test exercises Redis — see Status and limitations | [`crates/db/activity/tests`](./crates/db/activity/tests), [`crates/ws-connection/tests`](./crates/ws-connection/tests) |
 
 ## Status and limitations
 
@@ -29,11 +29,15 @@ own test suite and CI rather than by production load — every row above means
 instrumented and what isn't, and [`docs/WARNING.md`](./docs/WARNING.md) for
 the standing caveat on trusting any of it blindly.
 
-CI (`.github/workflows/test.yml`) doesn't provision Redis or a NATS broker, so
-the NATS-dependent tests in `crates/some-transport` skip themselves there
-(they run for real against `docker-compose`'s NATS service locally), and
-`crates/some-cache` currently has no test suite that exercises Redis itself
-rather than its in-process helpers.
+The NATS-dependent tests in `crates/some-transport` are ignored by a plain
+`cargo test`. CI (`.github/workflows/test.yml`) runs them against a NATS server;
+to run them locally, start one (`docker run --rm -p 127.0.0.1:4222:4222 nats`), then
+`cargo test -p some-transport --all-features -- --include-ignored`.
+
+No Rust test exercises Redis: `crates/some-cache` tests only its in-process
+helpers. CI starts one in `routes.yml`, because `file_host`'s `/ready` checks it
+and the client's `/tabs` contracts read through it; nothing there tests the
+caching itself.
 
 ---
 
