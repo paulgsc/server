@@ -20,7 +20,7 @@ sh "$here/restore.sh" "$copy" "$dir/back.db" >"$dir/said" 2>&1 || fail "one dama
 says "as it was when it was proven"
 [ "$(ls "$dir"/back.db*)" = "$dir/back.db" ] || fail "it left its lists behind"
 # A copy that gives back less than its proof says: never called good.
-list=$copy/$(proven | tail -n 1)/rows
+list=$copy/$(proven | tail -n 1)/rows2
 printf '%s\n' "[\"s\",\"zzz\"]	[\"voice_note\",\"s\",\"zzz\"]" | LC_ALL=C sort -o "$list" - "$list"
 rm -f "$dir/back.db"
 sh "$here/restore.sh" "$copy" "$dir/back.db" "$(proven | tail -n 1)" >"$dir/said" 2>&1 && fail "it called a copy good that lacks a row"
@@ -45,12 +45,12 @@ sql "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 30
 	INSERT INTO voice_note_deletion SELECT hex(randomblob(18)), hex(randomblob(18)) FROM n;"
 another_snapshot
 hour || fail "many recordings"
-[ "$(folders | tail -n 1)" = "$(proven | tail -n 1)" ] && [ "$(wc -l <"$copy/$(proven | tail -n 1)/rows")" -gt 30000 ] || fail "many recordings were not listed"
+[ "$(folders | tail -n 1)" = "$(proven | tail -n 1)" ] && [ "$(wc -l <"$copy/$(proven | tail -n 1)/rows2")" -gt 30000 ] || fail "many recordings were not listed"
 
 # A list that is not there is a failure, whichever of the two it is.
 (
 	. "$here/rows.sh"
-	list=$copy/$(proven | tail -n 1)/rows
+	list=$copy/$(proven | tail -n 1)/rows2
 	lacking "$list" "$list" "$dir/lacks" && [ ! -s "$dir/lacks" ] || fail "a list lacks what is in it"
 	lacking "$dir/nowhere" "$list" "$dir/lacks" 2>/dev/null && fail "a list that is not there lacks nothing"
 	lacking "$list" "$dir/nowhere" "$dir/lacks" 2>/dev/null && fail "nothing is missing from a list that is not there"

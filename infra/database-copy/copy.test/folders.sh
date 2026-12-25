@@ -29,7 +29,7 @@ passes || fail "a file that went again"
 # A folder whose rows were listed is closed for good, whatever comes back.
 passes || fail "a file that went, the hour after"
 rm -r "${copy:?}/$(folders | tail -n 1)"
-[ -e "$copy/$day/last" ] || fail "it was not listed: $(folders)"
+[ -e "$copy/$day/last2" ] || fail "it was not listed: $(folders)"
 passes || fail "a closed folder alone"
 [ "$(divided)" = 2 ] || fail "a closed folder took more: $(folders)"
 # But for a version from before divisions, which home was put back to: it copies
@@ -38,7 +38,7 @@ last_division
 run "VACUUM;"
 hour && hour || fail "a closed folder"
 day=$(folders | head -n 1)
-[ -e "$copy/$day/last" ] || fail "a closed folder was not listed: $(folders)"
+[ -e "$copy/$day/last2" ] || fail "a closed folder was not listed: $(folders)"
 cp -p "$(needed)" "$copy/$day/ltx/1/0000000000000001-0000000000000002.ltx"
 # (Its date says nothing.)
 touch -d 2020-01-01 "$copy/$day/ltx/1"

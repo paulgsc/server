@@ -34,8 +34,12 @@ with the next hour.
   account's records that are only ever added to must be in the newest proven copy. That is every
   table with a `subject_id` that aborts an update (docs/schema.md, invariant 2), found in the
   database itself (`rows.sql`), so a new one is covered from its first day: recordings and what was
-  heard in them, reflections, notes, Clock's records, conversations, answers. A row about a
-  recording is accounted for by the receipt that it was deleted, which every deletion leaves
+  heard in them, reflections, notes, Clock's records, conversations, answers. Study sessions
+  (`sessions`) are held to it too, though they are rewritten in place: that each is there, not that
+  it is its newest version (paulgsc/server#1717). A session the owner deleted is accounted for by
+  its receipt in `session_deletion`, which says which and when and no more. A copy proven before
+  home left those lists only the sessions it had when it was closed, or none, so one lost before that
+  is not noticed. A row about a recording is accounted for by the receipt that it was deleted, which every deletion leaves
   (`voice_repo::delete`: a take deleted from My data or from what needs attention, and an interview
   retake let go at the week's close). So nothing the owner or home deletes as it should keeps a copy
   back. If a row is missing with no receipt (home began again with an empty database, or an older
@@ -45,9 +49,10 @@ with the next hour.
   takes its records and their receipts, so it does that too: let that copy go for the deletion to be
   whole.
 - **What it does not compare:** what is rewritten in place or deleted by its owner, so has no one
-  right version (study sessions, a week's draft, the shelf); what is under no account (the game
+  right version (a week's draft, the shelf); what is under no account (the game
   feed, the call's weeks, cards essays' cut lists, the programs of Rust Rounds, home's own
-  settings); and what a row says, only that it is there. A receipt accounts for every row about that
+  settings); and what a row says, only that it is there. A session deleted, made anew under its id
+  and then lost is not missed: its receipt stands for it. A receipt accounts for every row about that
   recording, those a deletion leaves included. A row known by a number within something else (a
   revision, a conversation's event) that was lost, and whose number was given out again, is not
   missed. Whatever put an older database there lost other rows too, and one missed row is enough.
@@ -66,6 +71,17 @@ with the next hour.
   next snapshot, and `DatabaseCopyStale` tells. None is removed to make way.
 - **Those of the last two proven snapshots stay, however old.** While Litestream takes no new snapshot,
   none follows the last. Two folders of one snapshot share their files, so they are no two copies.
+- **No version reads the lists of another that says other things in them** (`rows.sql`): they get other
+  names, as when study sessions came (`rows2`, `last2`, `listed2`, for `rows`, `last`, `listed`). The old
+  ones are left where they are, unread, and go with their folder; a version put back still has them.
+  In the first hours the folder in use is proven again, and the closed ones are listed again, each as it
+  last was. So a row lost from a folder before then, even earlier the same day, is not noticed unless
+  an older folder still has it. None goes until
+  two snapshots are proven with the new lists, so the oldest stay some hours longer, a day at most as a
+  rule: about four whole ones of 6 GB (2026-12-23), well within `LIMIT`, unless Litestream wrote the
+  whole database again many times in those days. If there is no room before then, see "no room",
+  below. One already set aside is not listed again: `restore.sh` gives a WARNING that it can't read
+  that one's list.
 - **Inside a folder nothing is removed or written over,** and a linked file is the same bytes in each
   folder that has it: every file arrives under another name and is moved in. A damaged snapshot, a
   file missing, no room, a list it can't read: the last proven one stays as it was.
@@ -160,6 +176,11 @@ tells within about 3 hours (`DatabaseCopyMissing`, if none was ever proven). `me
 takes it, and which are proven. Let go of one set aside, as below. If proving failed for days,
 copies never proven can fill it: put right what the log says, then let go of the oldest of those, by
 name, so that a new one fits. Or raise `LIMIT` in `copy.sh` if the disk has the room.
+The log's line gives both bounds: if what is free is what is short, free some, since `LIMIT` changes
+nothing then. Just after a version that gave the lists other names, copies stay longer, so `LIMIT` can be
+reached with nothing wrong: the log says "no room: it needs …" each hour, `DatabaseCopyStale` tells after 3
+hours, and what was copied stays. That does not pass by itself before a second snapshot is proven, and
+with no room none is: raise `LIMIT`.
 
 ## When a copy was set aside
 
@@ -172,9 +193,12 @@ which records, and how many.
   confirmed good and you miss nothing.
 - **A deploy just dropped or renamed one of those tables, or changed its key, its columns or its trigger:** its rows look lost. If
   the log names that table alone, let it go.
+- **It names only `sessions`, and home was rolled back for a while to a version from before their
+  receipts:** a session you deleted then left none. Let it go, if home still has the sessions you
+  know of.
 - **It could not be restored to see all it holds:** the backup was damaged for a while, or this disk is
-  failing. Of the rows listed when it was proven, if any, none is missing; what came after that is
-  not known. Look when you can, before you let it go: restore it by its name, as below.
+  failing. If the log says so, none of the rows listed when it was proven is missing; what came after
+  that is not known. Look when you can, before you let it go: restore it by its name, as below.
 - **Home was just rolled back to a version from before divisions, and forward again:** that one copies
   into the day's first folder, so it can hold rows the next one was proven without. They are in the
   newest one all the same. Let it go once `restore.sh` gives them back.
@@ -192,24 +216,38 @@ docker exec database-copy rm -r /copy/before-...
 ## Restoring from it
 
 When the data disk is lost, or its files are. Mount a disk where the old one was (`/mnt/storage` on
-home on 2026-12-23), and from the checkout on home:
+home on 2026-12-23), and from the checkout on home (the scripts are those the container ran, not the
+checkout's, which may be of another version: one can't read the lists of another, and may give an emptier
+copy without a WARNING):
 
 ```sh
 docker stop file-host litestream file-host-backup-watch database-copy
 storage=/mnt/storage/...   # the folder the database is in: STORAGE in deploy/home/compose.sops.env
 sudo mkdir -p "$storage" && sudo chown 10000:10001 "$storage"
-image=$(jq -r '.services["database-copy"].image' deploy/home/release.json)
+image=$(docker inspect -f '{{.Config.Image}}' database-copy)
+scripts=$(docker inspect -f '{{range .Mounts}}{{if eq .Destination "/database-copy"}}{{.Source}}{{end}}{{end}}' database-copy)
+ls "$scripts/restore.sh"
 docker run --rm --user 10000:10001 --entrypoint sh \
   -v home-database-copy:/copy:ro -v "$storage":/out \
-  -v "$PWD/infra/database-copy:/database-copy:ro" \
+  -v "$scripts:/database-copy:ro" \
   "$image" /database-copy/restore.sh /copy /out/restored.db
+```
+
+If the container is gone, or `ls` finds nothing, take both from the release home ran, before `docker run`:
+
+```sh
+release=~/.local/state/server-deploy/releases/$(jq -r .commit ~/.local/state/server-deploy/applied.json)
+image=$(jq -r '.services["database-copy"].image' "$release/deploy/home/release.json")
+scripts=$release/infra/database-copy
 ```
 
 It writes `restored.db` in that folder, checks it whole, and says what came out: which copy and from
 when, how many recordings and the newest one's time, and which other copies there are. It takes the
 newest that restores and lacks no row the newest proven one had, proven itself or not. **If it says
 WARNING, another copy holds rows this one lacks:** home may have begun again before the disk was
-lost. Restore that one instead, to another file: add its name at the end. No WARNING says nothing of
+lost. Restore that one instead, to another file: add its name at the end. If it says instead that it
+can't read what another holds, that one is no better for being named: keep this one, restore the other
+beside it by its name, and compare how many recordings each has and the newest one's time. No WARNING says nothing of
 a copy that was never proven, nor of what a proven one took in after its proof: it only lists those
 copies.
 

@@ -198,7 +198,7 @@ above the button that deletes (invariant 22):
 
 | Kind | Tables |
 |---|---|
-| Sessions | `sessions` |
+| Study sessions, and a receipt for each one the owner deleted: which and when, no more (invariant 45) | `sessions`, `session_deletion` |
 | Saved shelf items | `learner_shelf` |
 | Reminders and progress | `activity_outcome`, `engagement_charge`, `engagement_gate`, `intervention_log`, `presence_leases`, `push_subscriptions` |
 | aph | `aph_entry`, `aph_settings` |
@@ -3714,6 +3714,29 @@ the way `CLAUDE.md`'s "Drift is loud" asks.
     name added to those lists stays a name from the app's code, which review
     keeps; and that nothing else reads or writes the
     table, which `git grep -n phone_running -- '*.rs'` shows today.
+
+45. **A deleted study session leaves a receipt that says which and when, and
+    no more.** `session_deletion` (paulgsc/server#1717)
+    keeps one for each session its owner deleted: its id, its subject and the
+    millisecond home deleted it. It never holds its name, activities, scenes or
+    time studied. The session's row goes, with its name, its activities as
+    planned and its scenes; how each block of it went stays in
+    `activity_outcome` under the session's id, as it did before there were
+    receipts (which activity, from when until when, the outcome:
+    docs/schema.md, invariant 6), and what the phone noted around it stays in
+    `session_note` (invariant 43). It is new that home keeps that a
+    session was deleted, and when: that and nothing of the session's content
+    (the owner, 2026-12-25, paulgsc/some-ui#4424: "yes, agree with this").
+    Without it a session deleted looks the same as one lost, and the second
+    copy of the database (docs/database-copy.md) could not keep an older copy
+    back for the one without doing so for the other. It is written only by
+    `session_repo`'s two deletes, in the transaction that deletes the session,
+    append-only (its trigger aborts an `UPDATE`), read by nothing home serves,
+    never logged, and gone only with the account. Sessions deleted before it have none, and an account's
+    deletion takes sessions and receipts alike. *Enforced by* `session_repo`'s
+    `every_delete_leaves_a_receipt_and_only_for_what_went` and
+    `a_session_whose_receipt_cannot_be_written_stays`, and `lifecycle.rs`'s
+    `a_session_has_one_production_delete_which_leaves_its_receipt`.
 
 ## What is still exposed
 

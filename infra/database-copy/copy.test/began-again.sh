@@ -42,7 +42,7 @@ writes=feed
 another_snapshot
 sleep 4
 hour || fail "a bare database was not copied"
-[ ! -s "$copy/$(proven | tail -n 1)/rows" ] || fail "it is not bare, so this case proves nothing"
+[ ! -s "$copy/$(proven | tail -n 1)/rows2" ] || fail "it is not bare, so this case proves nothing"
 back "a bare database, that day"
 says "WARNING: $day holds"
 hour || fail "a bare database, the day after"

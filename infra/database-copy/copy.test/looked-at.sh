@@ -22,13 +22,13 @@ says "no room to restore"
 [ "$(metric database_copy_timestamp_seconds)" = "$before" ] && [ -d "$copy/$day" ] || fail "with no room to look: $(folders)"
 # Nor does one that holds less than when it was proven, as when another
 # database's files joined it.
-cp "$copy/$day/rows" "$dir/aside/rows"
-printf '%s\n' "[\"s\",\"zzz\"]	[\"voice_note\",\"s\",\"zzz\"]" | LC_ALL=C sort -o "$copy/$day/rows" - "$dir/aside/rows"
+cp "$copy/$day/rows2" "$dir/aside/rows"
+printf '%s\n' "[\"s\",\"zzz\"]	[\"voice_note\",\"s\",\"zzz\"]" | LC_ALL=C sort -o "$copy/$day/rows2" - "$dir/aside/rows"
 hour || fail "an older one that holds less than it did"
 [ "$(aside)" = "before-$day" ] || fail "an older one that holds less than it did went: $(folders)"
 mv "$copy/before-$day" "$copy/$day"
-cp "$dir/aside/rows" "$copy/$day/rows"
-rm "$copy/$day/last"
+cp "$dir/aside/rows" "$copy/$day/rows2"
+rm "$copy/$day/last2"
 # A folder that can't be listed is not an empty one.
 printf '#!/bin/sh\ncase "$*" in */ltx/9/*) exit 1 ;; esac\nexec /usr/bin/find "$@"\n' >"$dir/bin/find"
 chmod +x "$dir/bin/find"
@@ -46,7 +46,7 @@ for n in 1 2; do
 	[ -d "$copy/$day" ] || fail "an older one was set aside at the first failure"
 done
 hour || fail "an older one that is damaged"
-says "could not be restored to see all it holds. Of the rows listed when it was proven, if any, none is missing"
+says "could not be restored to see all it holds. Of the rows listed when it was proven, none is missing"
 [ "$(aside)" = "before-$day
 before-$day-again" ] || fail "a damaged older one went: $(folders) $(aside)"
 rm -r "${copy:?}/before-$day" "${copy:?}/before-$day-again"

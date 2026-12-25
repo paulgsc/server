@@ -76,8 +76,10 @@ link and a let-go receipt are still written for an episode rendered before (`fee
    table's lists. This invariant holds either way. The second copy of the
    database finds the account's append-only tables by that trigger, to hold an older copy back while
    a row of one is missing (`infra/database-copy/rows.sql`, docs/database-copy.md); *held by*
-   `the_second_copy_compares_every_append_only_table_of_the_accounts`, which also fails a production
-   delete from one with no receipt to account for it. *It does
+   `the_second_copy_compares_every_append_only_table_of_the_accounts`, which also
+   fails a production delete from one with no receipt to account for it. It compares `sessions` too,
+   which are state, not append-only: each delete of one leaves a receipt in `session_deletion`
+   (#1717), held by `a_session_has_one_production_delete_which_leaves_its_receipt`. *It does
    not cover* what deletes a trigger allows: most append-only tables let their rows go with the
    account, by design.
 3. **No production SQL rewrites an append-only table, except at a listed discard site.**
@@ -164,8 +166,9 @@ docs/identity.md, invariant 9); as Litestream starts, the copies it was stopped 
 (`infra/litestream/start.sh`, only `ltx/<level>/<min>-<max>.ltx.tmp`; #1675, the owner,
 2026-12-23: "yes, delete the half-finished backup copies"); and `infra/database-copy/copy.sh`,
 which lets go of the second copy's snapshots after the same 71 hours, once a newer one is proven to
-hold every row they do of the account's append-only tables (#1664, #1710). What another database would
-have written into one goes into one of its own (#1715), so that holds of each hour too.
+hold every row they do of the account's append-only tables and study sessions (#1664, #1710,
+#1717). What another database would have written into one goes into one of its own (#1715), so that
+holds of each hour too.
 The two history sweeps it listed (`activity_outcome` after 365
 days, `intervention_log` after 90) are gone: S12 call 1 (#492), the owner, 2026-11-29, "Stop
 deleting, keep all". Invariant 3 is what this repository

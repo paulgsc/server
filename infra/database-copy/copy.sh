@@ -22,14 +22,14 @@
 # the one before, and where nothing was wrong a division costs two restores.
 #
 # A closed folder never changes, so it is restored once more, its rows are
-# listed (`last`), and the newest proven one must hold each of them that is of
-# the account's records only ever added to (rows.sql), or the receipt of the
-# recording's deletion. If a row is missing, or it can't be told, the folder is
-# set aside and stays until a person lets it go. Otherwise it goes after KEEP,
-# the 71 hours the owner gave the backup itself, but those of the last LAST
-# snapshots stay however old. So neither a home that began again with an empty
-# database nor an older backup put back takes a recording or a written word
-# with it.
+# listed (`last2`), and the newest proven one must hold each of them that is of
+# the account's records only ever added to, or a study session (rows.sql), or
+# the receipt that the recording or the session was deleted. If a row is
+# missing, or it can't be told, the folder is set aside and stays until a
+# person lets it go. Otherwise it goes after KEEP, the 71 hours the owner gave
+# the backup itself, but those of the last LAST snapshots stay however old. So
+# neither a home that began again with an empty database nor an older backup
+# put back takes a recording or a written word with it.
 #
 # THIS IS A DISCARD SITE (docs/schema.md, "Discard sites").
 #
@@ -111,7 +111,7 @@ plan() {
 # say which is the good one, and a new folder would take the backup's.
 goes_on() {
 	# Closed for good once its rows were listed.
-	[ ! -e "$1/last" ] || return 1
+	[ ! -e "$1/last2" ] || return 1
 	find "$1/ltx" -name '*.ltx' -printf '%P %s\n' >"$copy/took" || return 1
 	while read -r one bytes; do
 		theirs=$replica/ltx/$one
@@ -177,7 +177,7 @@ restored() {
 # The proof that the folder "$1", which reaches the transaction "$2",
 # restores. `proven` is written last, and only here.
 prove() {
-	restored "$1" "$1/rows" && note "$1/proven" "$2"
+	restored "$1" "$1/rows2" && note "$1/proven" "$2"
 	came=$?
 	[ "$came" != 0 ] || return 0
 	[ "$came" = 2 ] || failed "$1/failed"
@@ -197,12 +197,12 @@ unique() {
 	[ "$came" = 0 ]
 }
 files_in() { find "$1/ltx" -name '*.ltx' | wc -l; }
-# Lists in `last` every row the closed folder "$1" is known to have held: now,
+# Lists in `last2` every row the closed folder "$1" is known to have held: now,
 # restored whole, and when it was proven. 2 if there is no room to restore it.
 look_at() {
 	restored "$1" "$copy/held" || return
-	[ ! -e "$1/rows" ] || cat "$1/rows" >>"$copy/held" || return 1
-	unique "$copy/held" "$1/last.part" && sync "$1/last.part" && note "$1/listed" "$(files_in "$1")" && mv "$1/last.part" "$1/last" || return 1
+	[ ! -e "$1/rows2" ] || cat "$1/rows2" >>"$copy/held" || return 1
+	unique "$copy/held" "$1/last2.part" && sync "$1/last2.part" && note "$1/listed2" "$(files_in "$1")" && mv "$1/last2.part" "$1/last2" || return 1
 }
 
 # The folders before the newest proven one are closed: each is held against
@@ -235,10 +235,10 @@ tidy() {
 		# Listed again if the list is damaged, or if the folder has more files than
 		# then: a version of this script from before divisions, which home was put
 		# back to, may have copied into it.
-		if sort -c "$old/last" 2>/dev/null && [ "$(cat "$old/listed")" = "$(files_in "$old")" ]; then
+		if sort -c "$old/last2" 2>/dev/null && [ "$(cat "$old/listed2")" = "$(files_in "$old")" ]; then
 			seen=0
 		else
-			rm -f "$old/last"
+			rm -f "$old/last2"
 			# Once an hour, however often the pass begins again.
 			case "$looked " in *" $name "*) continue ;; esac
 			seen=1
@@ -254,13 +254,13 @@ tidy() {
 				fi
 			fi
 		fi
-		list=$old/last
+		list=$old/last2
 		if [ "$seen" != 0 ]; then
 			list=$copy/held
 			: >"$list"
-			[ ! -e "$old/rows" ] || unique "$old/rows" "$list" || list=
+			[ ! -e "$old/rows2" ] || unique "$old/rows2" "$list" || list=
 		fi
-		if [ -z "$list" ] || ! lacking "$list" "$newest/rows" "$copy/lacks"; then
+		if [ -z "$list" ] || ! lacking "$list" "$newest/rows2" "$copy/lacks"; then
 			say "$name could not be held against ${newest##*/}: a list can't be read"
 			left=1
 			continue
@@ -273,7 +273,8 @@ tidy() {
 			fi
 			continue
 		else
-			why="could not be restored to see all it holds. Of the rows listed when it was proven, if any, none is missing"
+			why="could not be restored to see all it holds, and no list this version reads says what it held"
+			[ ! -e "$old/rows2" ] || why="could not be restored to see all it holds. Of the rows listed when it was proven, none is missing"
 		fi
 		to=before-$name
 		while [ -e "$copy/$to" ]; do to=$to-again; done
@@ -288,9 +289,10 @@ tidy() {
 pass() {
 	at=$(date +%s)
 	rm -f "$copy/held" "$copy/lacks" "$copy/lacks.all"
-	# Proven before its rows were listed (#1709 alone): proven again.
+	# Proven before its rows were listed (#1709 alone), or by a version whose
+	# lists say other things and have other names (rows.sql): proven again.
 	for proven in "$copy"/2*/proven; do
-		[ ! -e "$proven" ] || [ -e "${proven%/proven}/rows" ] || rm -f "$proven"
+		[ ! -e "$proven" ] || [ -e "${proven%/proven}/rows2" ] || rm -f "$proven"
 	done
 	find "$copy" -name '*.part' -type f -delete
 	if ! plan "$replica" "$copy/wanted"; then
