@@ -51,5 +51,8 @@ another_snapshot
 hour && hour || fail "a session lost was not copied"
 says "1 sessions"
 [ "$(aside)" = "before-$day" ] || fail "the copy with the session went: $(folders) $(aside)"
-rm -r "${copy:?}/before-$day"
 back "a session lost"
+says "WARNING: before-$day holds 1 rows"
+rm -r "${copy:?}/before-$day"
+back "a session lost, and that copy let go"
+keep
