@@ -180,8 +180,8 @@ pattern is one across both repositories.
 skips has no run at all: the gate reads the same filter, so a run it expects and never sees fails
 it once nothing else is unfinished (GitHub creates an event's runs before any job starts), and one
 it does not expect is not waited on. A job skipped inside a run passes, which is right because every `if:` on
-a pull-request job here reads a path diff (`determine_jobs`; for `test.yml`'s two slow tests, `scripts/test_inputs.py`,
-which runs each on its declared files alone, so one it does not declare fails it), the event (`sync`, `stage`, which
+a pull-request job here reads a path diff (`determine_jobs`; for `test.yml`'s three slow jobs, `rust_ci` among them, `scripts/test_inputs.py`:
+each runs with only the files it declares there, so a test that comes to read another fails), the event (`sync`, `stage`, which
 are not pull-request jobs) or the draft flag (a draft fails the gate outright, above), except two: `tell_gate`'s, which reads the actor and checks nothing, and
 `migration_versions_open`'s (`lint.yml`, #1700), which skips when GitHub did not answer about the
 other open pull requests. Its warning says so, and a clash missed then still fails the tree of

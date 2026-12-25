@@ -90,9 +90,9 @@ local timeSeriesOptions = {
     options: statOptions,
   },
 
-  // WS REFUSED — all three WebSocket admission refusals from #223
-  // (`global_capacity`, `queue_full`, `permit_timeout`) summed by stage
-  // rather than split three ways, since this row answers *whether* WS
+  // WS REFUSED — all WebSocket admission refusals (#223's
+  // `global_capacity`, `queue_full`, `permit_timeout`, and `/ws/moved`'s
+  // `account_full`) summed by stage rather than split, since this row answers *whether* WS
   // admission is refusing work; `refusalsByReason` below answers *which*.
   wsRefused: {
     title: 'WS REFUSED',
@@ -104,7 +104,7 @@ local timeSeriesOptions = {
 
   // Refusals/sec by reason — every row of #223's refusal table, one line
   // each, `stage` included in the legend since `timeout`/`load_shed` are
-  // HTTP-only and the three WS reasons don't collide with them but read
+  // HTTP-only and the four WS reasons don't collide with them but read
   // clearer labelled anyway.
   //
   // `http/rate_limited` is the limiter's own 429s, which `refusals_total`

@@ -18,6 +18,7 @@ compares each copy with a fresh dump of what it copies:
       proposed-session.snapshot.json         <- dump-proposed-session
       game-scenarios.snapshot.json           <- dump-game-scenarios
       game-live-messages.snapshot.json       <- dump-game-live-messages
+      moved-messages.snapshot.json           <- dump-moved-messages
 
 `.github/workflows/routes.yml` runs the dumps and passes their outputs in
 (`--dumps`), with some-ui's `main` checked out (`--some-ui`). some-ui's copies
@@ -76,6 +77,7 @@ PAIRS = (
 	Pair("proposed session", "the server's", "proposed-session.json", copy_in_some_ui="proposed-session.snapshot.json"),
 	Pair("game scenarios", "the server's", "game-scenarios.json", copy_in_some_ui="game-scenarios.snapshot.json"),
 	Pair("game live messages", "the server's", "game-live-messages.json", copy_in_some_ui="game-live-messages.snapshot.json"),
+	Pair("moved messages", "the server's", "moved-messages.json", copy_in_some_ui="moved-messages.snapshot.json"),
 )
 
 # Regenerating the catalog fixture makes tests/catalog_parity.rs fail until the

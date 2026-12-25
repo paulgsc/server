@@ -4671,8 +4671,9 @@ mod tests {
 			};
 			self.seen.lock().unwrap().push(String::from(verb) + &path);
 			if request.token.expose() == "home-token" {
-				// The index a pass puts once it holds a digest (`index`).
-				if request.method == Method::Put && path.starts_with("/v1/index/items/") {
+				// The index a pass puts once it holds a digest (`index`), and what
+				// home heard in a note.
+				if request.method == Method::Put && ["/v1/index/items/", "/v1/transcript/items/"].iter().any(|put| path.starts_with(put)) {
 					return Ok(answer(201, r#"{"change":"added","seq":1}"#));
 				}
 				assert!(
@@ -6434,7 +6435,7 @@ mod tests {
 	/// asks and ten folders' live files, 27 requests, and never the index;
 	/// once home holds a file, a pass where nothing arrived, no pick lapsed
 	/// and no moment the reflections index carries passed, on a later day
-	/// included, makes the same 27.
+	/// included, makes the same 27, a session only spoken about among them.
 	///
 	/// Named `an_idle_pass_makes_twenty_five_requests_and_none_reaches_the_index`
 	/// until `picked` was read, and
@@ -6512,6 +6513,23 @@ mod tests {
 			let (idle, seen) = pass(now).await;
 			assert!(idle.indexed.is_empty(), "{now}");
 			assert_eq!(seen.len(), 27, "nothing moved on {now}: {seen:?}");
+		}
+
+		// So does a session reflected on only by voice (paulgsc/some-ui#4415):
+		// one put with its transcript, one as its two hours end, none between.
+		for insert in [
+			"INSERT INTO voice_note (subject_id, note_id, of_kind, of_ref, recorded_at, content_type, size, sha256, stored_at)
+			 VALUES (?1, 'said-2', 'reflection', 's-0c9e1b77', '2026-11-23T15:40:00.000Z', 'audio/webm', 1, 's', '2026-11-23T15:41:00.000Z')",
+			"INSERT INTO voice_transcript (subject_id, note_id, model, engine, attempt, outcome, language, language_p, duration_ms, text, took_ms, heard_at)
+			 VALUES (?1, 'said-2', 'small', 'whisper.cpp', 1, 'heard', 'en', 0.9, 1000, 'What I thought of it.', 10, '2026-11-23T15:42:00.000Z')",
+		] {
+			sqlx::query(insert).bind(OWNER).execute(&pool).await.unwrap();
+		}
+		let (_, seen) = pass("2026-11-23T15:45:00.000Z").await;
+		assert_eq!((reflections_put(&seen), seen.len()), (1, 29), "its transcript and the index: {seen:?}");
+		for (now, puts) in [("2026-11-23T16:00:00.000Z", 0), ("2026-11-23T17:40:00.000Z", 1), ("2026-11-23T17:55:00.000Z", 0)] {
+			let (_, seen) = pass(now).await;
+			assert_eq!((reflections_put(&seen), seen.len()), (puts, 27 + puts), "{now}: {seen:?}");
 		}
 	}
 

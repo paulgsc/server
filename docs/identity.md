@@ -399,6 +399,23 @@ everywhere or deleting the account closes it within a minute. Nothing the
 phone says on it (its mode, the game, its watching flags, its UTC offset) is
 stored or logged; it decides one offer of public game data.
 
+Which routes one of the owner's phones used, other than to read, is told to
+their others on a second such socket (`GET /ws/moved`, `websocket::moved`;
+paulgsc/some-ui#4277), opened the same way (`moved.v1, bearer.<token>`), by the
+same phones, and closed within a minute of an unpairing by the same look. That
+is every `POST`, `PUT`, `PATCH` and `DELETE` a paired phone sends, for which
+home looks up whose it is and answers 2xx, whether or not it keeps anything: a
+record written, and also a phrase looked up (`POST /phrases/lookup`) or a
+phone's report of itself (`PUT /phone/running`). A phone signing itself out
+(`POST /auth/sign-out`) is not told of. The rest is told within about a second, so
+another phone that listens learns that one is in use, and for what. It
+carries the route's name alone (`PUT /clock/records/:id`), never an id, a query
+or contents, nor which phone it was, and goes only to phones of the same
+account. A batch names its items' routes instead, for those home kept. While it is open, home holds the account's
+subject id and the phone's token in memory, for that and nothing else, and no
+hold on deletion. Neither is logged, nor which routes were told; nothing is
+stored.
+
 A game's moment log (`GET /games/:id/moments`, `routes::games`) is the same
 public game data as a list: every play home kept of a game, as the scenarios
 it was. It holds nothing of the person and keeps no take, but it is a
@@ -1241,18 +1258,20 @@ nowhere is marked as such and belongs to review.
       The poller puts the reflections index as
       `index-reflections-<stamp>.json` in the same schema, a view of the same
       kind (the same decision), computed from this invariant's own tables and
-      `voice_note`'s metadata and nothing else: the scenes and dramas in
+      `voice_note`'s metadata, the ids of the reflection and scene notes the
+      owner deleted (`voice_note_deletion`) and nothing else: the scenes and dramas in
       `mailbox_item`; the written reflections, drama prompts and lists of
       opened lessons in `mailbox_outgoing` that the mailbox took and home
       has not archived (`mailbox_archive`), which are what
       `written_reflection` and `drama_prompt` keep as the routine may read
       it (invariants 29 and 31), so it reads neither of those tables; each
       reflection or scene note's id, what it was said for and which one, and
-      when it was recorded (`voice_note`, never `voice_note_audio`), but for
+      when it was recorded and home took it (`voice_note`, never
+      `voice_note_audio`), but for
       a note the owner set aside (`voice_note_set_aside`, invariant 23),
-      which it counts no longer and a prompt naming it waits on no longer;
-      and those notes' transcripts in `mailbox_outgoing` that the mailbox
-      took. It
+      which it counts no longer and a prompt naming it, or one deleted, waits
+      on no longer; and those notes' transcripts in `mailbox_outgoing` that the
+      mailbox took, each read only for whether it has words. It
       carries only what the routine needs to know what to read: when home
       last took in what it counts and the first moment still to come at
       which it would say something else (`validUntil`), the names of the
@@ -1261,9 +1280,10 @@ nowhere is marked as such and belongs to review.
       dictionary form, the latest three scenes' names, bases, folder names,
       levels and genres, how many of the routine's lessons wait unopened and
       which, by `<folder>/<name>`, and the name of the list of opened
-      lessons it went by, each group of written reflections no scene answers
-      (its base, session id, day, its reflections' names, when the newest was
-      written and whether two hours have passed since) and each drama prompt
+      lessons it went by, each group of reflections, written or spoken, no
+      scene answers (its base, session id, day, its written reflections'
+      names, when the newest was written or said and whether two hours have
+      passed since) and each drama prompt
       no drama answers (its name and stamp), each with the ids of its voice
       notes (and, for a prompt, their file names), each note's newest
       transcript's name and hash, and whether it still waits on one, since

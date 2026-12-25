@@ -815,7 +815,7 @@ sqlx database create
 sqlx migrate run --source migrations
 cargo sqlx prepare --workspace
 cargo check --workspace
-cargo test --workspace
+cargo test --workspace   # CI runs envctl's apart, in lint.yml
 ```
 
 Clippy runs in its own workflow, [`.github/workflows/lint.yml`](./.github/workflows/lint.yml),
