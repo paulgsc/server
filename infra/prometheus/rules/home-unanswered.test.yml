@@ -109,7 +109,7 @@ tests:
     input_series:
       - series: 'unanswered_since_timestamp_seconds{job="file_host", kind="take made ready for pickup"}'
         values: '0 1800+0x800'
-      - series: 'unanswered_since_timestamp_seconds{job="file_host", kind="written reflection"}'
+      - series: 'unanswered_since_timestamp_seconds{job="file_host", kind="reflection"}'
         values: '0 36000+0x800'
     alert_rule_test:
       - eval_time: 73h
@@ -133,9 +133,9 @@ tests:
               says: "Something you sent has had no answer for three days or more: a take made ready for pickup. You're told again on Mondays while one waits."
           - exp_labels:
               job: file_host
-              kind: written reflection
+              kind: reflection
               objective: MI9
-              says: "Something you sent has had no answer for three days or more: a written reflection. You're told again on Mondays while one waits."
+              says: "Something you sent has had no answer for three days or more: a reflection. You're told again on Mondays while one waits."
       - eval_time: 114h
         alertname: SentUnanswered
         exp_alerts: []
@@ -144,7 +144,7 @@ tests:
     # Home was not running while it aged: its first sample is at day five.
     interval: 15m
     input_series:
-      - series: 'unanswered_since_timestamp_seconds{job="file_host", kind="written reflection"}'
+      - series: 'unanswered_since_timestamp_seconds{job="file_host", kind="reflection"}'
         values: '_x481 1800+0x100'
     alert_rule_test:
       - eval_time: 121h
@@ -152,9 +152,9 @@ tests:
         exp_alerts:
           - exp_labels:
               job: file_host
-              kind: written reflection
+              kind: reflection
               objective: MI9
-              says: "Something you sent has had no answer for three days or more: a written reflection. You're told again on Mondays while one waits."
+              says: "Something you sent has had no answer for three days or more: a reflection. You're told again on Mondays while one waits."
       - eval_time: 123h
         alertname: SentUnanswered
         exp_alerts: []

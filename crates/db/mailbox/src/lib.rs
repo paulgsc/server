@@ -2170,6 +2170,12 @@ pub struct HeldNote {
 	/// A reflection's session, or what a scene note was said for.
 	pub of_ref: String,
 	pub recorded_at: String,
+	/// When home took it.
+	pub stored_at: String,
+	/// Whether the newest of its transcripts the mailbox took has words.
+	pub heard: bool,
+	/// When the mailbox first took a transcript of it with words.
+	pub words_at: Option<String>,
 }
 
 /// Everything the reflections index is computed from, each list in a fixed
@@ -2193,7 +2199,7 @@ pub struct ReflectionsInputs {
 	pub notes: Vec<HeldNote>,
 	/// Every transcript of one of those notes the mailbox took, by name.
 	pub transcripts: Vec<HeldTranscript>,
-	/// Every reflection or scene note the owner set aside, by id: out of
+	/// Every reflection or scene note the owner set aside or deleted, by id: out of
 	/// `notes` and `transcripts`, and out of what a prompt waits on.
 	pub set_aside: Vec<String>,
 }
@@ -2211,24 +2217,53 @@ pub async fn reflections_inputs(conn: &mut SqliteConnection, subject: &str) -> R
 	let reflections = taken_live(conn, subject, "reflection").await?;
 	let prompts = taken_live(conn, subject, "prompt").await?;
 	let opened = taken_live(conn, subject, "opened").await?.pop();
+	// `CROSS JOIN` keeps SQLite starting from the note: with no statistics it
+	// starts from every transcript ever handed over, for each note.
 	let notes = sqlx::query_as!(
 		HeldNote,
-		"SELECT note_id, of_kind, of_ref, recorded_at FROM voice_note AS note
-		 WHERE subject_id = ?1 AND of_kind IN ('reflection', 'scene')
-		   AND NOT EXISTS (
-		     SELECT 1 FROM voice_note_set_aside AS aside
-		     WHERE aside.subject_id = note.subject_id AND aside.note_id = note.note_id
-		   )
-		 ORDER BY recorded_at, note_id",
+		r#"SELECT note_id, of_kind, of_ref, recorded_at, stored_at,
+		          COALESCE((SELECT CASE WHEN json_valid(CAST(filed.body AS TEXT)) THEN json_extract(CAST(filed.body AS TEXT), '$.text') <> '' END
+		           FROM mailbox_transcript AS heard
+		           JOIN mailbox_outgoing AS filed
+		             ON filed.subject_id = heard.subject_id AND filed.folder = 'transcript'
+		            AND filed.name = 'transcript-' || heard.note_id || '-' || heard.n || '.json'
+		           WHERE heard.subject_id = note.subject_id AND heard.note_id = note.note_id
+		             AND EXISTS (
+		               SELECT 1 FROM mailbox_handed AS handed
+		               WHERE handed.subject_id = filed.subject_id AND handed.folder = filed.folder AND handed.name = filed.name
+		                 AND handed.answer IN ('added', 'unchanged')
+		             )
+		           ORDER BY heard.n DESC LIMIT 1), 0) AS "heard!: bool",
+		          (SELECT MIN(took.handed_at)
+		           FROM mailbox_transcript AS spoken
+		           CROSS JOIN mailbox_outgoing AS filed
+		             ON filed.subject_id = spoken.subject_id AND filed.folder = 'transcript'
+		            AND filed.name = 'transcript-' || spoken.note_id || '-' || spoken.n || '.json'
+		           CROSS JOIN mailbox_handed AS took
+		             ON took.subject_id = filed.subject_id AND took.folder = filed.folder AND took.name = filed.name
+		            AND took.answer IN ('added', 'unchanged')
+		           WHERE spoken.subject_id = note.subject_id AND spoken.note_id = note.note_id
+		             AND CASE WHEN json_valid(CAST(filed.body AS TEXT)) THEN json_extract(CAST(filed.body AS TEXT), '$.text') <> '' END) AS "words_at?: String"
+		   FROM voice_note AS note
+		   WHERE subject_id = ?1 AND of_kind IN ('reflection', 'scene')
+		     AND NOT EXISTS (
+		       SELECT 1 FROM voice_note_set_aside AS aside
+		       WHERE aside.subject_id = note.subject_id AND aside.note_id = note.note_id
+		     )
+		   ORDER BY recorded_at, note_id"#,
 		subject
 	)
 	.fetch_all(&mut *conn)
 	.await?;
 	let set_aside = sqlx::query_scalar!(
-		"SELECT aside.note_id FROM voice_note_set_aside AS aside
-		 JOIN voice_note AS note ON note.subject_id = aside.subject_id AND note.note_id = aside.note_id
-		 WHERE aside.subject_id = ?1 AND note.of_kind IN ('reflection', 'scene')
-		 ORDER BY aside.note_id",
+		r#"SELECT aside.note_id AS "note_id!: String" FROM voice_note_set_aside AS aside
+		   JOIN voice_note AS note ON note.subject_id = aside.subject_id AND note.note_id = aside.note_id
+		   WHERE aside.subject_id = ?1 AND note.of_kind IN ('reflection', 'scene')
+		   UNION
+		   SELECT gone.note_id FROM voice_note_deletion AS gone
+		   WHERE gone.subject_id = ?1 AND gone.of_kind IN ('reflection', 'scene')
+		     AND NOT EXISTS (SELECT 1 FROM voice_note AS note WHERE note.subject_id = gone.subject_id AND note.note_id = gone.note_id)
+		   ORDER BY 1"#,
 		subject
 	)
 	.fetch_all(&mut *conn)
@@ -2315,7 +2350,7 @@ async fn taken_live(conn: &mut SqliteConnection, subject: &str, folder: &str) ->
 /// That is a word set or a drama it read; the mailbox's answer taking a
 /// written reflection, a drama prompt or a list of opened lessons home handed
 /// it, or home archiving one of those; a reflection or scene voice note
-/// reaching home, or home recording that the owner set one aside; or the
+/// reaching home, or the owner setting one aside or deleting it; or the
 /// mailbox's answer taking one's transcript. Every input
 /// [`reflections_inputs`] reads arrives (or, archived or set aside, leaves)
 /// with a time at least this, so an index stamped with it (`asOf`) is out of
@@ -2348,6 +2383,8 @@ pub async fn reflections_as_of(conn: &mut SqliteConnection, subject: &str) -> Re
 		     FROM voice_note_set_aside AS aside
 		     JOIN voice_note AS note ON note.subject_id = aside.subject_id AND note.note_id = aside.note_id
 		     WHERE aside.subject_id = ?1 AND note.of_kind IN ('reflection', 'scene')
+		     UNION ALL
+		     SELECT deleted_at AS at FROM voice_note_deletion WHERE subject_id = ?1 AND of_kind IN ('reflection', 'scene')
 		   )"#,
 		subject
 	)
@@ -3429,6 +3466,85 @@ mod tests {
 			Some("2026-10-27T09:15:00.000Z"),
 			"the newest of what it counts: not a digest, a decisions file, a Jobs note or another subject's note"
 		);
+	}
+
+	/// paulgsc/some-ui#4415: a note is heard when the newest of its transcripts
+	/// the mailbox took has words: not one home judged silent, nor one the
+	/// mailbox has not taken. The owner deleting one moves the index's time.
+	#[tokio::test]
+	async fn a_note_is_heard_by_its_newest_taken_transcript_and_its_deletion_moves_the_time() {
+		const STORED: &str = "2026-10-25T09:30:00.000Z";
+		let pool = pool().await;
+		for (id, texts, taken) in [
+			("words", &["", "words"][..], 2),
+			("silent", &["words", ""], 2),
+			("untaken", &["words"], 0),
+			("again", &["", "words", "words"], 3),
+			("newer-untaken", &["words", ""], 1),
+			("unread", &[], 0),
+		] {
+			note(&pool, A, (id, "reflection", "s1"), "2026-10-25T09:00:00.000Z", STORED).await;
+			let mut conn = pool.acquire().await.unwrap();
+			for (n, text) in (1..).zip(texts) {
+				let body = String::from(r#"{"text":""#) + text + r#""}"#;
+				let model = String::from("model-") + &n.to_string();
+				file_transcript(&mut conn, A, (id, &model, n), ("sha", body.as_bytes()), NOW).await.unwrap();
+				if n <= taken {
+					let name = super::transcript_name(id, n);
+					record_handed(
+						&mut conn,
+						A,
+						"transcript",
+						&name,
+						Answer::Added,
+						&(String::from("2026-10-2") + &(n + 5).to_string() + "T09:00:00.000Z"),
+					)
+					.await
+					.unwrap();
+				}
+			}
+		}
+		let mut conn = pool.acquire().await.unwrap();
+		let notes = reflections_inputs(&mut conn, A).await.unwrap().notes;
+		assert!(notes.iter().all(|held| held.stored_at == STORED));
+		let heard: Vec<&str> = notes.iter().filter(|held| held.heard).map(|held| held.note_id.as_str()).collect();
+		assert_eq!(heard, ["again", "newer-untaken", "words"]);
+		let words: Vec<(&str, Option<&str>)> = notes.iter().map(|held| (held.note_id.as_str(), held.words_at.as_deref())).collect();
+		let (first, second) = (Some("2026-10-26T09:00:00.000Z"), Some("2026-10-27T09:00:00.000Z"));
+		assert_eq!(
+			words,
+			[
+				("again", second),
+				("newer-untaken", first),
+				("silent", first),
+				("unread", None),
+				("untaken", None),
+				("words", second)
+			],
+			"the first with words the mailbox took"
+		);
+		drop(conn);
+
+		for (subject, id, kind, at) in [
+			(A, "gone", "reflection", "2026-10-30T09:00:00.000Z"),
+			(A, "job", "jobs", "2026-10-31T09:00:00.000Z"),
+			(B, "theirs", "reflection", "2026-11-01T09:00:00.000Z"),
+		] {
+			sqlx::query(
+				"INSERT INTO voice_note_deletion (subject_id, note_id, of_kind, recorded_at, size, stored_at, deleted_at, went, stayed)
+				 VALUES (?1, ?2, ?3, 'then', 1, 'then', ?4, '[]', '[]')",
+			)
+			.bind(subject)
+			.bind(id)
+			.bind(kind)
+			.bind(at)
+			.execute(&pool)
+			.await
+			.unwrap();
+		}
+		let mut conn = pool.acquire().await.unwrap();
+		assert_eq!(reflections_as_of(&mut conn, A).await.unwrap().as_deref(), Some("2026-10-30T09:00:00.000Z"));
+		assert_eq!(reflections_inputs(&mut conn, A).await.unwrap().set_aside, ["gone"], "no prompt waits on it any more");
 	}
 
 	/// One mark: `subject` set its note `note` aside, home recording it at
