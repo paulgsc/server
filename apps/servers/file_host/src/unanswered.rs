@@ -27,8 +27,8 @@
 //! The last three, but for a reflection only spoken, count only while the
 //! mailbox holds them: no run can answer one it does not, and home archives none
 //! before it has been there a month. One only spoken is listed from the notes home
-//! keeps, so it counts until a scene home holds answers it, or the owner sets its
-//! notes aside or deletes them.
+//! keeps, so it counts until a scene home holds answers it, a run says Drive
+//! answered it, or the owner sets its notes aside or deletes them.
 //!
 //! **Not here:** a note on an episode, since the routine files it as an issue
 //! and home is never told; one of the last three the mailbox refused for good

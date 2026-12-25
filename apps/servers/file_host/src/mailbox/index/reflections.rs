@@ -21,15 +21,21 @@
 //! home holds (`voice_note`) and the owner has not set aside
 //! (`voice_note_set_aside`, D3 on paulgsc/some-ui epic #2368); and each of
 //! those notes' transcripts the mailbox took, and whether the newest has
-//! words. A prompt naming a note set aside or deleted (`voice_note_deletion`)
-//! waits on it no longer. The index keeps no table of its own.
+//! words; and the routine's own record of each run (`mailbox_item`, folder
+//! `run`) that names what Drive answered. A prompt naming a note set aside or
+//! deleted (`voice_note_deletion`) waits on it no longer. The index keeps no
+//! table of its own.
 //!
 //! **What it leaves to the routine**, since home holds none of it: Drive's
 //! own files. A reflection or prompt shared to Drive before the phone sent
 //! it home, a Drive scene folder the mailbox never got (one retired to
 //! `Read aloud/archive/` before the mailbox, say), and which mailbox
 //! reflection a Drive reflection file already holds. The routine lists Drive
-//! as before and joins those itself; the index names what home holds.
+//! as before and joins those itself; the index names what home holds. A
+//! listed group that Drive alone answered would stay listed for good, so the
+//! run says so once in its record, `"answeredInDrive": [{"base","newestAt"}]`,
+//! both as the index gave them: the group is answered from then on, unless
+//! more was written, or heard, after that `newestAt`.
 //!
 //! **A view, not a record**, as the Jobs index is (the parent module, owner,
 //! 2026-10-31): no table keeps it, and what home remembers is a
@@ -121,6 +127,20 @@ pub const RECENT_SCENES: usize = 3;
 // schema is `skipped` and counts for nothing.
 // ---------------------------------------------------------------------------
 
+/// A run's record, as far as what Drive answered goes.
+#[derive(Deserialize)]
+struct RunFile {
+	#[serde(rename = "answeredInDrive")]
+	answered_in_drive: Vec<InDrive>,
+}
+
+#[derive(Deserialize)]
+struct InDrive {
+	base: String,
+	#[serde(rename = "newestAt")]
+	newest_at: String,
+}
+
 #[derive(Deserialize)]
 struct Word {
 	id: String,
@@ -176,6 +196,24 @@ fn scene_of(lesson: &HeldLesson) -> Option<SceneFile> {
 fn drama_of(lesson: &HeldLesson) -> Option<DramaFile> {
 	let drama: DramaFile = serde_json::from_slice(&lesson.body).ok()?;
 	(drama.schema == "some-ui.routine-drama/1").then_some(drama)
+}
+
+/// What each run said Drive answered: by the group's base, up to when.
+fn answered_in_drive(runs: &[HeldLesson], skipped: &mut Vec<String>) -> HashMap<String, DateTime<Utc>> {
+	let mut told: HashMap<String, DateTime<Utc>> = HashMap::new();
+	for run in runs {
+		let read = serde_json::from_slice::<RunFile>(&run.body);
+		let named = read.map(|run| run.answered_in_drive.into_iter().map(|group| (group.base, instant(&group.newest_at))));
+		let Some(named) = named.ok().map(Iterator::collect::<Vec<_>>).filter(|named| named.iter().all(|(_, at)| at.is_some())) else {
+			skipped.push(run.name.clone());
+			continue;
+		};
+		for (base, at) in named {
+			let until = told.entry(base).or_default();
+			*until = at.map_or(*until, |at| at.max(*until));
+		}
+	}
+	told
 }
 
 fn reflection_of(file: &TakenFile) -> Option<(ReflectionFile, DateTime<Utc>)> {
@@ -472,6 +510,13 @@ struct Gathering<'a> {
 }
 
 impl Gathering<'_> {
+	/// When its newest words were: what was written, or a note home heard words
+	/// in was said.
+	fn newest_words(&self) -> Option<DateTime<Utc>> {
+		let heard = self.said.iter().filter(|note| note.heard).filter_map(|note| instant(&note.recorded_at));
+		self.written.iter().map(|(at, _)| *at).chain(heard).max()
+	}
+
 	fn new(session: &str, day: &str, at: DateTime<Utc>, taken: DateTime<Utc>) -> Self {
 		Self {
 			session: session.to_owned(),
@@ -537,7 +582,7 @@ fn from_drive(scene: &str, session: &str) -> bool {
 	!session8.is_empty() && scene.strip_suffix(&session8).is_some_and(|rest| rest.ends_with('_') && !rest.ends_with("_reflection_"))
 }
 
-/// The groups no scene answers, newest first, each with its notes: the
+/// The groups nothing answers, newest first, each with its notes: the
 /// reflection notes of its session recorded on its day ("Voice notes").
 ///
 /// A scene answers a group when it answers the group's base, or its earlier
@@ -553,15 +598,17 @@ fn from_drive(scene: &str, session: &str) -> bool {
 /// second, under the earlier base, when no other group listed that day, written
 /// or spoken, has the same one. It counts for nothing in telling written groups
 /// apart, so it makes none of them be answered again.
+///
+/// And whatever a group holds, a run's word that Drive answered it does
+/// ([`answered_in_drive`]), for what was written or heard by then.
 fn waiting_groups(
 	gathered: Vec<Gathering<'_>>,
-	(answered, scenes): (&BTreeSet<String>, &[(&HeldLesson, SceneFile)]),
+	(answered, scenes, in_drive): (&BTreeSet<String>, &[(&HeldLesson, SceneFile)], &HashMap<String, DateTime<Utc>>),
 	newest: &HashMap<&str, (u64, &HeldTranscript)>,
 	moments: &mut Moments,
 ) -> Vec<Group> {
 	let shared = |group: &Gathering<'_>| {
-		let heard = group.said.iter().filter(|note| note.heard).filter_map(|note| instant(&note.recorded_at)).max();
-		let later = |lesson: &HeldLesson| instant(&lesson.pulled_at) > heard;
+		let later = |lesson: &HeldLesson| instant(&lesson.pulled_at) > group.newest_words();
 		scenes.iter().any(|(lesson, scene)| from_drive(&scene.answers, &group.session) && later(lesson))
 	};
 	// How many groups have each earlier base: the written ones, and all of them.
@@ -580,7 +627,10 @@ fn waiting_groups(
 			let spoken = group.written.is_empty();
 			let alone = sharing.get(&earlier).is_some_and(|(written, all)| if spoken { *all == 1 } else { *written == 1 });
 			let is_answered = answers(base) || (alone && answers(&earlier)) || (spoken && shared(group));
-			!is_answered
+			// To the millisecond, as the index gave `newestAt` out.
+			let words = group.newest_words().map(|at| at.timestamp_millis());
+			let is_in_drive = in_drive.get(base).is_some_and(|until| words <= Some(until.timestamp_millis()));
+			!(is_answered || is_in_drive)
 		})
 		.map(|(base, group)| {
 			let heard = |note: &HeldNote| newest.get(note.note_id.as_str()).map(|(_, held)| *held);
@@ -758,7 +808,8 @@ fn computed_index(inputs: &ReflectionsInputs, now: DateTime<Utc>, as_of: Option<
 		.collect();
 	let newest = newest_transcripts(&inputs.transcripts);
 	let gathered = gather(&inputs.reflections, &inputs.notes, &mut skipped);
-	let reflections = waiting_groups(gathered, (&answered, &scenes), &newest, &mut moments);
+	let in_drive = answered_in_drive(&inputs.runs, &mut skipped);
+	let reflections = waiting_groups(gathered, (&answered, &scenes, &in_drive), &newest, &mut moments);
 	let prompts = waiting_prompts(&inputs.prompts, &dramas, (&newest, &inputs.set_aside), &mut moments, &mut skipped);
 	let unopened = unopened(inputs, &mut moments, &mut skipped);
 	skipped.sort();
@@ -1292,6 +1343,81 @@ mod tests {
 			[spoken],
 			"the old scene answers the written group, and can't be told to be the spoken one's"
 		);
+	}
+
+	/// A run's record home kept, naming what Drive answered.
+	fn run(seq: i64, in_drive: &Value) -> HeldLesson {
+		HeldLesson {
+			name: String::from("run-reflections-") + &seq.to_string() + ".json",
+			seq,
+			pulled_at: String::from("2026-12-25T17:30:00.000Z"),
+			body: json!({ "schema": "some-ui.routine-run/1", "routine": "reflections", "answeredInDrive": in_drive })
+				.to_string()
+				.into_bytes(),
+		}
+	}
+
+	/// paulgsc/some-ui#4415: a group a run says Drive answered is listed and
+	/// waits for an answer no more, written or spoken, until something more is
+	/// written or heard; another day's or session's group is as it was.
+	#[test]
+	fn what_a_run_says_drive_answered_is_listed_no_more() {
+		let base = "2026-10-29_reflection_2a4b6c01";
+		let spoken = ReflectionsInputs {
+			notes: vec![
+				heard("v1", SESSION, "2026-10-29T16:30:00.000Z"),
+				heard("other-day", SESSION, "2026-10-28T16:30:00.000Z"),
+				heard("other-session", "session-0c9e1b77-3f2a-4d5e-8a6b-71c2d3e4f5a6", "2026-10-29T16:30:00.000Z"),
+			],
+			..ReflectionsInputs::default()
+		};
+		let written = ReflectionsInputs {
+			reflections: vec![reflection("r1", SESSION, "2026-10-29T16:30:00.000Z", "2026-10-29T16:31:00.000Z")],
+			notes: spoken.notes[1..].to_vec(),
+			..ReflectionsInputs::default()
+		};
+		let now = "2026-12-26T18:00:00.000Z";
+		let bases = |inputs: &ReflectionsInputs| -> Vec<String> {
+			let value = index(inputs, now);
+			assert_eq!(value["skipped"], json!([]));
+			let groups = value["reflections"].as_array().unwrap();
+			groups.iter().map(|group| String::from(group["base"].as_str().unwrap())).collect()
+		};
+		for mut inputs in [spoken, written] {
+			let before = bases(&inputs);
+			assert!(before.contains(&String::from(base)));
+			let given = index(&inputs, now)["reflections"].as_array().unwrap().iter().find(|group| group["base"] == base).unwrap()["newestAt"].clone();
+			inputs.runs = vec![run(1, &json!([{ "base": base, "newestAt": given }])), run(2, &json!([]))];
+			let left: Vec<String> = before.iter().filter(|listed| *listed != base).cloned().collect();
+			assert_eq!(bases(&inputs), left, "the group named, and no other");
+
+			inputs.notes.push(note("silent", "reflection", SESSION, "2026-10-29T17:00:00.000Z"));
+			assert_eq!(bases(&inputs), left, "nothing was heard since");
+			inputs.notes.last_mut().unwrap().heard = true;
+			assert!(bases(&inputs).contains(&String::from(base)), "something was");
+			inputs.runs.push(run(3, &json!([{ "base": base, "newestAt": "2026-10-29T17:00:00.000Z" }])));
+			inputs.runs.push(run(4, &json!([{ "base": base, "newestAt": "2026-10-29T16:30:00.000Z" }])));
+			assert_eq!(bases(&inputs), left, "the latest it was answered up to stands");
+		}
+	}
+
+	/// What a run says Drive answered waits for no answer either (MI9), and a
+	/// record that does not read answers nothing and is said.
+	#[test]
+	fn a_group_drive_answered_waits_for_no_answer() {
+		let mut inputs = ReflectionsInputs {
+			notes: vec![heard("v1", SESSION, "2026-10-29T16:30:00.000Z")],
+			transcripts: vec![transcript("transcript-v1-1.json")],
+			..ReflectionsInputs::default()
+		};
+		let since = |inputs: &ReflectionsInputs| super::computed_index(inputs, at("2026-12-26T18:00:00.000Z"), None).2.reflections;
+		assert!(since(&inputs).is_some());
+		let named = |newest_at: &str| json!([{ "base": "2026-10-29_reflection_2a4b6c01", "newestAt": newest_at }]);
+		inputs.runs = vec![run(1, &named("yesterday"))];
+		assert!(since(&inputs).is_some(), "a record that does not read");
+		assert_eq!(index(&inputs, "2026-12-26T18:00:00.000Z")["skipped"], json!(["run-reflections-1.json"]));
+		inputs.runs.push(run(2, &named("2026-10-29T16:30:00.000Z")));
+		assert_eq!(since(&inputs), None);
 	}
 
 	/// Step 7 and "Voice notes": a prompt's notes are those its `notes` line
