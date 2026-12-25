@@ -9,8 +9,8 @@ sleep 4
 settled "a restored database"
 
 # Home began again with an empty database, and Litestream went on from where it
-# was. In the hours before its next snapshot the new database's files join
-# the proven copy: restore.sh sees that, and gives back what was proven.
+# was, up to its next snapshot. (The hours before that one are in
+# began-again-same-day.sh.)
 gone third
 cp -a "$dir/old/third/replica" "$replica"
 new_database
@@ -18,11 +18,6 @@ start
 record 1000 9
 sleep 4
 stop
-if [ "$(basename "$(newest)")" = "$(find "$dir/old/third/replica/ltx/9" -name '*.ltx' -printf '%f\n' | sort | tail -n 1)" ]; then
-	hour || true
-	back "an empty database, the same day" "$holds"
-	says "is left out"
-fi
 another_snapshot
 sleep 4
 hour || fail "an empty database was not copied"
