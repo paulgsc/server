@@ -10,9 +10,10 @@
 //! **The one way audio reaches home** (docs/identity.md invariant 23):
 //! [`put_note`] is the only caller of `voice_repo::put_note`, and nothing
 //! writes `voice_note`, `voice_note_audio` or `game_bite` in the background.
-//! [`put_set_aside`] is likewise the only caller of
+//! [`put_set_aside`], which writes no note, and [`put_note`], for a note let
+//! go before it reached home, are likewise the only callers of
 //! `voice_repo::set_aside::set_aside`, the one writer of
-//! `voice_note_set_aside`; it writes no note.
+//! `voice_note_set_aside`.
 //! Neither the audio, nor its hash, nor a bite's strip or context line
 //! reaches a log line: the span skips every argument, and a refusal names
 //! fields with fixed words, never what was said.
@@ -94,6 +95,8 @@ pub(crate) struct NoteQuery {
 	#[serde(rename = "ref")]
 	of_ref: Option<String>,
 	at: Option<String>,
+	/// When the owner let the note go, if it was before the phone sent it.
+	aside: Option<String>,
 	/// A game bite's own fields, as `voice_repo::SaidBite` lists them: for
 	/// `of=game` only.
 	scenario: Option<String>,
@@ -136,8 +139,16 @@ fn refusal(err: VoiceError) -> FileHostError {
 	}
 }
 
-/// `PUT /voice-notes/:id?of=&ref=&at=`, the request body being the audio
+/// `PUT /voice-notes/:id?of=&ref=&at=&aside=`, the request body being the audio
 /// itself and its `Content-Type` its container.
+///
+/// `aside` is when the owner let the note go, for one let go before it reached
+/// home: the note and its mark (`voice_repo::set_aside`) are written in one
+/// transaction, so home never holds it unmarked, for the transcriber to hear
+/// or the mailbox to be given. A note home holds already is marked by it, and
+/// the first mark stands, as [`put_set_aside`] has it. The answer's `change`
+/// is the note's alone: `unchanged` may have added a mark. A home below contract
+/// epoch 53 ignores it and says nothing, so the phone asks which one it is.
 ///
 /// A game bite (`of=game`, `ref` the game's id, or `day:YYYY-MM-DD` for one
 /// said with no game known, GWB22) also says its bite's fields
@@ -154,7 +165,7 @@ fn refusal(err: VoiceError) -> FileHostError {
 ///
 /// # Errors
 /// 401 without a session, 403 from an untrusted origin, 422 naming each
-/// refused field (`id`, `of`, `ref`, `at`, `contentType`, `body`, and a
+/// refused field (`id`, `of`, `ref`, `at`, `aside`, `contentType`, `body`, and a
 /// bite's fields: missing or wrong for a game note, said at all for any
 /// other), 409 for
 /// another note under a held id (`conflict`) or a note deleted for good
@@ -191,14 +202,30 @@ pub(crate) async fn put_note(
 			tz: query.tz.as_deref(),
 		},
 	};
-	let note = voice_repo::describe(&id, said, &body).map_err(FileHostError::unprocessable_entity)?;
+	let aside = query
+		.aside
+		.as_deref()
+		.map(|at| voice_repo::set_aside::when(at).ok_or(("aside", "not an RFC 3339 instant")))
+		.transpose();
+	let (note, aside) = match (voice_repo::describe(&id, said, &body), aside) {
+		(Ok(note), Ok(aside)) => (note, aside),
+		(note, aside) => {
+			let mut problems = note.err().unwrap_or_default();
+			problems.extend(aside.err());
+			return Err(FileHostError::unprocessable_entity(problems));
+		}
+	};
 	let mut tx = db.begin_with("BEGIN IMMEDIATE").await?;
 	// A note deleted for good from My data stays deleted: a phone that still
 	// holds its copy and sends it again is refused, not taken back.
 	if voice_repo::delete::receipt(&mut tx, subject.as_str(), &note.id).await.map_err(refusal)?.is_some() {
 		return Err(FileHostError::DeletedForGood);
 	}
-	let change = voice_repo::put_note(&mut tx, subject.as_str(), &note, &body, &now()).await.map_err(refusal)?;
+	let now = now();
+	let change = voice_repo::put_note(&mut tx, subject.as_str(), &note, &body, &now).await.map_err(refusal)?;
+	if let Some(at) = aside {
+		voice_repo::set_aside::set_aside(&mut tx, subject.as_str(), &note.id, &at, &now).await.map_err(refusal)?;
+	}
 	tx.commit().await?;
 	Ok(Json(NoteWritten { change: change.as_str(), note }))
 }
@@ -1148,6 +1175,7 @@ mod tests {
 	const B: &str = "subject-b";
 	const NOTE: &str = "/voice-notes/n1?of=reflection&ref=session-7f2a&at=2026-10-24T20:10:00-07:00";
 	const TAKE: &[u8] = b"opus frames";
+	const SMALL: &str = "ggml-small-q5_1.bin";
 	/// SHA-256 of `TAKE`.
 	const TAKE_SHA256: &str = "23db732c0eb6cefc9a7cccf43093477df991eb223245bb88e8221a6bd59837a8";
 
@@ -1929,7 +1957,6 @@ mod tests {
 	#[tokio::test]
 	async fn the_phone_reads_back_what_home_heard_in_its_note() {
 		use voice_repo::transcript::Outcome;
-		const SMALL: &str = "ggml-small-q5_1.bin";
 		const MEDIUM: &str = "ggml-medium-q5_0.bin";
 		let state = state().await;
 		let pool = state.pool.clone();
@@ -1989,7 +2016,6 @@ mod tests {
 	/// with that verdict and its reasons.
 	#[tokio::test]
 	async fn a_day_note_is_read_into_clock_rows_once_heard() {
-		const SMALL: &str = "ggml-small-q5_1.bin";
 		let state = state().await;
 		let pool = state.pool.clone();
 		let phone = session(&state, A, Carrier::Bearer).await;
@@ -2044,6 +2070,160 @@ mod tests {
 			get(&app, "/voice-notes/d2/day", Some(&phone)).await,
 			(StatusCode::OK, json!({ "state": "unheard", "verdict": "nothing_said", "reasons": [] }))
 		);
+	}
+
+	async fn marks(pool: &SqlitePool) -> Vec<(String, String)> {
+		sqlx::query_as("SELECT note_id, set_aside_at FROM voice_note_set_aside WHERE subject_id = ?1 ORDER BY note_id")
+			.bind(A)
+			.fetch_all(pool)
+			.await
+			.unwrap()
+	}
+
+	/// paulgsc/some-ui#4423: a note let go before it reached home comes with
+	/// its mark, in one write. A mark that does not read, or a note that is
+	/// refused, writes neither; a note home holds already is marked by it, and
+	/// the first mark stands.
+	#[tokio::test]
+	async fn a_note_let_go_before_it_reached_home_comes_set_aside() {
+		let state = state().await;
+		let pool = state.pool.clone();
+		let phone = session(&state, A, Carrier::Bearer).await;
+		let app = app(state);
+		let with = |aside: &str| [NOTE, "&aside=", aside].concat();
+		let mark = |id: &str, at: &str| (String::from(id), String::from(at));
+
+		for bad in ["soon", ""] {
+			let (status, refused) = put(&app, &with(bad), Some(&phone), "audio/webm", TAKE).await;
+			assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{bad:?}");
+			assert_eq!(refused["error"]["details"].as_object().unwrap().keys().collect::<Vec<_>>(), ["aside"], "{refused}");
+		}
+		let (_, refused) = put(&app, "/voice-notes/n1?of=song&ref=x&at=2026-11-01T09:15:00Z&aside=soon", Some(&phone), "audio/webm", TAKE).await;
+		let mut fields: Vec<&String> = refused["error"]["details"].as_object().unwrap().keys().collect();
+		fields.sort();
+		assert_eq!(fields, ["aside", "of"], "every refused field is named");
+		let held_notes: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM voice_note").fetch_one(&pool).await.unwrap();
+		assert_eq!((held_notes, marks(&pool).await), (0, Vec::new()), "nothing refused was written");
+
+		// The note and its mark, or neither: a home that can't write the mark
+		// does not keep the note without it.
+		sqlx::query("CREATE TRIGGER no_mark BEFORE INSERT ON voice_note_set_aside BEGIN SELECT RAISE(ABORT, 'no'); END")
+			.execute(&pool)
+			.await
+			.unwrap();
+		let sent = put(&app, &with("2026-11-01T02:15:00-07:00"), Some(&phone), "audio/webm", TAKE).await;
+		assert_eq!(sent.0, StatusCode::INTERNAL_SERVER_ERROR);
+		let kept: i64 = sqlx::query_scalar("SELECT (SELECT COUNT(*) FROM voice_note) + (SELECT COUNT(*) FROM voice_note_audio)")
+			.fetch_one(&pool)
+			.await
+			.unwrap();
+		assert_eq!(kept, 0, "the note was kept without its mark");
+		sqlx::query("DROP TRIGGER no_mark").execute(&pool).await.unwrap();
+
+		let sent = put(&app, &with("2026-11-01T02:15:00-07:00"), Some(&phone), "audio/webm", TAKE).await;
+		assert_eq!(sent, (StatusCode::OK, held("added")));
+		let first = vec![mark("n1", "2026-11-01T09:15:00.000Z")];
+		assert_eq!(marks(&pool).await, first);
+		for again in [NOTE.to_owned(), with("2026-11-02T09:15:00Z")] {
+			assert_eq!(put(&app, &again, Some(&phone), "audio/webm", TAKE).await, (StatusCode::OK, held("unchanged")));
+			assert_eq!(marks(&pool).await, first, "the first mark stands");
+		}
+
+		// Home had it, unmarked: sent again with its mark, it is set aside.
+		let n2 = "/voice-notes/n2?of=studio&ref=ep05:s1:1&at=2026-11-12T18:20:00Z";
+		assert_eq!(put(&app, n2, Some(&phone), "audio/webm", TAKE).await.0, StatusCode::OK);
+		assert_eq!(marks(&pool).await, first);
+		let n2_aside = [n2, "&aside=2026-11-12T18:21:00Z"].concat();
+		assert_eq!(put(&app, &n2_aside, Some(&phone), "audio/webm", b"other bytes").await.0, StatusCode::CONFLICT);
+		assert_eq!(marks(&pool).await, first, "another note under a held id marks nothing");
+		assert_eq!(put(&app, &n2_aside, Some(&phone), "audio/webm", TAKE).await.1["change"], json!("unchanged"));
+		assert_eq!(marks(&pool).await.get(1), Some(&mark("n2", "2026-11-12T18:21:00.000Z")));
+	}
+
+	/// Of each kind, one note comes with its mark and one without. The
+	/// transcriber leaves the marked one be and, though heard all the same, it
+	/// is never among the transcripts home files. A Jobs note is, as with a
+	/// mark that comes later (`mailbox_repo::set_aside_from_routines`).
+	#[tokio::test]
+	async fn no_routine_reads_a_note_that_came_set_aside() {
+		const BITE: &str = "&scenario=in.third-long&how=offered&seq=12&strip=KC%2017&context=Mahomes&watching=1&started=2026-10-26T20:41:07.250Z&offset=-1350&mode=standard&catalog=2&unit=coaching&unitSide=BUF";
+		let state = state().await;
+		let pool = state.pool.clone();
+		let phone = session(&state, A, Carrier::Bearer).await;
+		let app = app(state);
+		for of in voice_repo::Of::ALL {
+			let (of_ref, more) = match of {
+				voice_repo::Of::Game => ("401772981", BITE),
+				voice_repo::Of::RustRound => ("borrowing:c1", ""),
+				voice_repo::Of::Interview => ("2026-w49:q1", ""),
+				voice_repo::Of::Day => ("2026-12-07", ""),
+				voice_repo::Of::Reflection
+				| voice_repo::Of::Jobs
+				| voice_repo::Of::Scene
+				| voice_repo::Of::Studio
+				| voice_repo::Of::Soundbite
+				| voice_repo::Of::Lens
+				| voice_repo::Of::Leetype
+				| voice_repo::Of::Hunch => ("x", ""),
+			};
+			for (id, aside) in [("plain", ""), ("aside", "&aside=2026-11-01T09:15:00Z")] {
+				let id = [of.as_str(), "-", id].concat();
+				let path = ["/voice-notes/", &id, "?of=", of.as_str(), "&ref=", of_ref, "&at=2026-11-01T09:14:00Z", more, aside].concat();
+				let (status, answer) = put(&app, &path, Some(&phone), "audio/webm", TAKE).await;
+				assert_eq!(status, StatusCode::OK, "{path}: {answer}");
+			}
+		}
+		let keys = voice_repo::transcript::Keys { plain: SMALL, verbatim: SMALL };
+		let waiting = voice_repo::transcript::waiting(&mut pool.acquire().await.unwrap(), keys, 3, 100).await.unwrap();
+		let mut waiting: Vec<String> = waiting.into_iter().map(|note| note.note_id).collect();
+		waiting.sort();
+		let mut unmarked: Vec<String> = voice_repo::Of::ALL.iter().map(|of| [of.as_str(), "-plain"].concat()).collect();
+		unmarked.push(String::from("jobs-aside"));
+		unmarked.sort();
+		assert_eq!(waiting, unmarked);
+
+		for of in voice_repo::Of::ALL {
+			for id in ["-plain", "-aside"] {
+				hear(&pool, A, &[of.as_str(), id].concat(), SMALL, said("words", "en"), "2026-11-01T09:16:00.000Z").await;
+			}
+		}
+		let filed = mailbox_repo::unfiled_transcripts(&mut pool.acquire().await.unwrap(), A, 100).await.unwrap();
+		let filed: Vec<&str> = filed.iter().map(|heard| heard.note_id.as_str()).collect();
+		assert_eq!(
+			filed,
+			[
+				"interview-plain",
+				"jobs-aside",
+				"jobs-plain",
+				"reflection-plain",
+				"rust-round-plain",
+				"scene-plain",
+				"studio-plain"
+			]
+		);
+	}
+
+	/// The mark comes with the note sent again, after home read the note's
+	/// transcript to file it and before it filed it: nothing is filed. What
+	/// files is `mailbox::pass`'s own.
+	#[tokio::test]
+	async fn a_note_sent_again_with_its_mark_stops_a_filing_under_way() {
+		let state = state().await;
+		let pool = state.pool.clone();
+		let phone = session(&state, A, Carrier::Bearer).await;
+		let app = app(state);
+		assert_eq!(put(&app, NOTE, Some(&phone), "audio/webm", TAKE).await.0, StatusCode::OK);
+		hear(&pool, A, "n1", SMALL, said("words", "en"), "2026-11-01T09:16:00.000Z").await;
+		let read = mailbox_repo::unfiled_transcripts(&mut pool.acquire().await.unwrap(), A, 100).await.unwrap();
+		assert_eq!(read.len(), 1, "home was about to file it");
+
+		let marked = [NOTE, "&aside=2026-11-01T09:15:00Z"].concat();
+		assert_eq!(put(&app, &marked, Some(&phone), "audio/webm", TAKE).await, (StatusCode::OK, held("unchanged")));
+		let lock = crate::auth::DeletionLock::default();
+		let filed = crate::mailbox::pass::file_transcript(&pool, &lock, A, &read[0], "2026-11-01T09:17:00.000Z").await.unwrap();
+		assert_eq!(filed, None);
+		let numbered: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM mailbox_transcript").fetch_one(&pool).await.unwrap();
+		assert_eq!(numbered, 0, "nothing for the mailbox");
 	}
 
 	/// MIC2 (paulgsc/some-ui#2372, D3): Let go sets the caller's own note aside
