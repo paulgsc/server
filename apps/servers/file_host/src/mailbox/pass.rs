@@ -2028,7 +2028,7 @@ async fn record_archive_answer(
 /// (`mailbox_repo::set_aside_from_routines` and `voice_repo::holds`, checked
 /// in that transaction, so a mark or a delete committed between the read and
 /// this write is seen, and words the owner deleted never leave home).
-async fn file_transcript(db: &SqlitePool, deletion: &DeletionLock, subject: &str, heard: &Heard, now: &str) -> Result<Option<Change>, mailbox_repo::MailboxError> {
+pub(crate) async fn file_transcript(db: &SqlitePool, deletion: &DeletionLock, subject: &str, heard: &Heard, now: &str) -> Result<Option<Change>, mailbox_repo::MailboxError> {
 	let _hold = deletion.hold().await;
 	let mut tx = db.begin_with("BEGIN IMMEDIATE").await?;
 	let held = voice_repo::holds(&mut tx, subject, &heard.note_id).await.map_err(mailbox_repo::MailboxError::Storage)?;
