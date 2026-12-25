@@ -4,7 +4,8 @@
 JSON files cross the seam in both directions. Each side checks its
 own code against the copy it holds of the other side's output, so a copy that
 falls behind keeps every test green while proving nothing (#490). This
-compares each copy with a fresh dump of what it copies:
+compares each copy with a fresh dump of what it copies, or with the file
+itself where the other side keeps it as one:
 
     here (crates/db/activity/testdata/)       some-ui (`pnpm dump:*`)
       activity_catalog.snapshot.json         <- dump:activity-catalog
@@ -12,6 +13,9 @@ compares each copy with a fresh dump of what it copies:
 
     here (crates/db/conversation/testdata/)   some-ui (`pnpm dump:*`)
       conversation_refusals.snapshot.json    <- dump:conversation-refusals
+
+    here (crates/db/rust_round/testdata/)     some-ui (the file it keeps, found by name)
+      played.fixture.json                    <- played.fixture.json
 
     some-ui (found by file name)              here (`cargo run --bin ...`)
       provisioned-session.snapshot.json      <- dump-provisioned-session
@@ -24,6 +28,10 @@ compares each copy with a fresh dump of what it copies:
 (`--dumps`), with some-ui's `main` checked out (`--some-ui`). some-ui's copies
 are found by file name anywhere in its tree, so moving one is a change to
 that repo alone; a name that matches no file, or more than one, fails.
+
+A change to a file some-ui writes lands there first: here, the check goes red
+until some-ui's `main` has it. From then on it is red on every pull request
+here that runs it, until this repo's copy follows.
 
 The comparison is of parsed JSON. An array whose items all carry an `id` is
 compared by id, so a difference names the item (`[id=interview]`) rather
@@ -42,9 +50,12 @@ stops it seeing a difference fails instead of passing every run.
 from __future__ import annotations
 
 import argparse
+import contextlib
+import io
 import json
 import subprocess
 import sys
+import tempfile
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -55,6 +66,9 @@ TESTDATA = REPO_ROOT / "crates" / "db" / "activity" / "testdata"
 # tests replay every case and answer as some-ui's `stepConversation` does
 # wherever home holds the rule.
 CONVERSATION_TESTDATA = REPO_ROOT / "crates" / "db" / "conversation" / "testdata"
+# What was played of the Rust Rounds cards: `rust_round_repo::log`'s fold and
+# some-ui's `playedOf` each give the answer this file holds to its histories.
+ROUND_TESTDATA = REPO_ROOT / "crates" / "db" / "rust_round" / "testdata"
 
 
 @dataclass(frozen=True)
@@ -62,17 +76,20 @@ class Pair:
 	name: str
 	# Whose dump is the source of truth ("some-ui's"), for the message.
 	source: str
-	# The dump's file name inside --dumps.
-	dump: str
+	# The dump's file name inside --dumps; None where some-ui keeps the file itself.
+	dump: str | None = None
 	# This repo's copy (a path), or some-ui's (a file name to find there).
 	copy_here: Path | None = None
 	copy_in_some_ui: str | None = None
+	# The file some-ui keeps, where there is no dump (a file name to find there).
+	kept_in_some_ui: str | None = None
 
 
 PAIRS = (
 	Pair("activity catalog", "some-ui's", "activity-catalog.json", copy_here=TESTDATA / "activity_catalog.snapshot.json"),
 	Pair("session duration policy", "some-ui's", "session-duration-policy.json", copy_here=TESTDATA / "session_duration_policy.snapshot.json"),
 	Pair("conversation refusals", "some-ui's", "conversation-refusals.json", copy_here=CONVERSATION_TESTDATA / "conversation_refusals.snapshot.json"),
+	Pair("what was played", "some-ui's", copy_here=ROUND_TESTDATA / "played.fixture.json", kept_in_some_ui="played.fixture.json"),
 	Pair("provisioned session", "the server's", "provisioned-session.json", copy_in_some_ui="provisioned-session.snapshot.json"),
 	Pair("proposed session", "the server's", "proposed-session.json", copy_in_some_ui="proposed-session.snapshot.json"),
 	Pair("game scenarios", "the server's", "game-scenarios.json", copy_in_some_ui="game-scenarios.snapshot.json"),
@@ -153,31 +170,36 @@ def find_in_some_ui(some_ui: Path, name: str) -> Path:
 	return some_ui / matches[0]
 
 
-def check(some_ui: Path, dumps: Path) -> int:
+def check(some_ui: Path, dumps: Path, pairs: tuple[Pair, ...] = PAIRS, known: dict[tuple[str, str], str] = KNOWN) -> int:
 	failures = 0
 	seen: set[tuple[str, str]] = set()
-	for pair in PAIRS:
+	for pair in pairs:
 		try:
 			copy_path = pair.copy_here if pair.copy_here is not None else find_in_some_ui(some_ui, pair.copy_in_some_ui or "")
+			source_path = dumps / pair.dump if pair.dump is not None else find_in_some_ui(some_ui, pair.kept_in_some_ui or "")
 		except LookupError as err:
 			print(f"::error title=Fixture not found ({pair.name})::{err}")
 			failures += 1
 			continue
-		dump = json.loads((dumps / pair.dump).read_text())
+		dump = json.loads(source_path.read_text())
+		if pair.dump is not None:
+			kept, remedy = "dump", f"Regenerate it from {pair.source} dump."
+		else:
+			kept, remedy = "file", f"The dump here is {pair.source} own file: copy that over, or land its change there first."
 		copy = json.loads(copy_path.read_text())
 		where = copy_path.relative_to(REPO_ROOT) if pair.copy_here is not None else f"some-ui/{copy_path.relative_to(some_ui)}"
 		found = differences(dump, copy)
 		for difference in found:
 			key = (pair.name, difference)
 			seen.add(key)
-			if key in KNOWN:
-				print(f"::warning title=Known fixture difference ({pair.name})::{where} {difference}. {KNOWN[key]}")
+			if key in known:
+				print(f"::warning title=Known fixture difference ({pair.name})::{where} {difference}. {known[key]}")
 			else:
-				print(f"::error title=Fixture differs ({pair.name})::{where} {difference}. Regenerate it from {pair.source} dump.")
+				print(f"::error title=Fixture differs ({pair.name})::{where} {difference}. {remedy}")
 				failures += 1
 		if not found:
-			print(f"{pair.name}: {where} matches {pair.source} dump")
-	for key, why in KNOWN.items():
+			print(f"{pair.name}: {where} matches {pair.source} {kept}")
+	for key, why in known.items():
 		if key not in seen:
 			print(f"::error title=Known difference is gone ({key[0]})::{key[1]} no longer occurs ({why}). Delete it from KNOWN in scripts/check_client_fixtures.py.")
 			failures += 1
@@ -194,7 +216,25 @@ def self_test() -> None:
 	assert differences({"x": [1, 2]}, {"x": [1]}) == ["/x: 2 items in the dump, 1 in the copy"]
 	assert differences({"x": 1}, {"x": 1.0}) == ["/x: 1 in the dump, 1.0 in the copy"]
 	assert differences({"x": None}, {"x": False}) == ["/x: null in the dump, false in the copy"]
+	kept_as_a_file_is_compared()
 	print("self-test passed")
+
+
+def kept_as_a_file_is_compared() -> None:
+	"""The played fixture against a some-ui that has it, has another, or has none."""
+	pairs = tuple(pair for pair in PAIRS if pair.name == "what was played")
+	assert len(pairs) == 1 and pairs[0].copy_here is not None
+	ours = json.loads(pairs[0].copy_here.read_text())
+	for theirs, fails, says in ((ours, 0, "matches some-ui's file"), (ours[1:], 1, "Fixture differs"), (None, 1, "Fixture not found")):
+		with tempfile.TemporaryDirectory() as tree, contextlib.redirect_stdout(io.StringIO()) as said:
+			some_ui = Path(tree)
+			subprocess.run(["git", "init", "-q", tree], check=True)
+			if theirs is not None:
+				(some_ui / "moved").mkdir()
+				(some_ui / "moved" / "played.fixture.json").write_text(json.dumps(theirs))
+				subprocess.run(["git", "-C", tree, "add", "."], check=True)
+			assert check(some_ui, some_ui / "no-dumps", pairs, {}) == fails
+		assert says in said.getvalue()
 
 
 def main() -> int:
