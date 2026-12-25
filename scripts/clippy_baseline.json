@@ -1720,11 +1720,6 @@
     }
   },
   "crates/some-transport/src/inmem/transport.rs": {
-    "clippy::cast_lossless": {
-      "fn broadcast": {
-        ".map(|res| res.is_some() as usize)": 1
-      }
-    },
     "clippy::disallowed_macros": {
       "fn send_to_subject": {
         "Err(TransportError::InvalidOperation(format!( \"broadcast is not supported on this transport (async_broadcast channel only!\" )))": 1
@@ -1914,63 +1909,8 @@
       "fn channel_subject": {
         "format!(\"channel.{connection_key}\")": 1
       },
-      "fn test_broadcast": {
-        "println!(\"Skipping test: NATS not available\");": 1
-      },
-      "fn test_channel_isolation": {
-        "println!(\"Skipping test: NATS not available\");": 1
-      },
-      "fn test_client_getter": {
-        "println!(\"Skipping test: NATS not available\");": 1
-      },
-      "fn test_clone_transport": {
-        "println!(\"Skipping test: NATS not available\");": 1
-      },
       "fn test_concurrent_sends": {
-        "message: format!(\"Message {}\", i),": 1,
-        "println!(\"Skipping test: NATS not available\");": 1
-      },
-      "fn test_connect": {
-        "println!(\"Skipping test: NATS not available\");": 1
-      },
-      "fn test_connect_pooled": {
-        "println!(\"Skipping test: NATS not available\");": 1
-      },
-      "fn test_connect_pooled_with_receiver": {
-        "println!(\"Skipping test: NATS not available\");": 1
-      },
-      "fn test_connect_with_receiver": {
-        "println!(\"Skipping test: NATS not available\");": 1
-      },
-      "fn test_from_client": {
-        "println!(\"Skipping test: NATS not available\");": 1
-      },
-      "fn test_is_closed": {
-        "println!(\"Skipping test: NATS not available\");": 1
-      },
-      "fn test_multiple_channels": {
-        "println!(\"Skipping test: NATS not available\");": 1
-      },
-      "fn test_new_transport": {
-        "println!(\"Skipping test: NATS not available\");": 1
-      },
-      "fn test_open_and_close_channel": {
-        "println!(\"Skipping test: NATS not available\");": 1
-      },
-      "fn test_send_and_receive": {
-        "println!(\"Skipping test: NATS not available\");": 1
-      },
-      "fn test_send_multiple_messages": {
-        "println!(\"Skipping test: NATS not available\");": 1
-      },
-      "fn test_subscribe": {
-        "println!(\"Skipping test: NATS not available\");": 1
-      },
-      "fn test_total_receivers": {
-        "println!(\"Skipping test: NATS not available\");": 1
-      },
-      "fn test_with_receiver": {
-        "println!(\"Skipping test: NATS not available\");": 1
+        "message: format!(\"Message {}\", i),": 1
       }
     },
     "clippy::doc_markdown": {
@@ -1991,10 +1931,6 @@
       "fn subscribe_to_subject": {
         "let subscription = self.client.subscribe(subject.to_owned()).await.expect(\"Failed to subscribe to broadcast\");": 1
       },
-      "fn test_broadcast": {
-        "let received1 = timeout(Duration::from_secs(2), r1.recv()).await.expect(\"Timeout on r1\").expect(\"Failed to receive on r1\");": 1,
-        "let received2 = timeout(Duration::from_secs(2), r2.recv()).await.expect(\"Timeout on r2\").expect(\"Failed to receive on r2\");": 1
-      },
       "fn test_channel_isolation": {
         "let received1 = timeout(Duration::from_secs(2), r1.recv()).await.expect(\"Timeout on r1\").expect(\"Failed to receive on r1\");": 1,
         "let received2 = timeout(Duration::from_secs(2), r2.recv()).await.expect(\"Timeout on r2\").expect(\"Failed to receive on r2\");": 1
@@ -2002,22 +1938,10 @@
       "fn test_concurrent_sends": {
         "let msg = timeout(Duration::from_secs(2), receiver.recv()).await.expect(\"Timeout\").expect(\"Failed to receive\");": 1
       },
-      "fn test_connect_pooled_with_receiver": {
-        "let received = timeout(Duration::from_secs(2), receiver.recv()).await.expect(\"Timeout\").expect(\"Failed to receive\");": 1
-      },
-      "fn test_connect_with_receiver": {
-        "let received = timeout(Duration::from_secs(2), receiver.recv()).await.expect(\"Timeout\").expect(\"Failed to receive\");": 1
-      },
       "fn test_send_and_receive": {
         "let received = timeout(Duration::from_secs(2), receiver.recv()) .await .expect(\"Timeout waiting for message\") .expect(\"Failed to receive message\");": 1
       },
       "fn test_send_multiple_messages": {
-        "let received = timeout(Duration::from_secs(2), receiver.recv()).await.expect(\"Timeout\").expect(\"Failed to receive\");": 1
-      },
-      "fn test_subscribe": {
-        "let received = timeout(Duration::from_secs(2), receiver.recv()).await.expect(\"Timeout\").expect(\"Failed to receive\");": 1
-      },
-      "fn test_with_receiver": {
         "let received = timeout(Duration::from_secs(2), receiver.recv()).await.expect(\"Timeout\").expect(\"Failed to receive\");": 1
       }
     },
@@ -2052,22 +1976,10 @@
       }
     },
     "clippy::similar_names": {
-      "fn test_connect_pooled_with_receiver": {
-        "let received = timeout(Duration::from_secs(2), receiver.recv()).await.expect(\"Timeout\").expect(\"Failed to receive\");": 1
-      },
-      "fn test_connect_with_receiver": {
-        "let received = timeout(Duration::from_secs(2), receiver.recv()).await.expect(\"Timeout\").expect(\"Failed to receive\");": 1
-      },
       "fn test_send_and_receive": {
         "let received = timeout(Duration::from_secs(2), receiver.recv())": 1
       },
       "fn test_send_multiple_messages": {
-        "let received = timeout(Duration::from_secs(2), receiver.recv()).await.expect(\"Timeout\").expect(\"Failed to receive\");": 1
-      },
-      "fn test_subscribe": {
-        "let received = timeout(Duration::from_secs(2), receiver.recv()).await.expect(\"Timeout\").expect(\"Failed to receive\");": 1
-      },
-      "fn test_with_receiver": {
         "let received = timeout(Duration::from_secs(2), receiver.recv()).await.expect(\"Timeout\").expect(\"Failed to receive\");": 1
       }
     },
