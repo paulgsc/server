@@ -1440,6 +1440,11 @@ mod tests {
 		inputs.runs = vec![run(1, "yesterday", &[base])];
 		assert!(since(&inputs).is_some(), "a record that does not read");
 		assert_eq!(index(&inputs, "2026-12-26T18:00:00.000Z")["skipped"], json!(["run-reflections-1.json"]));
+		let mut other = run(1, "2026-12-25T17:00:00.000Z", &[base]);
+		other.body = String::from_utf8(other.body).unwrap().replace("routine-run/1", "routine-run/2").into_bytes();
+		inputs.runs = vec![other];
+		assert!(since(&inputs).is_some(), "a record of another schema");
+		assert_eq!(index(&inputs, "2026-12-26T18:00:00.000Z")["skipped"], json!(["run-reflections-1.json"]));
 		inputs.runs.push(run(2, "2026-12-25T17:00:00.000Z", &[base]));
 		assert_eq!(since(&inputs), None);
 	}
