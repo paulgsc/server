@@ -15,7 +15,7 @@ edition.workspace = true
 chrono = { workspace = true }
 serde = { workspace = true, features = ["derive"] }
 sqlx = { workspace = true, features = [
-  "runtime-tokio-native-tls",
+  "runtime-tokio",
   "sqlite",
   "uuid",
   "time",

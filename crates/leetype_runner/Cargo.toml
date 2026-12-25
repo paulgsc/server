@@ -17,7 +17,7 @@ leetype_round_repo = { workspace = true }
 rust_runner = { workspace = true }
 serde = { workspace = true, features = ["derive"] }
 serde_json = { workspace = true }
-sqlx = { workspace = true, features = ["runtime-tokio-native-tls", "sqlite"] }
+sqlx = { workspace = true, features = ["runtime-tokio", "sqlite"] }
 # A fresh directory per round, removed when the round is done.
 tempfile = { workspace = true }
 

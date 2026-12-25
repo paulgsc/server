@@ -25,7 +25,7 @@
     llvmPackages.libclang
     llvmPackages.bintools
     cmake
-    sqlx-cli # need this in ci as well for migrations and prepare (0.8.6, see flake.nix)
+    sqlx-cli # need this in ci as well for migrations and prepare (0.9.1, see flake.nix)
     sqlite # need this in ci as well for migrations and prepare
   ];
 

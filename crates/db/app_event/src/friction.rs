@@ -192,13 +192,15 @@ pub async fn friction(conn: &mut SqliteConnection, subject: &str, week: IsoWeek,
 	let measured_days = first.map_or(0, |first| edges.iter().filter(|(_, end)| first < end.as_str()).count());
 	let days = serde_json::to_value(&edges).map(|json| json.to_string()).map_err(|_| EventError::Unreadable)?;
 
+	// CROSS JOIN: `SQLite` never reorders one. Left to choose, 3.54.1 reads every
+	// engagement event of the subject's and tries each day on it.
 	let opened = sqlx::query_as!(
 		Opened,
 		r#"SELECT pipeline AS "pipeline!: String", affordance AS "affordance!: String", surface AS "surface!: String",
 			COUNT(DISTINCT day) AS "days!: i64"
 		FROM (SELECT d.key AS day, json_extract(e.body, '$.pipeline') AS pipeline, json_extract(e.body, '$.affordance') AS affordance,
 				json_extract(e.body, '$.surface') AS surface
-			FROM json_each(?2) AS d JOIN app_event AS e
+			FROM json_each(?2) AS d CROSS JOIN app_event AS e
 				ON e.subject_id = ?1 AND e.family = 'engagement'
 				AND e.at >= json_extract(d.value, '$[0]') AND e.at < json_extract(d.value, '$[1]')
 			WHERE json_extract(e.body, '$.kind') IN ('offered', 'taken'))
@@ -332,6 +334,32 @@ async fn places(conn: &mut SqliteConnection, subject: &str, from: &str, to: &str
 #[cfg(test)]
 mod tests {
 	use super::{day_edges, median, IsoWeek};
+
+	static MIGRATOR: sqlx::migrate::Migrator = sqlx::migrate!("../../../migrations");
+
+	/// "Bounded", above: each day is a range of the index, whatever this
+	/// `SQLite`'s planner would rather do.
+	#[tokio::test]
+	async fn opened_reads_only_the_days_it_counts() {
+		let source = include_str!("friction.rs");
+		let from = source.find("r#\"SELECT pipeline").unwrap() + "r#\"".len();
+		let sql = &source[from..from + source[from..].find("\"#,").unwrap()];
+		assert!(sql.contains("json_each(?2)") && sql.ends_with("ORDER BY pipeline, affordance, surface"), "{sql}");
+		let pool = sqlx::sqlite::SqlitePoolOptions::new().max_connections(1).connect("sqlite::memory:").await.unwrap();
+		MIGRATOR.run(&pool).await.unwrap();
+		// Safe: `sql` is cut from this file.
+		let plan: Vec<(i64, i64, i64, String)> = sqlx::query_as(sqlx::AssertSqlSafe(["EXPLAIN QUERY PLAN ", sql].concat()))
+			.bind("p")
+			.bind("[]")
+			.fetch_all(&pool)
+			.await
+			.unwrap();
+		let steps: Vec<&str> = plan.iter().map(|(_, _, _, step)| step.as_str()).collect();
+		assert!(
+			steps.iter().any(|step| step.contains("app_event_by_family (subject_id=? AND family=? AND at>? AND at<?)")),
+			"{steps:?}"
+		);
+	}
 
 	#[test]
 	fn the_window_is_the_28_owner_days_ending_with_the_week() {

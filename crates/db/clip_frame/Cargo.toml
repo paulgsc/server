@@ -15,7 +15,7 @@ edition.workspace = true
 hex = "0.4.3"
 sha2 = "0.10.9"
 sqlx = { workspace = true, features = [
-  "runtime-tokio-native-tls",
+  "runtime-tokio",
   "sqlite",
 ] }
 

@@ -21,7 +21,7 @@ runs:
       shell: bash
       run: |
         set -euo pipefail
-        expected="sqlx-cli 0.8.6"
+        expected="sqlx-cli 0.9.1"
         actual="$(nix develop .#ci --command sqlx --version)"
         if [[ "$actual" != "$expected" ]]; then
           echo "::error::devshell provides '$actual', expected '$expected' (see flake.nix nixpkgs-sqlx)"

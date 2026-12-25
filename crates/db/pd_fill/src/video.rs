@@ -222,10 +222,11 @@ mod tests {
 		assert_eq!(receipt(&mut conn, EPISODE, Step::Video).await.unwrap(), Some(made(Step::Video, 90)));
 		assert_eq!(let_go(&mut conn).await.unwrap(), [EPISODE]);
 		for table in ["pd_video_link", "pd_video_deletion"] {
+			// Safe, both: `table` is from a constant list.
 			let update = String::from("UPDATE ") + table + " SET youtube_id = 'bbbbbbbbbbb'";
-			assert!(sqlx::query(&update).execute(&mut *conn).await.is_err(), "{table} UPDATE");
+			assert!(sqlx::query(sqlx::AssertSqlSafe(update)).execute(&mut *conn).await.is_err(), "{table} UPDATE");
 			let delete = String::from("DELETE FROM ") + table;
-			assert!(sqlx::query(&delete).execute(&mut *conn).await.is_err(), "{table} DELETE");
+			assert!(sqlx::query(sqlx::AssertSqlSafe(delete)).execute(&mut *conn).await.is_err(), "{table} DELETE");
 		}
 	}
 }

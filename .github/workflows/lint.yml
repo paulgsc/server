@@ -401,7 +401,7 @@ jobs:
       # Same database setup as test.yml: `sqlx::query!` checks SQL against a
       # migrated schema at compile time, so clippy cannot build without it.
       - name: Install sqlx-cli
-        run: cargo install sqlx-cli --version 0.8.6 --locked --no-default-features --features sqlite
+        run: cargo install sqlx-cli --version 0.9.1 --locked --no-default-features --features sqlite
 
       - name: Create the database and run every crate's migrations
         run: |

@@ -241,7 +241,7 @@ mod tests {
 	}
 
 	/// Runs `sql` once per subject in `subjects`, binding the subject as `?1`.
-	async fn each(pool: &SqlitePool, subjects: &[&str], sql: &str) {
+	async fn each(pool: &SqlitePool, subjects: &[&str], sql: &'static str) {
 		for subject in subjects {
 			sqlx::query(sql).bind(subject).execute(pool).await.unwrap();
 		}

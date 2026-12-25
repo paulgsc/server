@@ -529,8 +529,9 @@ async fn the_second_copy_compares_every_append_only_table_of_the_accounts() {
 	let pool = migrated().await;
 	let mut asked: Vec<String> = sqlx::query_scalar(ROWS).fetch_all(&pool).await.unwrap();
 	let how_many = asked.pop().unwrap();
+	// Safe: rows.sql writes these queries, from the schema the migrations made.
 	assert_eq!(
-		sqlx::query_scalar::<_, String>(&how_many).fetch_one(&pool).await.unwrap(),
+		sqlx::query_scalar::<_, String>(sqlx::AssertSqlSafe(how_many.as_str())).fetch_one(&pool).await.unwrap(),
 		"~0",
 		"the last says how many rows there are"
 	);
@@ -545,7 +546,8 @@ async fn the_second_copy_compares_every_append_only_table_of_the_accounts() {
 		.collect();
 	assert_eq!(compared, expected);
 	for ask in &asked {
-		sqlx::query(ask).fetch_all(&pool).await.unwrap();
+		// Safe: as above.
+		sqlx::query(sqlx::AssertSqlSafe(ask.as_str())).fetch_all(&pool).await.unwrap();
 		assert_eq!(how_many.matches(&["\"", &table_of(ask), "\""].concat()).count(), 1, "{ask} is counted once");
 	}
 	// A row production code deletes from one is accounted for only by the

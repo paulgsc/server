@@ -1505,8 +1505,12 @@ mod tests {
 		Ok(change)
 	}
 
-	async fn rows(pool: &SqlitePool, table: &str) -> i64 {
-		sqlx::query_scalar(&(String::from("SELECT COUNT(*) FROM ") + table)).fetch_one(pool).await.unwrap()
+	async fn rows(pool: &SqlitePool, table: &'static str) -> i64 {
+		// Safe: `'static`, so `table` is a name this file writes.
+		sqlx::query_scalar(sqlx::AssertSqlSafe(String::from("SELECT COUNT(*) FROM ") + table))
+			.fetch_one(pool)
+			.await
+			.unwrap()
 	}
 
 	#[tokio::test]
@@ -1692,7 +1696,8 @@ mod tests {
 		}
 		sqlx::query("DELETE FROM account WHERE subject_id = ?1").bind(A).execute(&pool).await.unwrap();
 		for table in ["voice_note", "voice_note_audio", "game_bite"] {
-			let left: Vec<String> = sqlx::query_scalar(&(String::from("SELECT DISTINCT subject_id FROM ") + table))
+			// Safe: `table` is from the list above.
+			let left: Vec<String> = sqlx::query_scalar(sqlx::AssertSqlSafe(String::from("SELECT DISTINCT subject_id FROM ") + table))
 				.fetch_all(&pool)
 				.await
 				.unwrap();
@@ -2195,11 +2200,15 @@ mod tests {
 					+ ", '"
 					+ how + "', 0, 'light', 1, '', 'then')"
 			};
+		// Safe, both: every part is written in this test.
 		for how in ["offered", "just-happened", "every-scenario"] {
-			assert!(sqlx::query(&insert("b", "NULL", how)).execute(&pool).await.is_err(), "{how}: a scenario unless said first");
+			assert!(
+				sqlx::query(sqlx::AssertSqlSafe(insert("b", "NULL", how))).execute(&pool).await.is_err(),
+				"{how}: a scenario unless said first"
+			);
 		}
 		for (id, scenario, why) in [("picked", "'in.x'", "said first, then picked"), ("left", "NULL", "said first, left for later")] {
-			assert!(sqlx::query(&insert(id, scenario, "said-first")).execute(&pool).await.is_ok(), "{why}");
+			assert!(sqlx::query(sqlx::AssertSqlSafe(insert(id, scenario, "said-first"))).execute(&pool).await.is_ok(), "{why}");
 		}
 	}
 
@@ -2222,12 +2231,13 @@ mod tests {
 			"(?1, 'old1', NULL, 'said-first', NULL, 'strip one', NULL, 0, 'then', NULL, 'light', 1)",
 			"(?1, 'old2', 'in.x', 'offered', 3, 'strip two', 'line', 1, 'later', -20, 'full', 2)",
 		] {
-			sqlx::query(
-				&(String::from(
+			// Safe: `values` is from the list above.
+			sqlx::query(sqlx::AssertSqlSafe(
+				String::from(
 					"INSERT INTO game_bite (subject_id, note_id, scenario_id, how, offer_seq, live_strip, context_line, watching,
 					 started_at, clock_offset_ms, mode, catalog_version) VALUES ",
-				) + values),
-			)
+				) + values,
+			))
 			.bind(A)
 			.execute(&pool)
 			.await
@@ -3006,7 +3016,7 @@ mod tests {
 		// own: the precedent the rebuild is held to, not this migration's down.
 		let original = SqlitePoolOptions::new().max_connections(1).connect("sqlite::memory:").await.unwrap();
 		for migration in MIGRATOR.iter().filter(|migration| migration.version <= HUNCH && migration.migration_type.is_up_migration()) {
-			sqlx::raw_sql(&migration.sql).execute(&original).await.unwrap();
+			sqlx::raw_sql(migration.sql.clone()).execute(&original).await.unwrap();
 		}
 		let original = note_schema(&original).await;
 		assert_eq!(before, original, "down restores what the earlier migrations made");

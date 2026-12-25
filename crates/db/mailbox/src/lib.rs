@@ -2322,10 +2322,13 @@ async fn held_lessons(conn: &mut SqliteConnection, subject: &str, folder: &str) 
 /// `subject`'s files filed in `folder` that the mailbox took as home filed
 /// them (`added` or `unchanged`) and home has not archived, by name, each
 /// with when the mailbox first took it.
+///
+/// `!`: both columns are NOT NULL, which sqlx 0.9 does not see past the GROUP
+/// BY. (A NULL would be read as empty: only the schema rules it out.)
 async fn taken_live(conn: &mut SqliteConnection, subject: &str, folder: &str) -> Result<Vec<TakenFile>, MailboxError> {
 	let files = sqlx::query_as!(
 		TakenFile,
-		r#"SELECT filed.name, filed.body, MIN(handed.handed_at) AS "handed_at!: String"
+		r#"SELECT filed.name AS "name!", filed.body AS "body!", MIN(handed.handed_at) AS "handed_at!: String"
 		   FROM mailbox_outgoing AS filed
 		   JOIN mailbox_handed AS handed
 		     ON handed.subject_id = filed.subject_id AND handed.folder = filed.folder AND handed.name = filed.name
@@ -2593,7 +2596,10 @@ mod tests {
 			("mailbox_leetype_log", "n"),
 			("mailbox_archive_answer", "name"),
 		] {
-			let update = sqlx::query(&(String::from("UPDATE ") + table + " SET " + column + " = 2")).execute(&pool).await;
+			// Safe: both names are from the list above.
+			let update = sqlx::query(sqlx::AssertSqlSafe(String::from("UPDATE ") + table + " SET " + column + " = 2"))
+				.execute(&pool)
+				.await;
 			assert!(update.unwrap_err().to_string().contains("append-only"), "{table}");
 		}
 	}
@@ -2702,7 +2708,11 @@ mod tests {
 			"mailbox_transcript",
 			"mailbox_leetype_log",
 		] {
-			let left: Vec<String> = sqlx::query_scalar(&(String::from("SELECT subject_id FROM ") + table)).fetch_all(&pool).await.unwrap();
+			// Safe: `table` is from the list above.
+			let left: Vec<String> = sqlx::query_scalar(sqlx::AssertSqlSafe(String::from("SELECT subject_id FROM ") + table))
+				.fetch_all(&pool)
+				.await
+				.unwrap();
 			assert_eq!(left, [B], "{table}: A's rows went with A's account, B's stayed");
 		}
 	}
