@@ -603,9 +603,10 @@ mod tests {
 		assert_eq!(left, 0);
 	}
 
-	/// The histories both sides are held to, byte for byte the file
-	/// paulgsc/some-ui keeps as `play/__tests__/played.fixture.json`: what to
-	/// put, in order, and what home must answer then.
+	/// The histories both sides are held to: what to put, in order, and what
+	/// home must answer then. A copy of the file paulgsc/some-ui keeps as
+	/// `play/__tests__/played.fixture.json`, held to it by
+	/// `scripts/check_client_fixtures.py`.
 	#[tokio::test]
 	async fn what_was_played_is_what_the_phone_works_out_too() {
 		#[derive(serde::Deserialize)]

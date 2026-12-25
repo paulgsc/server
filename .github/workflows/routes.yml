@@ -18,7 +18,8 @@
 #               file_host, started here: a response that no longer matches
 #               what the client expects;
 #             - `scripts/check_client_fixtures.py`: a fixture either repo keeps
-#               of the other's output that no longer matches a fresh dump.
+#               of the other's output that no longer matches a fresh dump,
+#               or the file itself where the other keeps it as one.
 #             Each fails here, on the PR that caused it. When the break is
 #             intended, label the PR `client-breaking-route`: the checks still
 #             run and report, but no longer fail, and the matching some-ui
@@ -314,7 +315,8 @@ jobs:
         run: pnpm --filter @some-ui/contract-harness contract --base-url http://127.0.0.1:3000 --include-mutations
 
       # some-ui's dumps against this repo's copies, and this PR's dumps against
-      # some-ui's copies. See the script for the differences it knows about.
+      # some-ui's copies; and one file some-ui keeps, with no dump. See the script
+      # for the differences it knows about.
       - name: Fixtures each repo keeps of the other
         continue-on-error: ${{ contains(github.event.pull_request.labels.*.name, 'client-breaking-route') }}
         run: |
