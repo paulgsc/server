@@ -3,7 +3,7 @@
 //!
 //! **What it holds of the person:** nothing they said or did. The app's
 //! build, and counts by names from the code: how many records of each kind
-//! wait or were refused, which stores refused a write, which permissions are
+//! wait or were refused, what the phone couldn't keep, which permissions are
 //! off, how many failures the app has counted. [`parse`] refuses any other
 //! field, so a word, an id or a title has nowhere to go (docs/identity.md
 //! invariant 44).
@@ -40,9 +40,8 @@ const MAX_USED_PERCENT: u32 = 1_000;
 
 /// What a phone may count as waiting or refused. That is `HOME_KINDS`' keys
 /// (paulgsc/some-ui `apps/www/src/lib/home-link/kinds.ts`) but `voiceNotes`,
-/// which is counted by what each was said for ([`is_kind`]), plus two that
-/// table lacks: `sessionNotes`, which joins it with paulgsc/some-ui#4398, and
-/// `hunches`, the shop's that wait for `POST /phrases/lookup`. No phone
+/// which is counted by what each was said for ([`is_kind`]), plus one that
+/// table lacks: `hunches`, the shop's that wait for `POST /phrases/lookup`. No phone
 /// reports `conversations`, `feedVideos` or `ideaLists`, of which it keeps
 /// none of its own, or `routineOpened`, which it can't tell home took.
 const KINDS: [&str; 28] = [
@@ -76,12 +75,15 @@ const KINDS: [&str; 28] = [
 	"workSpans",
 ];
 
-/// The stores that can refuse a write (paulgsc/some-ui
-/// `packages/intent-kit/src/not-kept.ts`).
-const NOT_KEPT: [&str; 14] = [
+/// What a phone can say it didn't keep (paulgsc/some-ui
+/// `packages/intent-kit/src/not-kept.ts`). A take is `take` whichever screen
+/// it was said on: the phone names no screen here, and most screens' names
+/// hold a dot, for which home would refuse the report ([`is_name`]).
+const NOT_KEPT: [&str; 16] = [
 	"choice",
 	"drama",
 	"dramaReview",
+	"gameBite",
 	"homeAddress",
 	"opened",
 	"readAloud",
@@ -90,6 +92,7 @@ const NOT_KEPT: [&str; 14] = [
 	"stopLapsed",
 	"stopLeft",
 	"stopReason",
+	"take",
 	"typingSpeed",
 	"usage",
 	"welcome",
@@ -137,7 +140,7 @@ struct Room {
 	/// How much of the app's own store is used; past its budget, over 100.
 	#[serde(deserialize_with = "present")]
 	used_percent: Option<u32>,
-	/// What a write was refused for since the app opened.
+	/// What the phone couldn't keep since the app opened.
 	not_kept: BTreeSet<String>,
 }
 
@@ -355,7 +358,7 @@ mod tests {
 			"waiting": { "voiceNotes:studio": 3, "clock": 1 },
 			"refused": { "appEvents": 2 },
 			"uncounted": ["voiceNotes:soundbite"],
-			"room": { "usedPercent": 110, "notKept": ["usage"] },
+			"room": { "usedPercent": 110, "notKept": ["gameBite", "take", "usage"] },
 			"off": ["microphone"],
 			"failures": { "unreachable": 40 }
 		})

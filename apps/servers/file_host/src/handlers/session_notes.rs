@@ -13,7 +13,8 @@
 //!
 //! **No other caller.** [`put_note`] is the only caller of
 //! `session_note_repo::put` and [`get_notes`] of `::after`: nothing hands a
-//! note to the Jobs mailbox or a routine (docs/identity.md, invariant 43).
+//! note to the Jobs mailbox or a routine (docs/identity.md, invariant 43;
+//! `no_other_code_reads_or_hands_on_a_note`).
 
 use crate::subject::Paired;
 use crate::FileHostError;
@@ -294,5 +295,131 @@ mod tests {
 		assert_eq!(call(&app, Method::PUT, &path, Some(&phone), &answers("right").to_string()).await.0, StatusCode::CONFLICT);
 		let rows: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM session_note").fetch_one(&pool).await.unwrap();
 		assert_eq!(rows, 1, "nothing refused was written");
+	}
+
+	/// The files that name the table, the crate or these modules, and how
+	/// often: the crate as often as it likes, each other exactly so. A new
+	/// reader names one of them once more, wherever it is.
+	const NAMED: [(&str, Option<usize>); 11] = [
+		("crates/db/session_note/src/lib.rs", None),
+		("crates/db/session_note/src/tests.rs", None),
+		// These handlers, their tests left out, and their routes.
+		(THIS, Some(10)),
+		("apps/servers/file_host/src/routes/session_notes.rs", Some(5)),
+		// The modules, and the route in the list of all.
+		("apps/servers/file_host/src/handlers/mod.rs", Some(1)),
+		("apps/servers/file_host/src/routes/mod.rs", Some(1)),
+		("apps/servers/file_host/src/routes/inventory.rs", Some(3)),
+		// The table by its name alone: its lifecycle, its ceiling, what is
+		// the account's, and a row for the test of an account's deletion.
+		("apps/servers/file_host/src/lifecycle.rs", Some(1)),
+		("apps/servers/file_host/src/storage.rs", Some(1)),
+		("apps/servers/file_host/src/subject.rs", Some(1)),
+		("apps/servers/file_host/src/handlers/auth.rs", Some(1)),
+	];
+	const THIS: &str = "apps/servers/file_host/src/handlers/session_notes.rs";
+
+	/// Where `sources` (a path in the repository, and the text) name it other
+	/// than as [`NAMED`] says.
+	fn strays(sources: &[(String, String)]) -> Vec<String> {
+		let mut found = Vec::new();
+		for (path, text) in sources {
+			let text = if path == THIS { text.split("#[cfg(test)]").next().unwrap() } else { text };
+			let names = text.to_lowercase().matches("session_note").count();
+			let may = NAMED.iter().find(|(file, _)| file == path).map_or(Some(0), |(_, may)| *may);
+			if let Some(may) = may.filter(|may| *may != names) {
+				found.push([path.as_str(), " names it ", &names.to_string(), " times, not ", &may.to_string()].concat());
+			}
+		}
+		found
+	}
+
+	/// The owner's answers at a session's end may be at home and never go on
+	/// from there (docs/identity.md, invariant 43): only the two handlers here
+	/// read or write a note, and no migration, view or trigger hands one to
+	/// another table.
+	#[tokio::test]
+	async fn no_other_code_reads_or_hands_on_a_note() {
+		let repo = std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../../.."));
+		let mut files = Vec::new();
+		for root in ["apps", "crates"] {
+			crate::lifecycle::rust_files(&repo.join(root), &mut files);
+		}
+		let sources: Vec<(String, String)> = files
+			.iter()
+			.map(|file| {
+				let path = file.strip_prefix(repo).unwrap().to_string_lossy().into_owned();
+				(path, std::fs::read_to_string(file).unwrap())
+			})
+			.collect();
+		for (file, _) in NAMED {
+			assert!(sources.iter().any(|(path, _)| path == file), "{file} was not read");
+		}
+		assert_eq!(
+			strays(&sources),
+			Vec::<String>::new(),
+			"if a note would be read or handed on, raise it first (docs/identity.md, invariant 43); if this only lists the table, or adds a test's row or a comment, say so in `NAMED`"
+		);
+
+		// One that did would be found: in a file of its own, and beside what
+		// each listed one says.
+		let planted = |path: &str, line: &str| {
+			let text = sources.iter().find(|(file, _)| file == path).map_or("", |(_, text)| text);
+			strays(&[(String::from(path), [line, "\n", text].concat())]).len()
+		};
+		for line in ["SELECT body FROM Session_Note", "use session_note_repo as notes;", "use session_note_repo::after;"] {
+			assert_eq!(planted("apps/servers/file_host/src/mailbox/pass.rs", line), 1, "{line}");
+			for (file, _) in NAMED.iter().filter(|(_, may)| may.is_some()) {
+				assert_eq!(planted(file, line), 1, "{file}: {line}");
+			}
+		}
+
+		// Nor does a migration copy the rows to another table, past the one
+		// that made this one; a comment may name it.
+		let mut named: Vec<String> = Vec::new();
+		for entry in std::fs::read_dir(repo.join("migrations")).unwrap() {
+			let path = entry.unwrap().path();
+			let name = path.file_name().unwrap().to_string_lossy().into_owned();
+			let sql = std::fs::read_to_string(&path).unwrap().to_lowercase();
+			let says = sql.lines().any(|line| line.split("--").next().unwrap().contains("session_note"));
+			if name.ends_with(".up.sql") && says {
+				named.push(name);
+			}
+		}
+		assert_eq!(
+			named,
+			["20261223000200_create_session_note.up.sql"],
+			"a migration that copies the notes hands them on where no code names them"
+		);
+
+		// Nor a view or a trigger: what names the table in the database is its
+		// own two triggers, each its one statement.
+		let pool = state().await.pool;
+		let hands: Vec<(String, String)> =
+			sqlx::query_as("SELECT name, lower(sql) FROM sqlite_master WHERE type IN ('view', 'trigger') AND instr(lower(sql), 'session_note') > 0 ORDER BY name")
+				.fetch_all(&pool)
+				.await
+				.unwrap();
+		let hands: Vec<(&str, String)> = hands
+			.iter()
+			.map(|(name, sql)| {
+				let does = sql.split_once("begin").map_or("", |(_, does)| does);
+				(name.as_str(), does.split_whitespace().collect::<Vec<_>>().join(" "))
+			})
+			.collect();
+		assert_eq!(
+			hands,
+			[
+				(
+					"session_note_is_append_only",
+					String::from("select raise(abort, 'session_note is append-only: write a new revision'); end")
+				),
+				(
+					"session_note_leaves_with_account",
+					String::from("delete from session_note where subject_id = old.subject_id; end")
+				),
+			],
+			"another view or trigger, or more in one of these, could hand a note on where no code names it"
+		);
 	}
 }

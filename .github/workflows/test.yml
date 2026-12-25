@@ -98,6 +98,14 @@ jobs:
     if: needs.determine_jobs.outputs.rust == 'true'
     env:
       DATABASE_URL: sqlite://${{ github.workspace }}/test.db
+      # No debug info: a third less time building the tests, on one 4-core machine
+      # (334 s to 214), partly because the check and the tests then share their
+      # build of SQLite. It costs the files, lines and inlined frames of a
+      # backtrace; a panic and a failed assertion still name their file and line.
+      # To have them back for one run, set this to line-tables-only and
+      # RUST_BACKTRACE to 1 on the branch; a build on your own machine keeps them
+      # anyway.
+      CARGO_PROFILE_DEV_DEBUG: 0
     # For some-transport's tests alone (#1751): the image home runs, by digest.
     services:
       nats:
