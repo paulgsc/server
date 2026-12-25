@@ -1,5 +1,5 @@
 use crate::model::{LayoutMode, SessionOrigin, SessionRecord, SessionStatus};
-use sqlx::{FromRow, SqlitePool};
+use sqlx::{FromRow, SqliteConnection, SqlitePool};
 
 /// The row as `SQLite` hands it back.
 ///
@@ -798,13 +798,45 @@ impl SessionRepository {
 	/// matches nothing, and the caller sees `Ok(false)`, the same outcome as
 	/// an id that never existed.
 	///
+	/// It leaves a receipt in `session_deletion` ([`Self::let_go`]).
+	///
 	/// # Errors
-	/// Propagates any `sqlx` failure from the underlying statement.
+	/// Propagates any `sqlx` failure from the underlying statements.
 	pub async fn delete(&self, subject_id: &str, id: &str) -> Result<bool, SessionRepoError> {
+		let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await?;
+		let deleted = Self::let_go(&mut tx, subject_id, id).await?;
+		tx.commit().await?;
+		Ok(deleted > 0)
+	}
+
+	/// The one production delete of a session: its receipt first, then the
+	/// row, in the caller's transaction, so neither stands without the other.
+	/// The receipt says which session and when, nothing of what was in it, and
+	/// is written only for a row that is there and is this subject's. Returns
+	/// how many rows went.
+	///
+	/// The second copy of the database reads a session gone with no receipt as
+	/// lost, and keeps an older copy for it (docs/database-copy.md).
+	async fn let_go(tx: &mut SqliteConnection, subject_id: &str, id: &str) -> Result<u64, SessionRepoError> {
+		// Made anew and deleted again within a millisecond, one receipt says both.
+		sqlx::query!(
+			r#"
+			INSERT INTO session_deletion (subject_id, session_id, deleted_at)
+			SELECT subject_id, id, strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
+			FROM sessions
+			WHERE id = ? AND subject_id = ?
+			ON CONFLICT DO NOTHING
+			"#,
+			id,
+			subject_id,
+		)
+		.execute(&mut *tx)
+		.await?;
+
 		let result = sqlx::query!("DELETE FROM sessions WHERE id = ? AND subject_id = ?", id, subject_id)
-			.execute(&self.pool)
+			.execute(&mut *tx)
 			.await?;
-		Ok(result.rows_affected() > 0)
+		Ok(result.rows_affected())
 	}
 
 	/// Remove several **owned by this subject**, in one transaction so a
@@ -812,19 +844,17 @@ impl SessionRepository {
 	///
 	/// A foreign id among `ids` is skipped, not deleted, and does not count
 	/// toward the returned total — the same scoping as [`Self::delete`],
-	/// applied per row.
+	/// applied per row. Each one deleted leaves its receipt
+	/// ([`Self::let_go`]).
 	///
 	/// # Errors
 	/// Propagates any `sqlx` failure from the underlying statements.
 	pub async fn delete_many(&self, subject_id: &str, ids: &[String]) -> Result<u64, SessionRepoError> {
-		let mut tx = self.pool.begin().await?;
+		let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await?;
 		let mut deleted = 0_u64;
 
 		for id in ids {
-			deleted += sqlx::query!("DELETE FROM sessions WHERE id = ? AND subject_id = ?", id, subject_id)
-				.execute(&mut *tx)
-				.await?
-				.rows_affected();
+			deleted += Self::let_go(&mut tx, subject_id, id).await?;
 		}
 
 		tx.commit().await?;
@@ -1072,6 +1102,70 @@ mod tests {
 			repo.get("subject-b", "session-b").await.expect("query should not fail").is_some(),
 			"subject-b's session must survive"
 		);
+	}
+
+	/// Whose session, and which, of every receipt.
+	async fn receipts(repo: &SessionRepository) -> Vec<(String, String)> {
+		sqlx::query_as("SELECT subject_id, session_id FROM session_deletion ORDER BY session_id")
+			.fetch_all(&repo.pool)
+			.await
+			.unwrap()
+	}
+
+	/// A session gone with no receipt reads as lost (docs/database-copy.md),
+	/// and a receipt for one still there would hide that it is lost later.
+	#[tokio::test]
+	async fn every_delete_leaves_a_receipt_and_only_for_what_went() {
+		let repo = SessionRepository::new(pool().await);
+		for id in ["a", "b", "c", "kept"] {
+			repo.upsert("subject-a", &fixture(id)).await.unwrap();
+		}
+		repo.upsert("subject-b", &fixture("theirs")).await.unwrap();
+
+		assert!(!repo.delete("subject-a", "theirs").await.unwrap());
+		assert!(!repo.delete("subject-a", "never").await.unwrap());
+		assert_eq!(receipts(&repo).await, [], "nothing went, so nothing says it did");
+
+		assert!(repo.delete("subject-a", "a").await.unwrap());
+		assert!(!repo.delete("subject-a", "a").await.unwrap(), "a delete sent again finds nothing");
+		let many = ["b", "c", "b", "theirs", "never"].map(str::to_owned);
+		assert_eq!(repo.delete_many("subject-a", &many).await.unwrap(), 2);
+		let of_a = |id: &str| ("subject-a".to_owned(), id.to_owned());
+		assert_eq!(receipts(&repo).await, [of_a("a"), of_a("b"), of_a("c")]);
+
+		let at: String = sqlx::query_scalar("SELECT deleted_at FROM session_deletion LIMIT 1").fetch_one(&repo.pool).await.unwrap();
+		assert!(at.len() == 24 && at.ends_with('Z') && at.as_bytes().get(10) == Some(&b'T'), "{at}");
+	}
+
+	/// Neither stands without the other: a receipt that can't be written
+	/// keeps the session.
+	#[tokio::test]
+	async fn a_session_whose_receipt_cannot_be_written_stays() {
+		let repo = SessionRepository::new(pool().await);
+		for id in ["a", "b"] {
+			repo.upsert("subject-a", &fixture(id)).await.unwrap();
+		}
+		sqlx::query("CREATE TRIGGER full BEFORE INSERT ON session_deletion WHEN NEW.session_id = 'b' BEGIN SELECT RAISE(ABORT, 'full'); END")
+			.execute(&repo.pool)
+			.await
+			.unwrap();
+		assert!(repo.delete("subject-a", "b").await.is_err());
+		assert!(repo.delete_many("subject-a", &["a".to_owned(), "b".to_owned()]).await.is_err());
+		assert_eq!(repo.list("subject-a").await.unwrap().len(), 2);
+		assert_eq!(receipts(&repo).await, []);
+	}
+
+	/// A create sent again after the delete makes the session anew
+	/// ([`SessionRepository::insert_if_absent`]): it can be deleted again.
+	#[tokio::test]
+	async fn a_session_made_anew_is_deleted_again() {
+		let repo = SessionRepository::new(pool().await);
+		for _ in 0..2 {
+			repo.insert_if_absent("subject-a", &fixture("a")).await.unwrap();
+			assert!(repo.delete("subject-a", "a").await.unwrap());
+		}
+		assert!(!receipts(&repo).await.is_empty());
+		assert!(repo.list("subject-a").await.unwrap().is_empty());
 	}
 
 	/// A `materialize_provisioned_session`-shaped fixture: `system`-origin,

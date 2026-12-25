@@ -40,8 +40,8 @@ gives "damaged here" || fail "a file of its own damaged: the line is not restore
 says "all that .*-[0-9][0-9] holds"
 # It can't be restored to look at it. If its proof lists what the database has
 # not, that is a loss, and said so.
-cp "$copy/$day/rows" "$dir/aside/rows"
-printf '%s\n' "[\"s\",\"zzz\"]	[\"voice_note\",\"s\",\"zzz\"]" | LC_ALL=C sort -o "$copy/$day/rows" - "$dir/aside/rows"
+cp "$copy/$day/rows2" "$dir/aside/rows"
+printf '%s\n' "[\"s\",\"zzz\"]	[\"voice_note\",\"s\",\"zzz\"]" | LC_ALL=C sort -o "$copy/$day/rows2" - "$dir/aside/rows"
 for n in 1 2; do hour || fail "a file of its own damaged, hour $n"; done
 # In the third hour what it lists can't be compared: that is told and tried
 # again, and the folder is not restored a fourth time.

@@ -217,8 +217,9 @@ const TABLE_LIFECYCLE: &[(&str, Lifecycle, &str)] = &[
 	(
 		"sessions",
 		State,
-		"a study session: rewritten in place (upsert, status, refresh of an unstarted proposal) and deleted by its owner",
+		"a study session: rewritten in place (upsert, status, refresh of an unstarted proposal) and deleted by its owner, which leaves a receipt in session_deletion",
 	),
+	("session_deletion", AppendOnly, "a receipt for each study session its owner deleted (#1717)"),
 	(
 		"stage_want",
 		State,
@@ -539,6 +540,8 @@ async fn the_second_copy_compares_every_append_only_table_of_the_accounts() {
 		.iter()
 		.filter(|(table, _)| lifecycle_of(table) == Some(AppendOnly))
 		.map(|(table, _)| (*table).to_owned())
+		// Deleted by its owner, but never without a receipt (#1717).
+		.chain([String::from("sessions")])
 		.collect();
 	assert_eq!(compared, expected);
 	for ask in &asked {
@@ -837,7 +840,7 @@ fn rewrite_sites(sql: &str) -> Vec<(&'static str, String)> {
 
 /// Every `.rs` file under `dir`, skipping `tests`, `benches`, `examples` and
 /// `target` directories, which hold no production code.
-fn rust_files(dir: &Path, into: &mut Vec<PathBuf>) {
+pub(crate) fn rust_files(dir: &Path, into: &mut Vec<PathBuf>) {
 	let Ok(entries) = std::fs::read_dir(dir) else {
 		return;
 	};
@@ -962,6 +965,26 @@ fn no_production_sql_rewrites_an_append_only_table() {
 		}
 	}
 	assert!(problems.is_empty(), "{problems:#?}");
+}
+
+/// A session deleted with no receipt reads as lost, and holds an older copy of
+/// the database back until a person lets it go (docs/database-copy.md): its
+/// one production delete is `session_repo`'s `let_go`, which writes the
+/// receipt first. *It does not see* SQL built at run time: account
+/// deletion's, which takes the receipts too.
+#[test]
+fn a_session_has_one_production_delete_which_leaves_its_receipt() {
+	let repo = Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../../.."));
+	let roots = ["crates", "apps"];
+	let found = production_rewrites(repo, &roots, &BTreeSet::from(["sessions"]));
+	let deletes: Vec<&str> = found
+		.iter()
+		.filter(|(_, _, what, _)| ["DELETE", "REPLACE"].contains(what))
+		.map(|(file, _, _, _)| file.as_str())
+		.collect();
+	assert_eq!(deletes, ["crates/db/session/src/repository.rs"], "{found:#?}");
+	let receipts = production_sites(repo, &roots, &BTreeSet::from(["session_deletion"]), insert_sites);
+	assert_eq!(receipts.len(), 1, "{receipts:#?}");
 }
 
 /// `voice_note`'s kinds are held by the type, not a CHECK (the owner's

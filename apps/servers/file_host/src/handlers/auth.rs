@@ -1722,6 +1722,7 @@ mod tests {
 		"INSERT INTO voice_note_meaning (subject_id, note_id, model, vector) VALUES (?1, 'n', 'm', zeroblob(1024))",
 		"INSERT INTO studio_take_move (subject_id, note_id, seq, from_station, to_station, moved_at, labels, comment, issue, stored_at) VALUES (?1, 'n', 1, 'in-the-oven', 'cooking', 'then', '[\"hook\"]', 'c', NULL, 'now')",
 		"INSERT INTO voice_note_deletion (subject_id, note_id, of_kind, recorded_at, size, stored_at, deleted_at, went, stayed) VALUES (?1, 'gone', 'studio', 'then', 1, 'then', 'now', '[]', '[]')",
+		"INSERT INTO session_deletion (subject_id, session_id, deleted_at) VALUES (?1, 'gone', 'now')",
 		"INSERT INTO idea_revision (subject_id, idea_id, revision, created_at, sent_at, title, topic, format, keywords, questions, stored_at) VALUES (?1, 'i', 1, 'then', 'then', 't', 'Studio', 'short', '[]', 1, 'now')",
 		"INSERT INTO idea_answer (subject_id, idea_id, revision, question, note_id, typed) VALUES (?1, 'i', 1, 'what', 'n', NULL)",
 		"INSERT INTO idea_furnishing (subject_id, idea_id, seq, furnishing, stored_at) VALUES (?1, 'i', 1, 1, 'now')",

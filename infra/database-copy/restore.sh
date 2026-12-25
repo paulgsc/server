@@ -5,7 +5,8 @@
 #   restore.sh <the copy's folder> <the file to write> [<one of its folders>]
 #
 # It takes the newest folder that restores and holds every row listed in the
-# newest proven one (rows.sql; or the receipt of a recording's deletion), and
+# newest proven one (rows.sql; or the receipt that a recording or a session was
+# deleted), and
 # everything in it. Then it warns of every other copy that lists a row this
 # lacks. If a
 # proven folder does not give that (a file from after the snapshot is
@@ -46,14 +47,19 @@ end() {
 	for other in "$copy"/2* "$copy"/before-*; do
 		# Nothing by that name; one that can't be read is still told.
 		case $other in *'*') continue ;; esac
+		# Only by the lists' older names (rows.sql).
+		if [ "${other##*/}" != "$folder" ] && [ ! -e "$other/rows2" ] && [ ! -e "$other/last2" ] && { [ -e "$other/rows" ] || [ -e "$other/last" ]; }; then
+			say "WARNING: what ${other##*/} holds was listed by another version of these scripts, which this one can't read, so nothing says whether this has it. Look at it before you use this"
+			continue
+		fi
 		case ${other##*/} in
 		"$folder") ;;
-		before-*) [ -e "$other/last" ] || unlisted "${other##*/}" ;;
-		*) [ ! "${other##*/}" \< "$folder" ] || [ -e "$other/last" ] || unlisted "${other##*/}" ;;
+		before-*) [ -e "$other/last2" ] || unlisted "${other##*/}" ;;
+		*) [ ! "${other##*/}" \< "$folder" ] || [ -e "$other/last2" ] || unlisted "${other##*/}" ;;
 		esac
 		# All it is known to have held or, before that was listed, when proven.
-		list=$other/last
-		[ -e "$list" ] || list=$other/rows
+		list=$other/last2
+		[ -e "$list" ] || list=$other/rows2
 		[ -e "$list" ] || continue
 		if ! lacking "$list" "$to.rows" "$to.lacks"; then
 			say "WARNING: what ${other##*/} holds can't be read"
@@ -73,13 +79,13 @@ for folder in $folders; do
 	# What it must hold: what the newest proven one from here back did.
 	must=/dev/null
 	for older in $folders; do
-		if [ ! "$older" \> "$folder" ] && [ -e "$copy/$older/proven" ] && [ -e "$copy/$older/rows" ]; then
-			must=$copy/$older/rows
+		if [ ! "$older" \> "$folder" ] && [ -e "$copy/$older/proven" ] && [ -e "$copy/$older/rows2" ]; then
+			must=$copy/$older/rows2
 			break
 		fi
 	done
 	if take "$folder" "" "$must"; then
-		[ "$must" != /dev/null ] || say "NOTE: $folder was not proven, and no older one looked at was, so nothing says what it should hold"
+		[ "$must" != /dev/null ] || say "NOTE: $folder was not proven by this version of these scripts, and no older one looked at was, so nothing says what it should hold"
 		end "all that $folder holds, the last of it from $(find "$copy/$folder/ltx" -type f -printf '%TY-%Tm-%TdT%TH:%TM:%.2TS UTC\n' | sort | tail -n 1)"
 	fi
 	say "$folder does not restore whole, or lacks what one that was proven holds"
