@@ -10,16 +10,20 @@
 //! `422` naming its fields, or a `409`) writes nothing and the rest go on;
 //! a storage failure ends the whole batch, and none of it is kept.
 //!
+//! **What it tells the owner's other phones** is each item's own route, for
+//! the items it kept, never this one's (`websocket::moved`).
+//!
 //! **The deletion hold.** The handler takes a [`SubjectId`] first and keeps
 //! it until it returns (docs/identity.md, invariant 9).
 
 use crate::subject::SubjectId;
+use crate::websocket::moved::Wrote;
 use crate::FileHostError;
 use aph_repo::AphError;
 use axum::{
 	body::Bytes,
 	extract::{Path, State},
-	Json,
+	Extension, Json,
 };
 use chrono::{SecondsFormat, Utc};
 use jobs_repo::{JobsError, REWRITTEN};
@@ -46,12 +50,20 @@ enum Outcome {
 
 /// One record's storage, as a batch reaches it.
 trait Collection {
+	/// The route of its own that writes an item with this body, which is what
+	/// the owner's other phones are told moved (`websocket::moved`).
+	fn route(body: &[u8]) -> &'static str;
+
 	async fn put(conn: &mut SqliteConnection, subject: &str, id: &str, body: &[u8], now: &str) -> Result<Outcome, FileHostError>;
 }
 
 struct Jobs;
 
 impl Collection for Jobs {
+	fn route(_body: &[u8]) -> &'static str {
+		"PUT /jobs/events/:id"
+	}
+
 	async fn put(conn: &mut SqliteConnection, subject: &str, id: &str, body: &[u8], now: &str) -> Result<Outcome, FileHostError> {
 		match jobs_repo::put_event(conn, jobs_repo::Writer::Phone, subject, id, body, now).await {
 			Ok((change, event)) => Ok(Outcome::Written(change.as_str(), serde_json::value::to_raw_value(&event)?)),
@@ -66,6 +78,10 @@ impl Collection for Jobs {
 struct Aph;
 
 impl Collection for Aph {
+	fn route(_body: &[u8]) -> &'static str {
+		"PUT /aph/entries/:id"
+	}
+
 	async fn put(conn: &mut SqliteConnection, subject: &str, id: &str, body: &[u8], now: &str) -> Result<Outcome, FileHostError> {
 		match aph_repo::put_entry(conn, subject, id, body, now).await {
 			Ok((change, entry)) => Ok(Outcome::Written(change.as_str(), serde_json::value::to_raw_value(&entry)?)),
@@ -79,6 +95,14 @@ impl Collection for Aph {
 struct Korean;
 
 impl Collection for Korean {
+	fn route(body: &[u8]) -> &'static str {
+		if body == b"null" {
+			"DELETE /korean/:kind/:key"
+		} else {
+			"PUT /korean/:kind/:key"
+		}
+	}
+
 	/// `id` is `<kind>/<key>`, the route's path, and a `null` body is a
 	/// removal, as `DELETE /korean/:kind/:key` answers it.
 	async fn put(conn: &mut SqliteConnection, subject: &str, id: &str, body: &[u8], now: &str) -> Result<Outcome, FileHostError> {
@@ -176,7 +200,7 @@ fn answer(id: String, outcome: Outcome) -> Answer {
 	}
 }
 
-async fn write<C: Collection>(db: &SqlitePool, subject: &str, body: &[u8]) -> Result<Written, FileHostError> {
+async fn write<C: Collection>(db: &SqlitePool, subject: &str, body: &[u8]) -> Result<(Extension<Wrote>, Json<Written>), FileHostError> {
 	let batch: Batch = serde_json::from_slice(body).map_err(|_| FileHostError::unprocessable_entity([("body", "is { \"items\": [{ \"id\", \"body\" }] }")]))?;
 	if batch.items.len() > BATCH_CEILING {
 		return Err(FileHostError::unprocessable_entity([("items", "are at most 100")]));
@@ -184,12 +208,16 @@ async fn write<C: Collection>(db: &SqlitePool, subject: &str, body: &[u8]) -> Re
 	let mut tx = db.begin_with("BEGIN IMMEDIATE").await?;
 	let now = now();
 	let mut results = Vec::with_capacity(batch.items.len());
+	let mut wrote = Wrote::default();
 	for Item { id, body } in batch.items {
 		let outcome = C::put(&mut tx, subject, &id, body.get().as_bytes(), &now).await?;
+		if matches!(outcome, Outcome::Written(..)) {
+			wrote.0.insert(C::route(body.get().as_bytes()));
+		}
 		results.push(answer(id, outcome));
 	}
 	tx.commit().await?;
-	Ok(Written { results })
+	Ok((Extension(wrote), Json(Written { results })))
 }
 
 /// `POST /sync/:collection/batch`, `{ "items": [{ "id", "body" }, …] }`.
@@ -207,12 +235,17 @@ async fn write<C: Collection>(db: &SqlitePool, subject: &str, body: &[u8]) -> Re
 /// storage failure, which keeps none of the batch.
 #[axum::debug_handler(state = crate::AppState)]
 #[instrument(name = "sync_batch", skip_all, fields(otel.kind = "server"))]
-pub(crate) async fn write_batch(subject: SubjectId, State(db): State<SqlitePool>, Path(collection): Path<String>, body: Bytes) -> Result<Json<Written>, FileHostError> {
+pub(crate) async fn write_batch(
+	subject: SubjectId,
+	State(db): State<SqlitePool>,
+	Path(collection): Path<String>,
+	body: Bytes,
+) -> Result<(Extension<Wrote>, Json<Written>), FileHostError> {
 	let subject = subject.as_str();
 	match collection.as_str() {
-		"jobs" => write::<Jobs>(&db, subject, &body).await.map(Json),
-		"aph" => write::<Aph>(&db, subject, &body).await.map(Json),
-		"korean" => write::<Korean>(&db, subject, &body).await.map(Json),
+		"jobs" => write::<Jobs>(&db, subject, &body).await,
+		"aph" => write::<Aph>(&db, subject, &body).await,
+		"korean" => write::<Korean>(&db, subject, &body).await,
 		_ => Err(FileHostError::NotFound),
 	}
 }
