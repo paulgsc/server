@@ -3598,8 +3598,11 @@ the way `CLAUDE.md`'s "Drift is loud" asks.
     why a session was cut short and how the owner felt about it. So:
     - **To home only.** No note is filed with the Jobs mailbox, handed to a
       routine, or answered to anyone but its own subject's paired phone (a
-      browser's session is a `403`). A change that would read one for
-      anything else is raised first, as this file's other invariants are.
+      browser's session is a `403`). The owner, 2026-12-25, asked whether
+      home may keep the answers to the three quick questions after a session,
+      never going on from there: "yes to both" (paulgsc/some-ui#4425, and
+      #4424 beside it). A change that would read one for anything else is
+      raised first, as this file's other invariants are.
     - **Kept as sent.** A write is a revision and every earlier one stays: no
       row is updated (a trigger aborts an `UPDATE`), there is no route or code
       that removes one, and nothing is deleted but with the account, by both
@@ -3649,13 +3652,23 @@ the way `CLAUDE.md`'s "Drift is loud" asks.
     `the_record_leaves_with_the_account`; and `handlers::session_notes`'
     `only_a_paired_phone_reads_or_writes_a_note` (which also counts the
     routes: a third would fail it),
-    `a_paired_phone_keeps_its_notes_and_reads_what_changed_since` and
-    `a_refused_note_names_its_fields_and_a_full_one_is_a_conflict`.
-    *Not enforced:* that nothing else reads or writes the table, which
-    `git grep -n -e session_note -- '*.rs'` shows today; that a note holds no
-    typed words, what the phone does with a refusal, and that it reads from the
-    start each time it starts, which are the phone's to keep (nothing in an answer
-    says that a restore happened).
+    `a_paired_phone_keeps_its_notes_and_reads_what_changed_since`,
+    `a_refused_note_names_its_fields_and_a_full_one_is_a_conflict` and
+    `no_other_code_reads_or_hands_on_a_note` (no Rust file but the crate names
+    the table or the crate more often than that test lists: the two handlers,
+    their routes, and the lists of modules and tables; no migration names it
+    but the one that made it; and no view or trigger but its own two, each the
+    one statement it is).
+    *Not enforced:* what that test can't see, which is what those two handlers
+    and the crate do with a note in hand, a query whose table name is built
+    from pieces, the crate under another name in a `Cargo.toml`, a file in a
+    folder named `tests`, `benches` or `examples`, and whoever reads the whole
+    database: the backup and the second copy, both on home's own disks, and a
+    person at Metabase, should its `DATABASES_DIR` hold it
+    (`infra/compose/analytics.yml`); that a note holds no typed words, what
+    the phone does with a refusal, and that it reads from the start each time
+    it starts, which are the phone's to keep (nothing in an answer says that a
+    restore happened).
 
 44. **What a phone tells of itself is its build and counts by names home
     lists, written over, with the day it last changed.** `phone_running`

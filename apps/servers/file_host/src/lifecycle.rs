@@ -837,7 +837,7 @@ fn rewrite_sites(sql: &str) -> Vec<(&'static str, String)> {
 
 /// Every `.rs` file under `dir`, skipping `tests`, `benches`, `examples` and
 /// `target` directories, which hold no production code.
-fn rust_files(dir: &Path, into: &mut Vec<PathBuf>) {
+pub(crate) fn rust_files(dir: &Path, into: &mut Vec<PathBuf>) {
 	let Ok(entries) = std::fs::read_dir(dir) else {
 		return;
 	};
