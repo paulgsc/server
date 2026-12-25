@@ -92,8 +92,9 @@
 //! Which notes the owner let go of on the phone is [`set_aside`]'s:
 //! `voice_note_set_aside`, one mark per note, the first standing, written
 //! only by `file_host`'s `handlers::voice` (`PUT
-//! /api/v1/voice-notes/:id/set-aside`; the owner's D3 on paulgsc/some-ui
-//! epic #2368). A note set aside is kept, its audio and transcripts with
+//! /api/v1/voice-notes/:id/set-aside`, and `PUT /api/v1/voice-notes/:id`
+//! for one let go before it reached home, with the note; the owner's D3 on
+//! paulgsc/some-ui epic #2368). A note set aside is kept, its audio and transcripts with
 //! it; the transcriber's queue, the transcripts filed for the mailbox and
 //! the reflections index skip it, unless it is a Jobs note: a decisions or
 //! scouts file naming it is what puts it in front of the routine, and a
@@ -153,7 +154,7 @@ macro_rules! kinds {
 
 		impl Of {
 			/// Every kind, in the order they are listed.
-			const ALL: [Self; [$($name),*].len()] = [$(Self::$kind),*];
+			pub const ALL: [Self; [$($name),*].len()] = [$(Self::$kind),*];
 
 			/// The wire and stored name.
 			#[must_use]

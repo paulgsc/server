@@ -2067,12 +2067,19 @@ nowhere is marked as such and belongs to review.
     is its own table so that no note is updated
     (`20261101000900_create_voice_note_set_aside`): the subject, the note's
     id, when the owner let it go on the phone and when home recorded it.
-    `PUT /voice-notes/:id/set-aside?at=`, whose span skips its arguments, is
-    its one writer (`voice_repo::set_aside::set_aside`), for a note the
-    caller's subject holds, in the statement that reads it: another
+    `voice_repo::set_aside::set_aside` alone writes it, for two routes whose
+    spans skip their arguments. `PUT /voice-notes/:id/set-aside?at=` marks a
+    note the caller's subject holds, in the statement that reads it: another
     subject's note, or one home does not hold, is a `404` and marks nothing.
-    A note is marked once, by the first mark; a repeat is a `204` that
-    changes nothing, its time included, and a mark is never updated (the
+    `PUT /voice-notes/:id?aside=` brings a note the owner let go before it
+    reached home (paulgsc/some-ui#4423), and keeps the note and its mark in
+    one transaction. So no time passes in which home holds it unmarked, for
+    the transcriber to hear or the mailbox to be given; as two requests, a
+    link that broke between them left it so. A home below contract epoch 53
+    ignores `aside` and says nothing, so the phone must ask first.
+    A note is marked once, by the first mark; a repeat (`204` on the
+    first route, `200` and `unchanged` on the second) changes nothing, the
+    mark's time included, and a mark is never updated (the
     trigger aborts an `UPDATE`) or taken back (no route un-sets one: the
     phone has no undo for Let go). It leaves with the account by both the
     sweep and its own trigger (invariant 12), or with its note when the
@@ -2319,7 +2326,10 @@ nowhere is marked as such and belongs to review.
     `mailbox::index::reflections`'s `a_prompt_waits_on_no_note_set_aside`,
     `mailbox::pass`'s `a_note_set_aside_after_it_was_read_is_not_filed`,
     and `handlers::voice`'s
-    `the_phone_sets_its_own_note_aside_once_and_home_keeps_it`, and for
+    `the_phone_sets_its_own_note_aside_once_and_home_keeps_it`,
+    `a_note_let_go_before_it_reached_home_comes_set_aside`,
+    `no_routine_reads_a_note_that_came_set_aside` and
+    `a_note_sent_again_with_its_mark_stops_a_filing_under_way`, and for
     the text read back `handlers::voice`'s
     `the_phone_reads_back_what_home_heard_in_its_note`, and for what home
     keeps `voice_repo::kept`'s

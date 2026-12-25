@@ -3,9 +3,14 @@
 //! and transcribe it.
 //!
 //! ```text
-//! PUT /voice-notes/:id?of=&ref=&at=  → { change, note }: the body is the
+//! PUT /voice-notes/:id?of=&ref=&at=&aside=
+//!                                    → { change, note }: the body is the
 //!                                      audio itself, its container the
-//!                                      request's `Content-Type`
+//!                                      request's `Content-Type`; `aside`,
+//!                                      if said, is when the owner let the
+//!                                      note go before it reached home,
+//!                                      which comes set aside in one write
+//!                                      (contract epoch 53)
 //! GET /voice-notes/on-drive?ids=      → { onDrive: [{ note, listedAt }] }:
 //!                                      which of the phone's Studio takes
 //!                                      home knows Drive holds too
@@ -135,7 +140,8 @@
 //! take library, so a browser's cookie session is a `403` there too.
 //!
 //! **Append-only, and kept unless deleted from My data.** A `PUT` adds a
-//! note or changes nothing, and other bytes or another description under a
+//! note or leaves it as it is (`aside` may add its mark; `change` speaks of the
+//! note alone), and other bytes or another description under a
 //! held id are a `409` (`conflict`), and so is a note deleted for good, with
 //! its own code (`deleted_for_good`) so the phone lets its copy go; setting a
 //! note aside deletes nothing. The one `DELETE` is My
