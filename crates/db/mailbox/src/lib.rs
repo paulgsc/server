@@ -3571,7 +3571,7 @@ mod tests {
 	#[tokio::test]
 	async fn only_a_run_that_names_what_drive_answered_is_counted() {
 		let pool = pool().await;
-		let naming: &[u8] = br#"{"answeredInDrive":[]}"#;
+		let naming: &[u8] = br#"{"answeredInDrive":{}}"#;
 		for (subject, name, seq, body, at) in [
 			(A, "run-reflections-20261225T170225Z.json", 1, naming, "2026-12-25T17:30:00.000Z"),
 			(A, "run-reflections-20261226T170225Z.json", 2, &b"{}"[..], "2026-12-26T17:30:00.000Z"),
