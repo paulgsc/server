@@ -3665,7 +3665,7 @@ the way `CLAUDE.md`'s "Drift is loud" asks.
     was built from and that commit's own time (the public commit's, and
     nothing of when the app was used); how many records of each kind wait
     to be sent or were refused, and which kinds it could not count; how full
-    the app's own store is, and which of its stores refused a write; which
+    the app's own store is, and what it couldn't keep; which
     permissions are off; and how many failures the app has counted since it
     began counting, by kind (a plugin's or a store's as much as a request's).
     Every name is one of a closed list in `handlers::phone`. One home doesn't
