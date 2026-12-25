@@ -25,8 +25,10 @@
 //!   a decisions or scouts file naming it is what puts it in front of the
 //!   routine, and a mark does not unname it.
 //! - **Per subject.** Every query takes the subject and filters on it.
-//! - **Written only by `PUT /voice-notes/:id/set-aside`** (`file_host`'s
-//!   `handlers::voice`).
+//! - **Written only by `PUT /voice-notes/:id/set-aside`, and by
+//!   `PUT /voice-notes/:id?aside=` in the transaction that keeps the note**,
+//!   for one let go before it reached home (paulgsc/some-ui#4423;
+//!   `file_host`'s `handlers::voice`).
 
 use crate::{instant, VoiceError};
 use sqlx::SqliteConnection;
