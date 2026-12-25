@@ -39,7 +39,7 @@ CI does it; nothing is copied by hand. `.github/workflows/routes.yml`:
   client contract against it, so a response that no longer matches what the
   client expects fails too, on the routes that have a contract; and it
   compares the fixtures each repo keeps of the other's output with fresh
-  dumps (`scripts/check_client_fixtures.py`). The run summary shows the
+  dumps, or with the file itself where there is none (`scripts/check_client_fixtures.py`). The run summary shows the
   snapshot diff. If the break is intended, label the PR
   `client-breaking-route`: the checks still report but no longer fail, and
   the client catches up through the sync PR.
@@ -72,7 +72,7 @@ The `.ts` module exports:
 
 - `API_BASE_PATH` — the same `/api/v1` prefix as the JSON's `api_base_path`.
 - `ServerRoute` — a union of every versioned route's full path.
-- `UnversionedRoute` — the same for `/health`, `/ready`, `/ws`, `/ws/game-week`, and anything
+- `UnversionedRoute` — the same for `/health`, `/ready`, `/ws`, `/ws/game-week`, `/ws/moved`, and anything
   else this file marks `versioned: false`.
 - `SERVER_CONTRACT_EPOCH` and `SERVER_OLDEST_SUPPORTED` — the JSON's
   `contract_epoch` and `oldest_supported` (`src/contract.rs`). A client

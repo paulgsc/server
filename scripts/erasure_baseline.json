@@ -2839,22 +2839,6 @@
       "fn test_clear": {
         "let _ = pool.get_or_connect(\"nats://localhost:4222\").await;": 1,
         "let _ = pool.get_or_connect(\"nats://localhost:4223\").await;": 1
-      },
-      "fn test_has_connection": {
-        "let _ = pool.get_or_connect(\"nats://localhost:4222\").await;": 1
-      },
-      "fn test_remove_connection": {
-        "let _ = pool.get_or_connect(\"nats://localhost:4222\").await;": 1
-      }
-    }
-  },
-  "crates/some-transport/src/nats/receiver.rs": {
-    "clippy::disallowed_methods": {
-      "fn test_nats_receiver_deserialization_error": {
-        "client.publish(\"test.subject.bad\", \"invalid data\".into()).await.ok();": 1
-      },
-      "fn test_nats_receiver_recv": {
-        "client.publish(\"test.subject\", bytes.into()).await.ok();": 1
       }
     }
   },

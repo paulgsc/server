@@ -62,6 +62,10 @@ name = "dump-game-live-messages"
 path = "src/bin/dump_game_live_messages.rs"
 
 [[bin]]
+name = "dump-moved-messages"
+path = "src/bin/dump_moved_messages.rs"
+
+[[bin]]
 name = "dump-leetype-snapshot"
 path = "src/bin/dump_leetype_snapshot.rs"
 

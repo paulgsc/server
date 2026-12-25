@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """No two migrations share a version, in this tree or across open pull requests.
 
-sqlx knows a migration by its number alone. Two pull requests that each add
+sqlx knows a migration by its number alone, so `02_a` and `2_b` are one
+version to it, and to this. Two pull requests that each add
 one under the same number have different file names, so git merges both, and
 the second fails every database test once it is brought up to main (#1700,
 four times by 2026-12-23): loud, but a whole CI round late.
@@ -52,12 +53,12 @@ PAGE = 100
 MOST_PAGES = 30
 
 
-def migrations(paths: Iterable[str]) -> dict[str, set[str]]:
-	"""Each version among `paths`, and the names it goes by."""
-	found: dict[str, set[str]] = {}
+def migrations(paths: Iterable[str]) -> dict[int, set[str]]:
+	"""Each version among `paths`, as the number sqlx reads, and the migrations that take it."""
+	found: dict[int, set[str]] = {}
 	for path in paths:
 		if match := MIGRATION.fullmatch(path):
-			found.setdefault(match[1], set()).add(match[2])
+			found.setdefault(int(match[1]), set()).add(f"{match[1]}_{match[2]}")
 	return found
 
 
@@ -65,10 +66,10 @@ def wrong_in(paths: Iterable[str]) -> list[str]:
 	"""What is wrong in one tree: a name this cannot read, or a version with more than one."""
 	paths = sorted(paths)
 	unread = [f"{path!r} is not named <version>_<name>.up.sql or .down.sql" for path in paths if not MIGRATION.fullmatch(path)]
-	return unread + [f"migrations {' and '.join(f'{version}_{name}' for name in sorted(names))} share a version" for version, names in sorted(migrations(paths).items()) if len(names) > 1]
+	return unread + [f"migrations {' and '.join(sorted(names))} share a version" for _, names in sorted(migrations(paths).items()) if len(names) > 1]
 
 
-def clashes(mine: int, added: dict[int, dict[str, set[str]]]) -> tuple[list[str], list[str]]:
+def clashes(mine: int, added: dict[int, dict[int, set[str]]]) -> tuple[list[str], list[str]]:
 	"""(this pull request's to fix, another's to fix), from what each open one adds."""
 	fix, theirs = [], []
 	for other in sorted(added):
@@ -79,7 +80,7 @@ def clashes(mine: int, added: dict[int, dict[str, set[str]]]) -> tuple[list[str]
 			# The same file in both is a stack's, or one's copy of the other.
 			if not others or others & names:
 				continue
-			both = f"{version}_{sorted(names)[0]} here and {version}_{sorted(others)[0]} in #{other}"
+			both = f"{sorted(names)[0]} here and {sorted(others)[0]} in #{other}"
 			if other < mine:
 				fix.append(f"{both} share a version. Rename this one's, or have #{other} rename its own and re-run `Migration versions`.")
 			else:
@@ -100,7 +101,7 @@ def pages(get: Callable[[str], list], path: str) -> list:
 	raise ValueError(f"{path} goes on past {MOST_PAGES} pages")
 
 
-def adds(get: Callable[[str], list], number: int) -> dict[str, set[str]]:
+def adds(get: Callable[[str], list], number: int) -> dict[int, set[str]]:
 	return migrations(file["filename"] for file in pages(get, f"/pulls/{number}/files") if file["status"] in ADDS)
 
 
@@ -161,6 +162,13 @@ class Rule(unittest.TestCase):
 		pair = ["migrations/2_a.up.sql", "migrations/2_a.down.sql", "migrations/3_b.up.sql"]
 		self.assertEqual(wrong_in(pair), [])
 		self.assertEqual(wrong_in([*pair, "migrations/2_c.up.sql"]), ["migrations 2_a and 2_c share a version"])
+
+	def test_a_leading_zero_makes_no_other_version(self) -> None:
+		self.assertEqual(wrong_in(["migrations/02_a.up.sql", "migrations/2_b.up.sql"]), ["migrations 02_a and 2_b share a version"])
+		self.assertEqual(wrong_in(["migrations/02_a.up.sql", "migrations/2_a.up.sql"]), ["migrations 02_a and 2_a share a version"])
+		fix, _ = open_prs(self.fake({8: [("2_a", "added")], 9: [("02_a", "added")]}), 9)
+		self.assertEqual(len(fix), 1)
+		self.assertIn("02_a here and 2_a in #8", fix[0])
 
 	def test_a_name_sqlx_reads_and_this_does_not_fails(self) -> None:
 		self.assertEqual(len(wrong_in(["migrations/2_a.up.sql", "migrations/2_b.sql", "migrations/2_b-c.up.sql"])), 2)

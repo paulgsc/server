@@ -76,12 +76,21 @@ jobs:
             deploy/**
             scripts/check_scrape_inventory.py
 
+      # A move of it alone does not run rust_ci: the next change to Rust meets it.
+      - name: Read which NATS home runs
+        id: nats
+        run: |
+          set -euo pipefail
+          image=$(jq -er '.services.nats.image' deploy/home/release.json)
+          echo "image=$image" >> "$GITHUB_OUTPUT"
+
     outputs:
       rust: ${{ steps.slow.outputs.rust }}
       format: ${{ steps.format.outputs.diff != '' }}
       infra: ${{ steps.infra.outputs.diff != '' }}
       database_copy: ${{ steps.slow.outputs.database_copy }}
       render_worker: ${{ steps.slow.outputs.render_worker }}
+      nats_image: ${{ steps.nats.outputs.image }}
 
   rust_ci:
     runs-on: ubuntu-latest
@@ -89,6 +98,12 @@ jobs:
     if: needs.determine_jobs.outputs.rust == 'true'
     env:
       DATABASE_URL: sqlite://${{ github.workspace }}/test.db
+    # For some-transport's tests alone (#1751): the image home runs, by digest.
+    services:
+      nats:
+        image: ${{ needs.determine_jobs.outputs.nats_image }}
+        ports:
+          - 4222:4222
     steps:
       - uses: actions/checkout@v5
         with:
@@ -129,6 +144,29 @@ jobs:
         # version is deterministic and avoids cache-poisoning the release job.
         run: cargo install sqlx-cli --version 0.8.6 --locked --no-default-features --features sqlite
 
+      # The tests run side by side, and SQLite counts the memory it uses under one
+      # lock for the whole process, so they waited for each other: 1,198 s of
+      # tests became 338 without the count, and 209 with these two packages
+      # optimised as well (measured on one 4-core machine; num-bigint-dig makes
+      # the RSA keys some tests sign with). MEMSTATUS=0 turns off that count, which
+      # is what sqlite3_memory_used, sqlite3_status and the heap limits read, and
+      # nothing here reads them.
+      #
+      # For this job alone. Never in a Dockerfile, .cargo/config.toml or
+      # Cargo.toml: home's SQLite would then be built another way by a change
+      # made for CI's speed.
+      #
+      # Cargo builds on when a profile names a package that is not there, so a
+      # renamed one would undo this unseen: `cargo pkgid` fails instead.
+      - name: Let the tests not wait for each other in SQLite
+        run: |
+          set -euo pipefail
+          echo "LIBSQLITE3_FLAGS=-DSQLITE_DEFAULT_MEMSTATUS=0" >> "$GITHUB_ENV"
+          for package in libsqlite3-sys num-bigint-dig; do
+            cargo pkgid "$package"
+            printf '[profile.dev.package.%s]\nopt-level = 3\n' "$package" >> "${CARGO_HOME:-$HOME/.cargo}/config.toml"
+          done
+
       - name: Create the database and run every crate's migrations
         # One SQLite file, several crates' migrations directories. The filename
         # prefixes are timestamps precisely so they order globally across
@@ -155,6 +193,20 @@ jobs:
 
       - name: Run cargo check
         run: cargo check --workspace
+
+      # Those that need a server are `#[ignore]`d, so that `cargo test` without one
+      # says so, and does not call them passed. `--all-features` because no crate
+      # here turns `inmem` on, so the run below never builds it.
+      - name: Run the transport's tests against a NATS server
+        run: cargo test -p some-transport --all-features -- --include-ignored
+
+      - name: Check that SQLite was built without the count
+        # SQLite keeps the options it was built with as text in its library.
+        run: |
+          set -euo pipefail
+          for library in target/debug/build/libsqlite3-sys-*/out/libsqlite3.a; do
+            grep -qa 'DEFAULT_MEMSTATUS=0' "$library" || { echo "::error::$library still counts its memory"; exit 1; }
+          done
 
       - name: Run tests
         # envctl's run on every pull request (lint.yml, `Deploy script`).

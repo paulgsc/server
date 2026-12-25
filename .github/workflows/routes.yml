@@ -18,7 +18,8 @@
 #               file_host, started here: a response that no longer matches
 #               what the client expects;
 #             - `scripts/check_client_fixtures.py`: a fixture either repo keeps
-#               of the other's output that no longer matches a fresh dump.
+#               of the other's output that no longer matches a fresh dump,
+#               or the file itself where the other keeps it as one.
 #             Each fails here, on the PR that caused it. When the break is
 #             intended, label the PR `client-breaking-route`: the checks still
 #             run and report, but no longer fail, and the matching some-ui
@@ -163,6 +164,7 @@ jobs:
           cargo run -q --bin dump-proposed-session > contract-run/proposed-session.json
           cargo run -q --bin dump-game-scenarios > contract-run/game-scenarios.json
           cargo run -q --bin dump-game-live-messages > contract-run/game-live-messages.json
+          cargo run -q --bin dump-moved-messages > contract-run/moved-messages.json
           python3 - routes.db contract-run/file_host.db <<'EOF'
           import sqlite3, sys
           source, copy = sqlite3.connect(sys.argv[1]), sqlite3.connect(sys.argv[2])
@@ -313,7 +315,8 @@ jobs:
         run: pnpm --filter @some-ui/contract-harness contract --base-url http://127.0.0.1:3000 --include-mutations
 
       # some-ui's dumps against this repo's copies, and this PR's dumps against
-      # some-ui's copies. See the script for the differences it knows about.
+      # some-ui's copies; and one file some-ui keeps, with no dump. See the script
+      # for the differences it knows about.
       - name: Fixtures each repo keeps of the other
         continue-on-error: ${{ contains(github.event.pull_request.labels.*.name, 'client-breaking-route') }}
         run: |
@@ -322,7 +325,7 @@ jobs:
           (cd some-ui && pnpm -s dump:activity-catalog) > dumps/activity-catalog.json
           (cd some-ui && pnpm -s dump:session-duration-policy) > dumps/session-duration-policy.json
           (cd some-ui && pnpm -s dump:conversation-refusals) > dumps/conversation-refusals.json
-          cp contract-run/provisioned-session.json contract-run/proposed-session.json contract-run/game-scenarios.json contract-run/game-live-messages.json dumps/
+          cp contract-run/provisioned-session.json contract-run/proposed-session.json contract-run/game-scenarios.json contract-run/game-live-messages.json contract-run/moved-messages.json dumps/
           python3 server/scripts/check_client_fixtures.py --self-test
           python3 server/scripts/check_client_fixtures.py --some-ui some-ui --dumps dumps
 

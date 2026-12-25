@@ -27,6 +27,7 @@ pub mod connection;
 pub mod game_live;
 pub mod heartbeat;
 pub mod message;
+pub mod moved;
 pub mod shutdown;
 
 use broadcast::spawn_event_forwarder;
@@ -45,10 +46,11 @@ use message::spawn_process_incoming_messages;
 /// for both was a coincidence of implementation, not a real invariant.
 pub const STALE_TIMEOUT: Duration = Duration::from_secs(120);
 
-/// `GET /ws`, the upgrade, and `GET /ws/game-week`, the phone's game day.
+/// `GET /ws`, the upgrade, `GET /ws/game-week`, the phone's game day, and
+/// `GET /ws/moved`, what the owner's other phones wrote.
 ///
-/// The second is [`game_live`]. Unversioned: clients hold the socket across
-/// API versions, and the game day's messages carry their own version.
+/// The last two are [`game_live`] and [`moved`]. Unversioned: clients hold the
+/// socket across API versions, and their messages carry their own version.
 ///
 /// A free function rather than a method on [`WebSocketFsm`]: the
 /// handler reaches the FSM through `State<AppState>`, so building the route
@@ -59,7 +61,11 @@ where
 	AppState: FromRef<S>,
 	AuthContext: FromRef<S>,
 {
-	Module::unversioned("websocket", RouteTable::new().get("/ws", websocket_handler).get("/ws/game-week", game_live::upgrade))
+	let table = RouteTable::new()
+		.get("/ws", websocket_handler)
+		.get("/ws/game-week", game_live::upgrade)
+		.get("/ws/moved", moved::upgrade);
+	Module::unversioned("websocket", table)
 }
 
 // Enhanced WebSocket FSM with comprehensive observability
@@ -214,7 +220,7 @@ impl IntoResponse for Refused {
 }
 
 /// Admit one socket under the process-wide [`ws_conn_manager::ConnectionGuard`]:
-/// every socket home serves (`/ws` and `/ws/game-week`) counts against the
+/// every socket home serves (`/ws`, `/ws/game-week` and `/ws/moved`) counts against the
 /// same global and per-client limits, and each refusal is counted under
 /// `refusals_total{stage="ws"}` by why.
 pub(crate) async fn admit(guard: &ws_conn_manager::ConnectionGuard, admission: crate::net::AdmissionKey) -> Result<ConnectionPermit, Refused> {

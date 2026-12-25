@@ -10,7 +10,8 @@ use file_host::metrics::refusals;
 use file_host::rate_limiter::{rate_limit_middleware, HttpLimiter};
 use file_host::routes::{inventory, metrics::get_metrics};
 use file_host::trace::RouteSpan;
-use file_host::{admission, nudge, perform_health_check, AppState, Config, API_V1_BASE_PATH};
+use file_host::websocket::moved;
+use file_host::{admission, nudge, perform_health_check, AppState, Config};
 use some_services::rate_limiter::MonotonicClock;
 use sqlx::sqlite::SqlitePoolOptions;
 use std::{net::SocketAddr, sync::Arc};
@@ -285,13 +286,9 @@ async fn main() -> Result<()> {
 
 	let (versioned_routes, unversioned_routes) = served_routes(&config, &rate_limiter);
 
-	let app = Router::new()
-		.nest(API_V1_BASE_PATH, versioned_routes)
-		.merge(unversioned_routes)
-		// Outside the inventory on purpose: a scrape target built on its own
-		// state in `some_metrics`, not a route the client calls.
-		.merge(get_metrics(metrics_handle))
-		.with_state(app_state.clone());
+	// The scrape target is outside the inventory on purpose: it is built on its
+	// own state in `some_metrics`, not a route the client calls.
+	let app = moved::served(versioned_routes, unversioned_routes.merge(get_metrics(metrics_handle)), app_state.clone());
 
 	// #213 (F2): applied to the fully merged router so `MatchedPath` covers
 	// `/health`, `/ready`, `/metrics` and `/ws` alongside the versioned

@@ -294,24 +294,35 @@ mod tests {
 		message: String,
 	}
 
-	// The NATS these tests use, and skip without: one on this machine. A
-	// library reads no environment (#484), its tests included.
+	// The NATS the ignored tests need: one on this machine. A library reads no
+	// environment (#484), its tests included. `cargo test` alone lists them as
+	// ignored; CI gives them a server and runs them (test.yml, #1751).
 	fn nats_url() -> String {
 		"nats://localhost:4222".to_string()
 	}
 
-	// Helper to check if NATS is available
-	async fn nats_available() -> bool {
-		async_nats::connect(nats_url()).await.is_ok()
+	/// Runs a test that uses the global pool. The pool is the whole process's,
+	/// and a connection dies with the runtime it was made on, so these share one
+	/// runtime, as a program's do. `#[tokio::test]` makes one a test.
+	fn pooled(test: impl std::future::Future<Output = ()>) {
+		static RUNTIME: std::sync::LazyLock<tokio::runtime::Runtime> = std::sync::LazyLock::new(|| tokio::runtime::Runtime::new().unwrap());
+		RUNTIME.block_on(test);
+	}
+
+	/// Waits for `event`, 2 s at most. The tests run side by side on one server,
+	/// so one that listens to everyone hears the others' too, and passes over them.
+	async fn hears(receiver: &mut TransportReceiver<TestEvent, NatsReceiver<TestEvent>>, event: &TestEvent) {
+		timeout(Duration::from_secs(2), async { while receiver.recv().await.unwrap() != *event {} }).await.unwrap();
+	}
+
+	/// What everyone who subscribed with `subscribe` hears.
+	async fn send_to_all(transport: &NatsTransport<TestEvent>, event: &TestEvent) {
+		transport.send_to_subject(NatsTransport::<TestEvent>::BROADCAST_SUBJECT, event.clone()).await.unwrap();
 	}
 
 	#[tokio::test]
+	#[ignore = "needs a NATS server on localhost:4222"]
 	async fn test_new_transport() {
-		if !nats_available().await {
-			println!("Skipping test: NATS not available");
-			return;
-		}
-
 		let client = async_nats::connect(nats_url()).await.unwrap();
 		let transport = NatsTransport::<TestEvent>::new(client);
 
@@ -320,12 +331,8 @@ mod tests {
 	}
 
 	#[tokio::test]
+	#[ignore = "needs a NATS server on localhost:4222"]
 	async fn test_connect() {
-		if !nats_available().await {
-			println!("Skipping test: NATS not available");
-			return;
-		}
-
 		let result = NatsTransport::<TestEvent>::connect(nats_url()).await;
 		assert!(result.is_ok());
 
@@ -333,34 +340,28 @@ mod tests {
 		assert_eq!(transport.active_channels(), 0);
 	}
 
-	#[tokio::test]
-	async fn test_connect_pooled() {
-		if !nats_available().await {
-			println!("Skipping test: NATS not available");
-			return;
-		}
+	#[test]
+	#[ignore = "needs a NATS server on localhost:4222"]
+	fn test_connect_pooled() {
+		pooled(async {
+			let t1 = NatsTransport::<TestEvent>::connect_pooled(nats_url()).await.unwrap();
+			let t2 = NatsTransport::<TestEvent>::connect_pooled(nats_url()).await.unwrap();
 
-		let t1 = NatsTransport::<TestEvent>::connect_pooled(nats_url()).await.unwrap();
-		let t2 = NatsTransport::<TestEvent>::connect_pooled(nats_url()).await.unwrap();
+			// Both should be created successfully
+			assert_eq!(t1.active_channels(), 0);
+			assert_eq!(t2.active_channels(), 0);
 
-		// Both should be created successfully
-		assert_eq!(t1.active_channels(), 0);
-		assert_eq!(t2.active_channels(), 0);
-
-		// They should share the same underlying connection. `Client` is already
-		// an owned handle to a shared connection, so identity is not a pointer
-		// question — the server hands every distinct connection its own id, so
-		// a matching id is the connection being reused.
-		assert_eq!(t1.client.server_info().client_id, t2.client.server_info().client_id);
+			// They should share the same underlying connection. `Client` is already
+			// an owned handle to a shared connection, so identity is not a pointer
+			// question — the server hands every distinct connection its own id, so
+			// a matching id is the connection being reused.
+			assert_eq!(t1.client.server_info().client_id, t2.client.server_info().client_id);
+		});
 	}
 
 	#[tokio::test]
+	#[ignore = "needs a NATS server on localhost:4222"]
 	async fn test_from_client() {
-		if !nats_available().await {
-			println!("Skipping test: NATS not available");
-			return;
-		}
-
 		let client = async_nats::connect(nats_url()).await.unwrap();
 		let transport = NatsTransport::<TestEvent>::from_client(client.clone());
 
@@ -368,12 +369,8 @@ mod tests {
 	}
 
 	#[tokio::test]
+	#[ignore = "needs a NATS server on localhost:4222"]
 	async fn test_open_and_close_channel() {
-		if !nats_available().await {
-			println!("Skipping test: NATS not available");
-			return;
-		}
-
 		let transport = NatsTransport::<TestEvent>::connect(nats_url()).await.unwrap();
 		assert_eq!(transport.active_channels(), 0);
 
@@ -385,12 +382,8 @@ mod tests {
 	}
 
 	#[tokio::test]
+	#[ignore = "needs a NATS server on localhost:4222"]
 	async fn test_multiple_channels() {
-		if !nats_available().await {
-			println!("Skipping test: NATS not available");
-			return;
-		}
-
 		let transport = NatsTransport::<TestEvent>::connect(nats_url()).await.unwrap();
 
 		let _r1 = transport.open_channel("conn1").await;
@@ -407,12 +400,8 @@ mod tests {
 	}
 
 	#[tokio::test]
+	#[ignore = "needs a NATS server on localhost:4222"]
 	async fn test_send_and_receive() {
-		if !nats_available().await {
-			println!("Skipping test: NATS not available");
-			return;
-		}
-
 		let transport = NatsTransport::<TestEvent>::connect(nats_url()).await.unwrap();
 		let mut receiver = transport.open_channel("test-send").await;
 
@@ -432,12 +421,8 @@ mod tests {
 	}
 
 	#[tokio::test]
+	#[ignore = "needs a NATS server on localhost:4222"]
 	async fn test_send_multiple_messages() {
-		if !nats_available().await {
-			println!("Skipping test: NATS not available");
-			return;
-		}
-
 		let transport = NatsTransport::<TestEvent>::connect(nats_url()).await.unwrap();
 		let mut receiver = transport.open_channel("test-multi").await;
 
@@ -467,12 +452,8 @@ mod tests {
 	}
 
 	#[tokio::test]
+	#[ignore = "needs a NATS server on localhost:4222"]
 	async fn test_broadcast() {
-		if !nats_available().await {
-			println!("Skipping test: NATS not available");
-			return;
-		}
-
 		let transport = NatsTransport::<TestEvent>::connect(nats_url()).await.unwrap();
 		let mut r1 = transport.subscribe().await;
 		let mut r2 = transport.subscribe().await;
@@ -482,23 +463,19 @@ mod tests {
 			message: "Broadcast message".to_string(),
 		};
 
-		transport.broadcast(event.clone()).await.unwrap();
+		send_to_all(&transport, &event).await;
+
+		// Refused by itself: what everyone hears is sent to the subject.
+		assert!(matches!(transport.broadcast(event.clone()).await, Err(TransportError::InvalidOperation(_))));
 
 		// Both receivers should get the message
-		let received1 = timeout(Duration::from_secs(2), r1.recv()).await.expect("Timeout on r1").expect("Failed to receive on r1");
-		assert_eq!(received1, event);
-
-		let received2 = timeout(Duration::from_secs(2), r2.recv()).await.expect("Timeout on r2").expect("Failed to receive on r2");
-		assert_eq!(received2, event);
+		hears(&mut r1, &event).await;
+		hears(&mut r2, &event).await;
 	}
 
 	#[tokio::test]
+	#[ignore = "needs a NATS server on localhost:4222"]
 	async fn test_channel_isolation() {
-		if !nats_available().await {
-			println!("Skipping test: NATS not available");
-			return;
-		}
-
 		let transport = NatsTransport::<TestEvent>::connect(nats_url()).await.unwrap();
 		let mut r1 = transport.open_channel("channel1").await;
 		let mut r2 = transport.open_channel("channel2").await;
@@ -524,12 +501,8 @@ mod tests {
 	}
 
 	#[tokio::test]
+	#[ignore = "needs a NATS server on localhost:4222"]
 	async fn test_subscribe() {
-		if !nats_available().await {
-			println!("Skipping test: NATS not available");
-			return;
-		}
-
 		let transport = NatsTransport::<TestEvent>::connect(nats_url()).await.unwrap();
 		let mut receiver = transport.subscribe().await;
 
@@ -538,19 +511,14 @@ mod tests {
 			message: "Subscribe test".to_string(),
 		};
 
-		transport.broadcast(event.clone()).await.unwrap();
+		send_to_all(&transport, &event).await;
 
-		let received = timeout(Duration::from_secs(2), receiver.recv()).await.expect("Timeout").expect("Failed to receive");
-		assert_eq!(received, event);
+		hears(&mut receiver, &event).await;
 	}
 
 	#[tokio::test]
+	#[ignore = "needs a NATS server on localhost:4222"]
 	async fn test_clone_transport() {
-		if !nats_available().await {
-			println!("Skipping test: NATS not available");
-			return;
-		}
-
 		let t1 = NatsTransport::<TestEvent>::connect(nats_url()).await.unwrap();
 		let t2 = t1.clone();
 
@@ -581,12 +549,8 @@ mod tests {
 	}
 
 	#[tokio::test]
+	#[ignore = "needs a NATS server on localhost:4222"]
 	async fn test_with_receiver() {
-		if !nats_available().await {
-			println!("Skipping test: NATS not available");
-			return;
-		}
-
 		let client = async_nats::connect(nats_url()).await.unwrap();
 		let (transport, mut receiver) = NatsTransport::<TestEvent>::with_receiver(client).await;
 
@@ -595,19 +559,14 @@ mod tests {
 			message: "With receiver".to_string(),
 		};
 
-		transport.broadcast(event.clone()).await.unwrap();
+		send_to_all(&transport, &event).await;
 
-		let received = timeout(Duration::from_secs(2), receiver.recv()).await.expect("Timeout").expect("Failed to receive");
-		assert_eq!(received, event);
+		hears(&mut receiver, &event).await;
 	}
 
 	#[tokio::test]
+	#[ignore = "needs a NATS server on localhost:4222"]
 	async fn test_connect_with_receiver() {
-		if !nats_available().await {
-			println!("Skipping test: NATS not available");
-			return;
-		}
-
 		let result = NatsTransport::<TestEvent>::connect_with_receiver(nats_url()).await;
 		assert!(result.is_ok());
 
@@ -618,57 +577,45 @@ mod tests {
 			message: "Connect with receiver".to_string(),
 		};
 
-		transport.broadcast(event.clone()).await.unwrap();
+		send_to_all(&transport, &event).await;
 
-		let received = timeout(Duration::from_secs(2), receiver.recv()).await.expect("Timeout").expect("Failed to receive");
-		assert_eq!(received, event);
+		hears(&mut receiver, &event).await;
+	}
+
+	#[test]
+	#[ignore = "needs a NATS server on localhost:4222"]
+	fn test_connect_pooled_with_receiver() {
+		pooled(async {
+			let result = NatsTransport::<TestEvent>::connect_pooled_with_receiver(nats_url()).await;
+			assert!(result.is_ok());
+
+			let (transport, mut receiver) = result.unwrap();
+
+			let event = TestEvent {
+				id: 999,
+				message: "Pooled with receiver".to_string(),
+			};
+
+			send_to_all(&transport, &event).await;
+
+			hears(&mut receiver, &event).await;
+		});
 	}
 
 	#[tokio::test]
-	async fn test_connect_pooled_with_receiver() {
-		if !nats_available().await {
-			println!("Skipping test: NATS not available");
-			return;
-		}
-
-		let result = NatsTransport::<TestEvent>::connect_pooled_with_receiver(nats_url()).await;
-		assert!(result.is_ok());
-
-		let (transport, mut receiver) = result.unwrap();
-
-		let event = TestEvent {
-			id: 999,
-			message: "Pooled with receiver".to_string(),
-		};
-
-		transport.broadcast(event.clone()).await.unwrap();
-
-		let received = timeout(Duration::from_secs(2), receiver.recv()).await.expect("Timeout").expect("Failed to receive");
-		assert_eq!(received, event);
-	}
-
-	#[tokio::test]
+	#[ignore = "needs a NATS server on localhost:4222"]
 	async fn test_client_getter() {
-		if !nats_available().await {
-			println!("Skipping test: NATS not available");
-			return;
-		}
-
 		let transport = NatsTransport::<TestEvent>::connect(nats_url()).await.unwrap();
 		let client = transport.client();
 
 		// Verify we can use the client directly
-		let result = client.publish("test.subject".to_string(), "test".into()).await;
+		let result = client.publish("test.client-getter".to_string(), "test".into()).await;
 		assert!(result.is_ok());
 	}
 
 	#[tokio::test]
+	#[ignore = "needs a NATS server on localhost:4222"]
 	async fn test_total_receivers() {
-		if !nats_available().await {
-			println!("Skipping test: NATS not available");
-			return;
-		}
-
 		let transport = NatsTransport::<TestEvent>::connect(nats_url()).await.unwrap();
 
 		// NATS doesn't expose this, so it should return 0
@@ -676,12 +623,8 @@ mod tests {
 	}
 
 	#[tokio::test]
+	#[ignore = "needs a NATS server on localhost:4222"]
 	async fn test_is_closed() {
-		if !nats_available().await {
-			println!("Skipping test: NATS not available");
-			return;
-		}
-
 		let transport = NatsTransport::<TestEvent>::connect(nats_url()).await.unwrap();
 
 		// Transport should never report as closed (NATS handles reconnections)
@@ -700,12 +643,8 @@ mod tests {
 	}
 
 	#[tokio::test]
+	#[ignore = "needs a NATS server on localhost:4222"]
 	async fn test_concurrent_sends() {
-		if !nats_available().await {
-			println!("Skipping test: NATS not available");
-			return;
-		}
-
 		let transport = NatsTransport::<TestEvent>::connect(nats_url()).await.unwrap();
 		let mut receiver = transport.open_channel("concurrent-test").await;
 

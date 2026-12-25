@@ -94,6 +94,9 @@ pub enum Close {
 	Unpaired,
 	/// Nothing came from the phone for [`super::QUIET`].
 	Quiet,
+	/// The same phone opened another: `/ws/moved` alone, which keeps one a
+	/// phone (`super::super::moved`).
+	Replaced,
 	/// Home is shutting down.
 	GoingAway,
 }
@@ -105,6 +108,7 @@ impl Close {
 			Self::Unreadable => 4400,
 			Self::Unpaired => 4401,
 			Self::Quiet => 4408,
+			Self::Replaced => 4409,
 			Self::Version => 4426,
 			Self::GoingAway => 1001,
 		}
@@ -117,6 +121,7 @@ impl Close {
 			Self::Version => "version",
 			Self::Unpaired => "unpaired",
 			Self::Quiet => "quiet",
+			Self::Replaced => "replaced",
 			Self::GoingAway => "going away",
 		}
 	}
