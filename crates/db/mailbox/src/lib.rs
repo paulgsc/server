@@ -2186,6 +2186,9 @@ pub struct ReflectionsInputs {
 	pub scenes: Vec<HeldLesson>,
 	/// Every drama home kept from `drama`, by `seq`.
 	pub dramas: Vec<HeldLesson>,
+	/// Every reflections run's record home kept that names what Drive answered
+	/// (`answeredInDrive`), by `seq`.
+	pub runs: Vec<HeldLesson>,
 	/// Every written reflection the mailbox took as home filed it and home
 	/// has not archived, by name.
 	pub reflections: Vec<TakenFile>,
@@ -2214,6 +2217,7 @@ pub struct ReflectionsInputs {
 pub async fn reflections_inputs(conn: &mut SqliteConnection, subject: &str) -> Result<ReflectionsInputs, MailboxError> {
 	let scenes = held_lessons(conn, subject, "scene").await?;
 	let dramas = held_lessons(conn, subject, "drama").await?;
+	let runs = runs_naming_drive(conn, subject).await?;
 	let reflections = taken_live(conn, subject, "reflection").await?;
 	let prompts = taken_live(conn, subject, "prompt").await?;
 	let opened = taken_live(conn, subject, "opened").await?.pop();
@@ -2297,6 +2301,7 @@ pub async fn reflections_inputs(conn: &mut SqliteConnection, subject: &str) -> R
 	Ok(ReflectionsInputs {
 		scenes,
 		dramas,
+		runs,
 		reflections,
 		prompts,
 		opened,
@@ -2304,6 +2309,22 @@ pub async fn reflections_inputs(conn: &mut SqliteConnection, subject: &str) -> R
 		transcripts,
 		set_aside,
 	})
+}
+
+/// `subject`'s records of the reflections routine's runs that name what Drive
+/// answered, by `seq`.
+async fn runs_naming_drive(conn: &mut SqliteConnection, subject: &str) -> Result<Vec<HeldLesson>, MailboxError> {
+	let runs = sqlx::query_as!(
+		HeldLesson,
+		"SELECT name, seq, pulled_at, body FROM mailbox_item
+		 WHERE subject_id = ?1 AND folder = 'run' AND substr(name, 1, 16) = 'run-reflections-'
+		   AND instr(CAST(body AS TEXT), '\"answeredInDrive\"') > 0
+		 ORDER BY seq",
+		subject
+	)
+	.fetch_all(&mut *conn)
+	.await?;
+	Ok(runs)
 }
 
 /// `subject`'s lessons kept from `folder` (`scene` or `drama`), by `seq`.
@@ -2347,8 +2368,8 @@ async fn taken_live(conn: &mut SqliteConnection, subject: &str, folder: &str) ->
 
 /// When home last took in something the reflections index counts, or `None`.
 ///
-/// That is a word set or a drama it read; the mailbox's answer taking a
-/// written reflection, a drama prompt or a list of opened lessons home handed
+/// That is a word set or a drama it read, or a run's record naming what Drive
+/// answered; the mailbox's answer taking a written reflection, a drama prompt or a list of opened lessons home handed
 /// it, or home archiving one of those; a reflection or scene voice note
 /// reaching home, or the owner setting one aside or deleting it; or the
 /// mailbox's answer taking one's transcript. Every input
@@ -2362,6 +2383,10 @@ pub async fn reflections_as_of(conn: &mut SqliteConnection, subject: &str) -> Re
 	let at = sqlx::query_scalar!(
 		r#"SELECT MAX(at) AS "at?: String" FROM (
 		     SELECT pulled_at AS at FROM mailbox_item WHERE subject_id = ?1 AND folder IN ('scene', 'drama')
+		     UNION ALL
+		     SELECT pulled_at AS at FROM mailbox_item
+		     WHERE subject_id = ?1 AND folder = 'run' AND substr(name, 1, 16) = 'run-reflections-'
+		       AND instr(CAST(body AS TEXT), '"answeredInDrive"') > 0
 		     UNION ALL
 		     SELECT handed_at AS at FROM mailbox_handed
 		     WHERE subject_id = ?1 AND folder IN ('reflection', 'prompt', 'opened') AND answer IN ('added', 'unchanged')
@@ -3545,6 +3570,34 @@ mod tests {
 		let mut conn = pool.acquire().await.unwrap();
 		assert_eq!(reflections_as_of(&mut conn, A).await.unwrap().as_deref(), Some("2026-10-30T09:00:00.000Z"));
 		assert_eq!(reflections_inputs(&mut conn, A).await.unwrap().set_aside, ["gone"], "no prompt waits on it any more");
+	}
+
+	/// paulgsc/some-ui#4415: a reflections run's record that names what Drive
+	/// answered is counted, and moves the index's time; one that names nothing,
+	/// a Jobs run's, and another subject's do neither.
+	#[tokio::test]
+	async fn only_a_run_that_names_what_drive_answered_is_counted() {
+		let pool = pool().await;
+		let naming: &[u8] = br#"{"answeredInDrive":{}}"#;
+		for (subject, name, seq, body, at) in [
+			(A, "run-reflections-20261225T170225Z.json", 1, naming, "2026-12-25T17:30:00.000Z"),
+			(A, "run-reflections-20261226T170225Z.json", 2, &b"{}"[..], "2026-12-26T17:30:00.000Z"),
+			(A, "run-jobs-20261227T140225Z.json", 3, naming, "2026-12-27T14:30:00.000Z"),
+			(B, "run-reflections-20261228T170225Z.json", 4, naming, "2026-12-28T17:30:00.000Z"),
+		] {
+			let item = ItemIn {
+				folder: "run",
+				name,
+				seq,
+				sha256: name,
+				body,
+			};
+			keep_item(&mut pool.acquire().await.unwrap(), subject, item, at).await.unwrap();
+		}
+		let mut conn = pool.acquire().await.unwrap();
+		let runs: Vec<String> = reflections_inputs(&mut conn, A).await.unwrap().runs.into_iter().map(|run| run.name).collect();
+		assert_eq!(runs, ["run-reflections-20261225T170225Z.json"]);
+		assert_eq!(reflections_as_of(&mut conn, A).await.unwrap().as_deref(), Some("2026-12-25T17:30:00.000Z"));
 	}
 
 	/// One mark: `subject` set its note `note` aside, home recording it at

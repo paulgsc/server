@@ -1260,7 +1260,10 @@ nowhere is marked as such and belongs to review.
       kind (the same decision), computed from this invariant's own tables and
       `voice_note`'s metadata, the ids of the reflection and scene notes the
       owner deleted (`voice_note_deletion`) and nothing else: the scenes and dramas in
-      `mailbox_item`; the written reflections, drama prompts and lists of
+      `mailbox_item`, and there too each record of the routine's own runs that
+      names the groups Drive answered, by their bases and the `asOf` of the index
+      the run read
+      (paulgsc/some-ui#4415); the written reflections, drama prompts and lists of
       opened lessons in `mailbox_outgoing` that the mailbox took and home
       has not archived (`mailbox_archive`), which are what
       `written_reflection` and `drama_prompt` keep as the routine may read
@@ -1281,7 +1284,7 @@ nowhere is marked as such and belongs to review.
       levels and genres, how many of the routine's lessons wait unopened and
       which, by `<folder>/<name>`, and the name of the list of opened
       lessons it went by, each group of reflections, written or spoken, no
-      scene answers (its base, session id, day, its written reflections'
+      scene answers and no run says Drive did (its base, session id, day, its written reflections'
       names, when the newest was written or said and whether two hours have
       passed since) and each drama prompt
       no drama answers (its name and stamp), each with the ids of its voice
