@@ -38,29 +38,25 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v4
-
-      - name: Detect Rust-related changes
-        id: rust
-        uses: technote-space/get-diff-action@v6
         with:
-          PATTERNS: |
-            Cargo.toml
-            Cargo.lock
-            **/Cargo.toml
-            **/*.rs
-            apps/**
-            crates/**
-            fixtures/**
-            .cargo/**
-            rust-toolchain
-            rust-toolchain.toml
-            # Their io.paulgsc.* labels are held equal to Rust constants by
-            # file_host's, orchestrator's and rust_runner's tests (R3, #790).
-            infra/docker/Dockerfile.server
-            infra/docker/Dockerfile.orchestrator
-            infra/docker/Dockerfile.rust-runner
-            !**.md
-            !**.mdx
+          # The base too: the merge commit's first parent.
+          fetch-depth: 2
+
+      # What each slow test reads, and whether this changes it (server#1741).
+      # A release has no base, and runs them.
+      - name: Detect changes to what the slow tests read
+        id: slow
+        env:
+          PULL_REQUEST: ${{ github.event_name == 'pull_request' }}
+        run: |
+          set -euo pipefail
+          python3 scripts/test_inputs.py --self-test
+          if [ "$PULL_REQUEST" = true ]; then
+            asked=$(python3 scripts/test_inputs.py --changed HEAD^1)
+          else
+            asked=$'database_copy=true\nrender_worker=true\nrust=true'
+          fi
+          echo "$asked" | tee -a "$GITHUB_OUTPUT"
 
       - name: Detect Formatting-related changes
         id: format
@@ -80,10 +76,21 @@ jobs:
             deploy/**
             scripts/check_scrape_inventory.py
 
+      # A move of it alone does not run rust_ci: the next change to Rust meets it.
+      - name: Read which NATS home runs
+        id: nats
+        run: |
+          set -euo pipefail
+          image=$(jq -er '.services.nats.image' deploy/home/release.json)
+          echo "image=$image" >> "$GITHUB_OUTPUT"
+
     outputs:
-      rust: ${{ steps.rust.outputs.diff != '' }}
+      rust: ${{ steps.slow.outputs.rust }}
       format: ${{ steps.format.outputs.diff != '' }}
       infra: ${{ steps.infra.outputs.diff != '' }}
+      database_copy: ${{ steps.slow.outputs.database_copy }}
+      render_worker: ${{ steps.slow.outputs.render_worker }}
+      nats_image: ${{ steps.nats.outputs.image }}
 
   rust_ci:
     runs-on: ubuntu-latest
@@ -91,10 +98,20 @@ jobs:
     if: needs.determine_jobs.outputs.rust == 'true'
     env:
       DATABASE_URL: sqlite://${{ github.workspace }}/test.db
+    # For some-transport's tests alone (#1751): the image home runs, by digest.
+    services:
+      nats:
+        image: ${{ needs.determine_jobs.outputs.nats_image }}
+        ports:
+          - 4222:4222
     steps:
       - uses: actions/checkout@v5
         with:
           submodules: recursive
+      # Only what it declares stays (scripts/test_inputs.py, #1748), so a test
+      # that comes to read another file fails here, on the change that did it.
+      - name: Leave only what the Rust tests are said to read
+        run: python3 scripts/test_inputs.py --strip rust
       - name: Install Rust
         # The one pin, rust-toolchain.toml (S7, #487), its components included.
         run: rustup toolchain install
@@ -154,8 +171,15 @@ jobs:
       - name: Run cargo check
         run: cargo check --workspace
 
+      # Those that need a server are `#[ignore]`d, so that `cargo test` without one
+      # says so, and does not call them passed. `--all-features` because no crate
+      # here turns `inmem` on, so the run below never builds it.
+      - name: Run the transport's tests against a NATS server
+        run: cargo test -p some-transport --all-features -- --include-ignored
+
       - name: Run tests
-        run: cargo test --workspace --verbose
+        # envctl's run on every pull request (lint.yml, `Deploy script`).
+        run: cargo test --workspace --exclude envctl --verbose
 
   infra_ci:
     runs-on: ubuntu-latest
@@ -266,19 +290,41 @@ jobs:
           image=$(jq -er '.services["litestream"].image' deploy/home/release.json)
           docker run --rm -v "$PWD/infra/litestream:/t:ro" --entrypoint sh "$image" /t/restart.test.sh
 
-      # server#1664: the second copy of the database restores to the last row,
-      # and nothing that goes wrong, an empty new database included, touches
-      # it. Run inside the very image home runs.
+  # server#1664: the second copy of the database restores to the last row, and
+  # nothing that goes wrong, an empty new database included, touches it. Run
+  # inside the very image home runs, its parts side by side, and only when
+  # something it reads changes (scripts/test_inputs.py, server#1741): the test
+  # is given those files alone, so one more that it reads fails here.
+  database_copy_ci:
+    name: Second copy of the database
+    runs-on: ubuntu-latest
+    needs: determine_jobs
+    if: needs.determine_jobs.outputs.database_copy == 'true'
+    steps:
+      - uses: actions/checkout@v5
+      - name: Stage what the test reads
+        run: python3 scripts/test_inputs.py --stage database_copy "$RUNNER_TEMP/stage"
       - name: Prove the second copy of the database
+        working-directory: ${{ runner.temp }}/stage
         run: |
+          set -euo pipefail
           image=$(jq -er '.services["database-copy"].image' deploy/home/release.json)
-          docker run --rm --read-only --tmpfs /work:exec -e TMPDIR=/work \
-            -v "$PWD/infra/database-copy:/t:ro" --entrypoint sh "$image" /t/copy.test.sh
+          docker pull --quiet "$image"
+          infra/database-copy/run-tests.sh "$image"
 
-      # CW5, CW6 (paulgsc/some-ui#2659): home's render worker, one pass at a
-      # time with a fake recorder. Here for the same reason: required, on
-      # every PR, and the worker is infra no other job runs.
+  # CW5, CW6 (paulgsc/some-ui#2659): home's render worker, one pass at a time
+  # with a fake recorder. Run and staged as the job above, for the same reason.
+  render_worker_ci:
+    name: Render worker
+    runs-on: ubuntu-latest
+    needs: determine_jobs
+    if: needs.determine_jobs.outputs.render_worker == 'true'
+    steps:
+      - uses: actions/checkout@v5
+      - name: Stage what the test reads
+        run: python3 scripts/test_inputs.py --stage render_worker "$RUNNER_TEMP/stage"
       - name: Prove the render worker's guarantees
+        working-directory: ${{ runner.temp }}/stage
         run: bash infra/render/render-calls.test.sh
 
   # GitHub starts no `workflow_run` when a run whose actor is github-actions[bot] finishes (a pull
@@ -287,7 +333,7 @@ jobs:
   # and on a fork's head, whose token cannot dispatch (the sweep judges those).
   tell_gate:
     name: Tell PR gate
-    needs: [determine_jobs, rust_ci, infra_ci, metric_contract_ci]
+    needs: [determine_jobs, rust_ci, infra_ci, metric_contract_ci, database_copy_ci, render_worker_ci]
     if: always() && github.event_name == 'pull_request' && github.actor == 'github-actions[bot]' && github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ubuntu-latest
     permissions:

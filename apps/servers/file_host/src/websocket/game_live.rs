@@ -60,7 +60,7 @@ use crate::{
 	auth::AuthContext,
 	net::{AdmissionKey, Peer},
 	settings::{self, GameFeed},
-	subject::Paired,
+	subject::{Paired, SubjectId},
 	AppState, FileHostError,
 };
 use axum::{
@@ -195,13 +195,18 @@ pub struct LivePhone {
 #[derive(Clone)]
 pub struct Session {
 	auth: AuthContext,
-	headers: HeaderMap,
+	pub(super) headers: HeaderMap,
 }
 
 impl Session {
-	/// Whether the phone's session is still live. A storage failure is not
+	#[cfg(test)]
+	pub(super) const fn for_tests(auth: AuthContext, headers: HeaderMap) -> Self {
+		Self { auth, headers }
+	}
+
+	/// Whether the phone's session has ended. A storage failure is not
 	/// an unpairing: the next look decides.
-	async fn ended(&self) -> bool {
+	pub(super) async fn ended(&self) -> bool {
 		matches!(self.auth.session_subject(&self.headers).await, Ok(None))
 	}
 }
@@ -229,25 +234,32 @@ where
 	type Rejection = FileHostError;
 
 	async fn from_request_parts(parts: &mut Parts, state: &S) -> Result<Self, Self::Rejection> {
-		if !parts.headers.contains_key(AUTHORIZATION) {
-			if let Some(bearer) = offered_bearer(&parts.headers) {
-				parts.headers.insert(AUTHORIZATION, bearer);
-			}
-		}
-		// Released at once: see the type's doc.
-		let Paired { subject } = Paired::from_request_parts(parts, state).await?;
-		drop(subject);
-		let mut headers = HeaderMap::new();
-		if let Some(bearer) = parts.headers.get(AUTHORIZATION) {
-			headers.insert(AUTHORIZATION, bearer.clone());
-		}
-		Ok(Self {
-			session: Session {
-				auth: AuthContext::from_ref(state),
-				headers,
-			},
-		})
+		// The subject is released at once: see the type's doc.
+		let (_, session) = open_session(parts, state).await?;
+		Ok(Self { session })
 	}
+}
+
+/// The paired phone opening a socket: its account, and how to ask whether it
+/// is still paired. Its token is read from the `bearer.<token>` subprotocol
+/// when it sent no `Authorization`.
+pub(super) async fn open_session<S>(parts: &mut Parts, state: &S) -> Result<(SubjectId, Session), FileHostError>
+where
+	AuthContext: FromRef<S>,
+	S: Send + Sync,
+{
+	if !parts.headers.contains_key(AUTHORIZATION) {
+		if let Some(bearer) = offered_bearer(&parts.headers) {
+			parts.headers.insert(AUTHORIZATION, bearer);
+		}
+	}
+	let Paired { subject } = Paired::from_request_parts(parts, state).await?;
+	let mut headers = HeaderMap::new();
+	if let Some(bearer) = parts.headers.get(AUTHORIZATION) {
+		headers.insert(AUTHORIZATION, bearer.clone());
+	}
+	let auth = AuthContext::from_ref(state);
+	Ok((subject, Session { auth, headers }))
 }
 
 /// The route's handler. The phone is checked first, so a request with no

@@ -31,6 +31,7 @@ pub mod schedule;
 pub mod scoreboard;
 pub mod situation;
 pub mod summary;
+pub mod unread;
 
 use serde_json::Value;
 use std::fmt;

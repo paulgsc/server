@@ -186,6 +186,7 @@ const TABLE_LIFECYCLE: &[(&str, Lifecycle, &str)] = &[
 	("pd_fill", AppendOnly, "each Playoff Delta fill as home first kept it (FEED4); intake stopped 2026-12-05, rows kept; never deleted"),
 	("pd_video_deletion", AppendOnly, "a receipt per step of a Playoff Delta video going; never deleted"),
 	("pd_video_link", AppendOnly, "each Playoff Delta video's YouTube link; never deleted"),
+	("phone_running", State, "how each paired phone last said it is running (paulgsc/some-ui#4345): written over by its next report, deleted with its pairing"),
 	("phrase_hunch", AppendOnly, "each hunch no phrase did, as the owner asked it (KP4); deleted only with its account"),
 	(
 		"presence_leases",

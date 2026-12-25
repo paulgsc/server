@@ -57,6 +57,8 @@
 //!                                   413 past `SESSION_CEILING` + 1 bytes
 //! GET /rust-round-log/sessions    → { sessions: [{ id, startedAt, revision, sha256, writtenAt }] }
 //! GET /rust-round-log/sessions/:id → the session's last revision as sent, with an ETag, or a 404
+//! GET /rust-round-log/played      → { cards: [{ round, card, lastAt }], notes, pastes }, with an ETag:
+//!                                   each card, note and paste the sessions name, once, in text order
 //!
 //! POST /rust-work-spans/start → { change, span }: the body is a span's start,
 //!                               `{ id, at, week, ticket, step, exercise, points, device }`;
@@ -153,6 +155,7 @@ where
 		.put("/rust-round-log/sessions/:id", record::put_session.layer(DefaultBodyLimit::max(SESSION_CEILING + 1)))
 		.get("/rust-round-log/sessions", record::list_sessions)
 		.get("/rust-round-log/sessions/:id", record::get_session)
+		.get("/rust-round-log/played", record::get_played)
 		// One past the ceiling, as a round's: the 422 names it, longer is a 413.
 		.post("/rust-work-spans/start", spans::post_start.layer(DefaultBodyLimit::max(SPAN_CEILING + 1)))
 		.post("/rust-work-spans/close", spans::post_close.layer(DefaultBodyLimit::max(SPAN_CEILING + 1)))

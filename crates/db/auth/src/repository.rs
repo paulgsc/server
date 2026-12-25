@@ -32,7 +32,7 @@ pub struct SessionRow {
 
 /// One paired phone, as its owner may see it. Never its token or the token's
 /// hash: `pairing_id` is random and names nothing else.
-#[derive(Debug, Clone, PartialEq, Eq, FromRow)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PairedPhone {
 	pub pairing_id: Vec<u8>,
 	/// The UTC day it paired (`YYYY-MM-DD`), or `None` for a phone paired
@@ -42,6 +42,18 @@ pub struct PairedPhone {
 	/// caller; this crate stores what it is given.
 	pub label: Option<String>,
 	pub expires_at: i64,
+	/// How it last said it is running, if it ever did.
+	pub running: Option<Running>,
+}
+
+/// What a paired phone last told of how it is running
+/// ([`AuthRepository::tell_running`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Running {
+	/// JSON the caller checked and wrote; opaque to this crate.
+	pub body: String,
+	/// The UTC day `body` last changed (`YYYY-MM-DD`).
+	pub changed_on: String,
 }
 
 /// A phone being paired: its token's hash, its random pairing id, the UTC day
@@ -412,21 +424,62 @@ impl AuthRepository {
 	}
 
 	/// The subject's live paired phones, the earliest paired first (a phone
-	/// whose day is unknown first of all).
+	/// whose day is unknown first of all). Phones of one day stay in the order
+	/// their rows were made, so using a phone never moves it. That leans on
+	/// rowids, which docs/identity.md does not for whose account is whose: here
+	/// the worst a changed one can do is list two phones the other way round.
 	///
 	/// # Errors
 	/// Propagates any `sqlx` failure.
 	pub async fn phones(&self, subject_id: &str, now: i64) -> Result<Vec<PairedPhone>, sqlx::Error> {
-		sqlx::query_as!(
-			PairedPhone,
-			r#"SELECT pairing_id AS "pairing_id!", paired_on, label, expires_at FROM auth_session
-			   WHERE subject_id = ?1 AND kind = 'phone' AND pairing_id IS NOT NULL AND expires_at > ?2
-			   ORDER BY paired_on IS NOT NULL, paired_on, expires_at"#,
+		let phones = sqlx::query!(
+			r#"SELECT phone.pairing_id AS "pairing_id!", phone.paired_on, phone.label, phone.expires_at,
+			          running.body AS "body?", running.changed_on AS "changed_on?"
+			   FROM auth_session AS phone
+			   LEFT JOIN phone_running AS running ON running.subject_id = phone.subject_id AND running.pairing_id = phone.pairing_id
+			   WHERE phone.subject_id = ?1 AND phone.kind = 'phone' AND phone.pairing_id IS NOT NULL AND phone.expires_at > ?2
+			   ORDER BY phone.paired_on IS NOT NULL, phone.paired_on, phone.rowid"#,
 			subject_id,
 			now
 		)
 		.fetch_all(&self.pool)
-		.await
+		.await?;
+		Ok(
+			phones
+				.into_iter()
+				.map(|phone| PairedPhone {
+					pairing_id: phone.pairing_id,
+					paired_on: phone.paired_on,
+					label: phone.label,
+					expires_at: phone.expires_at,
+					running: phone.body.zip(phone.changed_on).map(|(body, changed_on)| Running { body, changed_on }),
+				})
+				.collect(),
+		)
+	}
+
+	/// Keep how the phone whose session `token_hash` names says it is running,
+	/// over what it said before, and say whether there was such a phone. The
+	/// day moves to `today` only when `body` differs from the one kept, so
+	/// saying the same again leaves the row as it was.
+	///
+	/// # Errors
+	/// Propagates any `sqlx` failure.
+	pub async fn tell_running(&self, token_hash: &[u8], body: &str, today: &str) -> Result<bool, sqlx::Error> {
+		let told = sqlx::query!(
+			"INSERT INTO phone_running (subject_id, pairing_id, body, changed_on)
+			 SELECT subject_id, pairing_id, ?2, ?3 FROM auth_session
+			 WHERE token_hash = ?1 AND kind = 'phone' AND pairing_id IS NOT NULL
+			 ON CONFLICT (subject_id, pairing_id) DO UPDATE
+			 SET changed_on = CASE WHEN body = excluded.body THEN changed_on ELSE excluded.changed_on END, body = excluded.body",
+			token_hash,
+			body,
+			today
+		)
+		.execute(&self.pool)
+		.await?
+		.rows_affected();
+		Ok(told > 0)
 	}
 
 	/// Name one of the subject's live phones (`None` clears the name), and
@@ -515,7 +568,7 @@ impl AuthRepository {
 
 #[cfg(test)]
 mod tests {
-	use super::{Accounts, AddPasskey, Admission, AuthRepository, NewPhone, PairPhone, StoredPasskey};
+	use super::{Accounts, AddPasskey, Admission, AuthRepository, NewPhone, PairPhone, Running, StoredPasskey};
 	use crate::{MAX_PASSKEYS_PER_SUBJECT, MAX_PHONES_PER_SUBJECT, MAX_SESSIONS_PER_SUBJECT};
 	use sqlx::sqlite::SqlitePoolOptions;
 
@@ -772,6 +825,63 @@ mod tests {
 
 		repo.end_all_sessions("subject-a").await.unwrap();
 		assert!(repo.live_session(b"phone-a", 300).await.unwrap().is_none(), "sign-out everywhere ends phones too");
+	}
+
+	/// paulgsc/some-ui#4345: a phone's word on itself is written over, its day
+	/// moves only with what it says, and it leaves with the pairing however
+	/// that ends, and with no other phone's.
+	#[tokio::test]
+	async fn what_a_phone_tells_is_written_over_and_leaves_with_its_pairing() {
+		let repo = repo().await;
+		assert!(repo.create_account("subject-a", &[1; 16], &passkey(1), Admission::Open).await.unwrap());
+		for (token, id, expires_at) in [(b"p1", 1, 10_000), (b"p2", 2, 20_000), (b"p3", 3, 500), (b"p4", 4, 30_000)] {
+			repo.pair_phone("subject-a", &phone(token, &[id; 16], "2026-12-20"), expires_at, 200).await.unwrap();
+			assert!(repo.tell_running(token, "{}", "2026-12-20").await.unwrap());
+		}
+		repo.create_session(b"browser", "subject-a", 10_000, 200).await.unwrap();
+		assert!(!repo.tell_running(b"browser", "{}", "2026-12-20").await.unwrap(), "a browser is no phone");
+		assert!(!repo.tell_running(b"nobody", "{}", "2026-12-20").await.unwrap());
+
+		let running = |body: &str, on: &str| {
+			Some(Running {
+				body: body.to_owned(),
+				changed_on: on.to_owned(),
+			})
+		};
+		assert!(repo.tell_running(b"p1", "{}", "2026-12-24").await.unwrap());
+		assert!(repo.tell_running(b"p2", "{\"a\":1}", "2026-12-24").await.unwrap());
+		let told: Vec<_> = repo
+			.phones("subject-a", 300)
+			.await
+			.unwrap()
+			.into_iter()
+			.map(|phone| (phone.pairing_id[0], phone.running))
+			.collect();
+		assert_eq!(
+			told,
+			[
+				(1, running("{}", "2026-12-20")),
+				(2, running("{\"a\":1}", "2026-12-24")),
+				(3, running("{}", "2026-12-20")),
+				(4, running("{}", "2026-12-20"))
+			]
+		);
+
+		let left = || async {
+			let ids: Vec<Vec<u8>> = sqlx::query_scalar("SELECT pairing_id FROM phone_running ORDER BY pairing_id")
+				.fetch_all(&repo.pool)
+				.await
+				.unwrap();
+			ids.into_iter().map(|id| id[0]).collect::<Vec<_>>()
+		};
+		assert!(repo.end_phone("subject-a", &[1; 16], 300).await.unwrap());
+		assert_eq!(left().await, [2, 3, 4], "signed out by the owner");
+		repo.end_session(b"p2").await.unwrap();
+		assert_eq!(left().await, [3, 4], "signed out by itself");
+		repo.create_session(b"later", "subject-a", 10_000, 600).await.unwrap();
+		assert_eq!(left().await, [4], "expired, and swept at the next sign-in");
+		repo.end_all_sessions("subject-a").await.unwrap();
+		assert!(left().await.is_empty(), "signed out everywhere");
 	}
 
 	/// A phone paired before rows said what they are reads as a browser

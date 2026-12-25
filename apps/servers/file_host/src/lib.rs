@@ -103,6 +103,9 @@ pub struct RealtimeContext {
 	/// feed each time a pass keeps something, and the source of every
 	/// offer's `seq`.
 	pub game_live: websocket::game_live::GameLive,
+	/// What the owner's phones wrote, told to their other phones
+	/// (`/ws/moved`).
+	pub moved: websocket::moved::Moved,
 }
 
 /// Everything the study nudge needs, or `None` when the deployment has not
@@ -213,12 +216,15 @@ impl AppState {
 		let game_feed = game_feed::GameFeedContext::new()?;
 		let game_live = websocket::game_live::GameLive::new(core.connection_guard.clone(), cancel_token.clone());
 
+		let moved = websocket::moved::Moved::new(core.connection_guard.clone(), cancel_token.clone());
+
 		let realtime = RealtimeContext {
 			ws,
 			dedup_cache,
 			transport,
 			pipeline_publisher,
 			game_live,
+			moved,
 		};
 
 		let nudge = Self::build_nudge(&config, auth.deletion_lock())?;
@@ -403,6 +409,12 @@ impl FromRef<AppState> for Option<meaning::MeaningContext> {
 impl FromRef<AppState> for WebSocketFsm {
 	fn from_ref(state: &AppState) -> Self {
 		state.realtime.ws.clone()
+	}
+}
+
+impl FromRef<AppState> for websocket::moved::Moved {
+	fn from_ref(state: &AppState) -> Self {
+		state.realtime.moved.clone()
 	}
 }
 

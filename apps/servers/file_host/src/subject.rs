@@ -21,7 +21,7 @@ use crate::{
 use axum::extract::{FromRef, FromRequestParts};
 use axum::http::request::Parts;
 use rand::RngCore;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 use tokio::sync::OwnedRwLockReadGuard;
 
 /// Tables whose rows belong to one subject, and what they hold.
@@ -153,6 +153,10 @@ pub const SUBJECT_SCOPED_TABLES: &[(&str, &str)] = &[
 		"which of what home heard in the owner's voice notes it filed for the mailbox: the note, the model that heard it, the number its file's name carries, and when; see docs/identity.md invariant 19",
 	),
 	("passkey", "the account's passkeys: public keys and counters, no attestation"),
+	(
+		"phone_running",
+		"how each of the owner's paired phones last said it is running (paulgsc/some-ui#4345): the app's build and that commit's time, counts of what waits, was refused or failed by names home lists, how full the app's store is, which permissions are off, and the UTC day that last changed; no word, id or title of a record, no error's text, no device model; see docs/identity.md invariant 44",
+	),
 	("presence_leases", "which session a subject is looking at, right now"),
 	(
 		"push_subscriptions",
@@ -380,8 +384,9 @@ impl SubjectId {
 	}
 
 	/// The subject id, with this request's hold against deletion released.
-	/// Only an account deletion needs this, before it waits for every other
-	/// hold to be released.
+	/// For an account deletion, before it waits for every other hold to be
+	/// released, and for a socket (`websocket::moved`), which would hold one
+	/// off for as long as it is open.
 	pub(crate) fn release(self) -> String {
 		self.id
 	}
@@ -412,6 +417,25 @@ pub fn new_account_subject() -> String {
 	String::from("subject-") + &hex::encode(bytes)
 }
 
+/// Whose request a middleware let through, for it to read once the request
+/// has been answered (`websocket::moved::tell`).
+///
+/// It puts one among the request's extensions and [`SubjectId`]'s extractor
+/// fills it, so the session is looked up once and still decided in one place.
+/// It is the account's name alone, with no hold against deletion.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct Asked(Arc<OnceLock<String>>);
+
+impl Asked {
+	fn fill(&self, subject: &str) {
+		self.0.get_or_init(|| subject.to_owned());
+	}
+
+	pub(crate) fn subject(&self) -> Option<&str> {
+		self.0.get().map(String::as_str)
+	}
+}
+
 // `axum-core` 0.4 still defines this trait through `async_trait`, so the impl
 // has to be written the same way.
 #[axum::async_trait]
@@ -433,6 +457,9 @@ where
 			_guard: Arc::new(auth.hold_against_deletion().await),
 		};
 		let subject = auth.session_subject(&parts.headers).await?.ok_or(FileHostError::Unauthorized)?;
+		if let Some(asked) = parts.extensions.get::<Asked>() {
+			asked.fill(&subject);
+		}
 		Ok(Self { id: subject, _hold: hold })
 	}
 }

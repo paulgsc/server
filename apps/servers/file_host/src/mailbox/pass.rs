@@ -641,10 +641,11 @@ pub async fn run_once<T: MailboxTransport>(
 		let call = super::index::put_call_index(db, mailbox, subject, &last_index.call, now, &mut outcome).await;
 		let rust = super::index::put_rust_index(db, mailbox, subject, deletion, &last_index.rust, now, &mut outcome).await;
 		let interview = super::index::put_interview_index(db, mailbox, subject, deletion, &last_index.interview, now, &mut outcome).await;
+		let phones = super::index::put_phones_index(db, mailbox, subject, &last_index.phones, now, &mut outcome).await;
 		// What the mailbox last answered for each routine, so a put that did
 		// not reach it leaves that routine as it stood.
 		failure::open(Step::MailboxPutIndex, last_index.open());
-		jobs.and(reflections).and(call).and(rust).and(interview)
+		jobs.and(reflections).and(call).and(rust).and(interview).and(phones)
 	};
 	let asks = match archiving {
 		Some(archiving) if !outcome.no_account => answer_asks(db, archiving, subject, &mut outcome).await.inspect(|()| {
@@ -4670,8 +4671,9 @@ mod tests {
 			};
 			self.seen.lock().unwrap().push(String::from(verb) + &path);
 			if request.token.expose() == "home-token" {
-				// The index a pass puts once it holds a digest (`index`).
-				if request.method == Method::Put && path.starts_with("/v1/index/items/") {
+				// The index a pass puts once it holds a digest (`index`), and what
+				// home heard in a note.
+				if request.method == Method::Put && ["/v1/index/items/", "/v1/transcript/items/"].iter().any(|put| path.starts_with(put)) {
 					return Ok(answer(201, r#"{"change":"added","seq":1}"#));
 				}
 				assert!(
@@ -6315,6 +6317,98 @@ mod tests {
 		assert_eq!(held, ["2026-10-23", "2026-10-16"]);
 	}
 
+	/// paulgsc/some-ui#4345: home puts what its phones run and the counts of
+	/// recordings, and nothing else a phone told, once one has told, and again
+	/// only when that moves.
+	#[tokio::test]
+	async fn the_phones_index_holds_builds_and_counts_alone_and_is_put_when_they_move() {
+		let (pool, fake) = (pool().await, Fake::default());
+		let auth = auth_repo::AuthRepository::new(pool.clone());
+		for (token, id, paired_on) in [(b"p1", 1, "2026-10-01"), (b"p2", 2, "2026-10-01")] {
+			let phone = auth_repo::NewPhone {
+				token_hash: token,
+				pairing_id: &[id; 16],
+				paired_on,
+				label: Some("Ana's tablet"),
+				scope: &[9; 16],
+			};
+			auth.pair_phone(OWNER, &phone, i64::MAX - 2, 0).await.unwrap();
+		}
+		heard(&pool, "n1", "ggml-small-q5_1.bin", "하나").await;
+		let put = |fake: &Fake| -> Vec<serde_json::Value> {
+			let puts = fake.indexes.lock().unwrap();
+			puts
+				.iter()
+				.filter(|(name, _)| name.starts_with("index-phones-"))
+				.map(|(_, body)| {
+					let read: serde_json::Value = serde_json::from_str(body).unwrap();
+					assert_eq!(*body, read.to_string(), "compact: the mailbox refuses any other spelling");
+					read
+				})
+				.collect()
+		};
+		pass_at(&pool, &fake, "2026-12-24T10:00:00.000Z").await.unwrap();
+		assert!(put(&fake).is_empty(), "none until a phone has told");
+
+		let report = |waiting: serde_json::Value, off: serde_json::Value| {
+			serde_json::json!({
+				"build": "7b1e9dfa".repeat(5), "builtAt": "2026-12-24T02:40:49Z", "waiting": waiting,
+				"refused": { "voiceNotes:studio": 1, "clock": 9 }, "uncounted": ["voiceNotes:soundbite"],
+				"room": { "usedPercent": 90, "notKept": ["usage"] }, "off": off, "failures": { "unknown": 3 }, "leftOut": 1
+			})
+			.to_string()
+		};
+		let waiting = serde_json::json!({ "voiceNotes:studio": 2, "voiceNotes:scene": 1, "jobs": 5 });
+		assert!(auth.tell_running(b"p2", &report(waiting.clone(), serde_json::json!([])), "2026-12-24").await.unwrap());
+		assert_eq!(pass_at(&pool, &fake, "2026-12-24T10:15:00.000Z").await.unwrap().indexed, ["added"]);
+		let recordings = serde_json::json!({
+			"scene": { "held": 1, "waiting": 1, "refused": 0 },
+			"studio": { "held": 0, "waiting": 2, "refused": 1 }
+		});
+		assert_eq!(
+			put(&fake),
+			[serde_json::json!({
+				"schema": "some-ui.routine-index/1", "routine": "phones", "home": crate::mailbox::index::phones::HOME,
+				"phones": [{ "phone": 1, "build": null }, { "phone": 2, "build": "7b1e9dfa".repeat(5) }],
+				"recordings": recordings
+			})]
+		);
+
+		assert!(auth
+			.tell_running(b"p2", &report(waiting.clone(), serde_json::json!(["usage"])), "2026-12-25")
+			.await
+			.unwrap());
+		assert!(
+			pass_at(&pool, &fake, "2026-12-25T10:15:00.000Z").await.unwrap().indexed.is_empty(),
+			"what it does not say moves nothing"
+		);
+		auth.extend_session(b"p2", i64::MAX - 1).await.unwrap();
+		auth.extend_session(b"p1", i64::MAX).await.unwrap();
+		assert!(
+			pass_at(&pool, &fake, "2026-12-25T10:20:00.000Z").await.unwrap().indexed.is_empty(),
+			"using a phone never renumbers it"
+		);
+		assert!(auth.tell_running(b"p1", &report(waiting, serde_json::json!([])), "2026-12-25").await.unwrap());
+		assert_eq!(pass_at(&pool, &fake, "2026-12-25T10:30:00.000Z").await.unwrap().indexed, ["added"]);
+		assert_eq!(
+			put(&fake)[1]["recordings"]["studio"],
+			serde_json::json!({ "held": 0, "waiting": 4, "refused": 2 }),
+			"over every phone"
+		);
+
+		for id in [1, 2] {
+			assert!(auth.end_phone(OWNER, &[id; 16], 0).await.unwrap());
+		}
+		assert_eq!(pass_at(&pool, &fake, "2026-12-25T10:45:00.000Z").await.unwrap().indexed, ["added"]);
+		let last = &put(&fake)[2];
+		assert_eq!(
+			(&last["phones"], &last["recordings"]),
+			(&serde_json::json!([]), &serde_json::json!({ "scene": { "held": 1, "waiting": 0, "refused": 0 } })),
+			"what a phone told leaves with it"
+		);
+		assert!(pass_at(&pool, &fake, "2026-12-25T11:00:00.000Z").await.unwrap().indexed.is_empty(), "once");
+	}
+
 	/// The index is a view, never archived or asked for (owner, #509), a snip
 	/// list is never archived (C946), and the deploy relay's folders are
 	/// envctl's, not `file_host`'s (RELAY, #787).
@@ -6341,7 +6435,7 @@ mod tests {
 	/// asks and ten folders' live files, 27 requests, and never the index;
 	/// once home holds a file, a pass where nothing arrived, no pick lapsed
 	/// and no moment the reflections index carries passed, on a later day
-	/// included, makes the same 27.
+	/// included, makes the same 27, a session only spoken about among them.
 	///
 	/// Named `an_idle_pass_makes_twenty_five_requests_and_none_reaches_the_index`
 	/// until `picked` was read, and
@@ -6419,6 +6513,23 @@ mod tests {
 			let (idle, seen) = pass(now).await;
 			assert!(idle.indexed.is_empty(), "{now}");
 			assert_eq!(seen.len(), 27, "nothing moved on {now}: {seen:?}");
+		}
+
+		// So does a session reflected on only by voice (paulgsc/some-ui#4415):
+		// one put with its transcript, one as its two hours end, none between.
+		for insert in [
+			"INSERT INTO voice_note (subject_id, note_id, of_kind, of_ref, recorded_at, content_type, size, sha256, stored_at)
+			 VALUES (?1, 'said-2', 'reflection', 's-0c9e1b77', '2026-11-23T15:40:00.000Z', 'audio/webm', 1, 's', '2026-11-23T15:41:00.000Z')",
+			"INSERT INTO voice_transcript (subject_id, note_id, model, engine, attempt, outcome, language, language_p, duration_ms, text, took_ms, heard_at)
+			 VALUES (?1, 'said-2', 'small', 'whisper.cpp', 1, 'heard', 'en', 0.9, 1000, 'What I thought of it.', 10, '2026-11-23T15:42:00.000Z')",
+		] {
+			sqlx::query(insert).bind(OWNER).execute(&pool).await.unwrap();
+		}
+		let (_, seen) = pass("2026-11-23T15:45:00.000Z").await;
+		assert_eq!((reflections_put(&seen), seen.len()), (1, 29), "its transcript and the index: {seen:?}");
+		for (now, puts) in [("2026-11-23T16:00:00.000Z", 0), ("2026-11-23T17:40:00.000Z", 1), ("2026-11-23T17:55:00.000Z", 0)] {
+			let (_, seen) = pass(now).await;
+			assert_eq!((reflections_put(&seen), seen.len()), (puts, 27 + puts), "{now}: {seen:?}");
 		}
 	}
 
