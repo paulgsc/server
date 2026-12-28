@@ -3,25 +3,29 @@
 //!
 //! `20261028000200_create_game_feed.up.sql`,
 //! `20261029000200_store_each_game_feed_body_once.up.sql`,
-//! `20261207000100_add_schedule_to_game_feed_response.up.sql` and
-//! `20261224000100_create_game_feed_state.up.sql` record the design; in short:
+//! `20261207000100_add_schedule_to_game_feed_response.up.sql`,
+//! `20261224000100_create_game_feed_state.up.sql` and
+//! `20261225000100_let_a_kept_summary_go.up.sql` record the design; in short:
 //!
 //! - **Every response is kept, first.** [`keep`] stores the bytes as they
 //!   arrived (a 429 and an HTML error page included), then reads them, then
 //!   appends what they add to the play log, in one transaction the caller
-//!   opens. Nothing else writes these tables.
+//!   opens. Besides it, only [`read_states`] adds rows, for answers kept before
+//!   `game_feed_state` was, and only [`let_go`] deletes any.
 //! - **Each body once, by content** (STORAGE4, paulgsc/server#544). Every
 //!   fetch is its own `game_feed_response` row, naming its bytes by SHA-256;
 //!   the bytes are a `game_feed_body` row, written `INSERT OR IGNORE`, so a
 //!   body ESPN sends again unchanged adds a response row and no body. The
 //!   store grows with the unique bodies per followed game (and each chosen
 //!   team's season about daily), not the fetches.
-//! - **Append-only.** No row is updated or deleted (the triggers abort both).
+//! - **Append-only.** No row is updated or deleted (the triggers abort both),
+//!   but a summary's body once all it said is kept ([`let_go`]).
 //!   A play ESPN revises is a new row superseding the one before
 //!   ([`nfl_feed::log::changes`]); a play seen again unchanged adds nothing.
 //! - **Replayable** (GW10). Which responses are read, and how, is one rule
 //!   ([`read`]), so [`replay`] over the kept responses gives the log [`log`]
-//!   reads back, `seen_at` included: it is the response's `fetched_at`.
+//!   reads back, `seen_at` included: it is the response's `fetched_at`. Until
+//!   a prune lets a body go ([`let_go`]): from then on the log stands alone.
 //! - **What a summary said of its game is a row** ([`Standing`], call C2910).
 //!   Its status, the snap to come (paulgsc/server#570), the weather and the
 //!   teams, beside the plays: `game_feed_state`, one row per answer and
@@ -260,6 +264,27 @@ async fn append(conn: &mut SqliteConnection, game: &str, response_id: i64, seen_
 		.await?;
 	}
 	Ok(added.len())
+}
+
+/// Let the body `sha256` go: the one delete of the feed's tables
+/// (paulgsc/server#1668). Returns whether it went.
+///
+/// It stays when a response fetched after `newest` names it, since whoever
+/// decided it could go had not seen that one. Its rows in
+/// `game_feed_response` and `game_feed_state` stay.
+///
+/// # Errors
+/// Any `sqlx` failure, the table's own refusal included: a body goes only when
+/// it is a summary's and what every fetch of it said is kept (GF7).
+pub async fn let_go(conn: &mut SqliteConnection, sha256: &str, newest: i64) -> Result<bool, sqlx::Error> {
+	let gone = sqlx::query!(
+		"DELETE FROM game_feed_body WHERE sha256 = ?1 AND NOT EXISTS (SELECT 1 FROM game_feed_response WHERE sha256 = ?1 AND response_id > ?2)",
+		sha256,
+		newest
+	)
+	.execute(&mut *conn)
+	.await?;
+	Ok(gone.rows_affected() > 0)
 }
 
 /// What the newest summary kept for a game says of it.
@@ -780,10 +805,9 @@ mod tests {
 
 		let mut conn = pool.acquire().await.unwrap();
 		assert!(holds_final(&mut conn, GAME).await.unwrap());
-		// Nothing lets a body go today; this is what one let go leaves behind.
+		// What a body let go leaves behind, a scoreboard and a season among them.
 		sqlx::raw_sql(
-			"PRAGMA foreign_keys = OFF;
-			 DROP TRIGGER game_feed_body_no_delete;
+			"DROP TRIGGER game_feed_body_goes_once_kept;
 			 DELETE FROM game_feed_body WHERE sha256 IN (SELECT sha256 FROM game_feed_response WHERE fetched_at LIKE '%T03:30%');",
 		)
 		.execute(&mut *conn)
@@ -1024,7 +1048,7 @@ mod tests {
 			let pool = pool().await;
 			keep_one(&pool, &summary(body, AT)).await;
 			let mut conn = pool.acquire().await.unwrap();
-			sqlx::raw_sql("PRAGMA foreign_keys = OFF; DROP TRIGGER game_feed_body_no_delete; DROP TRIGGER game_feed_state_no_delete")
+			sqlx::raw_sql("DROP TRIGGER game_feed_body_goes_once_kept; DROP TRIGGER game_feed_state_no_delete")
 				.execute(&mut *conn)
 				.await
 				.unwrap();
@@ -1048,8 +1072,8 @@ mod tests {
 		let mut conn = pool.acquire().await.unwrap();
 		// As a version before this one left it: `plays` tells them apart.
 		sqlx::raw_sql(
-			"PRAGMA foreign_keys = OFF; PRAGMA ignore_check_constraints = ON;
-			 DROP TRIGGER game_feed_body_no_delete; DROP TRIGGER game_feed_state_no_update;
+			"PRAGMA ignore_check_constraints = ON;
+			 DROP TRIGGER game_feed_body_goes_once_kept; DROP TRIGGER game_feed_state_no_update;
 			 UPDATE game_feed_state SET reading = reading - 1, plays = 7;",
 		)
 		.execute(&mut *conn)
@@ -1144,7 +1168,7 @@ mod tests {
 		let proof = prove(&mut conn).await.unwrap();
 		assert!(proof.holds() && proof.in_part == shows, "{proof:?}");
 		sqlx::raw_sql(
-			"DROP TRIGGER game_feed_body_no_delete; PRAGMA foreign_keys = OFF;
+			"DROP TRIGGER game_feed_body_goes_once_kept;
 			 DELETE FROM game_feed_body WHERE sha256 IN (SELECT sha256 FROM game_feed_response WHERE response_id IN (2, 3, 5))",
 		)
 		.execute(&mut *conn)
@@ -1215,7 +1239,6 @@ mod tests {
 			"UPDATE game_feed_play SET text = 'x'",
 			"DELETE FROM game_feed_play",
 			"UPDATE game_feed_body SET body = x'00'",
-			"DELETE FROM game_feed_body",
 			"UPDATE game_feed_state SET plays = 1",
 			"DELETE FROM game_feed_state",
 		] {
@@ -1246,6 +1269,91 @@ mod tests {
 			.await
 			.unwrap_err();
 		assert!(foreign.to_string().contains("same play"), "{foreign}");
+	}
+
+	/// The table holds the rule for a body going: a summary kept with a 200,
+	/// every fetch of it with its row. Its fetches and rows stay.
+	#[tokio::test]
+	async fn a_body_goes_only_once_all_it_said_is_kept() {
+		let pool = pool().await;
+		let board = Response {
+			fetched: Fetched::Scoreboard,
+			..summary(BOARD, "2026-10-23T00:00:00.000Z")
+		};
+		let refused = Response {
+			status: 429,
+			..summary(b"Too Many Requests", "2026-10-23T00:00:15.000Z")
+		};
+		keep_one(&pool, &board).await;
+		keep_one(&pool, &refused).await;
+		keep_one(&pool, &summary(b"<html>busy</html>", "2026-10-23T00:00:30.000Z")).await;
+		let first = keep_one(&pool, &summary(FINAL, "2026-10-23T03:30:00.000Z")).await.response_id;
+		let again = keep_one(&pool, &summary(FINAL, "2026-10-23T03:30:15.000Z")).await.response_id;
+		let mut conn = pool.acquire().await.unwrap();
+		let sha = |body: &[u8]| hex::encode(Sha256::digest(body));
+		for body in [BOARD, b"Too Many Requests", b"<html>busy</html>"] {
+			let err = let_go(&mut conn, &sha(body), i64::MAX).await.unwrap_err();
+			assert!(err.to_string().contains("is kept"), "{err}");
+		}
+		assert!(!let_go(&mut conn, &sha(FINAL), first).await.unwrap(), "fetched again since");
+		sqlx::raw_sql("DROP TRIGGER game_feed_state_no_delete; CREATE TEMP TABLE aside AS SELECT * FROM game_feed_state")
+			.execute(&mut *conn)
+			.await
+			.unwrap();
+		sqlx::query("DELETE FROM game_feed_state WHERE response_id = ?1")
+			.bind(again)
+			.execute(&mut *conn)
+			.await
+			.unwrap();
+		assert!(let_go(&mut conn, &sha(FINAL), again).await.is_err(), "one of its fetches has nothing kept");
+		sqlx::raw_sql("INSERT INTO game_feed_state SELECT * FROM aside").execute(&mut *conn).await.unwrap();
+		let before = super::summary(&mut conn, GAME, ANY_TIME).await.unwrap();
+		assert!(let_go(&mut conn, &sha(FINAL), again).await.unwrap());
+		assert!(!let_go(&mut conn, &sha(FINAL), again).await.unwrap(), "gone already");
+		assert_eq!(super::summary(&mut conn, GAME, ANY_TIME).await.unwrap(), before);
+		let fetches: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM game_feed_response").fetch_one(&mut *conn).await.unwrap();
+		assert_eq!(fetches, 5);
+		drop(conn);
+		keep_one(&pool, &summary(FINAL, "2026-10-23T03:30:30.000Z")).await;
+		let held: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM game_feed_body").fetch_one(&pool).await.unwrap();
+		assert_eq!(held, 4, "fetched again, it is kept again");
+	}
+
+	/// `20261225000100` rebuilt `game_feed_response` without its reference to
+	/// `game_feed_body`. Undone and run again over a recorded game, it keeps
+	/// every row, id, index and trigger; and once a body has gone it cannot be
+	/// undone, and changes nothing.
+	#[tokio::test]
+	async fn dropping_the_reference_keeps_every_row_and_is_undone_only_while_all_are_held() {
+		const BEFORE: i64 = 20_261_224_000_100;
+		type Row = (i64, String, Option<String>, String, String, i64, String, i64);
+		let pool = pool().await;
+		for (body, at) in [(PRE, "2026-10-23T00:10:00.000Z"), (FINAL, "2026-10-23T03:30:00.000Z")] {
+			keep_one(&pool, &summary(body, at)).await;
+		}
+		let sf = nfl_feed::schedule_url("SF");
+		keep_one(&pool, &season("SF", &sf, SF, "2026-12-06T10:00:00.000Z", 200)).await;
+		let rows = "SELECT response_id, kind, game_id, url, fetched_at, status, sha256, size FROM game_feed_response ORDER BY response_id";
+		let parts = "SELECT name || ': ' || COALESCE(sql, '') FROM sqlite_master WHERE tbl_name LIKE 'game_feed_%' ORDER BY name";
+		let kept = || async {
+			(
+				sqlx::query_as::<_, Row>(rows).fetch_all(&pool).await.unwrap(),
+				sqlx::query_scalar::<_, String>(parts).fetch_all(&pool).await.unwrap(),
+				log(&mut pool.acquire().await.unwrap()).await.unwrap(),
+			)
+		};
+		let after = kept().await;
+		MIGRATOR.undo(&pool, BEFORE).await.unwrap();
+		let before = kept().await;
+		assert_eq!((&before.0, &before.2), (&after.0, &after.2));
+		assert!(before.1.iter().any(|part| part.contains("REFERENCES game_feed_body")));
+		MIGRATOR.run(&pool).await.unwrap();
+		assert_eq!(kept().await, after);
+
+		assert!(let_go(&mut pool.acquire().await.unwrap(), &hex::encode(Sha256::digest(PRE)), i64::MAX).await.unwrap());
+		assert!(MIGRATOR.undo(&pool, BEFORE).await.is_err());
+		assert_eq!(kept().await, after);
+		assert_eq!(keep_one(&pool, &summary(FINAL, "2026-12-07T10:00:00.000Z")).await.response_id, 4);
 	}
 
 	const SF: &[u8] = include_bytes!("../../../nfl_feed/testdata/schedule-sf-2026.json");
