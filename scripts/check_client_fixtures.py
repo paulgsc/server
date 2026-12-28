@@ -34,9 +34,10 @@ A change to a file some-ui writes lands there first: here, the check goes red
 until some-ui's `main` has it. From then on it is red on every pull request
 here that runs it, until this repo's copy follows.
 
-The phone names are lists some-ui tests its own names against, so its copy may
-lack one home lists (home lists a new name first, and nothing here goes red
-until a phone sends it), and fails only for one home doesn't.
+The phone names are lists some-ui tests its own names against. Its copy may
+lack one home lists, as when home lists a new one first: some-ui's own test
+fails once a phone sends it. Here it fails for a name home doesn't list, or a
+whole list the copy lacks.
 
 The comparison is of parsed JSON. An array whose items all carry an `id` is
 compared by id, so a difference names the item (`[id=interview]`) rather
@@ -201,7 +202,7 @@ def check(some_ui: Path, dumps: Path, pairs: tuple[Pair, ...] = PAIRS, known: di
 		else:
 			kept, remedy = "file", f"The dump here is {pair.source} own file: copy that over, or land its change there first."
 		if pair.names:
-			remedy = "Home lists a name first (`dump-phone-names`); then some-ui's copy, regenerated from it, may hold it."
+			remedy = "A new name is listed here first, then in some-ui's copy of `dump-phone-names`; one going away leaves some-ui first."
 		copy = json.loads(copy_path.read_text())
 		where = copy_path.relative_to(REPO_ROOT) if pair.copy_here is not None else f"some-ui/{copy_path.relative_to(some_ui)}"
 		found = unlisted(dump, copy) if pair.names else differences(dump, copy)
@@ -236,7 +237,23 @@ def self_test() -> None:
 	assert unlisted({"kinds": ["a"], "off": []}, {"kinds": ["a", "c"]}) == ["/off: only in the dump", '/kinds: "c" only in the copy']
 	assert unlisted({"kinds": ["a"]}, {"kinds": ["a"], "new": ["d"]}) == ['/new: "d" only in the copy']
 	kept_as_a_file_is_compared()
+	names_may_lack_one()
 	print("self-test passed")
+
+
+def names_may_lack_one() -> None:
+	"""The phone names against a copy that lacks one of home's, and one that leads."""
+	pairs = tuple(pair for pair in PAIRS if pair.name == "phone names")
+	assert len(pairs) == 1 and pairs[0].dump is not None and pairs[0].copy_in_some_ui is not None
+	for theirs, fails, says in ((["a"], 0, "phone names: "), (["a", "c"], 1, '/kinds: "c" only in the copy')):
+		with tempfile.TemporaryDirectory() as tree, contextlib.redirect_stdout(io.StringIO()) as said:
+			some_ui = Path(tree)
+			subprocess.run(["git", "init", "-q", tree], check=True)
+			(some_ui / pairs[0].copy_in_some_ui).write_text(json.dumps({"kinds": theirs}))
+			subprocess.run(["git", "-C", tree, "add", "."], check=True)
+			(some_ui / pairs[0].dump).write_text(json.dumps({"kinds": ["a", "b"]}))
+			assert check(some_ui, some_ui, pairs, {}) == fails
+		assert says in said.getvalue()
 
 
 def kept_as_a_file_is_compared() -> None:

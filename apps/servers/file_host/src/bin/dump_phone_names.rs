@@ -13,8 +13,8 @@
 //!
 //! A new name is home's first; then a phone may send it, with some-ui's copy
 //! written anew from this. `scripts/check_client_fixtures.py` fails a copy
-//! that holds a name home doesn't list, so one can't get ahead of home; a copy
-//! that lacks one of home's only keeps a phone from sending it.
+//! that holds a name home doesn't list, so one that got ahead of home shows
+//! here; one going away leaves some-ui first.
 
 use std::io::{self, Write};
 
