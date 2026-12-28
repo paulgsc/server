@@ -19,7 +19,8 @@ pub type Problem = (&'static str, &'static str);
 /// A scout is the largest: its posting text, title, link, note and location
 /// come to at most 24,548 characters, and JSON spends at most 6 bytes on one (a
 /// control character as `\u001f`; a character outside the BMP is 4 bytes of
-/// UTF-8), so about 147 KB. Every other event is a few hundred bytes.
+/// UTF-8), so about 147 KB. Every other event is a few hundred bytes, or for a
+/// share with the most voice notes and days about 18 KB.
 pub const EVENT_BODY_CEILING: usize = 256 * 1024;
 
 const MAX_ID_CHARS: usize = 64;
@@ -698,17 +699,32 @@ fn scout_ok(problems: &mut Vec<Problem>, scout: &Scout) {
 
 /// Problems with a share: the day, the file it went out as, how far into the
 /// log it reaches, and the voice notes it carried.
-fn shared_ok(problems: &mut Vec<Problem>, day: &str, file: &str, through: i64, voice: &[String]) {
+fn shared_ok(problems: &mut Vec<Problem>, event: &Event) {
+	let Event::Shared {
+		kind,
+		day,
+		file,
+		through,
+		voice,
+		untouched,
+		..
+	} = event
+	else {
+		return;
+	};
 	if !is_day(day) {
 		problems.push(("day", "must be a calendar day, YYYY-MM-DD"));
 	}
 	if !is_file_name(file) {
 		problems.push(("file", "must be a .json file name, at most 128 characters"));
 	}
-	if through < 0 {
+	if *through < 0 {
 		problems.push(("through", "is a count of events, 0 or more"));
 	}
 	voice_ok(problems, voice, MAX_SHARED_VOICE);
+	if let Some(days) = untouched {
+		untouched_ok(problems, *kind, days);
+	}
 }
 
 /// Problems with the days a share says were left untouched.
@@ -993,20 +1009,7 @@ fn payload(event: &Event, problems: &mut Vec<Problem>) {
 			scout_ok(problems, scout);
 			voice_ok(problems, voice, MAX_VOICE);
 		}
-		Event::Shared {
-			kind,
-			day,
-			file,
-			through,
-			voice,
-			untouched,
-			..
-		} => {
-			shared_ok(problems, day, file, *through, voice);
-			if let Some(days) = untouched {
-				untouched_ok(problems, *kind, days);
-			}
-		}
+		Event::Shared { .. } => shared_ok(problems, event),
 		Event::Arrived { share_id, .. } => {
 			if !is_event_id(share_id) {
 				problems.push(("shareId", "must be the phone's id for a share"));
@@ -1046,6 +1049,7 @@ pub fn parse_event(id: &str, body: &[u8]) -> Result<Event, Vec<Problem>> {
 #[cfg(test)]
 mod tests {
 	use super::{instant, parse_event, Event, PostedOn};
+	use chrono::NaiveDate;
 	use serde_json::{json, Value};
 
 	fn fields(id: &str, value: &Value) -> Vec<&'static str> {
