@@ -23,6 +23,7 @@ itself where the other side keeps it as one:
       game-scenarios.snapshot.json           <- dump-game-scenarios
       game-live-messages.snapshot.json       <- dump-game-live-messages
       moved-messages.snapshot.json           <- dump-moved-messages
+      phone-names.snapshot.json              <- dump-phone-names
 
 `.github/workflows/routes.yml` runs the dumps and passes their outputs in
 (`--dumps`), with some-ui's `main` checked out (`--some-ui`). some-ui's copies
@@ -95,6 +96,7 @@ PAIRS = (
 	Pair("game scenarios", "the server's", "game-scenarios.json", copy_in_some_ui="game-scenarios.snapshot.json"),
 	Pair("game live messages", "the server's", "game-live-messages.json", copy_in_some_ui="game-live-messages.snapshot.json"),
 	Pair("moved messages", "the server's", "moved-messages.json", copy_in_some_ui="moved-messages.snapshot.json"),
+	Pair("phone names", "the server's", "phone-names.json", copy_in_some_ui="phone-names.snapshot.json"),
 )
 
 # Regenerating the catalog fixture makes tests/catalog_parity.rs fail until the
