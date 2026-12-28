@@ -19,8 +19,8 @@ pub type Problem = (&'static str, &'static str);
 /// A scout is the largest: its posting text, title, link, note and location
 /// come to at most 24,548 characters, and JSON spends at most 6 bytes on one (a
 /// control character as `\u001f`; a character outside the BMP is 4 bytes of
-/// UTF-8), so about 147 KB. Every other event is a few hundred bytes, or for a
-/// share with the most voice notes and days about 18 KB.
+/// UTF-8), so about 147 KB. Every other event is far smaller, usually
+/// a few hundred bytes.
 pub const EVENT_BODY_CEILING: usize = 256 * 1024;
 
 const MAX_ID_CHARS: usize = 64;
