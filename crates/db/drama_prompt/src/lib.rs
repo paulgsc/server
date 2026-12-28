@@ -1233,7 +1233,8 @@ mod tests {
 			2,
 			"ring()'s query and this copy are the same words, end to end"
 		);
-		let plan: Vec<(i64, i64, i64, String)> = sqlx::query_as(&(String::from("EXPLAIN QUERY PLAN ") + RING_QUERY))
+		// Safe: a constant.
+		let plan: Vec<(i64, i64, i64, String)> = sqlx::query_as(sqlx::AssertSqlSafe(String::from("EXPLAIN QUERY PLAN ") + RING_QUERY))
 			.bind(RING_MAX)
 			.fetch_all(&mut *conn)
 			.await

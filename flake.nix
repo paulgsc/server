@@ -4,12 +4,12 @@
   inputs = {
     nixpkgs.url = "github:NixOS/nixpkgs/nixos-24.05";
     # sqlx-cli only (#385). nixos-24.05 ships 0.7.4, but the workspace is on
-    # sqlx 0.8.6 (#351), and `sqlx prepare` must match the macros' version.
+    # sqlx 0.9.1 (#1744), and `sqlx prepare` must match the macros' version.
     # A second input, rather than moving `nixpkgs`, keeps every other tool in
-    # the devshell where it is. nixos-26.05's sqlx-cli is exactly 0.8.6 and
+    # the devshell where it is. nixos-26.11's sqlx-cli is exactly 0.9.1 and
     # prebuilt on cache.nixos.org; prepare-sqlx asserts the version, so a
     # `nix flake update` that moves it fails CI instead of drifting.
-    nixpkgs-sqlx.url = "github:NixOS/nixpkgs/nixos-26.05";
+    nixpkgs-sqlx.url = "github:NixOS/nixpkgs/nixos-26.11";
     rust-overlay = {
       url = "github:oxalica/rust-overlay";
       inputs.nixpkgs.follows = "nixpkgs";

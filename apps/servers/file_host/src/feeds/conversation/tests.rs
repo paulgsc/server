@@ -244,7 +244,11 @@ async fn the_link_and_deletion_tables_are_append_only_ordered_and_leave_with_the
 		.is_err());
 	sqlx::query("DELETE FROM account WHERE subject_id = ?1").bind(A).execute(&pool).await.unwrap();
 	for table in ["conversation_render_link", "conversation_render_deletion"] {
-		let left: i64 = sqlx::query_scalar(&(String::from("SELECT COUNT(*) FROM ") + table)).fetch_one(&pool).await.unwrap();
+		// Safe: `table` is from the list above.
+		let left: i64 = sqlx::query_scalar(sqlx::AssertSqlSafe(String::from("SELECT COUNT(*) FROM ") + table))
+			.fetch_one(&pool)
+			.await
+			.unwrap();
 		assert_eq!(left, 0, "{table}");
 	}
 }

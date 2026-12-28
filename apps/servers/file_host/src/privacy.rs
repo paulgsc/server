@@ -284,7 +284,8 @@ async fn every_table_newer_than_account_deletion_leaves_with_the_account() {
 	}
 	let mut tx = pool.begin().await.unwrap();
 	for table in SWEPT_SINCE_ACCOUNT_DELETION {
-		sqlx::query(&(String::from("DELETE FROM ") + table + " WHERE subject_id = ?1"))
+		// Safe: `table` is from a constant list.
+		sqlx::query(sqlx::AssertSqlSafe(String::from("DELETE FROM ") + table + " WHERE subject_id = ?1"))
 			.bind("gone")
 			.execute(&mut *tx)
 			.await

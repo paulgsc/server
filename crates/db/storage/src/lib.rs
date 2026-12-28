@@ -449,6 +449,18 @@ mod tests {
 		String::from(day) + "T03:00:00.000Z"
 	}
 
+	/// Below 3.51.3 a checkpoint that starts just as another connection starts
+	/// the log over can corrupt the database (`SQLite`'s "WAL-reset bug",
+	/// server#1744), and home's is checkpointed by Litestream and by `file_host`.
+	/// `sqlx` takes any of a range of `libsqlite3-sys`, so only `Cargo.lock`
+	/// says which `SQLite` is built: raising `sqlx` alone left it at 3.46.0.
+	#[tokio::test]
+	async fn this_sqlite_has_the_fix_for_the_wal_reset_bug() {
+		let version: String = sqlx::query_scalar("SELECT sqlite_version()").fetch_one(&pool().await).await.unwrap();
+		let parts: Vec<u32> = version.split('.').map(|part| part.parse().unwrap()).collect();
+		assert!(parts >= vec![3, 51, 3], "SQLite {version}: run `cargo update -p libsqlite3-sys`");
+	}
+
 	#[tokio::test]
 	async fn dbstat_is_in_this_build() {
 		// The bundled SQLite `libsqlite3-sys` compiles sets

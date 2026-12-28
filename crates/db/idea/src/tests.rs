@@ -61,8 +61,12 @@ async fn put(pool: &SqlitePool, subject: &str, value: &Value) -> Result<(Change,
 	answer
 }
 
-async fn count(pool: &SqlitePool, table: &str) -> i64 {
-	sqlx::query_scalar(&(String::from("SELECT COUNT(*) FROM ") + table)).fetch_one(pool).await.unwrap()
+async fn count(pool: &SqlitePool, table: &'static str) -> i64 {
+	// Safe: `'static`, so `table` is a name this file writes.
+	sqlx::query_scalar(sqlx::AssertSqlSafe(String::from("SELECT COUNT(*) FROM ") + table))
+		.fetch_one(pool)
+		.await
+		.unwrap()
 }
 
 async fn total(pool: &SqlitePool) -> i64 {
@@ -208,7 +212,10 @@ async fn no_row_is_ever_updated() {
 	entry(&pool, List::Topic, "Cooking", true).await.unwrap();
 	for table in TABLES {
 		assert!(count(&pool, table).await > 0, "{table} holds a row");
-		let update = sqlx::query(&(String::from("UPDATE ") + table + " SET subject_id = 'x'")).execute(&pool).await;
+		// Safe: `table` is from a constant list.
+		let update = sqlx::query(sqlx::AssertSqlSafe(String::from("UPDATE ") + table + " SET subject_id = 'x'"))
+			.execute(&pool)
+			.await;
 		assert!(update.unwrap_err().to_string().contains("append-only"), "{table}");
 	}
 }
@@ -539,7 +546,8 @@ async fn the_record_leaves_with_the_account() {
 	}
 	sqlx::query("DELETE FROM account WHERE subject_id = ?1").bind(A).execute(&pool).await.unwrap();
 	for table in TABLES {
-		let left: Vec<String> = sqlx::query_scalar(&(String::from("SELECT DISTINCT subject_id FROM ") + table))
+		// Safe: `table` is from a constant list.
+		let left: Vec<String> = sqlx::query_scalar(sqlx::AssertSqlSafe(String::from("SELECT DISTINCT subject_id FROM ") + table))
 			.fetch_all(&pool)
 			.await
 			.unwrap();
