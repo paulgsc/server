@@ -801,8 +801,9 @@ nowhere is marked as such and belongs to review.
     or archived and why, postings read, why the owner fits one taken, how
     applying went, outcomes, postings found by hand (and, when the owner
     gives them, where each is and the day its page says it went up, or that
-    the page shows none), and what the owner answered of an outcome that
-    waits on them), when the phone recorded it and when it reached home. An answer (`answered`, call C1955) names an
+    the page shows none), what the owner answered of an outcome that
+    waits on them, and each file shared with the routine and which days'
+    picks it said were left untouched), when the phone recorded it and when it reached home. An answer (`answered`, call C1955) names an
     outcome, or a reply waiting on the owner from mail, the record holds, of
     its own subject, by id
     (`jobs_repo::put_event` refuses `outcomeId` otherwise), and says `done`,

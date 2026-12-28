@@ -9,6 +9,7 @@
 
 use chrono::{DateTime, NaiveDate, SecondsFormat, Utc};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
+use std::collections::BTreeSet;
 
 /// `(field, why)`: one reason a write was refused.
 pub type Problem = (&'static str, &'static str);
@@ -35,6 +36,8 @@ const MAX_FINGERPRINT_CHARS: usize = 3 * MAX_POSTING_PART_CHARS * MAX_FINGERPRIN
 const MAX_FINGERPRINT_GROWTH: usize = 18;
 const MAX_VOICE: usize = 20;
 const MAX_SHARED_VOICE: usize = 200;
+/// A year of days: far more than a phone holds digests for.
+const MAX_UNTOUCHED_DAYS: usize = 366;
 const MAX_FILE_CHARS: usize = 128;
 const MAX_URL_CHARS: usize = 2_048;
 const MAX_TITLE_CHARS: usize = 300;
@@ -270,6 +273,12 @@ fn present_string<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Option<S
 	String::deserialize(deserializer).map(Some)
 }
 
+/// An optional member that, when there, is a list: `null` is not one of its
+/// values.
+fn present_list<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Option<Vec<String>>, D::Error> {
+	Vec::deserialize(deserializer).map(Some)
+}
+
 /// A posting found by hand.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -500,6 +509,12 @@ pub enum Event {
 		file: String,
 		through: i64,
 		voice: Vec<String>,
+		/// The days whose digest's picks this decisions file told the routine
+		/// were left untouched (paulgsc/some-ui#4395), as the owner's other
+		/// phone reads it: none (`[]`), or, left out, not known, as in every
+		/// one from before the member.
+		#[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "present_list")]
+		untouched: Option<Vec<String>>,
 	},
 	#[serde(rename_all = "camelCase")]
 	Arrived {
@@ -694,6 +709,14 @@ fn shared_ok(problems: &mut Vec<Problem>, day: &str, file: &str, through: i64, v
 		problems.push(("through", "is a count of events, 0 or more"));
 	}
 	voice_ok(problems, voice, MAX_SHARED_VOICE);
+}
+
+/// Problems with the days a share says were left untouched.
+fn untouched_ok(problems: &mut Vec<Problem>, kind: ShareKind, days: &[String]) {
+	let once: BTreeSet<&String> = days.iter().collect();
+	if kind != ShareKind::Decisions || days.len() > MAX_UNTOUCHED_DAYS || once.len() != days.len() || !days.iter().all(|day| is_day(day)) {
+		problems.push(("untouched", "a decisions file's alone: at most 366 calendar days, YYYY-MM-DD, each once"));
+	}
 }
 
 /// Problems with what the Jobs routine read in mail and the record names by
@@ -970,7 +993,20 @@ fn payload(event: &Event, problems: &mut Vec<Problem>) {
 			scout_ok(problems, scout);
 			voice_ok(problems, voice, MAX_VOICE);
 		}
-		Event::Shared { day, file, through, voice, .. } => shared_ok(problems, day, file, *through, voice),
+		Event::Shared {
+			kind,
+			day,
+			file,
+			through,
+			voice,
+			untouched,
+			..
+		} => {
+			shared_ok(problems, day, file, *through, voice);
+			if let Some(days) = untouched {
+				untouched_ok(problems, *kind, days);
+			}
+		}
 		Event::Arrived { share_id, .. } => {
 			if !is_event_id(share_id) {
 				problems.push(("shareId", "must be the phone's id for a share"));
@@ -1142,6 +1178,42 @@ mod tests {
 		let shared =
 			json!({ "id": "e1", "at": "2026-10-18T22:10:00Z", "type": "shared", "kind": "scouts", "day": "2026-10-18", "file": "../scouts.txt", "through": -1, "voice": [] });
 		assert_eq!(fields("e1", &shared), ["file", "through"]);
+	}
+
+	/// paulgsc/some-ui#4395: the days a decisions file told were left
+	/// untouched read back as sent, none apart from not said; anything else in
+	/// the member refuses the event.
+	#[test]
+	fn a_share_says_which_days_were_left_untouched_or_does_not_say() {
+		let share = |kind: &str, untouched: Option<Value>| {
+			let mut event = json!({ "id": "e1", "at": "2026-10-20T15:05:00.000Z", "type": "shared", "kind": kind, "day": "2026-10-20",
+				"file": "decisions-2026-10-20.json", "through": 7, "voice": [] });
+			if let Some(untouched) = untouched {
+				event["untouched"] = untouched;
+			}
+			event
+		};
+		let first = NaiveDate::from_ymd_opt(2026, 1, 1).unwrap();
+		let days = |count: usize| -> Value { first.iter_days().take(count).map(|day| day.to_string()).collect::<Vec<_>>().into() };
+		for kept in [None, Some(json!([])), Some(json!(["2026-10-19", "2026-10-18"])), Some(days(366))] {
+			let event = share("decisions", kept);
+			let parsed = parse_event("e1", event.to_string().as_bytes()).unwrap();
+			assert_eq!(serde_json::to_value(&parsed).unwrap(), event);
+		}
+		for (why, wrong) in [
+			("not a day", json!(["2026-10-18", "2026-02-30"])),
+			("not in its form", json!(["2026-1-2"])),
+			("twice", json!(["2026-10-18", "2026-10-18"])),
+			("too many", days(367)),
+		] {
+			assert_eq!(fields("e1", &share("decisions", Some(wrong))), ["untouched"], "{why}");
+		}
+		assert_eq!(fields("e1", &share("scouts", Some(json!([])))), ["untouched"], "a scouts file tells of no day");
+		assert_eq!(fields("e1", &share("decisions", Some(Value::Null))), ["body"], "null is neither none nor unsaid");
+	}
+
+	#[test]
+	fn a_withdrawal_names_an_outcome_by_its_id() {
 		let withdrawn = json!({ "id": "e1", "at": "2026-10-18T22:10:00Z", "type": "outcome-withdrawn", "outcomeId": "../e0" });
 		assert_eq!(fields("e1", &withdrawn), ["outcomeId"], "it names an outcome by the phone's id for it");
 	}
