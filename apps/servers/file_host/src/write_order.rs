@@ -1,7 +1,7 @@
 //! The order one phone made its writes in, told by the phone and held here.
 //!
-//! **WO1: home never puts an older write of a phone's over a newer one it has
-//! already taken in** (paulgsc/some-ui#4431). A phone that hears no answer in
+//! **WO1: home never puts an older write a phone numbered over a newer one it
+//! has already taken in** (paulgsc/some-ui#4431). A phone that hears no answer in
 //! time sends what its record holds now; without this, the request it gave up
 //! on could reach home after that one and stand as the latest, while the phone
 //! believes home holds the newer.
@@ -20,7 +20,11 @@
 //!   [`MOST_HELD`] others pushed it out, a phone's first write of a module is
 //!   taken whatever its number, so a late one that lands before the phone's
 //!   next is taken as new. Two phones' writes are not ordered against each
-//!   other. A write with no number is taken as before.
+//!   other. A write with no number is taken as before. So is one through
+//!   `POST /sync/:collection/batch`, which writes the aph and Korean rows too:
+//!   a number on it is not read. A batch holds many writes and one number
+//!   would order it as a whole; nothing on paulgsc/some-ui's `main` calls it,
+//!   and the phone that numbers its writes sends none (paulgsc/server#1797).
 //!
 //! **Counts, never clocks.** The phone numbers its writes as it sends them, and
 //! no time is compared.
@@ -36,8 +40,9 @@
 //! waiting writers in in no order. So a numbered handler has none.
 //!
 //! **What it says of a person:** roughly how much one phone writes, and how
-//! often its app was opened. It is never logged and never stored, and the phone is the session its token
-//! opens, never something it says of itself (docs/identity.md, invariant 46).
+//! often its app was opened. It is never logged and never stored, and the phone
+//! is the session its token opens, never something it says of itself
+//! (docs/identity.md, invariant 46).
 
 use crate::{
 	auth::cookie::{Carrier, SessionToken},

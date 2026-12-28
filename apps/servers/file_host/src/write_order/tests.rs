@@ -489,8 +489,12 @@ fn it_holds_so_many_and_never_lets_one_in_use_go() {
 	drop(in_use);
 }
 
-/// A web view asks CORS before it sends the header, so each numbered module
-/// has to allow it; and these are the modules whose handlers were read for it.
+/// A web view asks CORS before it sends either header, so each numbered module
+/// allows the number, and the bearer token it counts for nothing without; and
+/// these are the modules whose handlers were read for it.
+///
+/// The shelf's never allowed the token, and still doesn't: the app sends its
+/// writes natively, which asks no CORS, and a browser signs in with its cookie.
 #[tokio::test]
 async fn every_numbered_module_lets_the_number_through() {
 	let config = Config::try_parse_from([
@@ -517,12 +521,14 @@ async fn every_numbered_module_lets_the_number_through() {
 		let asked = Request::options("/")
 			.header(ORIGIN, "https://app.example")
 			.header(ACCESS_CONTROL_REQUEST_METHOD, "PUT")
-			.header(ACCESS_CONTROL_REQUEST_HEADERS, HEADER.as_str())
+			.header(ACCESS_CONTROL_REQUEST_HEADERS, "authorization, x-write-order")
 			.body(Body::empty())
 			.unwrap();
 		let answer = app.oneshot(asked).await.unwrap();
 		let allowed = answer.headers()[ACCESS_CONTROL_ALLOW_HEADERS].to_str().unwrap().to_owned();
-		assert!(allowed.split(',').any(|name| name.trim() == HEADER.as_str()), "{}: {allowed}", module.name());
+		let allows = |header: &HeaderName| allowed.split(',').any(|name| name.trim() == header.as_str());
+		assert!(allows(&HEADER), "{}: {allowed}", module.name());
+		assert_eq!(allows(&AUTHORIZATION), module.name() != "shelf", "{}: {allowed}", module.name());
 	}
 	assert_eq!(numbered, ["aph", "korean", "ideas", "session_notes", "shelf"]);
 }
