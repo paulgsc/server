@@ -135,7 +135,8 @@ async fn send(app: &Router, method: Method, path: &str, auth: &Auth, number: Opt
 	let response = app.clone().oneshot(request.body(Body::from(body.to_owned())).unwrap()).await.unwrap();
 	let status = response.status();
 	let bytes = axum::body::to_bytes(response.into_body(), usize::MAX).await.unwrap();
-	(status, serde_json::from_slice(&bytes).unwrap_or(Value::Null))
+	let answer = if bytes.is_empty() { Value::Null } else { serde_json::from_slice(&bytes).unwrap() };
+	(status, answer)
 }
 
 async fn write(app: &Router, (method, path, body): &Write, auth: &Auth, number: impl Into<Option<u64>>) -> Answer {
@@ -395,9 +396,13 @@ async fn a_delete_cut_off_while_it_waits_never_runs() {
 	let delete = tokio::spawn(async move { write(&deleting, &(Method::DELETE, "/shelf/topik/one", Value::Null), &its, 2).await });
 	// In its handler, however slow the machine, once its turn is taken.
 	let turn_taken = || state.auth.write_order().phones.lock().unwrap().held.values().any(|held| held.highest.try_lock().is_err());
-	while !turn_taken() {
-		tokio::time::sleep(Duration::from_millis(10)).await;
-	}
+	tokio::time::timeout(Duration::from_secs(20), async {
+		while !turn_taken() {
+			tokio::time::sleep(Duration::from_millis(10)).await;
+		}
+	})
+	.await
+	.unwrap();
 	a_while().await;
 	delete.abort();
 	assert!(delete.await.unwrap_err().is_cancelled(), "it was still waiting");

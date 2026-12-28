@@ -53,7 +53,7 @@ use axum::{
 use std::{
 	collections::HashMap,
 	fmt,
-	sync::{Arc, Mutex, PoisonError},
+	sync::{Arc, Mutex},
 };
 use tokio::sync::{Mutex as Turn, OwnedMutexGuard};
 
@@ -119,7 +119,11 @@ impl WriteOrder {
 	/// The number `who` is held by. Nobody whose turn it is, or who waits for
 	/// one, is let go: each holds the `Arc` beside this map's.
 	fn of(&self, who: Who) -> Arc<Turn<Option<u64>>> {
-		let mut guard = self.phones.lock().unwrap_or_else(PoisonError::into_inner);
+		let mut guard = match self.phones.lock() {
+			Ok(guard) => guard,
+			// Whole all the same: nothing below panics between two changes to it.
+			Err(poisoned) => poisoned.into_inner(),
+		};
 		let phones = &mut *guard;
 		phones.asked += 1;
 		if phones.held.len() >= MOST_HELD && !phones.held.contains_key(&who) {
@@ -158,14 +162,23 @@ impl WriteOrder {
 
 fn number(headers: &HeaderMap) -> Result<u64, FileHostError> {
 	let mut told = headers.get_all(HEADER).iter();
-	let (first, second) = (told.next(), told.next());
-	first
-		.filter(|_| second.is_none())
-		.and_then(|value| value.to_str().ok())
-		.filter(|text| !text.is_empty() && text.bytes().all(|byte| byte.is_ascii_digit()))
-		.and_then(|text| text.parse().ok())
-		.filter(|&number| number <= MOST)
-		.ok_or_else(|| FileHostError::unprocessable_entity([(HEADER.as_str().to_owned(), "must be one whole number from 0 to 9007199254740991")]))
+	let number = match (told.next(), told.next()) {
+		(Some(value), None) => whole(value.as_bytes()),
+		_ => None,
+	};
+	number.ok_or_else(|| FileHostError::unprocessable_entity([(HEADER.as_str().to_owned(), "must be one whole number from 0 to 9007199254740991")]))
+}
+
+/// `text` as a whole number of at most [`MOST`], if it is digits alone.
+fn whole(text: &[u8]) -> Option<u64> {
+	if text.is_empty() {
+		return None;
+	}
+	text.iter().try_fold(0, |number, &byte| {
+		let digit = byte.is_ascii_digit().then(|| u64::from(byte - b'0'))?;
+		// Within `u64`: `number` is at most `MOST`.
+		Some(number * 10 + digit).filter(|&number| number <= MOST)
+	})
 }
 
 /// A write that carries a number: what `subject::SubjectId`'s extractor asks

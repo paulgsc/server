@@ -3758,7 +3758,8 @@ the way `CLAUDE.md`'s "Drift is loud" asks.
     `the_number_is_in_no_debug` and `it_holds_so_many_and_never_lets_one_in_use_go`.
     *Not enforced:* that nothing else reads the header, which
     `git grep -n -i -e x-write-order -e write_order::HEADER -- '*.rs'` shows
-    today: `write_order` itself, and the five modules' CORS lists.
+    today: `write_order` itself, the five modules' CORS lists, and the comment on
+    `routes::table::Module::numbered`.
 
 ## What is still exposed
 
