@@ -3743,8 +3743,9 @@ the way `CLAUDE.md`'s "Drift is loud" asks.
     logged and never stored.** A paired phone may number its writes in the
     order it sends them (`X-Write-Order`, paulgsc/some-ui#4431), so that one
     that arrives late does not replace a newer one. Home keeps the highest per
-    phone and route module in `write_order`, and nowhere else. It says
-    roughly how much that phone has written there since it was paired, and holds no time and no
+    phone and route module in `write_order`, and nowhere else. It can
+    say how much that phone has written and how often its app was opened (the
+    app starts each opening's numbers higher), and holds no time and no
     content. The phone is its session, by the digest of its token, and has no
     entry until that session is found live, where the subject is decided
     (invariants 4 and 5): nothing it says of itself
