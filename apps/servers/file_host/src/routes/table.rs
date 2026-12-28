@@ -10,7 +10,8 @@
 //!
 //! A [`Module`] is a table plus what a route module is allowed to wrap around
 //! it: its name in the snapshot, whether `main.rs` nests it under
-//! [`API_V1_BASE_PATH`](crate::API_V1_BASE_PATH), and an optional CORS layer.
+//! [`API_V1_BASE_PATH`](crate::API_V1_BASE_PATH), an optional CORS layer, and
+//! whether a phone's writes to it are numbered (`crate::write_order`).
 //! Nothing else. A module cannot add a route anywhere except its table.
 //!
 //! Calling `Router::route` directly is a `clippy::disallowed_methods` error
@@ -21,9 +22,10 @@
 //! `#[allow]` saying why.
 
 use super::inventory::RouteDescriptor;
-use crate::Config;
+use crate::{write_order, Config};
 use axum::{
 	handler::Handler,
+	middleware::from_fn,
 	routing::{delete, get, patch, post, put, MethodRouter},
 	Router,
 };
@@ -163,6 +165,7 @@ pub struct Module<S> {
 	versioned: bool,
 	table: RouteTable<S>,
 	cors: Option<fn(&Config) -> CorsLayer>,
+	numbered: bool,
 }
 
 impl<S> Module<S>
@@ -177,6 +180,7 @@ where
 			versioned: true,
 			table,
 			cors: None,
+			numbered: false,
 		}
 	}
 
@@ -189,6 +193,7 @@ where
 			versioned: false,
 			table,
 			cors: None,
+			numbered: false,
 		}
 	}
 
@@ -198,6 +203,33 @@ where
 	pub fn with_cors(mut self, cors: fn(&Config) -> CorsLayer) -> Self {
 		self.cors = Some(cors);
 		self
+	}
+
+	/// A phone's writes here are taken in the order it made them, when it
+	/// numbers them (`crate::write_order`). Every handler that writes must do
+	/// all of it in one `BEGIN IMMEDIATE` transaction, and keep the subject it
+	/// was given until it returns; and the module's CORS must allow
+	/// `X-Write-Order` (`every_numbered_module_lets_the_number_through`).
+	#[must_use]
+	pub const fn numbered(mut self) -> Self {
+		self.numbered = true;
+		self
+	}
+
+	/// Its table, with its writes in order if they are numbered.
+	fn ordered(self) -> Router<S> {
+		let module = self.name;
+		if self.numbered {
+			self.table.router.layer(from_fn(move |request, next| write_order::ready(module, request, next)))
+		} else {
+			self.table.router
+		}
+	}
+
+	/// The CORS of a module whose writes are numbered.
+	#[cfg(test)]
+	pub(crate) fn numbered_cors(&self) -> Option<Option<fn(&Config) -> CorsLayer>> {
+		self.numbered.then_some(self.cors)
 	}
 
 	#[must_use]
@@ -227,8 +259,9 @@ where
 	/// a `429`, still carries the module's CORS headers; without them a
 	/// browser reports the refusal as a network error and never sees it.
 	pub fn into_router(self, config: &Config, inner: impl FnOnce(Router<S>) -> Router<S>) -> Router<S> {
-		let router = inner(self.table.router);
-		match self.cors {
+		let cors = self.cors;
+		let router = inner(self.ordered());
+		match cors {
 			Some(cors) => router.layer(cors(config)),
 			None => router,
 		}
@@ -238,6 +271,6 @@ where
 	/// without a [`Config`].
 	#[cfg(test)]
 	pub(crate) fn into_table_router(self) -> Router<S> {
-		self.table.router
+		self.ordered()
 	}
 }

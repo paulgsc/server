@@ -132,9 +132,15 @@ pub(crate) async fn keep(db: &SqlitePool, subject: &str, activity: &str, key: &s
 }
 
 /// Remove `key` from this subject's shelf, if it is there.
+///
+/// In a transaction, though it is one statement: a request cut off while it
+/// waits for the write lock then deletes nothing, where the statement alone
+/// would still run, after what the phone wrote next (`crate::write_order`).
 pub(crate) async fn remove(db: &SqlitePool, subject: &str, activity: &str, key: &str) -> Result<(), FileHostError> {
 	let activity = write_target(activity, key).map_err(FileHostError::unprocessable_entity)?;
-	learner_shelf_repo::delete(&mut *db.acquire().await?, subject, activity, key).await?;
+	let mut tx = db.begin_with("BEGIN IMMEDIATE").await?;
+	learner_shelf_repo::delete(&mut tx, subject, activity, key).await?;
+	tx.commit().await?;
 	Ok(())
 }
 
