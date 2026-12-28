@@ -27,6 +27,7 @@ use clap::Parser;
 use serde_json::{json, Value};
 use sqlx::{sqlite::SqlitePoolOptions, SqlitePool};
 use std::{
+	fmt::Write as _,
 	sync::{Arc, Mutex},
 	time::Duration,
 };
@@ -453,10 +454,11 @@ async fn the_number_is_in_no_debug() {
 		module: "probe",
 		phone: token.hash(Carrier::Bearer),
 	});
-	let subject = SubjectId::from_request_parts(&mut parts, &state).await.unwrap();
-	for line in [format!("{subject:?}"), format!("{:?}", FileHostError::LateWrite(Highest(4_711)))] {
-		assert!(line.contains("(..)") && !line.contains("4711"), "{line}");
-	}
+	let mut lines = String::new();
+	writeln!(lines, "{:?}", SubjectId::from_request_parts(&mut parts, &state).await.unwrap()).unwrap();
+	writeln!(lines, "{:?}", FileHostError::LateWrite(Highest(4_711))).unwrap();
+	assert_eq!(lines.matches("(..)").count(), 2, "{lines}");
+	assert!(!lines.contains("4711"), "{lines}");
 }
 
 /// Full, it lets go of the one unused longest, and never one in use.
@@ -504,9 +506,9 @@ async fn every_numbered_module_lets_the_number_through() {
 	.unwrap();
 	let mut numbered = Vec::new();
 	for module in inventory::modules::<AppState>() {
-		let Some(cors) = module.numbered_cors() else { continue };
+		let Some(cors) = module.numbered_cors(&config) else { continue };
 		numbered.push(module.name());
-		let app: Router = Router::new().layer(cors.unwrap()(&config));
+		let app: Router = Router::new().layer(cors);
 		let asked = Request::options("/")
 			.header(ORIGIN, "https://app.example")
 			.header(ACCESS_CONTROL_REQUEST_METHOD, "PUT")

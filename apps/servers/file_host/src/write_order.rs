@@ -35,8 +35,8 @@
 //! transaction, would still run once the handler is gone, and `SQLite` lets
 //! waiting writers in in no order. So a numbered handler has none.
 //!
-//! **What it says of a person:** roughly how much one phone writes. It is
-//! never logged and never stored, and the phone is the session its token
+//! **What it says of a person:** roughly how much one phone writes, and how
+//! often its app was opened. It is never logged and never stored, and the phone is the session its token
 //! opens, never something it says of itself (docs/identity.md, invariant 46).
 
 use crate::{

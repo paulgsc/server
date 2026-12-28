@@ -226,10 +226,10 @@ where
 		}
 	}
 
-	/// The CORS of a module whose writes are numbered.
+	/// The CORS of a module whose writes are numbered, `None` for any other.
 	#[cfg(test)]
-	pub(crate) fn numbered_cors(&self) -> Option<Option<fn(&Config) -> CorsLayer>> {
-		self.numbered.then_some(self.cors)
+	pub(crate) fn numbered_cors(&self, config: &Config) -> Option<CorsLayer> {
+		self.numbered.then(|| self.cors.unwrap()(config))
 	}
 
 	#[must_use]
