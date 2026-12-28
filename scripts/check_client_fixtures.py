@@ -215,7 +215,7 @@ def check(some_ui: Path, dumps: Path, pairs: tuple[Pair, ...] = PAIRS, known: di
 				print(f"::error title=Fixture differs ({pair.name})::{where} {difference}. {remedy}")
 				failures += 1
 		if not found:
-			print(f"{pair.name}: {where} matches {pair.source} {kept}")
+			print(f"{pair.name}: {where} {'holds no name home lacks' if pair.names else f'matches {pair.source} {kept}'}")
 	for key, why in known.items():
 		if key not in seen:
 			print(f"::error title=Known difference is gone ({key[0]})::{key[1]} no longer occurs ({why}). Delete it from KNOWN in scripts/check_client_fixtures.py.")
@@ -245,7 +245,7 @@ def names_may_lack_one() -> None:
 	"""The phone names against a copy that lacks one of home's, and one that leads."""
 	pairs = tuple(pair for pair in PAIRS if pair.name == "phone names")
 	assert len(pairs) == 1 and pairs[0].dump is not None and pairs[0].copy_in_some_ui is not None
-	for theirs, fails, says in ((["a"], 0, "phone names: "), (["a", "c"], 1, '/kinds: "c" only in the copy')):
+	for theirs, fails, says in ((["a"], 0, "holds no name home lacks"), (["a", "c"], 1, '/kinds: "c" only in the copy')):
 		with tempfile.TemporaryDirectory() as tree, contextlib.redirect_stdout(io.StringIO()) as said:
 			some_ui = Path(tree)
 			subprocess.run(["git", "init", "-q", tree], check=True)
