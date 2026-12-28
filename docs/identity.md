@@ -803,7 +803,8 @@ nowhere is marked as such and belongs to review.
     gives them, where each is and the day its page says it went up, or that
     the page shows none), what the owner answered of an outcome that
     waits on them, and each file shared with the routine and which days'
-    picks it said were left untouched), when the phone recorded it and when it reached home. An answer (`answered`, call C1955) names an
+    picks it said were left untouched), when the phone recorded it and when it
+    reached home. An answer (`answered`, call C1955) names an
     outcome, or a reply waiting on the owner from mail, the record holds, of
     its own subject, by id
     (`jobs_repo::put_event` refuses `outcomeId` otherwise), and says `done`,
