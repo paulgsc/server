@@ -783,9 +783,7 @@ silent:
   `NATS_URL` and `REDIS_URL` have no default (#406, #617): a host sets its
   own, and `make preflight` names them if it does not. The dev host's values
   are its role's, in `deploy/dev/`, not defaults in the code. The compose files' host paths (`STORAGE`,
-  `TRANSCRIBE_MODELS_DIR`, `METABASE_DATA_DIR`, `DATABASES_DIR`),
-  Grafana's and Metabase's addresses and Grafana's
-  admin password have no default either: each role's `compose.sops.env`
+  `TRANSCRIBE_MODELS_DIR`), Grafana's address and its admin password have no default either: each role's `compose.sops.env`
   sets them (#614).
 * **Tracked.** [#406](https://github.com/paulgsc/server/issues/406) is the
   inventory and the plan to move these out of code and compose into each

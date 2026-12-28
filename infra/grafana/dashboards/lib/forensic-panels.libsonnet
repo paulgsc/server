@@ -186,10 +186,6 @@
           matcher: { id: 'byName', options: 'Process Group' },
           properties: [{ id: 'custom.width', value: 300 }],
         },
-        {
-          matcher: { id: 'byRegexp', options: '.*metabase.*' },
-          properties: [{ id: 'color', value: { mode: 'fixed', fixedColor: 'orange' } }],
-        },
       ],
     },
     options: {
@@ -213,7 +209,7 @@
       },
     ],
     title: '🧠 TOP MEMORY CONSUMERS',
-    description: 'Processes using most RAM — metabase in orange',
+    description: 'Processes using most RAM',
     transformations: [
       {
         id: 'organize',
@@ -384,10 +380,6 @@
             { id: 'color', value: { mode: 'fixed', fixedColor: 'blue' } },
             { id: 'custom.lineWidth', value: 3 },
           ],
-        },
-        {
-          matcher: { id: 'byRegexp', options: '.*metabase.*' },
-          properties: [{ id: 'color', value: { mode: 'fixed', fixedColor: 'orange' } }],
         },
         {
           matcher: { id: 'byRegexp', options: '.*grafana.*' },
@@ -807,7 +799,7 @@
       },
     ],
     title: '🐳 CONTAINER PROCESS COUNTS',
-    description: 'Current vs pids_limit — file-host: 200, metabase: 100',
+    description: 'Current vs pids_limit — file-host: 200',
     transformations: [
       {
         id: 'organize',

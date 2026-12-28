@@ -1,6 +1,6 @@
 // who-dunnit-dashboard.jsonnet
 // System forensic dashboard for identifying performance culprits
-// Designed for docker-compose stack with file-host, metabase, grafana, prometheus, redis
+// Designed for docker-compose stack with file-host, grafana, prometheus, redis
 
 local forensicPanels = import 'lib/forensic-panels.libsonnet';
 local panelDefaults = import 'lib/panel-defaults.libsonnet';

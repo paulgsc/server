@@ -15,8 +15,6 @@ volumes:
     driver: local
   redisinsight_data:
     driver: local
-  metabase_data:
-    driver: local
   nats_jetstream:
     driver: local
   pipeline_prompts_dump:

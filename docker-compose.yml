@@ -11,4 +11,3 @@ include:
   - path: ./infra/compose/call-render.yml
   - path: ./infra/compose/www.yml
   - path: ./infra/compose/monitoring.yml
-  - path: ./infra/compose/analytics.yml

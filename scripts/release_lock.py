@@ -156,7 +156,6 @@ THIRD_PARTY = frozenset(
         "database-copy",
         "grafana",
         "litestream",
-        "metabase",
         "nats",
         "nats-exporter",
         "node_exporter",
