@@ -12,6 +12,11 @@
 //! hide it. A body over the ceiling, not UTF-8, or not a JSON object or array
 //! is a `422` on `body`. A new key on a full shelf is a `409`.
 //!
+//! **A phone's late write.** A numbered write that arrives after a newer one
+//! is a `412`, and a number that isn't one a `422` (`crate::write_order`). So
+//! each handler here that writes does all of it in one `BEGIN IMMEDIATE`
+//! transaction.
+//!
 //! **The deletion hold.** Each handler takes a [`SubjectId`] as its first
 //! argument and keeps it until it returns, so a write holds off
 //! `DELETE /auth/account` exactly as every other subject-scoped write does

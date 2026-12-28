@@ -102,7 +102,18 @@ pub(crate) struct WriteOrder {
 }
 
 /// One phone's turn to write to one module, kept until its handler returns.
-pub(crate) type Its = OwnedMutexGuard<Option<u64>>;
+///
+/// A `subject::SubjectId` carries it, so its `Debug` leaves the number out: the
+/// guard's own prints what it guards.
+pub(crate) struct Its {
+	_highest: OwnedMutexGuard<Option<u64>>,
+}
+
+impl fmt::Debug for Its {
+	fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+		f.write_str("Its(..)")
+	}
+}
 
 impl WriteOrder {
 	/// The number `who` is held by. Nobody whose turn it is, or who waits for
@@ -141,7 +152,7 @@ impl WriteOrder {
 			return Err(FileHostError::LateWrite(Highest(highest)));
 		}
 		*highest = Some(number);
-		Ok(Some(highest))
+		Ok(Some(Its { _highest: highest }))
 	}
 }
 
@@ -171,6 +182,11 @@ struct Numbered {
 ///
 /// First, so that a body still arriving over a bad connection is waited for
 /// before the phone's turn is taken: the newer write behind it would wait too.
+///
+/// So it is read before the session is looked up. A request with a token that
+/// opens nothing has up to `axum`'s 2 MB of body read before its `401`, inside
+/// the rate limit, the concurrency limit and the deadline of `crate::admission`,
+/// where a write with no number is refused with its body unread.
 pub(crate) async fn ready(module: &'static str, request: Request, next: Next) -> Response {
 	let writes = [Method::PUT, Method::POST, Method::PATCH, Method::DELETE].contains(request.method());
 	let phone = match SessionToken::from_headers(request.headers()) {

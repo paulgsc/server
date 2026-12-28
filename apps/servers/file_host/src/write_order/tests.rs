@@ -1,7 +1,7 @@
 //! Through the real routers, with paired phones' bearer tokens, on a database
 //! in a file so that writers wait for each other as they do on home.
 
-use super::{Highest, WriteOrder, HEADER, MOST_HELD};
+use super::{Highest, Numbered, WriteOrder, HEADER, MOST_HELD};
 use crate::{
 	auth::{
 		cookie::{Carrier, SessionToken},
@@ -16,7 +16,7 @@ use crate::{
 };
 use axum::{
 	body::Body,
-	extract::{FromRef, State},
+	extract::{FromRef, FromRequestParts, State},
 	http::{
 		header::{ACCESS_CONTROL_ALLOW_HEADERS, ACCESS_CONTROL_REQUEST_HEADERS, ACCESS_CONTROL_REQUEST_METHOD, AUTHORIZATION, CONTENT_TYPE, COOKIE, ORIGIN},
 		HeaderName, Method, Request, StatusCode,
@@ -296,7 +296,9 @@ fn probe() -> Module<TestState> {
 /// `body` sent as `number`, on a task of its own.
 fn sent(app: &Router, phone: &Auth, number: u64, body: &str) -> JoinHandle<Answer> {
 	let (app, phone, body) = (app.clone(), phone.clone(), json!(body));
-	tokio::spawn(async move { write(&app, &(Method::PUT, "/probe", body), &phone, number).await })
+	let answer = async move { write(&app, &(Method::PUT, "/probe", body), &phone, number).await };
+	// So that a write let in where none should be fails the test, not hangs it.
+	tokio::spawn(async move { tokio::time::timeout(Duration::from_secs(20), answer).await.unwrap() })
 }
 
 /// Long enough for a request that isn't held back to have got in.
@@ -390,6 +392,11 @@ async fn a_delete_cut_off_while_it_waits_never_runs() {
 	let writer = state.pool.begin_with("BEGIN IMMEDIATE").await.unwrap();
 	let (deleting, its) = (app.clone(), phone.clone());
 	let delete = tokio::spawn(async move { write(&deleting, &(Method::DELETE, "/shelf/topik/one", Value::Null), &its, 2).await });
+	// In its handler, however slow the machine, once its turn is taken.
+	let turn_taken = || state.auth.write_order().phones.lock().unwrap().held.values().any(|held| held.highest.try_lock().is_err());
+	while !turn_taken() {
+		tokio::time::sleep(Duration::from_millis(10)).await;
+	}
 	a_while().await;
 	delete.abort();
 	assert!(delete.await.unwrap_err().is_cancelled(), "it was still waiting");
@@ -435,11 +442,21 @@ async fn a_number_is_a_paired_phones_and_a_whole_number() {
 	assert_eq!(send(&app, Method::PUT, path, &phone, Some("9007199254740991"), body).await.0, StatusCode::OK);
 }
 
-/// A refusal's log line never says the number.
-#[test]
-fn the_number_is_in_no_debug() {
-	let line = format!("{:?}", FileHostError::LateWrite(Highest(4_711)));
-	assert!(!line.contains("4711") && !line.contains("4_711"), "{line}");
+/// Neither a refusal's log line nor a subject printed whole says the number.
+#[tokio::test]
+async fn the_number_is_in_no_debug() {
+	let state = state().await;
+	let phone = session(&state, Carrier::Bearer).await;
+	let (mut parts, ()) = Request::put("/probe").header(&phone.0, &phone.1).header(HEADER, "4711").body(()).unwrap().into_parts();
+	let (token, _) = SessionToken::from_headers(&parts.headers).unwrap();
+	parts.extensions.insert(Numbered {
+		module: "probe",
+		phone: token.hash(Carrier::Bearer),
+	});
+	let subject = SubjectId::from_request_parts(&mut parts, &state).await.unwrap();
+	for line in [format!("{subject:?}"), format!("{:?}", FileHostError::LateWrite(Highest(4_711)))] {
+		assert!(line.contains("(..)") && !line.contains("4711"), "{line}");
+	}
 }
 
 /// Full, it lets go of the one unused longest, and never one in use.

@@ -3745,16 +3745,19 @@ the way `CLAUDE.md`'s "Drift is loud" asks.
     that arrives late does not replace a newer one. Home keeps the highest per
     phone and route module in `write_order`, and nowhere else. It says
     roughly how much that phone has written there since it was paired, and holds no time and no
-    content. The phone is its session, by the digest of its token, read where
-    the subject is decided (invariants 4 and 5): nothing it says of itself
+    content. The phone is its session, by the digest of its token, and has no
+    entry until that session is found live, where the subject is decided
+    (invariants 4 and 5): nothing it says of itself
     picks which number it is held to, and a browser's number is not read. A
     `late_write` refusal tells that phone its own highest and nobody else's;
-    the refusal's log line leaves it out. An entry of a session that ended is
+    the refusal's log line leaves it out, and so does the `Debug` of the
+    subject that carries the phone's turn. An entry of a session that ended is
     matched by no request again and goes when room is needed or home restarts.
     *Enforced by* `write_order`'s `a_number_is_a_paired_phones_and_a_whole_number`,
     `the_number_is_in_no_debug` and `it_holds_so_many_and_never_lets_one_in_use_go`.
     *Not enforced:* that nothing else reads the header, which
-    `git grep -n -e write_order::HEADER -- '*.rs'` shows today.
+    `git grep -n -i -e x-write-order -e write_order::HEADER -- '*.rs'` shows
+    today: `write_order` itself, and the five modules' CORS lists.
 
 ## What is still exposed
 

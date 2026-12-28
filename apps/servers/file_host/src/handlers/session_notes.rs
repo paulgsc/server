@@ -7,6 +7,11 @@
 //! why, and a changed note at its last revision is a `409`. Neither writes
 //! anything, so the phone keeps what home did not take.
 //!
+//! **A phone's late write.** A numbered write that arrives after a newer one
+//! is a `412`, and a number that isn't one a `422` (`crate::write_order`). So
+//! each handler here that writes does all of it in one `BEGIN IMMEDIATE`
+//! transaction.
+//!
 //! **The deletion hold.** Each handler takes a [`Paired`] first and keeps its
 //! subject until it returns, so a write holds off `DELETE /auth/account`
 //! (docs/identity.md, invariant 9).
