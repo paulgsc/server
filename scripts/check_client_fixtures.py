@@ -34,6 +34,10 @@ A change to a file some-ui writes lands there first: here, the check goes red
 until some-ui's `main` has it. From then on it is red on every pull request
 here that runs it, until this repo's copy follows.
 
+The phone names are lists some-ui tests its own names against, so its copy may
+lack one home lists (home lists a new name first, and nothing here goes red
+until a phone sends it), and fails only for one home doesn't.
+
 The comparison is of parsed JSON. An array whose items all carry an `id` is
 compared by id, so a difference names the item (`[id=interview]`) rather
 than an index that shifts.
@@ -84,6 +88,8 @@ class Pair:
 	copy_in_some_ui: str | None = None
 	# The file some-ui keeps, where there is no dump (a file name to find there).
 	kept_in_some_ui: str | None = None
+	# Lists of names by what they are for: the copy may lack some of the dump's.
+	names: bool = False
 
 
 PAIRS = (
@@ -96,7 +102,7 @@ PAIRS = (
 	Pair("game scenarios", "the server's", "game-scenarios.json", copy_in_some_ui="game-scenarios.snapshot.json"),
 	Pair("game live messages", "the server's", "game-live-messages.json", copy_in_some_ui="game-live-messages.snapshot.json"),
 	Pair("moved messages", "the server's", "moved-messages.json", copy_in_some_ui="moved-messages.snapshot.json"),
-	Pair("phone names", "the server's", "phone-names.json", copy_in_some_ui="phone-names.snapshot.json"),
+	Pair("phone names", "the server's", "phone-names.json", copy_in_some_ui="phone-names.snapshot.json", names=True),
 )
 
 # Regenerating the catalog fixture makes tests/catalog_parity.rs fail until the
@@ -164,6 +170,12 @@ def differences(dump: Any, copy: Any, path: str = "") -> list[str]:
 	return []
 
 
+def unlisted(dump: dict[str, list[str]], copy: dict[str, list[str]]) -> list[str]:
+	"""Every name in `copy` that `dump` lacks, and every list `copy` has none of."""
+	missing = [f"/{part}: only in the dump" for part in sorted(dump.keys() - copy.keys())]
+	return missing + [f"/{part}: {json.dumps(name)} only in the copy" for part in sorted(copy) for name in copy[part] if name not in dump.get(part, [])]
+
+
 def find_in_some_ui(some_ui: Path, name: str) -> Path:
 	listed = subprocess.run(["git", "-C", str(some_ui), "ls-files", "--", f"*{name}"], check=True, capture_output=True, text=True).stdout.split()
 	matches = [path for path in listed if Path(path).name == name]
@@ -188,9 +200,11 @@ def check(some_ui: Path, dumps: Path, pairs: tuple[Pair, ...] = PAIRS, known: di
 			kept, remedy = "dump", f"Regenerate it from {pair.source} dump."
 		else:
 			kept, remedy = "file", f"The dump here is {pair.source} own file: copy that over, or land its change there first."
+		if pair.names:
+			remedy = "Home lists a name first (`dump-phone-names`); then some-ui's copy, regenerated from it, may hold it."
 		copy = json.loads(copy_path.read_text())
 		where = copy_path.relative_to(REPO_ROOT) if pair.copy_here is not None else f"some-ui/{copy_path.relative_to(some_ui)}"
-		found = differences(dump, copy)
+		found = unlisted(dump, copy) if pair.names else differences(dump, copy)
 		for difference in found:
 			key = (pair.name, difference)
 			seen.add(key)
@@ -218,6 +232,9 @@ def self_test() -> None:
 	assert differences({"x": [1, 2]}, {"x": [1]}) == ["/x: 2 items in the dump, 1 in the copy"]
 	assert differences({"x": 1}, {"x": 1.0}) == ["/x: 1 in the dump, 1.0 in the copy"]
 	assert differences({"x": None}, {"x": False}) == ["/x: null in the dump, false in the copy"]
+	assert unlisted({"kinds": ["a", "b"], "off": []}, {"kinds": ["b"], "off": []}) == []
+	assert unlisted({"kinds": ["a"], "off": []}, {"kinds": ["a", "c"]}) == ["/off: only in the dump", '/kinds: "c" only in the copy']
+	assert unlisted({"kinds": ["a"]}, {"kinds": ["a"], "new": ["d"]}) == ['/new: "d" only in the copy']
 	kept_as_a_file_is_compared()
 	print("self-test passed")
 

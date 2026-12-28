@@ -151,7 +151,7 @@ jobs:
 
       # What `client` runs some-ui's checks against: this PR's file_host, the
       # database the snapshot was built with (migrated by sqlx-cli above), and
-      # the two sessions and the game scenario set some-ui keeps a copy of.
+      # the dumps some-ui keeps copies of (`check_client_fixtures.py`).
       # Stripped: the debug binary is mostly debug info, about 370 MB against 60.
       - name: Build file_host and dump what some-ui copies
         if: github.event_name == 'pull_request'

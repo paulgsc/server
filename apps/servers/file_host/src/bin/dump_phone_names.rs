@@ -11,8 +11,10 @@
 //! send is in it (paulgsc/server#1777). Home lists some no phone sends, so the
 //! two are not equal.
 //!
-//! A new name takes three steps: some-ui's copy, then home's list (whose
-//! check compares the two), then the phone that sends it.
+//! A new name is home's first; then a phone may send it, with some-ui's copy
+//! written anew from this. `scripts/check_client_fixtures.py` fails a copy
+//! that holds a name home doesn't list, so one can't get ahead of home; a copy
+//! that lacks one of home's only keeps a phone from sending it.
 
 use std::io::{self, Write};
 

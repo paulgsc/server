@@ -298,7 +298,7 @@ pub(crate) async fn put_running(_paired: Paired, State(auth): State<AuthContext>
 
 #[cfg(test)]
 mod tests {
-	use super::{names, parse, BODY_CEILING};
+	use super::{names, parse, BODY_CEILING, KINDS};
 	use crate::auth::{
 		cookie::{Carrier, SessionToken},
 		now, AuthContext,
@@ -478,10 +478,9 @@ mod tests {
 			names.sort_unstable();
 			json!(names)
 		};
-		assert!(
-			sorted("kinds").as_array().unwrap().contains(&json!("voiceNotes:studio")),
-			"a voice note by what it was said for"
-		);
+		let kinds = names["kinds"].as_array().unwrap();
+		assert_eq!(kinds.len(), KINDS.len() + voice_repo::Of::ALL.len(), "every kind, and every thing a voice note is said for");
+		assert!(KINDS.iter().all(|kind| kinds.contains(&json!(kind))) && kinds.contains(&json!("voiceNotes:studio")));
 		let mut every = report();
 		for (field, value) in [
 			("waiting", counted("kinds")),
