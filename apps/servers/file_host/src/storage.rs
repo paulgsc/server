@@ -306,11 +306,12 @@ pub(crate) async fn wal_log_past(db: &SqlitePool, limit: u64) -> Result<bool, sq
 /// Write-Ahead Log"). So the log reaches past `limit` when the frame there
 /// carries this log's.
 ///
-/// Read from the file, and not asked by a checkpoint, the one statement that
-/// tells it: a checkpoint that starts just as another connection starts the log
-/// over can corrupt the database in the `SQLite` this builds with
-/// (<https://sqlite.org/wal.html>, "The WAL-Reset Bug"). `SQLite` holds no lock
-/// on this file that closing it here would drop, as it does on the `-shm`.
+/// Read from the file, and not asked by a checkpoint that does its work: one of
+/// ours that gets in between Litestream's makes it take a whole new snapshot
+/// (docs/storage.md, "Checkpoints, and who makes them"). `SQLite` 3.51 and later
+/// also tell it with `PRAGMA wal_checkpoint(NOOP)`, which copies nothing.
+/// `SQLite` holds no lock on this file that closing it here would drop, as it
+/// does on the `-shm`.
 fn log_past(database: &str, limit: u64) -> Result<bool, std::io::Error> {
 	/// The bytes at `at`, or `None` past the file's end.
 	fn read<const N: usize>(wal: &std::fs::File, at: u64) -> Result<Option<[u8; N]>, std::io::Error> {
