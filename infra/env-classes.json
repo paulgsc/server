@@ -13,24 +13,9 @@
    "why": "Where this machine keeps the stack's data."
   },
   {
-   "variable": "DATABASES_DIR",
-   "class": "deployment",
-   "why": "Where this machine keeps the databases."
-  },
-  {
    "variable": "TRANSCRIBE_MODELS_DIR",
    "class": "deployment",
    "why": "Where this machine keeps the transcriber's models."
-  },
-  {
-   "variable": "METABASE_DATA_DIR",
-   "class": "deployment",
-   "why": "Where this machine keeps Metabase's data."
-  },
-  {
-   "variable": "METABASE_SITE_URL",
-   "class": "deployment",
-   "why": "This deployment's Metabase address."
   },
   {
    "variable": "GRAFANA_ROOT_URL",

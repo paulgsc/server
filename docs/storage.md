@@ -39,7 +39,7 @@ The one SQLite file `file_host` opens (`DATABASE_URL`; on home
   use on the database's filesystem (`statvfs`: `f_bavail × f_frsize`).
 
 Not counted here: the other volumes on the same disk (the Whisper
-models, Metabase), Docker images, and the VPS-fit verdict, which belong to
+models), Docker images, and the VPS-fit verdict, which belong to
 #154; the Jobs mailbox's D1 store (some-ui#2204); the phone's own store. Free
 disk is the one figure those can move, so a model download shows up as a drop
 in free disk and a shorter runway, while the database's own rows stay the same.

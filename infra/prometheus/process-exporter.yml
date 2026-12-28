@@ -33,10 +33,6 @@ process_names:
     cmdline:
       - 'redis.*'
 
-  - name: "metabase-{{.PID}}"
-    cmdline:
-      - '.*metabase.*'
-
   # --- Language runtimes (catch-all if others sneak in) ---
   - name: "java-{{.PID}}"
     cmdline:

@@ -199,7 +199,7 @@ guarded({
 
   diskFree: series(
     'Free disk, daily',
-    "Free bytes on the database's filesystem at each daily sample. The same disk holds the models and Metabase, so a drop here is not always the database.",
+    "Free bytes on the database's filesystem at each daily sample. The same disk holds the models too, so a drop here is not always the database.",
     [daily.sampled({ expr: 'storage_sample_bytes{kind="disk_free"}', legendFormat: 'free', refId: 'A' })],
     'bytes',
   ),

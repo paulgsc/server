@@ -3666,9 +3666,7 @@ the way `CLAUDE.md`'s "Drift is loud" asks.
     and the crate do with a note in hand, a query whose table name is built
     from pieces, the crate under another name in a `Cargo.toml`, a file in a
     folder named `tests`, `benches` or `examples`, and whoever reads the whole
-    database: the backup and the second copy, both on home's own disks, and a
-    person at Metabase, should its `DATABASES_DIR` hold it
-    (`infra/compose/analytics.yml`); that a note holds no typed words, what
+    database: the backup and the second copy, both on home's own disks; that a note holds no typed words, what
     the phone does with a refusal, and that it reads from the start each time
     it starts, which are the phone's to keep (nothing in an answer says that a
     restore happened).

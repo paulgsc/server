@@ -162,11 +162,6 @@ services:
     hoist_set: false
     scrape:
       reason: operator UI over redis, not application signal
-  - service: metabase
-    container_name: metabase
-    hoist_set: false
-    scrape:
-      reason: analytics UI, not application signal
 
 # Named in the hoist set or in a sibling epic's non-goals, but not present
 # in `docker-compose.yml`'s `include:` list — so `docker compose config`
