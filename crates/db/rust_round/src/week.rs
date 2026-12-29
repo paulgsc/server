@@ -826,6 +826,16 @@ mod tests {
 		assert!(read(file.to_string().as_bytes()).is_ok());
 	}
 
+	/// The text paulgsc/some-ui's Monday run looks for in this file, at the
+	/// commit home runs, to learn that home takes TypeScript
+	/// (paulgsc/some-ui#4475). Without it, weeks go back to Rust and nothing
+	/// says so. Split here so that only the arm itself can match.
+	#[test]
+	fn the_typescript_arm_is_spelled_as_the_monday_run_looks_for_it() {
+		let arm = ["\"typescript\"", " =>"].concat();
+		assert_eq!(include_str!("week.rs").matches(&arm).count(), 1);
+	}
+
 	/// A `/1` week has no `language`: one it carries is not read, and its
 	/// programs are Rust.
 	#[test]
