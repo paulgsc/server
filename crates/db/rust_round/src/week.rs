@@ -137,6 +137,9 @@ impl Language {
 			None => Some(Self::Rust),
 			Some(Value::String(language)) => match language.as_str() {
 				"rust" => Some(Self::Rust),
+				// Keep this arm spelled as it is, in this file: paulgsc/some-ui's
+				// Monday run looks for its text at the commit home runs to learn
+				// that home takes TypeScript, and writes Rust weeks without it.
 				"typescript" => Some(Self::TypeScript),
 				_ => None,
 			},
