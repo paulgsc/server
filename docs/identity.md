@@ -1759,8 +1759,12 @@ nowhere is marked as such and belongs to review.
     takes, renders and work folders; it is never given to the worker again
     and no list shows it (`cards_essay_repo::gone`), and a video a render
     under way finishes after that is removed by the next minute's tidy,
-    while its cut list stays in `cards_essay`; `GET /cards-essays/:key/video`
-    never serves a withdrawn one meanwhile, and an essay never given is
+    while its cut list stays in `cards_essay`; an essay a later one of its
+    slug superseded has no such receipt, but a video a render finished of it
+    all the same goes too, a public one's once a take it plays is deleted and
+    an owner's own at once
+    (`no_superseded_essays_video_outlives_a_deleted_take_and_an_owners_goes_at_once`);
+    `GET /cards-essays/:key/video` never serves a withdrawn one meanwhile, and an essay never given is
     withdrawn by the pass the same way. Receipts are read as the mailbox
     subject's (`mailbox::pass_subject`), so while none resolves nothing is
     withdrawn; a made video once the account is gone is

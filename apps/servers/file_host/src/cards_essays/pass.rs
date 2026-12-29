@@ -492,7 +492,8 @@ pub struct Tidied {
 /// - an essay withdrawn (`cards_essay_repo::withdrawn_keys`) has all of
 ///   them removed, its status files too, and is tried again each minute
 ///   until it has, so a video a render under way finishes after its essay
-///   was withdrawn goes within a minute too;
+///   was withdrawn goes within a minute too; one superseded has them removed
+///   as well, but for a public one's video ([`keeps_video`]);
 /// - an account's own that no one holds has all of them removed, its video
 ///   too: that account is gone. Were the database restored from a copy older
 ///   than its file, it would go as well, since nothing on the drive tells the
@@ -554,10 +555,8 @@ pub async fn tidy(db: &SqlitePool, given: &Given, now: &str) -> Result<Tidied, s
 		}
 		if gone.contains(key) {
 			done.removed += 1;
-			// A superseded essay's video, if one was made after all, is kept:
-			// superseding lets go of what was never made, never of a video.
 			// A deleted take's essay goes whole (docs/identity.md, rule (c)).
-			let kept = superseded.contains(key) && !matches!(render.join(super::VIDEO).try_exists(), Ok(false));
+			let kept = superseded.contains(key) && !matches!(render.join(super::VIDEO).try_exists(), Ok(false)) && keeps_video(db, given, found.as_ref()).await?;
 			let dirs: &[&PathBuf] = if kept { &[&work] } else { &[&render, &work] };
 			done.failed += remove_all(&essay, &folders, dirs).await;
 			// What the worker said of it after, or before a crash let the
@@ -607,6 +606,23 @@ pub async fn tidy(db: &SqlitePool, given: &Given, now: &str) -> Result<Tidied, s
 		}
 	}
 	Ok(done)
+}
+
+/// Whether a superseded essay, `found`, keeps a video made of it after all (a
+/// render that ended between its receipt and the tidy).
+///
+/// A public one does, since superseding lets go of what was never made, until
+/// a take it plays is deleted or let go. An owner's own does not: no list
+/// shows it, the later one takes its place, and it plays their takes.
+async fn keeps_video(db: &SqlitePool, given: &Given, found: Option<&cards_essay_repo::Found>) -> Result<bool, sqlx::Error> {
+	let Some(found) = found else { return Ok(true) };
+	if found.owner.is_some() {
+		return Ok(false);
+	}
+	match given.subject.as_deref() {
+		Some(subject) => Ok(deleted_of(db, subject, &spoken_takes(&found.body)).await?.is_none()),
+		None => Ok(true),
+	}
 }
 
 /// Removes `essay` and any `.<essay>.partial` a stopped export left, then
@@ -2502,7 +2518,54 @@ mod tests {
 		assert_eq!(level(&clean), Some(0.0));
 	}
 
-	/// Superseding lets go of what was never made: a video a superseded
+	/// A video made of an essay in the moment it was superseded, before the
+	/// tidy: an owner's own goes, since no list shows it and the later one
+	/// takes its place. A public one's is kept, until a take it plays is
+	/// deleted (docs/identity.md, rule (c)); one that plays no deleted take
+	/// stays for good. Each on its own drive, days after as well.
+	#[tokio::test]
+	async fn no_superseded_essays_video_outlives_a_deleted_take_and_an_owners_goes_at_once() {
+		let (pool, dir) = (pool().await, tempfile::tempdir().unwrap());
+		let mut mine = given(&dir.path().join("essays"));
+		mine.subject = Some(String::from(ME));
+		for take in ["take-own", "take-said", "take-kept"] {
+			hold_take(&pool, take).await;
+			hear(&pool, take, "Hello there.", Some("heard")).await;
+		}
+		let (own, said, kept) = ("week-20270118160000000-2027-01-11", "said-2027-01-11", "kept-2027-01-11");
+		let fake = Fake::default();
+		fake.ok("index.json", &index(&[said, kept]));
+		fake.ok("said-2027-01-11.json", &spoken_essay("2027-01-11", &["take-said"]));
+		fake.ok("kept-2027-01-11.json", &spoken_essay("2027-01-11", &["take-kept"]));
+		mailed(&pool, 1, "cards-essay-week-2027-01-11.json", &spoken_essay("2027-01-11", &["take-own"])).await;
+		assert_eq!(run_once(&pool, &fake, &mine, &clock).await.unwrap().exported, 3);
+
+		let later = ["said-2027-01-18", "kept-2027-01-18"];
+		fake.ok("index.json", &index(&[said, kept, later[0], later[1]]));
+		for key in later {
+			fake.ok(&(String::from(key) + ".json"), &essay("2027-01-18"));
+		}
+		mailed(&pool, 2, "cards-essay-week-2027-01-18.json", &essay("2027-01-18")).await;
+		assert_eq!(run_once(&pool, &fake, &mine, &clock).await.unwrap().superseded, 3);
+		for key in [own, said, kept] {
+			stand(&mine, key, Stage::Made);
+		}
+		let made = |key: &str| mine.renders.join(key).exists();
+		tidy(&pool, &mine, NOW).await.unwrap();
+		assert_eq!((made(own), made(said), made(kept)), (false, true, true));
+		assert!([own, said, kept].iter().all(|key| !mine.essays.join(String::from(*key) + ".json").exists()));
+
+		delete_from_my_data(&pool, "take-own").await;
+		delete_from_my_data(&pool, "take-said").await;
+		tidy(&pool, &mine, NOW).await.unwrap();
+		assert_eq!((made(own), made(said), made(kept)), (false, false, true));
+		// One that an older home kept is found by its renders folder alone.
+		stand(&mine, own, Stage::Made);
+		tidy(&pool, &mine, NOW).await.unwrap();
+		assert_eq!((made(own), made(kept)), (false, true));
+	}
+
+	/// Superseding lets go of what was never made: a video a superseded public
 	/// essay has after all is kept by the tidy, its other files taken back.
 	#[tokio::test]
 	async fn the_tidy_keeps_a_video_a_superseded_essay_has() {
