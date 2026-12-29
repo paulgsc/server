@@ -1521,7 +1521,7 @@ nowhere is marked as such and belongs to review.
     `an_answer_whose_take_is_still_live_stays_beside_one_that_goes`,
     `a_file_thirty_days_old_by_minutes_waits_for_the_clocks_to_agree`,
     `a_take_and_its_answer_whose_archive_heard_no_answer_are_asked_for_again`,
-    `an_idle_pass_makes_twenty_seven_requests_and_none_reaches_the_index`
+    `an_idle_pass_makes_twenty_eight_requests_and_none_reaches_the_index`
     (whose fake fails any archive-token request to `index`),
     `an_old_file_is_stored_home_before_the_mailbox_drops_it_and_a_young_one_stays`,
     `a_file_home_cannot_store_stays_live`,
@@ -2716,9 +2716,13 @@ nowhere is marked as such and belongs to review.
     only to its own subject (`GET /quickfire-sets[/:id]`), and kept only
     when it reads as one with no field beyond its format's
     (`rust_round_repo::quickfire::read`; refused as `not_a_set` otherwise),
-    since what else it said could be an answer. **Home never holds the
-    answers:** they stay in a mailbox folder home does not list, so no
-    route, count or status says whether a pick was right.
+    since what else it said could be an answer. **Home never reads the
+    answers:** the routine keeps each set's key in the mailbox's
+    `quickfire-key` folder, which the pass does not read (`READS`). It only
+    archives a key (invariant 21), fetching its bytes once it has been live
+    for `MAILBOX_ARCHIVE_DAYS` (at least 30), into `mailbox_archive`, which
+    no route reads. So no route, count or status says whether a pick was
+    right.
     `quickfire_pick` keeps every pick the owner makes on a card (the
     choice's letter, when, and when it reached home), before or after the
     set's `due`; the latest stands. It is the subject's, read only by them
@@ -2733,7 +2737,10 @@ nowhere is marked as such and belongs to review.
     `handlers::quickfire_sets`'
     `a_set_reads_back_as_the_routine_put_it_and_only_for_its_subject` and
     `a_pick_is_kept_and_nothing_says_whether_it_was_right`,
-    `mailbox::pass`'s `a_quickfire_set_that_says_an_answer_is_never_kept` and
+    `mailbox::pass`'s `a_quickfire_set_that_says_an_answer_is_never_kept`,
+    `a_quickfire_set_an_older_home_kept_is_read_and_a_bad_one_never_is`,
+    `a_quickfire_key_is_only_ever_archived`,
+    `no_route_reads_the_archive_or_a_quickfire_key` and
     `the_quickfire_index_puts_each_closed_sets_picks_and_takes`, and the
     account-deletion test (invariant 12). *Not enforced:* that a set's own
     words (a question, who it is `by`) give no answer away; the routine

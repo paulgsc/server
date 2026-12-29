@@ -23,7 +23,7 @@
 //!                                `picks`, or null; each take is a `quickfire` voice note
 //! ```
 //!
-//! **No answer here says whether a pick was right.** Home never holds the
+//! **No answer here says whether a pick was right.** Home never reads the
 //! key, so no field, count or status can; the reasons are voice notes
 //! (`PUT /voice-notes/:id?of=quickfire`).
 

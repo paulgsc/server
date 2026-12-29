@@ -17,10 +17,11 @@ pub struct Reason {
 	pub recorded_at: String,
 }
 
-/// Every reason `subject` holds said for `set`'s cards, in the order they
-/// were recorded (as instants, then by id for a tie). A note deleted from My
-/// data is no longer held, so it is not listed, and neither is one the owner
-/// set aside: no routine is given its words
+/// Every reason `subject` holds said for `set`'s cards.
+///
+/// In the order they were recorded (as instants, then by id for a tie). A
+/// note deleted from My data is no longer held, so it is not listed, and
+/// neither is one the owner set aside: no routine is given its words
 /// (`mailbox_repo::unfiled_transcripts`), so none is told to wait for them.
 /// One range of `voice_note_by_ref`, filtered on the subject.
 ///

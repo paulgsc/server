@@ -99,7 +99,8 @@ pub(crate) struct TakeSaid {
 }
 
 /// `body` as the set its name says, `id`, or `None`, logged by kind. The
-/// mailbox pass keeps no other, so this is one an older build kept.
+/// mailbox pass keeps no other, so this is one a build from before Quickfire
+/// kept as a plain file: a good one it kept reads here like any.
 pub(crate) fn reads_as_named(id: &str, body: &[u8]) -> Option<Set> {
 	let set = quickfire::read(body).ok().filter(|set| set.id == id);
 	if set.is_none() {
@@ -423,6 +424,20 @@ pub(crate) mod tests {
 		for (seq, id) in [(1, "2026-w02-react"), (2, "2026-w03-typescript"), (3, "2026-w03-rust")] {
 			hold_set(&state.pool, A, seq, id).await;
 		}
+		// One with an answer, as a home from before Quickfire kept any file.
+		let mut told = set_body("2026-w04-react");
+		told["cards"][0]["answer"] = json!("B");
+		let told = told.to_string();
+		let item = mailbox_repo::ItemIn {
+			folder: "brief",
+			name: "quickfire-set-2026-w04-react.json",
+			seq: 4,
+			sha256: &rust_round_repo::content_hash(told.as_bytes()),
+			body: told.as_bytes(),
+		};
+		mailbox_repo::keep_item(&mut state.pool.acquire().await.unwrap(), A, item, "2026-01-05T08:00:00.000Z")
+			.await
+			.unwrap();
 		let app = module().into_table_router().with_state(state);
 		let (status, _, list) = call(&app, Method::GET, "/quickfire-sets", Some(&phone), None, b"").await;
 		assert_eq!(status, StatusCode::OK);
@@ -444,6 +459,11 @@ pub(crate) mod tests {
 		for path in ["/quickfire-sets/2026-w02-react", "/quickfire-sets/2026-w02-react/record"] {
 			assert_eq!(call(&app, Method::GET, path, Some(&theirs), None, b"").await.0, StatusCode::NOT_FOUND, "{path}");
 		}
+		assert_eq!(
+			call(&app, Method::GET, "/quickfire-sets/2026-w04-react", Some(&phone), None, b"").await.0,
+			StatusCode::NOT_FOUND,
+			"never served"
+		);
 		let pick = "/quickfire-sets/2026-w02-react/picks/q1/2026-01-06T10:00:00Z";
 		assert_eq!(call(&app, Method::PUT, pick, Some(&theirs), None, br#"{"choice":"A"}"#).await.0, StatusCode::NOT_FOUND);
 		assert_eq!(call(&app, Method::GET, "/quickfire-sets/2026-w02", Some(&phone), None, b"").await.0, StatusCode::NOT_FOUND);

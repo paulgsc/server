@@ -6,7 +6,7 @@
 -- `brief` folder, kept in `mailbox_item` as every `brief` file is. It never
 -- says which choice is right (`rust_round_repo::quickfire::read` refuses one
 -- with a field the format does not have), and neither does anything here:
--- the answers stay in the mailbox, in a folder home does not read.
+-- the answers are in a mailbox folder home does not read, and only archives.
 --
 -- `quickfire_pick`, one row per pick:
 --

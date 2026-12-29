@@ -136,6 +136,11 @@ pub const ITEMS_PER_PASS: u32 = 20;
 /// hundred bytes each, one per reply an application gets, and the mail pass
 /// reads every one of them on every run.
 ///
+/// A Quickfire key (paulgsc/some-ui#4472) says which choices are right, so
+/// this is the only way one reaches home: never read ([`READS`]), its bytes
+/// fetched only once it has been live for `MAILBOX_ARCHIVE_DAYS`, and served
+/// by no route. It is last, so a mailbox without the folder holds back no other.
+///
 /// Home's index is a view it recomputes from records it keeps, not a record
 /// (owner, paulgsc/server#509): the mailbox holds only the latest per
 /// routine and drops the one before when home puts a new one, so there is
@@ -147,7 +152,7 @@ pub const ITEMS_PER_PASS: u32 = 20;
 /// (`picked`) only once one is due whose pickup has gone (`picked_due`), and one home stored is asked for again only
 /// while its ask has no answer (`mailbox_repo::unanswered_archives`), so none
 /// adds a request to an idle pass.
-pub const ARCHIVES: [Folder; 15] = [
+pub const ARCHIVES: [Folder; 16] = [
 	Folder::Brief,
 	Folder::Decisions,
 	Folder::Scout,
@@ -163,6 +168,7 @@ pub const ARCHIVES: [Folder; 15] = [
 	Folder::Feedback,
 	Folder::Pickup,
 	Folder::Picked,
+	Folder::QuickfireKey,
 ];
 
 /// The days a file of the owner's words stays live in the mailbox: their
@@ -190,7 +196,7 @@ const fn days_live(folder: Folder, after_days: u64) -> u64 {
 }
 
 /// The folders whose asks a pass answers: every one it archives but
-/// `reflection`, `prompt`, `feedback`, `pickup` and `picked`.
+/// `reflection`, `prompt`, `feedback`, `pickup`, `picked` and `quickfire-key`.
 ///
 /// The routine cannot ask a written reflection, a drama prompt, an episode's
 /// note or a take made ready back (paulgsc/some-ui `apps/mailbox`,
@@ -5038,14 +5044,14 @@ mod tests {
 
 	/// The ledger's MI6 (paulgsc/some-ui `packages/assurance`): with nothing
 	/// to do, an archiving pass lists the seven folders home reads, ten folders'
-	/// asks and ten folders' live files, 27 requests, and none of them is for
+	/// asks and eleven folders' live files, 28 requests, and none of them is for
 	/// written reflections, whether home filed none, or only ones too young.
 	#[tokio::test]
 	async fn an_idle_pass_asks_nothing_of_reflections() {
 		let (pool, vault) = (pool().await, Vault::default());
 		archive_pass(&pool, &vault).await;
 		let idle = vault.seen.lock().unwrap().clone();
-		assert_eq!(idle.len(), 27, "{idle:?}");
+		assert_eq!(idle.len(), 28, "{idle:?}");
 		assert!(!idle.iter().any(|path| path.contains(" /v1/reflection/")), "{idle:?}");
 
 		let (name, body) = reflection_handed(&pool, "r-young", YOUNG).await;
@@ -5055,7 +5061,7 @@ mod tests {
 		vault.seen.lock().unwrap().clear();
 		assert!(archive_pass(&pool, &vault).await.archived.is_empty());
 		let requests = vault.seen.lock().unwrap().clone();
-		assert_eq!(requests.len(), 27, "a reflection too young to archive costs no request: {requests:?}");
+		assert_eq!(requests.len(), 28, "a reflection too young to archive costs no request: {requests:?}");
 		assert!(!requests.iter().any(|path| path.contains(" /v1/reflection/")), "{requests:?}");
 	}
 
@@ -5116,7 +5122,7 @@ mod tests {
 			vault.seen.lock().unwrap().clear();
 			assert!(archive_pass(&pool, &vault).await.archived.is_empty());
 			let idle = vault.seen.lock().unwrap().clone();
-			assert_eq!(idle.len(), 27, "{idle:?}");
+			assert_eq!(idle.len(), 28, "{idle:?}");
 			assert!(!idle.iter().any(|path| path.contains(" /v1/reflection/")), "answered, it is owed no more: {idle:?}");
 		}
 	}
@@ -5146,7 +5152,7 @@ mod tests {
 			vault.seen.lock().unwrap().clear();
 			assert!(archive_pass(&pool, &vault).await.archived.is_empty());
 			let idle = vault.seen.lock().unwrap().clone();
-			assert_eq!(idle.len(), 27, "{idle:?}");
+			assert_eq!(idle.len(), 28, "{idle:?}");
 			assert!(!idle.iter().any(|path| path.contains(" /v1/prompt/")), "answered, it is owed no more: {idle:?}");
 		}
 	}
@@ -5216,7 +5222,7 @@ mod tests {
 		vault.seen.lock().unwrap().clear();
 		assert!(archive_pass(&pool, &vault).await.archived.is_empty());
 		let requests = vault.seen.lock().unwrap().clone();
-		assert_eq!(requests.len(), 27, "a prompt too young to archive costs no request: {requests:?}");
+		assert_eq!(requests.len(), 28, "a prompt too young to archive costs no request: {requests:?}");
 		assert!(!requests.iter().any(|path| path.contains(" /v1/prompt/")), "{requests:?}");
 	}
 
@@ -5342,7 +5348,7 @@ mod tests {
 		vault.add("feedback", 2, &young, &young_body, YOUNG);
 		assert!(archive_pass(&pool, &vault).await.archived.is_empty());
 		let requests = vault.seen.lock().unwrap().clone();
-		assert_eq!(requests.len(), 27, "a note too young to archive costs no request: {requests:?}");
+		assert_eq!(requests.len(), 28, "a note too young to archive costs no request: {requests:?}");
 		assert!(!requests.iter().any(|path| path.contains(" /v1/feedback/")), "{requests:?}");
 
 		feedback_handed(&pool, "n-old", OLD).await;
@@ -5384,7 +5390,7 @@ mod tests {
 			vault.seen.lock().unwrap().clear();
 			assert!(archive_pass(&pool, &vault).await.archived.is_empty());
 			let idle = vault.seen.lock().unwrap().clone();
-			assert_eq!(idle.len(), 27, "{idle:?}");
+			assert_eq!(idle.len(), 28, "{idle:?}");
 			assert!(!idle.iter().any(|path| path.contains(" /v1/feedback/")), "answered, it is owed no more: {idle:?}");
 		}
 	}
@@ -5429,7 +5435,7 @@ mod tests {
 		answer_kept(&pool, &vault, picked, 2, FORTY_DAYS).await;
 		assert!(archive_pass(&pool, &vault).await.archived.is_empty(), "home knows of no pickup due, so the answer stays");
 		let requests = vault.seen.lock().unwrap().clone();
-		assert_eq!(requests.len(), 27, "and neither folder is listed to archive it: {requests:?}");
+		assert_eq!(requests.len(), 28, "and neither folder is listed to archive it: {requests:?}");
 
 		pickup_handed(&pool, &vault, pickup, 1, FORTY_DAYS).await;
 		assert_eq!(archive_pass(&pool, &vault).await.archived, ["archived", "archived"]);
@@ -5440,7 +5446,7 @@ mod tests {
 
 		vault.seen.lock().unwrap().clear();
 		assert!(archive_pass(&pool, &vault).await.archived.is_empty());
-		assert_eq!(vault.seen.lock().unwrap().len(), 27, "both answered, neither is listed again");
+		assert_eq!(vault.seen.lock().unwrap().len(), 28, "both answered, neither is listed again");
 	}
 
 	/// The mailbox refuses a file under 30 days old by its own clock, for
@@ -6453,18 +6459,21 @@ mod tests {
 	/// MI6 (paulgsc/some-ui `packages/assurance`): with archiving, a pass with
 	/// nothing to do lists seven folders it reads (`picked` the sixth,
 	/// CONVEYOR3; `outcome` the seventh, paulgsc/some-ui#3789), ten folders'
-	/// asks and ten folders' live files, 27 requests, and never the index;
+	/// asks and eleven folders' live files (`quickfire-key` the eleventh,
+	/// paulgsc/some-ui#4472), 28 requests, and never the index;
 	/// once home holds a file, a pass where nothing arrived, no pick lapsed
 	/// and no moment the reflections index carries passed, on a later day
-	/// included, makes the same 27, a session only spoken about among them.
+	/// included, makes the same 28, a session only spoken about among them.
 	///
 	/// Named `an_idle_pass_makes_twenty_five_requests_and_none_reaches_the_index`
 	/// until `picked` was read, and
 	/// `an_idle_pass_makes_twenty_six_requests_and_none_reaches_the_index`
-	/// until `outcome` was: some-ui's assurance ledger may name this proof by
-	/// either name until it moves to this one.
+	/// until `outcome` was, and
+	/// `an_idle_pass_makes_twenty_seven_requests_and_none_reaches_the_index`
+	/// until `quickfire-key` was archived: some-ui's assurance ledger may name
+	/// this proof by any of them until it moves to this one.
 	#[tokio::test]
-	async fn an_idle_pass_makes_twenty_seven_requests_and_none_reaches_the_index() {
+	async fn an_idle_pass_makes_twenty_eight_requests_and_none_reaches_the_index() {
 		let (pool, vault) = (pool().await, Vault::default());
 		let last = LastIndexes::default();
 		let pass = |now: &'static str| {
@@ -6484,7 +6493,7 @@ mod tests {
 			}
 		};
 		let (_, seen) = pass("2026-10-23T15:00:00.000Z").await;
-		assert_eq!(seen.len(), 27, "{seen:?}");
+		assert_eq!(seen.len(), 28, "{seen:?}");
 		assert!(seen.iter().all(|request| request.starts_with("Get ") && !request.contains("/v1/index/")), "{seen:?}");
 
 		let (name, body) = digest_picking("2026-10-23", "sw-0001");
@@ -6493,11 +6502,11 @@ mod tests {
 		assert_eq!(busy.indexed, ["added"]);
 		assert_eq!(seen.iter().filter(|request| request.starts_with("Put /v1/index/items/index-jobs-")).count(), 1);
 		// Nothing arrived, and on the 24th and 25th in Los Angeles the open pick
-		// has not lapsed: 27 requests, the same as an empty mailbox's.
+		// has not lapsed: 28 requests, the same as an empty mailbox's.
 		for now in ["2026-10-23T15:30:00.000Z", "2026-10-24T15:30:00.000Z", "2026-10-25T15:30:00.000Z"] {
 			let (idle, seen) = pass(now).await;
 			assert!(idle.indexed.is_empty(), "{now}");
-			assert_eq!(seen.len(), 27, "nothing moved on {now}: {seen:?}");
+			assert_eq!(seen.len(), 28, "nothing moved on {now}: {seen:?}");
 			assert!(seen.iter().all(|request| !request.contains("/v1/index/")), "{seen:?}");
 		}
 
@@ -6517,23 +6526,23 @@ mod tests {
 		.unwrap();
 		let reflections_put = |seen: &[String]| seen.iter().filter(|request| request.starts_with("Put /v1/index/items/index-reflections-")).count();
 		let (arrived, seen) = pass("2026-10-25T15:45:00.000Z").await;
-		assert_eq!((arrived.indexed, reflections_put(&seen), seen.len()), (vec!["added"], 1, 28), "{seen:?}");
+		assert_eq!((arrived.indexed, reflections_put(&seen), seen.len()), (vec!["added"], 1, 29), "{seen:?}");
 		// The 26th in Los Angeles: the Jobs pick lapses, which is the Jobs
 		// index's one put, not the reflections index's.
 		let (lapsed, seen) = pass("2026-10-26T15:00:00.000Z").await;
-		assert_eq!((lapsed.indexed, reflections_put(&seen), seen.len()), (vec!["added"], 0, 28), "{seen:?}");
+		assert_eq!((lapsed.indexed, reflections_put(&seen), seen.len()), (vec!["added"], 0, 29), "{seen:?}");
 		for now in ["2026-10-26T15:30:00.000Z", "2026-10-27T15:39:59.999Z"] {
 			let (idle, seen) = pass(now).await;
 			assert!(idle.indexed.is_empty(), "{now}");
-			assert_eq!(seen.len(), 27, "still waiting on {now}: {seen:?}");
+			assert_eq!(seen.len(), 28, "still waiting on {now}: {seen:?}");
 		}
 		let (missed, seen) = pass("2026-10-27T15:40:00.000Z").await;
-		assert_eq!((missed.indexed, reflections_put(&seen), seen.len()), (vec!["added"], 1, 28), "the wait ends: {seen:?}");
+		assert_eq!((missed.indexed, reflections_put(&seen), seen.len()), (vec!["added"], 1, 29), "the wait ends: {seen:?}");
 		// The last is the day before the reflection has been there for 30.
 		for now in ["2026-10-27T15:55:00.000Z", "2026-10-28T15:30:00.000Z", "2026-11-23T15:30:00.000Z"] {
 			let (idle, seen) = pass(now).await;
 			assert!(idle.indexed.is_empty(), "{now}");
-			assert_eq!(seen.len(), 27, "nothing moved on {now}: {seen:?}");
+			assert_eq!(seen.len(), 28, "nothing moved on {now}: {seen:?}");
 		}
 
 		// So does a session reflected on only by voice (paulgsc/some-ui#4415):
@@ -6547,10 +6556,10 @@ mod tests {
 			sqlx::query(insert).bind(OWNER).execute(&pool).await.unwrap();
 		}
 		let (_, seen) = pass("2026-11-23T15:45:00.000Z").await;
-		assert_eq!((reflections_put(&seen), seen.len()), (1, 29), "its transcript and the index: {seen:?}");
+		assert_eq!((reflections_put(&seen), seen.len()), (1, 30), "its transcript and the index: {seen:?}");
 		for (now, puts) in [("2026-11-23T16:00:00.000Z", 0), ("2026-11-23T17:40:00.000Z", 1), ("2026-11-23T17:55:00.000Z", 0)] {
 			let (_, seen) = pass(now).await;
-			assert_eq!((reflections_put(&seen), seen.len()), (puts, 27 + puts), "{now}: {seen:?}");
+			assert_eq!((reflections_put(&seen), seen.len()), (puts, 28 + puts), "{now}: {seen:?}");
 		}
 	}
 
@@ -6748,6 +6757,100 @@ mod tests {
 		pass_at(&pool, &fake, "2027-01-18T10:30:00.000Z").await.unwrap();
 		let takes = &puts(&fake)[2]["sets"][0]["cards"][0]["takes"];
 		assert_eq!(takes[1]["take"], serde_json::json!("more"), "and so is a late take");
+	}
+
+	/// A Quickfire key (paulgsc/some-ui#4472) is archived like any old file,
+	/// and touched no other way: a young one's bytes are never fetched, and
+	/// home's own token (which the vault holds to the folders home reads)
+	/// never names the folder.
+	#[tokio::test]
+	async fn a_quickfire_key_is_only_ever_archived() {
+		let (pool, vault) = (pool().await, Vault::default());
+		vault.add("quickfire-key", 1, "quickfire-key-2026-w20-react.json", "{}", OLD);
+		vault.add("quickfire-key", 2, "quickfire-key-2026-w40-react.json", "{}", FORTY_DAYS);
+		assert_eq!(archive_pass(&pool, &vault).await.archived, ["archived"]);
+		assert_eq!(
+			archived_home(&pool).await,
+			[(String::from("quickfire-key"), String::from("quickfire-key-2026-w20-react.json"), b"{}".to_vec())]
+		);
+		let seen = vault.seen.lock().unwrap().clone();
+		assert!(!seen.iter().any(|request| request.contains("w40")), "{seen:?}");
+		let read: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM mailbox_item").fetch_one(&pool).await.unwrap();
+		assert_eq!(read, 0);
+	}
+
+	/// No route can serve an archived file, a Quickfire key among them: the
+	/// archive's bytes have one reader, which answers the mailbox's asks, and
+	/// no handler or route names it, the archive or the key's folder.
+	#[test]
+	fn no_route_reads_the_archive_or_a_quickfire_key() {
+		let sources = |dir: &str| -> Vec<(String, String)> {
+			let mut files = Vec::new();
+			crate::lifecycle::rust_files(&std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(dir), &mut files);
+			assert!(!files.is_empty(), "{dir}");
+			files
+				.into_iter()
+				.map(|file| {
+					let source = std::fs::read_to_string(&file).unwrap();
+					let served = source.split("#[cfg(test)]").next().unwrap().to_owned();
+					(file.display().to_string(), served)
+				})
+				.collect()
+		};
+		for (file, source) in sources("src/handlers").into_iter().chain(sources("src/routes")) {
+			for named in [
+				"mailbox_archive",
+				"archived_body",
+				"archived_sha256",
+				"unanswered_archives",
+				"quickfire-key",
+				"QuickfireKey",
+			] {
+				assert!(!source.contains(named), "{file} names {named}");
+			}
+		}
+		let readers: Vec<String> = sources("src")
+			.into_iter()
+			.chain(sources("../../../crates/db"))
+			.flat_map(|(file, source)| {
+				let calls = source.matches("archived_body(").count() + source.matches("body FROM mailbox_archive").count();
+				std::iter::repeat_n(file.rsplit('/').next().unwrap().to_owned(), calls)
+			})
+			.collect();
+		assert_eq!(readers, ["pass.rs", "lib.rs", "lib.rs"], "the ask's answer, and the one query it calls");
+	}
+
+	/// A set home kept as a plain file before it knew sets
+	/// (paulgsc/some-ui#4472) is read from where it stands: nothing is queued
+	/// for one, so the first pass after the upgrade indexes it. One that says
+	/// an answer was kept then too, and stays out.
+	#[tokio::test]
+	async fn a_quickfire_set_an_older_home_kept_is_read_and_a_bad_one_never_is() {
+		use crate::handlers::quickfire_sets::tests::set_body;
+		let (pool, fake) = (pool().await, Fake::default());
+		let mut told = set_body("2027-w02-rust");
+		told["cards"][0]["answer"] = serde_json::json!("B");
+		for (seq, name, body) in [
+			(1, "quickfire-set-2027-w02-react.json", set_body("2027-w02-react")),
+			(2, "quickfire-set-2027-w02-rust.json", told),
+		] {
+			let body = body.to_string();
+			let item = super::ItemIn {
+				folder: "brief",
+				name,
+				seq,
+				sha256: &hex::encode(Sha256::digest(body.as_bytes())),
+				body: body.as_bytes(),
+			};
+			mailbox_repo::keep_item(&mut pool.acquire().await.unwrap(), OWNER, item, "2027-01-11T09:00:00.000Z")
+				.await
+				.unwrap();
+		}
+		pass_at(&pool, &fake, "2027-01-18T08:15:00.000Z").await.unwrap();
+		let puts = fake.indexes.lock().unwrap().clone();
+		let index: serde_json::Value = serde_json::from_str(&puts.iter().find(|(name, _)| name.starts_with("index-quickfire-")).unwrap().1).unwrap();
+		let sets: Vec<&serde_json::Value> = index["sets"].as_array().unwrap().iter().map(|set| &set["set"]).collect();
+		assert_eq!(sets, ["2027-w02-react"]);
 	}
 
 	/// IW4 (paulgsc/some-ui#2935): an interview week is put as Rust Rounds'

@@ -9,8 +9,9 @@
 //!   mock interview is (`crate::interview`).
 //! - **The pick**: the owner's, sent by the phone and kept in
 //!   `quickfire_pick` ([`put_pick`], [`picks`]).
-//! - **The key**, which says which choice is right. It stays in the mailbox,
-//!   in a folder home neither reads nor asks for.
+//! - **The key**, which says which choice is right. It is in a mailbox folder
+//!   home never reads; `file_host` only archives it, long after the set was
+//!   due, and no route serves it.
 //!
 //! **A set that says more than the format does is refused, not kept**
 //! ([`read`]): unlike the other weeks, which home keeps with what it does not

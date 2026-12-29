@@ -11,8 +11,8 @@
 //! every take's. `asOf` is the latest of the listed sets' `due` and of when
 //! home took their picks.
 //!
-//! **Never whether a pick was right:** home does not hold the key and never
-//! asks for the folder it is in; the routine marks the picks.
+//! **Never whether a pick was right:** home never reads the key
+//! (`super::super::pass::ARCHIVES`); the routine marks the picks.
 //!
 //! **A view, not a record**: no table keeps it, and what home remembers is a
 //! [`LastIndex`] in memory, the SHA-256 of the bytes. Nothing is made final:
