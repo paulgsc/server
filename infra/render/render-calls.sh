@@ -3,7 +3,8 @@
 # loop: the weekly call's (paulgsc/some-ui#2635, ST36), a template's preview (SFEED12,
 # paulgsc/some-ui#2757), a Rust Rounds essay's (RR16, paulgsc/some-ui#2691),
 # a clip's walk (paulgsc/some-ui#2670's clips, C125), a cards essay's
-# (CARDS7, #854, paulgsc/some-ui#2979, C327), a week of mock interview's
+# (CARDS7, #854, paulgsc/some-ui#2979, C327: a public one, or an owner's own
+# from their mailbox, paulgsc/some-ui#4472), a week of mock interview's
 # essay (IW6, paulgsc/some-ui#2937, #899) and a week's engagement report
 # (ENG12, paulgsc/some-ui#2700, #821), and a conversation essay's podcast
 # and video (PDG2 d2, paulgsc/some-ui#3599).
@@ -187,7 +188,7 @@ set -uo pipefail
 
 # Policy (paulgsc/some-ui#2635, the owner's caps). The recorder refuses a
 # video longer than its job's minutes (`max_minutes`: MAX_VIDEO_MINUTES, or
-# ESSAY_MAX_VIDEO_MINUTES for an essay, Rust Rounds or interview; from its words, before
+# ESSAY_MAX_VIDEO_MINUTES for an essay, Rust Rounds, interview or cards; from its words, before
 # anything is said) or larger than MAX_VIDEO_MB (removed once made), a
 # failed attempt that names the cap; it stops keeping an episode's steps
 # past CACHE_MB, with a `cache warning:` line. Each job's waiting work
@@ -201,6 +202,9 @@ MAX_VIDEO_MINUTES=15
 # interview takes went from 2 to 3 minutes (some-ui#3289): a full interview
 # week is 10 takes, up to 30 minutes of takes plus its own scenes, about 45.
 # So both essays share one cap, 60 minutes (some-ui C780, which moves C500).
+# A cards essay shares it since Quickfire's, one a week for every language and
+# up to 20 minutes (some-ui#4472): some-ui holds each series to its own length
+# (20 for Quickfire, 12 for the others).
 # A 60-minute essay fits the other caps: a synthetic minute of busy, moving
 # text, encoded as the recorder encodes (2026-11-17), is about 4.7 MB
 # finished (CRF 18, AAC 160k: about 280 MB for 60 minutes, under
@@ -344,7 +348,7 @@ COMMON=()
 # The longest video `job` may make, in minutes.
 max_minutes() {
   case $1 in
-    rust-essay | interview-essay | conversation) echo "$ESSAY_MAX_VIDEO_MINUTES" ;;
+    rust-essay | interview-essay | cards-essay | conversation) echo "$ESSAY_MAX_VIDEO_MINUTES" ;;
     *) echo "$MAX_VIDEO_MINUTES" ;;
   esac
 }
@@ -1186,12 +1190,23 @@ alive() {
 # reads only the recorder's own count lines (`scenes <n>`, `recorded <file>`,
 # `assembling`) and keeps a count, never a file's name or a line's words;
 # every line goes on to the worker's output as before. A recorder that says
-# none of them (a clip's walk) leaves no progress.
+# none of them (a clip's walk) leaves no progress. Of a cards essay
+# those counts are all that goes on, a file's name left off, and of a thumbnail none: an essay can be its
+# owner's alone (some-ui#4472), and what a recorder says of one, a scene's name
+# or a refusal, may quote it. The attempt's log has every line, and goes with
+# the essay.
 progress() {
+  local job=$1
   local line scene=0 scenes='' station=recording since
   since=$(date +%s)
   while IFS= read -r line; do
-    printf '%s\n' "$line"
+    case $job:$line in
+      cards-essay:'recorded '*) echo recorded ;;
+      cards-essay:assembling) echo assembling ;;
+      cards-essay:'scenes '*) [[ "${line#scenes }" =~ ^[0-9]{1,6}$ ]] && printf '%s\n' "$line" ;;
+      cards-essay:* | asset:*) ;;
+      *) printf '%s\n' "$line" ;;
+    esac
     case $line in
       'scenes '*)
         [[ "${line#scenes }" =~ ^[0-9]{1,6}$ ]] || continue
@@ -1456,7 +1471,7 @@ attempt() {
   (
     # shellcheck disable=SC2030 # the recorder's alone
     export TMPDIR=$tmp
-    record "$job" "$key" 2>&1 | tee -a "$log" | progress
+    record "$job" "$key" 2>&1 | tee -a "$log" | progress "$job"
     exit "${PIPESTATUS[0]}"
   ) &
   RECORDER=$!

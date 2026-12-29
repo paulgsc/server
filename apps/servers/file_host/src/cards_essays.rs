@@ -23,6 +23,10 @@
 //! without a token, and writes one table, `cards_essay`, append-only: an
 //! essay is kept once, as first served ([`pass`]'s module doc has the rest).
 //!
+//! It also gives the worker each account's own essays, held in the `brief`
+//! files home copied from their mailbox (paulgsc/some-ui#4472), which only
+//! their account may read ([`pass`]).
+//!
 //! **What it says.** Each pass's start and whether it failed, and each
 //! minute what the render worker has made of the essays held ([`observe`]):
 //! the `CardsEssay*` alerts in `infra/prometheus/rules/home.yml`, which reach
@@ -54,10 +58,13 @@
 
 pub mod names;
 pub mod pass;
+#[cfg(test)]
+mod private_tests;
 pub mod supersede;
 
 use crate::call_weeks::render::{tally, Held, Renders};
 use crate::AppState;
+use cards_essay_repo::Reader;
 use sqlx::SqlitePool;
 use std::path::Path;
 use std::sync::Arc;
@@ -191,11 +198,11 @@ impl Recheck {
 	pub async fn refusal(&self, db: &SqlitePool, key: &str) -> Result<Rechecked, sqlx::Error> {
 		let given = given(db, self.configured.as_deref(), self.fetching, &self.deletion).await?;
 		let mut conn = db.acquire().await?;
-		let Some(body) = cards_essay_repo::body(&mut conn, key).await? else {
+		let Some(cards_essay_repo::Found { owner, body }) = cards_essay_repo::find(&mut conn, Reader::Home, key).await? else {
 			return Ok(Rechecked::Clear);
 		};
 		let essay = serde_json::from_slice::<serde_json::Value>(&body).unwrap_or(serde_json::Value::Null);
-		match crate::essay_media::for_essay(&mut conn, &given.sources(), &essay).await {
+		match crate::essay_media::for_essay(&mut conn, &given.sources(owner.as_deref()), &essay).await {
 			Ok(crate::essay_media::Given::Refused(refusal)) => Ok(Rechecked::Refused(refusal)),
 			Ok(_) => Ok(Rechecked::Clear),
 			Err(crate::essay_media::Failed::Unreadable) => Ok(Rechecked::Unreadable),
@@ -301,6 +308,12 @@ async fn given(db: &SqlitePool, configured: Option<&str>, fetching: bool, deleti
 		pages: fetching.then(|| std::path::PathBuf::from(crate::snips::PAGES_FOLDER)),
 		walks: fetching.then(|| std::path::PathBuf::from(crate::snips::WALKS_FOLDER)),
 		work: std::path::PathBuf::from(WORK_FOLDER),
+		assets: pass::AssetFolders {
+			asks: std::path::PathBuf::from(crate::renders_again::ASKS_FOLDER),
+			status: std::path::PathBuf::from(crate::renders_again::ASSET_STATUS_FOLDER),
+			renders: std::path::PathBuf::from("/app/dbs/renders/asset"),
+			work: std::path::PathBuf::from("/app/dbs/renders/asset-work"),
+		},
 		deletion: deletion.clone(),
 	})
 }
@@ -354,21 +367,21 @@ fn hold_tidy(tidied: &Result<pass::Tidied, sqlx::Error>) {
 /// # Errors
 /// A storage failure reading `cards_essay`.
 pub async fn observe(db: &SqlitePool, renders: &Path, status: &Path) -> Result<Renders, sqlx::Error> {
-	let held = held(db).await?;
+	let held = held(db, Reader::Home).await?;
 	Ok(tally(&held, &[], renders, status, VIDEO).await)
 }
 
-/// Each essay home holds and has not let go (withdrawn, or superseded by a
+/// Each essay `reader` may read that home has not let go (withdrawn, or superseded by a
 /// later essay of its slug), with when it took it, oldest day first: one let
 /// go has no video, and none is coming (`pass::tidy`).
 ///
 /// # Errors
 /// A storage failure reading `cards_essay`.
-pub(crate) async fn held(db: &SqlitePool) -> Result<Vec<Held>, sqlx::Error> {
+pub(crate) async fn held(db: &SqlitePool, reader: Reader<'_>) -> Result<Vec<Held>, sqlx::Error> {
 	let mut conn = db.acquire().await?;
 	let gone = cards_essay_repo::gone(&mut conn).await?;
 	Ok(
-		cards_essay_repo::held(&mut conn)
+		cards_essay_repo::held(&mut conn, reader)
 			.await?
 			.into_iter()
 			.filter(|essay| !gone.contains(&essay.key))

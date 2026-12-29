@@ -12,7 +12,7 @@
 # - a week no longer held loses its waiting work and is not tried again;
 # - `cache warning:` lines reach <week>.cache.log, a failed attempt's too;
 # - the recorder is handed the render policy's caps, its job's own length
-#   (`max_minutes`: 30 for a Rust Rounds essay, 15 for every other job,
+#   (`max_minutes`: 60 for an essay, a cards one too, 15 for every other job,
 #   #927), the pinned stage and home's Kokoro speaker; a video it refuses as
 #   too long, past MAX_VIDEO_MB or past the frame (#975) fails its attempt,
 #   and is held, not tried again on RETRY_AFTER's clock, until what it was
@@ -426,6 +426,9 @@ if [ "$1" = tests/record/cards.ts ]; then
   echo intermediate > "$out/$key/cache/frame"
   cp "$file" "$out/$key/cut-list.json"
   echo '[]' > "$out/$key/shot-times.json"
+  echo 'scenes 1'
+  echo 'scenes of the owner'
+  echo 'recorded 01-what-the-owner-picked.mp4'
   echo assembling
   echo "cards of $key" > "$out/$key/cards.mp4"
   too_large "$out/$key/cards.mp4"
@@ -1675,7 +1678,7 @@ mkdir -p "$SCRATCH/same-day"
 for key in zfs-2026-11-14 btrfs-2026-11-14 ext4-2026-11-13; do echo '{}' > "$SCRATCH/same-day/$key.json"; done
 check "essays of one day go by their key" \
   test "$(INPUT=$SCRATCH/same-day episodes cards-essay | tr '\n' ' ')" = "ext4-2026-11-13 btrfs-2026-11-14 zfs-2026-11-14 "
-run_job cards-essay > "$SCRATCH/pass.out" 2>&1
+run_job cards-essay > "$SCRATCH/cards.out" 2>&1
 check "an essay is recorded from its cut list, into its job's work folder, the older day first" \
   test "$(head -n 1 "$FAKE/cards-runs")" = "$ROOT/cards-essays/zfs-2026-11-02.json $ROOT/renders/cards-essay-work"
 check "and kept whole in renders/cards-essay" \
@@ -1683,6 +1686,8 @@ check "and kept whole in renders/cards-essay" \
   -a -e "$ROOT/renders/cards-essay/zfs-2026-11-02/shot-times.json"
 check "without its cache, and its work gone" \
   test ! -e "$ROOT/renders/cards-essay/zfs-2026-11-02/cache" -a ! -e "$ROOT/renders/cards-essay-work/zfs-2026-11-02"
+check "its counts go on to the container's log, and no word or file's name of it (some-ui#4472)" \
+  bash -c 'grep -qx "scenes 1" "$1" && grep -qx recorded "$1" && grep -qx assembling "$1" && ! grep -q owner "$1"' _ "$SCRATCH/cards.out"
 check "with the caps every job has" grep -qx -- --max-video-mb "$FAKE/args-cards"
 # Said by home's speaker, as the call is (EXPLAIN6, #878): a spoken cards
 # essay's scenes, its chapters' intros included, are Kokoro's, so its
@@ -1705,6 +1710,8 @@ echo '{}' > "$ROOT/cards-essays/zfs-2026-11-02.json"
 touch "$FAKE/not-cards"
 run_job cards-essay > "$SCRATCH/pass.out" 2>&1
 check "a refused essay's words are its failed.log" grep -q "not a card" "$ROOT/renders/cards-essay-worker/zfs-2026-11-02.failed.log"
+check "and stay out of the container's log, which outlives an owner's own (some-ui#4472)" \
+  bash -c 'grep -q "did not render\|was refused" "$1" && ! grep -q "not a card" "$1"' _ "$SCRATCH/pass.out"
 check "and it leaves no folder in renders/cards-essay" test ! -e "$ROOT/renders/cards-essay/zfs-2026-11-02"
 check "RF2: its refusal is kept as the recorder's" grep -qx "reason=recorder" "$ROOT/renders/cards-essay-worker/zfs-2026-11-02.refused"
 seq_before=$(cat "$ROOT/renders/call-worker/job-seq")
@@ -1812,6 +1819,10 @@ check "a cards essay a restart left is resumed" test -e "$ROOT/renders/cards-ess
 # so a cap changed without the ledger moving fails here.
 HANDED=(--dist /opt/stage --voices kokoro --speaker http://kokoro:8880 --brand /brand
   --max-video-minutes 15 --max-video-mb 500 --cache-mb 2048)
+# Whether `args` (one to a line) gives `flag` exactly `value`.
+gives() {
+  grep -A1 -xF -- "$2" "$1" | sed -n 2p | grep -qxF -- "$3"
+}
 # Whether `args` (one to a line) has each of HANDED's flags followed by its value.
 handed() {
   local i
@@ -1829,15 +1840,11 @@ echo '{}' > "$ROOT/cards-essays/zfs-2026-11-02.json"
 run_job cards-essay > "$SCRATCH/pass.out" 2>&1
 check "the call's recorder is handed the policy's caps, the pinned stage and home's speaker" handed "$FAKE/args-call"
 check "and a preview's recorder the same" handed "$FAKE/args-preview"
-check "and a cards essay's recorder the same (CARDS7)" handed "$FAKE/args-cards"
+check "a cards essay's recorder is handed 60 minutes (some-ui#4472)" gives "$FAKE/args-cards" --max-video-minutes 60
 
-# Each job's own length cap (#927, C780): an essay, Rust Rounds or mock
-# interview, may run ESSAY_MAX_VIDEO_MINUTES, 60; every other job keeps
+# Each job's own length cap (#927, C780): an essay, Rust Rounds, mock
+# interview or cards, may run ESSAY_MAX_VIDEO_MINUTES, 60; every other job keeps
 # MAX_VIDEO_MINUTES, 15. Read from what the recorders were given.
-# Whether `args` (one to a line) gives `flag` exactly `value`.
-gives() {
-  grep -A1 -xF -- "$2" "$1" | sed -n 2p | grep -qxF -- "$3"
-}
 fresh caps
 mkdir -p "$ROOT/essays/2026-w46/takes" "$ROOT/interview-essays/2026-w47/takes"
 echo '{}' > "$ROOT/essays/2026-w46/essay.json"

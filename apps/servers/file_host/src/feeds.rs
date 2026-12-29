@@ -31,7 +31,8 @@
 //!
 //! **Whose.** The call's, Playoff Delta's and the cards essays' episodes are
 //! no one's: what was said by home's speaker about a public week, or about
-//! public repositories at stamped commits. An essay's is its subject's,
+//! public repositories at stamped commits; but a cards essay from an
+//! account's mailbox is that account's (paulgsc/some-ui#4472). An essay's is its subject's,
 //! since its video plays the owner's own takes (docs/identity.md invariant
 //! 23's one named exception), and so is an engagement report's, written from
 //! the owner's own records (`report_week`), so every method that reads or
@@ -283,7 +284,7 @@ impl Feed {
 				// anyone's, is refused (`cards_essays::pass`, `key-taken`) and
 				// never made, and the feed names an episode by key alone: the
 				// conversation's is listed to its subject, the essay to none.
-				let mut held: Vec<HeldEpisode> = cards_essay_repo::held(conn)
+				let mut held: Vec<HeldEpisode> = cards_essay_repo::held(conn, cards_essay_repo::Reader::Account(subject))
 					.await?
 					.into_iter()
 					.rev()
@@ -322,7 +323,9 @@ impl Feed {
 			Self::RustEssay => essays_held(conn, crate::rust_essays::Kind::RustRounds, subject).await?.iter().any(|week| week == key),
 			Self::InterviewEssay => essays_held(conn, crate::rust_essays::Kind::Interview, subject).await?.iter().any(|week| week == key),
 			Self::CardsEssay => {
-				(crate::cards_essays::pass::is_key(key) && cards_essay_repo::holds(conn, key).await? && !cards_essay_repo::gone(conn).await?.iter().any(|gone| gone == key))
+				(crate::cards_essays::pass::is_key(key)
+					&& cards_essay_repo::holds(conn, cards_essay_repo::Reader::Account(subject), key).await?
+					&& !cards_essay_repo::gone(conn).await?.iter().any(|gone| gone == key))
 					|| conversation::find(conn, subject, self.as_str(), key).await?.is_some()
 			}
 			Self::Report => app_event_repo::report::holds(conn, subject, key).await?,
@@ -348,7 +351,7 @@ impl Feed {
 			Self::Report => app_event_repo::report_video::links(conn, subject).await,
 			// Oldest first within each essay, so the newest is the one left.
 			Self::CardsEssay => {
-				let links: BTreeMap<String, Link> = cards_essay_repo::links(conn)
+				let links: BTreeMap<String, Link> = cards_essay_repo::links(conn, cards_essay_repo::Reader::Account(subject))
 					.await?
 					.into_iter()
 					.map(|link| {
@@ -392,7 +395,7 @@ impl Feed {
 				conversation::record_link(conn, subject, self.as_str(), key, youtube_id, now).await
 			}
 			Self::CardsEssay if !self.holds(conn, subject, key).await? => Ok(Recorded::NoWeek),
-			Self::CardsEssay => Ok(match cards_essay_repo::record_link(conn, key, youtube_id, now).await? {
+			Self::CardsEssay => Ok(match cards_essay_repo::record_link(conn, subject, key, youtube_id, now).await? {
 				cards_essay_repo::Linked::Added => Recorded::Added,
 				cards_essay_repo::Linked::Held => Recorded::Held,
 				cards_essay_repo::Linked::NoEssay => Recorded::NoWeek,

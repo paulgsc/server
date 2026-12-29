@@ -834,11 +834,11 @@ fn open(zip: &Path, stage: &Path, run: &Run) -> Result<(), Why> {
 async fn wanted(db: &SqlitePool, essays: &Path) -> Result<BTreeSet<(Family, String)>, sqlx::Error> {
 	let mut conn = db.acquire().await?;
 	let mut keys = BTreeSet::new();
-	for essay in cards_essay_repo::held(&mut conn).await? {
+	for essay in cards_essay_repo::held(&mut conn, cards_essay_repo::Reader::Home).await? {
 		if essays.join(String::from(&essay.key) + ".json").exists() {
 			continue;
 		}
-		let Some(body) = cards_essay_repo::body(&mut conn, &essay.key).await? else {
+		let Some(body) = cards_essay_repo::body(&mut conn, cards_essay_repo::Reader::Home, &essay.key).await? else {
 			continue;
 		};
 		let essay = serde_json::from_slice(&body).unwrap_or(serde_json::Value::Null);

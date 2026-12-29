@@ -645,7 +645,9 @@ groups:
 
       - alert: CardsEssayRenderOverdue
         # CE1: an essay has waited 3 hours since home took it, with no
-        # failed attempt, as CallRenderOverdue reads the call's weeks.
+        # failed attempt, as CallRenderOverdue reads the call's weeks. That
+        # time is given to the end of its hour (metrics::cards_essays), so
+        # this fires after 3 to 4 hours.
         expr: |
           max(cards_essay_render_waiting) > 0
           and on() (time() - max(cards_essay_render_oldest_waiting_taken_timestamp_seconds)) > 10800

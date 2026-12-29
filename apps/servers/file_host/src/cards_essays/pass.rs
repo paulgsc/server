@@ -13,6 +13,22 @@
 //!   not alert. Once home holds an essay, a `404` means the index was moved
 //!   or deleted, or the repo went private: `refused`, as any other status,
 //!   so `CardsEssaysFailing` hears of it (#864).
+//! - **One from the mailbox is its owner's** (paulgsc/some-ui#4472): a
+//!   Quickfire essay says what the owner picked, so it never goes through a
+//!   public repository. It is the file `cards-essay-<key>.json` in their
+//!   mailbox's `brief`, held as soon as home has that file, so each pass gives
+//!   it whatever the public index answers. `cards_essay` has no row of it, only
+//!   its account may read it (`cards_essay_repo::Reader`), it plays that
+//!   account's takes, and it leaves with the account: the minute's [`tidy`]
+//!   removes all the worker was given and made of an essay no one holds. One
+//!   that does not read as its name's essay is never made, and the mailbox
+//!   pass counts it as a failure when it comes (`mailbox`'s `read_body`, which
+//!   reaches the owner's alerts), since its file is never taken again.
+//! - **No two essays share a key**, since the drive, the render lane and the
+//!   routes name one by it alone. An owner's own has when home received it in
+//!   its key (`cards_essay_repo::file_key`), so it is never a public essay's,
+//!   nor one of another account that holds the same file, before or after. A
+//!   render that ends once its account is gone is therefore no one's.
 //! - **Checked before kept.** The index must read as
 //!   `some-ui.cards-index/1`, each essay `{"key": …}` with a key
 //!   [`is_key`] takes, `<slug>-<YYYY-MM-DD>`. An entry that isn't one (a day
@@ -53,10 +69,13 @@
 //!   kept (a page whose capture run expired, `page-gone`) is written again
 //!   under a new day. Once home holds the newer, [`retire`] lets the older
 //!   go for good if it has no video: both receipts in
-//!   `cards_essay_video_deletion`, cause `superseded`, naming no one, so
+//!   `cards_essay_video_deletion`, cause `superseded`, naming no one, or for
+//!   an owner's own one in `cards_essay_own_deletion`, theirs, so
 //!   `cards_essay_repo::gone` keeps it off every list and from the worker,
 //!   its refusal goes, and the minute's [`tidy`] removes what of it the
-//!   worker held. An essay with a video is never superseded.
+//!   worker held. An essay with a video is never superseded,
+//!   and only one of the same owner's that will be given replaces any
+//!   (`super::supersede`).
 //! - **No copy outlives its need** ([`tidy`], each minute, as
 //!   `rust_essays::tidy`): once an essay's video is made its media folders
 //!   go, and before then an essay given with an item home no longer holds
@@ -77,14 +96,15 @@
 //!   that goes within a minute, as each minute's tidy removes whatever of a
 //!   gone essay it finds. The take's own receipt stays in My data.
 
+use super::supersede::{superseded, Live};
 use crate::call_weeks::render::entries;
 use crate::essay_media;
 use crate::game_feed::pass::{fetch_capped, Answer, Fetch, NoAnswer};
-use cards_essay_repo::{Essay, Kept};
+use cards_essay_repo::{Essay, Kept, Reader};
 use chrono::{DateTime, NaiveDate, SecondsFormat, Utc};
 use serde_json::Value;
 use sqlx::SqlitePool;
-use std::collections::HashSet;
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::path::{Path, PathBuf};
 
 /// Where the essays are: `paulgsc/testing`'s `cards/` folder on `main`,
@@ -121,9 +141,9 @@ pub struct Pass {
 	/// Of those, the essays held back because a take is not heard yet:
 	/// what waits on the transcriber (`crate::stage`, paulgsc/some-ui#3333).
 	pub waiting_on_takes: usize,
-	/// The takes those essays wait on, by essay key and note id: the edges
-	/// `stage_want` keeps for the transcriber's queue (paulgsc/server#1091).
-	pub wanted_takes: Vec<(String, String)>,
+	/// The takes those essays wait on: the edges `stage_want` keeps for the
+	/// transcriber's queue (paulgsc/server#1091).
+	pub wanted_takes: Vec<WantedTake>,
 	/// Essays refused: an item they name is missing, unheard or gone
 	/// (`essay_media::Refusal::reason`).
 	pub refused: usize,
@@ -137,6 +157,16 @@ pub struct Pass {
 	/// (a status other than 200), `too_big`, `unreadable`, and `export`
 	/// for an essay that could not be written to the folder.
 	pub failures: Vec<&'static str>,
+}
+
+/// A take an essay waits on.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WantedTake {
+	pub essay: String,
+	/// Whose take it is.
+	pub subject: String,
+	/// Its note's id.
+	pub take: String,
 }
 
 /// Whether `text` is a calendar day written `YYYY-MM-DD`, and nothing else:
@@ -192,7 +222,7 @@ pub fn read_index(body: &[u8]) -> Option<Index> {
 			.filter(|entry| entry.len() == 1)
 			.and_then(|entry| entry.get("key"))
 			.and_then(Value::as_str)
-			.filter(|key| is_key(key));
+			.filter(|key| is_key(key) && cards_essay_repo::file_key(key).is_none());
 		match key {
 			Some(key) => read.keys.push(key.to_owned()),
 			None => read.bad += 1,
@@ -212,6 +242,16 @@ pub fn is_essay(body: &[u8], key: &str) -> bool {
 	cut_list && stamped.is_some() && stamped == day_of(key)
 }
 
+/// Whether a receipt was written, `done`, in a transaction that reads the
+/// essay again first: not one whose account went since the pass read it, which
+/// has no receipt to keep and must not end the pass for the others.
+fn unless_gone(done: Result<bool, sqlx::Error>) -> Result<bool, sqlx::Error> {
+	match done {
+		Err(sqlx::Error::RowNotFound) => Ok(false),
+		done => done,
+	}
+}
+
 /// Fetches `url` ([`fetch_capped`] at [`MAX_BODY`]), pushing a failure's
 /// kind onto `pass`.
 async fn fetched<F: Fetch>(fetch: &F, url: &str, pass: &mut Pass) -> Option<Vec<u8>> {
@@ -220,9 +260,9 @@ async fn fetched<F: Fetch>(fetch: &F, url: &str, pass: &mut Pass) -> Option<Vec<
 
 /// One pass: [`take_new`], then [`export`].
 ///
-/// It takes each essay the repository lists that home lacks, then writes
-/// each essay home holds that `folder` lacks, so the render worker sees
-/// every essay, a restart included.
+/// It takes each essay the repository lists that home lacks, then writes each
+/// essay home holds, an owner's own included, that `folder` lacks, so the
+/// render worker sees every essay, a restart included.
 ///
 /// # Errors
 /// A storage failure, which ends the pass.
@@ -243,21 +283,19 @@ pub async fn run_once<F: Fetch>(db: &SqlitePool, fetch: &F, given: &Given, clock
 /// transcriber's [`crate::stage::Waiter::CardsEssays`] edges), replacing
 /// what the last pass said, so the transcriber hears them first
 /// (paulgsc/server#1091). With no subject, nothing waits on a take. Under
-/// account deletion's hold, and only for notes the subject still holds
+/// account deletion's hold, and only for notes their subject still holds
 /// (docs/identity.md invariant 9). A pass that failed before this leaves the
 /// last pass's rows, which only order the transcriber and leave with the
 /// account; one whose essays' folder could not be made says nothing waits.
 async fn want(db: &SqlitePool, given: &Given, pass: &Pass) -> Result<(), sqlx::Error> {
-	let subject = given.subject.as_deref().unwrap_or_default();
 	let wants: Vec<_> = pass
 		.wanted_takes
 		.iter()
-		.filter(|_| !subject.is_empty())
-		.map(|(essay, take)| stage_repo::Want {
-			waiter_key: essay,
+		.map(|wanted| stage_repo::Want {
+			waiter_key: &wanted.essay,
 			stage: crate::stage::Stage::Transcriber.name(),
-			subject,
-			item: take,
+			subject: &wanted.subject,
+			item: &wanted.take,
 		})
 		.collect();
 	let _hold = given.deletion.hold().await;
@@ -275,8 +313,9 @@ pub struct Given {
 	/// The worker's status folder ([`super::STATUS_FOLDER`]), where a refused
 	/// essay is said.
 	pub status: PathBuf,
-	/// The mailbox's subject (`mailbox::pass_subject`), whose takes a spoken
-	/// card plays; with none, an essay with a spoken card waits.
+	/// The mailbox's subject (`mailbox::pass_subject`), whose takes a public
+	/// essay's spoken card plays ([`Given::plays_for`]); with none, one with a
+	/// spoken card waits.
 	pub subject: Option<String>,
 	/// The worker's renders ([`super::RENDERS_FOLDER`]): a made video's
 	/// essay keeps no takes.
@@ -295,22 +334,132 @@ pub struct Given {
 	/// The worker's work folder ([`super::WORK_FOLDER`]): a withdrawn
 	/// essay's waiting work goes with it.
 	pub work: PathBuf,
+	/// Where the owner's asks for an essay's thumbnail, and what the worker
+	/// says and makes of them, are (`renders_again`).
+	pub assets: AssetFolders,
 	/// Account deletion's lock, held around writing what the essays wait on
 	/// (docs/identity.md invariant 9).
 	pub deletion: crate::auth::DeletionLock,
 }
 
+/// The asset job's folders on the drive.
+#[derive(Debug, Clone)]
+pub struct AssetFolders {
+	/// The asks, a file each (`renders_again::ASKS_FOLDER`).
+	pub asks: PathBuf,
+	/// What the worker says of each (`renders_again::ASSET_STATUS_FOLDER`).
+	pub status: PathBuf,
+	/// What it makes, before each goes to its episode.
+	pub renders: PathBuf,
+	/// Its work between attempts.
+	pub work: PathBuf,
+}
+
 impl Given {
-	/// Where the essays' media are read ([`essay_media::Sources`]).
-	pub(crate) fn sources(&self) -> essay_media::Sources {
+	/// Whose takes the essay of `owner` plays: their own, or for a public one
+	/// the mailbox's subject's.
+	#[must_use]
+	pub fn plays_for<'a>(&'a self, owner: Option<&'a str>) -> Option<&'a str> {
+		owner.or(self.subject.as_deref())
+	}
+
+	/// Where the media of the essay of `owner` are read
+	/// ([`essay_media::Sources`]).
+	pub(crate) fn sources(&self, owner: Option<&str>) -> essay_media::Sources {
 		essay_media::Sources {
-			subject: self.subject.clone(),
+			subject: self.plays_for(owner).map(str::to_owned),
 			frames: self.frames.clone(),
 			snips: self.snips.clone(),
 			pages: self.pages.clone(),
 			walks: self.walks.clone(),
 		}
 	}
+}
+
+/// What is on the drive of each essay, by its key.
+#[derive(Debug, Default)]
+struct OnDrive {
+	/// Those the worker was given, has under way or has made: a file or folder
+	/// of theirs in the essays, renders or work folder.
+	given: BTreeSet<String>,
+	/// What was said of each: its files in the status folder, and its
+	/// thumbnail's ask with all the asset job has of it.
+	said: BTreeMap<String, Vec<PathBuf>>,
+	/// What a stopped export left half written.
+	partial: Vec<PathBuf>,
+	/// Folders that could not be read.
+	failed: usize,
+}
+
+impl OnDrive {
+	async fn read(given: &Given) -> Self {
+		let mut on = Self::default();
+		for (name, path) in entries(&given.essays, &mut on.failed).await {
+			let whole = name.strip_prefix('.').and_then(|name| name.strip_suffix(".json.partial"));
+			if let Some((key, _)) = essay_media::parse_folder(&name).filter(|(key, _)| is_key(key)) {
+				on.given.insert(key.to_owned());
+			} else if let Some(key) = name.strip_suffix(".json").or(whole).filter(|key| is_key(key)) {
+				on.given.insert(key.to_owned());
+			} else if essay_media::is_partial(&name) {
+				on.partial.push(path);
+			}
+		}
+		for folder in [&given.renders, &given.work] {
+			for (name, path) in entries(folder, &mut on.failed).await {
+				if is_key(&name) {
+					on.given.insert(name);
+				} else if name.starts_with('.') {
+					// What a job that gave its turn left beside its work.
+					on.say(said_of(&name), path);
+				}
+			}
+		}
+		for (name, path) in entries(&given.status, &mut on.failed).await {
+			on.say(said_of(&name), path);
+		}
+		let assets = &given.assets;
+		for folder in [&assets.asks, &assets.status, &assets.renders, &assets.work] {
+			for (name, path) in entries(folder, &mut on.failed).await {
+				on.say(said_of(&name).strip_prefix(THUMBNAIL_JOB).unwrap_or_default(), path);
+			}
+		}
+		on
+	}
+
+	fn say(&mut self, key: &str, path: PathBuf) {
+		if is_key(key) {
+			self.said.entry(key.to_owned()).or_default().push(path);
+		}
+	}
+
+	/// Removes all that was said of `key`; how many could not be.
+	async fn unsay(&self, key: &str) -> usize {
+		let mut failed = 0;
+		for path in self.said.get(key).into_iter().flatten() {
+			let removed = match path.symlink_metadata() {
+				Ok(at) if at.is_dir() => essay_media::remove_dir(path).await,
+				_ => tokio::fs::remove_file(path).await,
+			};
+			failed += usize::from(removed.is_err_and(|error| error.kind() != std::io::ErrorKind::NotFound));
+		}
+		failed
+	}
+}
+
+/// What the asset job names an essay's thumbnail by, before its key
+/// (`renders_again`'s `Again::place`).
+pub(crate) const THUMBNAIL_JOB: &str = "thumbnail-cards-essay-";
+
+/// The key a file of the worker's status folder, or of the asset job's, is
+/// about: its name less what says which file it is
+/// (`infra/render/render-calls.sh`).
+fn said_of(name: &str) -> &str {
+	let name = name.strip_prefix('.').unwrap_or(name);
+	let name = name.strip_suffix(".partial").unwrap_or(name);
+	[".failed.log", ".again.log", ".cache.log", ".log", ".refused", ".gave"]
+		.iter()
+		.find_map(|kind| name.strip_suffix(kind))
+		.unwrap_or(name)
 }
 
 /// What [`tidy`] did.
@@ -325,8 +474,9 @@ pub struct Tidied {
 	/// Essays withdrawn for good: a take they play was deleted from My data
 	/// or its recording let go, so their video and folder went.
 	pub withdrawn: usize,
-	/// Essays withdrawn already whose files were found and removed again: a
-	/// render under way when its essay was withdrawn may still finish.
+	/// Essays withdrawn already whose files were found and removed again (a
+	/// render under way when its essay was withdrawn may still finish), and
+	/// accounts' own whose account is gone.
 	pub removed: usize,
 	/// Files that could not be removed, and folders that could not be read
 	/// for them; tried again next minute.
@@ -337,20 +487,25 @@ pub struct Tidied {
 /// what home holds (`essay_media`, "No copy outlives its need").
 ///
 /// Under `feeds::FOLDERS`, as `rust_essays::tidy`, for each essay with a
-/// file on the drive (its `<key>.json`, a media folder, or its renders or
-/// work folder):
+/// file on the drive ([`OnDrive`]: its `<key>.json`, a media folder, its
+/// renders or work folder, or a file the worker or an ask left of it):
 /// - an essay withdrawn (`cards_essay_repo::withdrawn_keys`) has all of
 ///   them removed, its status files too, and is tried again each minute
 ///   until it has, so a video a render under way finishes after its essay
-///   was withdrawn goes within a minute too;
+///   was withdrawn goes within a minute too; one superseded has them removed
+///   as well, but for a public one's video ([`keeps_video`]);
+/// - an account's own that no one holds has all of them removed, its video
+///   too: that account is gone. Were the database restored from a copy older
+///   than its file, it would go as well, since nothing on the drive tells the
+///   two apart, and what may be a gone account's is not kept;
 /// - an essay a take of whose was deleted from My data or let go
-///   ([`deleted_take`]) is withdrawn for good, video made or not: both
+///   ([`deleted_of`]) is withdrawn for good, video made or not: both
 ///   receipts (`cards_essay_repo::withdraw`), then all of its files;
 /// - once its video is made, its media folders go;
 /// - before then, an essay given with an item home no longer holds, or with
 ///   no subject, is taken back (`<key>.json`, then its media folders).
 ///
-/// Cost: three directory reads, then per essay on the drive one `stat`, one
+/// Cost: eight directory reads, then per essay on the drive one `stat`, one
 /// indexed read of its body and, for each take its spoken cards name, one
 /// indexed read of the take's receipt; and while its video is not made, a
 /// few more per item it names.
@@ -370,61 +525,67 @@ pub async fn tidy(db: &SqlitePool, given: &Given, now: &str) -> Result<Tidied, s
 		let mut conn = db.acquire().await?;
 		cards_essay_repo::superseded_keys(&mut conn).await?.into_iter().collect()
 	};
-	let mut keys = std::collections::BTreeSet::new();
-	for (name, path) in entries(&given.essays, &mut done.failed).await {
-		if let Some((key, _)) = essay_media::parse_folder(&name).filter(|(key, _)| is_key(key)) {
-			keys.insert(key.to_owned());
-		} else if let Some(key) = name.strip_suffix(".json").filter(|key| is_key(key)) {
-			keys.insert(key.to_owned());
-		} else if let Some(key) = name.strip_prefix('.').and_then(|name| name.strip_suffix(".json.partial")).filter(|key| is_key(key)) {
-			keys.insert(key.to_owned());
-		} else if essay_media::is_partial(&name) {
-			// What a stopped pass left: the export and this run in one task,
-			// one after the other, so none is being written now.
-			done.failed += usize::from(essay_media::remove_dir(&path).await.is_err());
-		}
+	let on = OnDrive::read(given).await;
+	done.failed += on.failed;
+	for path in &on.partial {
+		// What a stopped pass left: the export and this run in one task, one
+		// after the other, so none is being written now.
+		done.failed += usize::from(essay_media::remove_dir(path).await.is_err());
 	}
-	for folder in [&given.renders, &given.work] {
-		for (name, _) in entries(folder, &mut done.failed).await {
-			if is_key(&name) {
-				keys.insert(name);
-			}
-		}
-	}
-	let sources = given.sources();
+	let keys: BTreeSet<&String> = on.given.iter().chain(on.said.keys()).collect();
 	for key in keys {
-		let essay = given.essays.join(String::from(&key) + ".json");
+		let essay = given.essays.join(String::from(key) + ".json");
 		let folders: Vec<PathBuf> = essay_media::Kind::ALL
 			.into_iter()
-			.map(|kind| essay_media::folder_of(&given.essays, &key, kind))
+			.map(|kind| essay_media::folder_of(&given.essays, key, kind))
 			.filter(|folder| folder.exists())
 			.collect();
-		let (render, work) = (given.renders.join(&key), given.work.join(&key));
-		if gone.contains(&key) {
+		let (render, work) = (given.renders.join(key), given.work.join(key));
+		let found = {
+			let mut conn = db.acquire().await?;
+			cards_essay_repo::find(&mut conn, Reader::Home, key).await?
+		};
+		// Only an account's own is ever let go by its row being gone. A public
+		// essay always has one, so a missing one is a database restored from an
+		// older copy: its files wait for it to be taken again.
+		if found.is_none() && cards_essay_repo::file_key(key).is_some() {
 			done.removed += 1;
-			// A superseded essay's video, if one was made after all, is kept:
-			// superseding lets go of what was never made, never of a video.
+			done.failed += remove_all(&essay, &folders, &[&render, &work]).await + on.unsay(key).await;
+			continue;
+		}
+		if gone.contains(key) {
+			done.removed += 1;
 			// A deleted take's essay goes whole (docs/identity.md, rule (c)).
-			let kept = superseded.contains(&key) && !matches!(render.join(super::VIDEO).try_exists(), Ok(false));
+			let kept = superseded.contains(key) && !matches!(render.join(super::VIDEO).try_exists(), Ok(false)) && keeps_video(db, given, found.as_ref()).await?;
 			let dirs: &[&PathBuf] = if kept { &[&work] } else { &[&render, &work] };
 			done.failed += remove_all(&essay, &folders, dirs).await;
 			// What the worker said of it after, or before a crash let the
-			// withdrawal clear it.
-			clear_refused(&given.status, &key).await;
+			// withdrawal clear it; and its thumbnail's ask.
+			done.failed += on.unsay(key).await;
 			continue;
 		}
-		if let Some(subject) = given.subject.as_deref() {
-			if let Some(note) = deleted_take(db, subject, &key).await? {
+		// Only said of (a refusal): nothing of it is the worker's to give back.
+		if !on.given.contains(key) {
+			continue;
+		}
+		let Some(found) = found else {
+			if !folders.is_empty() {
+				done.taken_back += 1;
+				done.failed += remove_all(&essay, &folders, &[]).await;
+			}
+			continue;
+		};
+		if let Some(subject) = given.plays_for(found.owner.as_deref()) {
+			if let Some(note) = deleted_of(db, subject, &spoken_takes(&found.body)).await? {
 				let size = i64::try_from(crate::call_weeks::render::bytes_under(&render).await).unwrap_or(i64::MAX);
 				let mut tx = db.begin_with("BEGIN IMMEDIATE").await?;
-				let withdrew = cards_essay_repo::withdraw(&mut tx, &key, subject, &note, size, now).await?;
+				let withdrew = unless_gone(cards_essay_repo::withdraw(&mut tx, key, subject, &note, size, now).await)?;
 				tx.commit().await?;
 				// Not withdrawn here: gone already by another cause (a let-go,
 				// some-ui#2999), whose own writer removes it step by step.
 				if withdrew {
 					done.withdrawn += 1;
-					done.failed += remove_all(&essay, &folders, &[&render, &work]).await;
-					clear_refused(&given.status, &key).await;
+					done.failed += remove_all(&essay, &folders, &[&render, &work]).await + on.unsay(key).await;
 				}
 				continue;
 			}
@@ -439,12 +600,29 @@ pub async fn tidy(db: &SqlitePool, given: &Given, now: &str) -> Result<Tidied, s
 			}
 			continue;
 		}
-		if !still_held(db, &sources, &key).await? {
+		if !still_held(db, &given.sources(found.owner.as_deref()), &found.body).await? {
 			done.taken_back += 1;
 			done.failed += remove_all(&essay, &folders, &[]).await;
 		}
 	}
 	Ok(done)
+}
+
+/// Whether a superseded essay, `found`, keeps a video made of it after all (a
+/// render that ended between its receipt and the tidy).
+///
+/// A public one does, since superseding lets go of what was never made, until
+/// a take it plays is deleted or let go. An owner's own does not: no list
+/// shows it, the later one takes its place, and it plays their takes.
+async fn keeps_video(db: &SqlitePool, given: &Given, found: Option<&cards_essay_repo::Found>) -> Result<bool, sqlx::Error> {
+	let Some(found) = found else { return Ok(true) };
+	if found.owner.is_some() {
+		return Ok(false);
+	}
+	match given.subject.as_deref() {
+		Some(subject) => Ok(deleted_of(db, subject, &spoken_takes(&found.body)).await?.is_none()),
+		None => Ok(true),
+	}
 }
 
 /// Removes `essay` and any `.<essay>.partial` a stopped export left, then
@@ -470,33 +648,21 @@ async fn remove_all(essay: &Path, folders: &[PathBuf], dirs: &[&PathBuf]) -> usi
 	failed
 }
 
-/// A take `key`'s spoken cards play that `subject` deleted from My data, or
-/// whose recording was let go, if any: its receipt
-/// (`voice_repo::delete::receipt`), kept for good, is the owner's act. A
-/// cards essay is kept once and never rewritten, so what it plays is its one
-/// body's, and a spoken card has no silence to play in a take's place (C812):
-/// any such take withdraws it, as one the Rust Rounds essay plays does
-/// (`rust_essays`' `deleted_take`).
-async fn deleted_take(db: &SqlitePool, subject: &str, key: &str) -> Result<Option<String>, sqlx::Error> {
-	let body = {
-		let mut conn = db.acquire().await?;
-		cards_essay_repo::body(&mut conn, key).await?
-	};
-	match body {
-		Some(body) => deleted_of(db, subject, &spoken_takes(&body)).await,
-		None => Ok(None),
-	}
-}
-
 /// Every take the essay `body`'s spoken cards name, each once
 /// (`essay_media`'s takes): the one rule this pass withdraws an essay by
-/// ([`deleted_take`], and the export's own check) and `take_uses` shows the
+/// ([`deleted_of`], in the tidy and the export) and `take_uses` shows the
 /// phone (INUSE, C1382), so the badge and the delete never disagree.
 pub(crate) fn spoken_takes(body: &[u8]) -> Vec<String> {
 	essay_media::named(essay_media::Kind::Takes, &serde_json::from_slice(body).unwrap_or(Value::Null))
 }
 
-/// The first of `takes` that `subject` deleted or let go ([`deleted_take`]).
+/// The first of `takes`, an essay's ([`spoken_takes`]), that `subject` deleted
+/// from My data or whose recording was let go, if any: its receipt
+/// (`voice_repo::delete::receipt`), kept for good, is the owner's act. A
+/// cards essay is kept once and never rewritten, so what it plays is its one
+/// body's, and a spoken card has no silence to play in a take's place (C812):
+/// any such take withdraws it, as one the Rust Rounds essay plays does
+/// (`rust_essays`' `deleted_take`).
 async fn deleted_of(db: &SqlitePool, subject: &str, takes: &[String]) -> Result<Option<String>, sqlx::Error> {
 	let mut conn = db.acquire().await?;
 	for take in takes {
@@ -510,13 +676,13 @@ async fn deleted_of(db: &SqlitePool, subject: &str, takes: &[String]) -> Result<
 	Ok(None)
 }
 
-/// Whether home still holds every item `key`'s essay names, of every kind.
-async fn still_held(db: &SqlitePool, sources: &essay_media::Sources, key: &str) -> Result<bool, sqlx::Error> {
+/// Whether home still holds every item the essay `body` names, of every kind.
+async fn still_held(db: &SqlitePool, sources: &essay_media::Sources, body: &[u8]) -> Result<bool, sqlx::Error> {
 	let mut conn = db.acquire().await?;
-	let Some(body) = cards_essay_repo::body(&mut conn, key).await? else {
-		return Ok(false);
+	// One that does not parse names nothing, so nothing of it can have gone.
+	let Ok(essay) = serde_json::from_slice::<Value>(body) else {
+		return Ok(true);
 	};
-	let essay = serde_json::from_slice::<Value>(&body).unwrap_or(Value::Null);
 	for kind in essay_media::Kind::ALL {
 		if !essay_media::still_held(&mut conn, sources, kind, &essay).await? {
 			return Ok(false);
@@ -531,11 +697,12 @@ async fn still_held(db: &SqlitePool, sources: &essay_media::Sources, key: &str) 
 async fn take_new<F: Fetch>(db: &SqlitePool, fetch: &F, clock: &(dyn Fn() -> DateTime<Utc> + Sync), pass: &mut Pass) -> Result<(), sqlx::Error> {
 	let held: HashSet<String> = {
 		let mut conn = db.acquire().await?;
-		cards_essay_repo::held(&mut conn).await?.into_iter().map(|essay| essay.key).collect()
+		let held = cards_essay_repo::held(&mut conn, Reader::Home).await?;
+		held.into_iter().filter(|essay| essay.owner.is_none()).map(|essay| essay.key).collect()
 	};
 	let body = match fetch.get_at_most(&(String::from(SOURCE) + "index.json"), MAX_BODY).await {
 		Ok(Answer { status: 200, body }) => body,
-		// No essay has merged yet: nothing to take. Home holding one, the
+		// No essay has merged yet: nothing to take. Home holding a public one, the
 		// index was there and is lost (#864).
 		Ok(Answer { status: 404, .. }) if held.is_empty() => return Ok(()),
 		Ok(_) => {
@@ -585,8 +752,8 @@ async fn take_new<F: Fetch>(db: &SqlitePool, fetch: &F, clock: &(dyn Fn() -> Dat
 	Ok(())
 }
 
-/// Lets go, for good, each essay a later essay of its slug replaces that has
-/// no video (`super::supersede`; the module doc): its receipts, then its
+/// Lets go, for good, each essay a later essay of its slug and its owner's
+/// replaces (a public one replaces only a public one) that has no video (`super::supersede`; the module doc): its receipts, then its
 /// refusal. Read over the essays not gone, so each is let go once.
 ///
 /// It is irreversible, so it holds back on any doubt: an essay with a
@@ -594,24 +761,43 @@ async fn take_new<F: Fetch>(db: &SqlitePool, fetch: &F, clock: &(dyn Fn() -> Dat
 /// let go, and neither is one whose folders can't be read (`try_exists`
 /// failing reads as "maybe", never as "none"); a later pass looks again.
 ///
-/// Cost: two indexed reads a pass, and a `stat` or two per essay a later
+/// Cost: two indexed reads a pass, one of each owner's own essay whose slug
+/// has one a later replaces, and a `stat` or two per essay a later
 /// one replaces that is not gone yet; each let go costs a walk of its
 /// renders folder and one write, once.
 async fn retire(db: &SqlitePool, given: &Given, clock: &(dyn Fn() -> DateTime<Utc> + Sync), pass: &mut Pass) -> Result<(), sqlx::Error> {
 	let (held, gone) = {
 		let mut conn = db.acquire().await?;
-		(cards_essay_repo::held(&mut conn).await?, cards_essay_repo::gone(&mut conn).await?)
+		(cards_essay_repo::held(&mut conn, Reader::Home).await?, cards_essay_repo::gone(&mut conn).await?)
 	};
 	let gone: HashSet<&str> = gone.iter().map(String::as_str).collect();
-	let live = held.iter().map(|essay| essay.key.as_str()).filter(|key| !gone.contains(key));
-	let mut replaced: Vec<String> = super::supersede::superseded(live).into_iter().collect();
+	let live: Vec<Live<'_>> = held.iter().filter(|essay| !gone.contains(essay.key.as_str())).filter_map(Live::of).collect();
+	let pending: HashSet<_> = superseded(&live, &HashSet::new()).into_iter().map(Live::family).collect();
+	if pending.is_empty() {
+		return Ok(());
+	}
+	// What a later essay replaces goes for good, so only one that will be given
+	// (`export`) replaces any: the view may read an owner's own that
+	// [`is_essay`] does not. One that will not be is still replaced itself.
+	let mut unread = HashSet::new();
+	for essay in &live {
+		if essay.owner.is_none() || !pending.contains(&essay.family()) {
+			continue;
+		}
+		let mut conn = db.acquire().await?;
+		let body = cards_essay_repo::body(&mut conn, Reader::Home, essay.key).await?;
+		if !body.is_some_and(|body| is_essay(&body, essay.key)) {
+			unread.insert(essay.key);
+		}
+	}
+	let mut replaced: Vec<String> = superseded(&live, &unread).into_iter().map(|essay| essay.key.to_owned()).collect();
 	if replaced.is_empty() {
 		return Ok(());
 	}
 	replaced.sort();
 	let linked: HashSet<String> = {
 		let mut conn = db.acquire().await?;
-		cards_essay_repo::links(&mut conn).await?.into_iter().map(|link| link.key).collect()
+		cards_essay_repo::links(&mut conn, Reader::Home).await?.into_iter().map(|link| link.key).collect()
 	};
 	let mut exists = |path: &Path| path.try_exists();
 	for key in replaced {
@@ -629,7 +815,7 @@ async fn retire(db: &SqlitePool, given: &Given, clock: &(dyn Fn() -> DateTime<Ut
 			continue;
 		}
 		let mut tx = db.begin_with("BEGIN IMMEDIATE").await?;
-		let let_go = cards_essay_repo::supersede(&mut tx, &key, size, &now).await?;
+		let let_go = unless_gone(cards_essay_repo::supersede(&mut tx, &key, size, &now).await)?;
 		tx.commit().await?;
 		pass.superseded += usize::from(let_go);
 		clear_refused(&given.status, &key).await;
@@ -660,7 +846,7 @@ async fn export(db: &SqlitePool, given: &Given, clock: &(dyn Fn() -> DateTime<Ut
 	let folder = given.essays.as_path();
 	let (held, gone) = {
 		let mut conn = db.acquire().await?;
-		(cards_essay_repo::held(&mut conn).await?, cards_essay_repo::gone(&mut conn).await?)
+		(cards_essay_repo::held(&mut conn, Reader::Home).await?, cards_essay_repo::gone(&mut conn).await?)
 	};
 	// A withdrawn essay is never given again.
 	let missing: Vec<_> = held
@@ -677,35 +863,24 @@ async fn export(db: &SqlitePool, given: &Given, clock: &(dyn Fn() -> DateTime<Ut
 	for essay in missing {
 		let body = {
 			let mut conn = db.acquire().await?;
-			cards_essay_repo::body(&mut conn, &essay.key).await?
+			cards_essay_repo::body(&mut conn, Reader::Home, &essay.key).await?
 		};
 		let Some(body) = body else { continue };
-		// Never given, or taken back before, and now a take it plays was
-		// deleted: withdrawn for good, as one given would be by the tidy,
-		// which removes what of it is left on the drive (a render taken back
-		// mid-way, counted in its receipt's size). Asked before its media
-		// are read, so another take that does not read back never holds it.
-		let wanted = spoken_takes(&body);
-		if let Some(subject) = given.subject.as_deref().filter(|_| !wanted.is_empty()) {
-			if let Some(note) = deleted_of(db, subject, &wanted).await? {
-				let now = clock().to_rfc3339_opts(SecondsFormat::Millis, true);
-				// What a render taken back mid-way left, which the tidy removes.
-				let size = i64::try_from(crate::call_weeks::render::bytes_under(&given.renders.join(&essay.key)).await).unwrap_or(i64::MAX);
-				let mut tx = db.begin_with("BEGIN IMMEDIATE").await?;
-				let withdrew = cards_essay_repo::withdraw(&mut tx, &essay.key, subject, &note, size, &now).await?;
-				tx.commit().await?;
-				pass.withdrawn += usize::from(withdrew);
-				clear_refused(&given.status, &essay.key).await;
-				continue;
-			}
+		if essay.owner.is_some() && refused_unread(given, &essay.key, &body, pass).await {
+			continue;
+		}
+		let subject = given.plays_for(essay.owner.as_deref());
+		if withdrawn_ungiven(db, given, &essay.key, (subject, &spoken_takes(&body)), clock, pass).await? {
+			continue;
 		}
 		if refused_for_its_key(db, given, &essay.key, pass).await? {
 			continue;
 		}
 		let named = {
+			let sources = given.sources(essay.owner.as_deref());
 			let essay = serde_json::from_slice::<Value>(&body).unwrap_or(Value::Null);
 			let mut conn = db.acquire().await?;
-			essay_media::for_essay(&mut conn, &given.sources(), &essay).await
+			essay_media::for_essay(&mut conn, &sources, &essay).await
 		};
 		let media = match named {
 			Ok(essay_media::Given::Ready(media)) => media,
@@ -713,9 +888,13 @@ async fn export(db: &SqlitePool, given: &Given, clock: &(dyn Fn() -> DateTime<Ut
 				pass.waiting += 1;
 				// Waiting on the transcriber, not on there being no subject.
 				let takes = kinds.into_iter().find(|(kind, _)| *kind == essay_media::Kind::Takes).map(|(_, takes)| takes);
-				if let Some(takes) = takes.filter(|_| given.subject.is_some()) {
+				if let Some((takes, subject)) = takes.zip(subject) {
 					pass.waiting_on_takes += 1;
-					pass.wanted_takes.extend(takes.into_iter().map(|take| (essay.key.clone(), take)));
+					pass.wanted_takes.extend(takes.into_iter().map(|take| WantedTake {
+						essay: essay.key.clone(),
+						subject: subject.to_owned(),
+						take,
+					}));
 				}
 				// An item that was missing and is now home waits (a take to be
 				// heard): no longer a refusal.
@@ -826,6 +1005,63 @@ async fn refused_for_its_key(db: &SqlitePool, given: &Given, key: &str, pass: &m
 /// has to learn.
 const KEY_TAKEN: &str = "home refused this essay before the render: a conversation episode in the cards-essay feed holds its key (a green-lit conversation of the same name on the same day), and the feed names an episode by its key alone: write the essay again under another slug or day\n";
 
+/// Withdraws the essay `key`, never given or taken back before, when a take of
+/// `takes` was deleted by `subject`, who said them; whether one was.
+///
+/// For good, as one given would be by the tidy, which removes what of it is
+/// left on the drive (a render taken back mid-way, counted in its receipt's
+/// size). Asked before its media are read, so another take that does not read
+/// back never holds it.
+async fn withdrawn_ungiven(
+	db: &SqlitePool,
+	given: &Given,
+	key: &str,
+	(subject, takes): (Option<&str>, &[String]),
+	clock: &(dyn Fn() -> DateTime<Utc> + Sync),
+	pass: &mut Pass,
+) -> Result<bool, sqlx::Error> {
+	let Some(subject) = subject.filter(|_| !takes.is_empty()) else {
+		return Ok(false);
+	};
+	let Some(note) = deleted_of(db, subject, takes).await? else {
+		return Ok(false);
+	};
+	let now = clock().to_rfc3339_opts(SecondsFormat::Millis, true);
+	// Bytes past what a receipt counts are its most: a clamp, not a failure.
+	let size = 0_i64.saturating_add_unsigned(crate::call_weeks::render::bytes_under(&given.renders.join(key)).await);
+	let mut tx = db.begin_with("BEGIN IMMEDIATE").await?;
+	let withdrew = unless_gone(cards_essay_repo::withdraw(&mut tx, key, subject, &note, size, &now).await)?;
+	tx.commit().await?;
+	pass.withdrawn += usize::from(withdrew);
+	clear_refused(&given.status, key).await;
+	Ok(true)
+}
+
+/// Whether an owner's own essay, `key`, does not read as one here, said as
+/// every refusal is.
+///
+/// The view reads it by the same rule in SQL, and the worker is given only
+/// what both read. Its file is never taken again, so it is said once on the board,
+/// until a later essay of its slug replaces it, and is not a failure of every
+/// pass.
+async fn refused_unread(given: &Given, key: &str, body: &[u8], pass: &mut Pass) -> bool {
+	if is_essay(body, key) {
+		return false;
+	}
+	pass.refused += 1;
+	if say_refused_as(&given.status, key, String::from("reason=unreadable\n"), String::from(UNREADABLE))
+		.await
+		.is_err()
+	{
+		pass.failures.push("export");
+	}
+	true
+}
+
+/// The words of an owner's essay that does not read as its key's.
+const UNREADABLE: &str =
+	"home refused this essay before the render: it does not read as the essay its name says: write it again under the same slug and a later day, which retires this one\n";
+
 /// Whether a conversation episode of the cards-essay feed holds `key`: given
 /// its video and not withdrawn (`feeds::conversation`).
 async fn key_taken(db: &SqlitePool, key: &str) -> Result<bool, sqlx::Error> {
@@ -918,6 +1154,12 @@ mod tests {
 			pages: None,
 			walks: None,
 			work: dir.join("work"),
+			assets: AssetFolders {
+				asks: dir.join("asks"),
+				status: dir.join("asset-worker"),
+				renders: dir.join("asset"),
+				work: dir.join("asset-work"),
+			},
 			deletion: crate::auth::DeletionLock::default(),
 		}
 	}
@@ -1044,7 +1286,7 @@ mod tests {
 			"an entry is its key alone"
 		);
 		assert_eq!(
-			cards_essay_repo::held(&mut pool.acquire().await.unwrap()).await.unwrap().len(),
+			cards_essay_repo::held(&mut pool.acquire().await.unwrap(), Reader::Home).await.unwrap().len(),
 			1,
 			"the good essay was taken beside the bad entries"
 		);
@@ -1146,6 +1388,11 @@ mod tests {
 
 	/// `ME`'s note `note`, a Studio take in ogg, with its audio.
 	async fn hold_take(pool: &SqlitePool, note: &str) {
+		hold_take_of(pool, note, "studio", "intro:s1:1").await;
+	}
+
+	/// ME's take `note`, said for `of` as `of_ref`.
+	async fn hold_take_of(pool: &SqlitePool, note: &str, of: &str, of_ref: &str) {
 		sqlx::query("INSERT OR IGNORE INTO account (subject_id, user_handle) VALUES (?1, ?1)")
 			.bind(ME)
 			.execute(pool)
@@ -1153,10 +1400,12 @@ mod tests {
 			.unwrap();
 		sqlx::query(
 			"INSERT INTO voice_note (subject_id, note_id, of_kind, of_ref, recorded_at, content_type, size, sha256, stored_at)
-			 VALUES (?1, ?2, 'studio', 'intro:s1:1', '2026-11-20T10:00:00.000Z', 'audio/ogg', 4, 's', 'now')",
+			 VALUES (?1, ?2, ?3, ?4, '2026-11-20T10:00:00.000Z', 'audio/ogg', 4, 's', 'now')",
 		)
 		.bind(ME)
 		.bind(note)
+		.bind(of)
+		.bind(of_ref)
 		.execute(pool)
 		.await
 		.unwrap();
@@ -1255,6 +1504,398 @@ mod tests {
 		assert_eq!(spoken_takes(&spoken_essay("2026-11-20", &["b", "a", "b"])), ["b", "a"]);
 		assert!(spoken_takes(&essay("2026-11-20")).is_empty(), "no spoken card, no takes");
 		assert!(spoken_takes(b"not json").is_empty());
+	}
+
+	/// The key of a week of Quickfire's essay [`mailed`], and its name in the
+	/// mailbox.
+	const WEEK: &str = "quickfire-2027-w02-20270118160000000-2027-01-18";
+	const WEEK_FILE: &str = "cards-essay-quickfire-2027-w02-2027-01-18.json";
+
+	/// `body` in ME's `brief` as `name`, as the mailbox pass keeps a file.
+	async fn mailed(pool: &SqlitePool, seq: i64, name: &str, body: &[u8]) {
+		let sha256 = hex::encode(<sha2::Sha256 as sha2::Digest>::digest(body));
+		let item = mailbox_repo::ItemIn {
+			folder: "brief",
+			name,
+			seq,
+			sha256: &sha256,
+			body,
+		};
+		mailbox_repo::keep_item(&mut pool.acquire().await.unwrap(), ME, item, "2027-01-18T16:00:00.000Z")
+			.await
+			.unwrap();
+	}
+
+	/// The owner's own essay (paulgsc/some-ui#4472) comes from their mailbox
+	/// while the public index fails, waits for the Quickfire reason it plays
+	/// to be heard, and is then given with it. One whose stamp is another
+	/// day's is never made, and is no failure here: the mailbox pass counted
+	/// it when it came.
+	#[tokio::test]
+	async fn an_essay_in_the_mailbox_is_taken_while_the_public_index_fails_and_waits_for_its_take() {
+		let (pool, dir) = (pool().await, tempfile::tempdir().unwrap());
+		let mut mine = given(dir.path());
+		mine.subject = Some(String::from(ME));
+		hold_take_of(&pool, "why", "quickfire", "2027-w02-react:q1").await;
+		mailed(&pool, 1, WEEK_FILE, &spoken_essay("2027-01-18", &["why"])).await;
+		mailed(&pool, 2, "cards-essay-quickfire-2027-w03-2027-01-25.json", &essay("2027-01-18")).await;
+		let fake = Fake::default();
+		let first = run_once(&pool, &fake, &mine, &clock).await.unwrap();
+		assert_eq!((first.waiting, first.waiting_on_takes, first.exported, first.refused), (1, 1, 0, 0));
+		assert_eq!(first.failures, ["connect"], "the index's failure is still said, and only that");
+		assert!(!dir.path().join(String::from(WEEK) + ".json").exists());
+
+		hear(&pool, "why", "It keeps the value and renders nothing.", Some("heard")).await;
+		fake.answer("index.json", Ok(Answer { status: 404, body: Vec::new() }));
+		let done = run_once(&pool, &fake, &mine, &clock).await.unwrap();
+		assert_eq!((done.exported, done.failures.len()), (1, 0), "a private essay does not make a missing index a failure");
+		assert_eq!(std::fs::read(dir.path().join(String::from(WEEK) + ".json")).unwrap(), spoken_essay("2027-01-18", &["why"]));
+		assert!(dir.path().join(String::from(WEEK) + ".takes").join("why.ogg").exists());
+		let theirs = crate::cards_essays::held(&pool, Reader::Account("them")).await.unwrap();
+		assert!(theirs.is_empty(), "no other account's board lists it");
+	}
+
+	/// Once its account is gone, everything the worker was given and made of
+	/// the owner's essay goes at the next tidy, its video too, and it is never
+	/// given again; a public essay stays.
+	#[tokio::test]
+	async fn an_essay_from_the_mailbox_leaves_the_drive_with_its_account() {
+		let (pool, dir) = (pool().await, tempfile::tempdir().unwrap());
+		let mut mine = given(dir.path());
+		mine.subject = Some(String::from(ME));
+		let fake = Fake::default();
+		fake.ok("index.json", &index(&["zfs-2026-11-02"]));
+		fake.ok("zfs-2026-11-02.json", &essay("2026-11-02"));
+		sqlx::query("INSERT OR IGNORE INTO account (subject_id, user_handle) VALUES (?1, ?1)")
+			.bind(ME)
+			.execute(&pool)
+			.await
+			.unwrap();
+		mailed(&pool, 1, WEEK_FILE, &essay("2027-01-18")).await;
+		assert_eq!(run_once(&pool, &fake, &mine, &clock).await.unwrap().exported, 2);
+		for key in [WEEK, "zfs-2026-11-02"] {
+			std::fs::create_dir_all(mine.renders.join(key)).unwrap();
+			std::fs::write(mine.renders.join(key).join(super::super::VIDEO), b"mp4").unwrap();
+		}
+		assert_eq!(tidy(&pool, &mine, "now").await.unwrap().removed, 0);
+
+		sqlx::query("DELETE FROM account WHERE subject_id = ?1").bind(ME).execute(&pool).await.unwrap();
+		mine.subject = None;
+		let done = tidy(&pool, &mine, "now").await.unwrap();
+		assert_eq!((done.removed, done.failed), (1, 0));
+		assert!(!mine.renders.join(WEEK).exists() && !dir.path().join(String::from(WEEK) + ".json").exists());
+		assert!(mine.renders.join("zfs-2026-11-02").join(super::super::VIDEO).exists(), "a public essay's stays");
+		assert_eq!(run_once(&pool, &fake, &mine, &clock).await.unwrap().exported, 0, "and it is given no more");
+	}
+
+	/// `subject`'s account.
+	async fn account(pool: &SqlitePool, subject: &str) {
+		sqlx::query("INSERT OR IGNORE INTO account (subject_id, user_handle) VALUES (?1, ?1)")
+			.bind(subject)
+			.execute(pool)
+			.await
+			.unwrap();
+	}
+
+	/// Writes each of `files`, its folder made.
+	fn lay(files: &[PathBuf]) {
+		for file in files {
+			std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+			std::fs::write(file, b"said of it").unwrap();
+		}
+	}
+
+	/// Everything said of an owner's essay goes with their account too: a
+	/// refusal, what a render under way when they left says and makes once it
+	/// ends, and its thumbnail's ask and all the asset job has of it. A public
+	/// essay's stay, whether or not the database still has it. The same file,
+	/// come to an account made since, is another essay with nothing made.
+	#[tokio::test]
+	async fn what_was_said_of_an_owners_essay_goes_with_their_account_and_reaches_no_later_one() {
+		let (pool, dir) = (pool().await, tempfile::tempdir().unwrap());
+		let mut mine = given(&dir.path().join("essays"));
+		mine.status = dir.path().join("said");
+		mine.renders = dir.path().join("renders");
+		mine.work = dir.path().join("work");
+		mine.subject = Some(String::from(ME));
+		account(&pool, ME).await;
+		// It plays a take home never had, so it is refused and never given.
+		mailed(&pool, 1, WEEK_FILE, &spoken_essay("2027-01-18", &["never-sent"])).await;
+		let fake = Fake::default();
+		fake.answer("index.json", Ok(Answer { status: 404, body: Vec::new() }));
+		assert_eq!(run_once(&pool, &fake, &mine, &clock).await.unwrap().refused, 1);
+		assert!(mine.status.join(String::from(WEEK) + ".refused").exists());
+		let said_of_public = mine.status.join("zfs-2026-11-02.failed.log");
+		lay(std::slice::from_ref(&said_of_public));
+		let public = Essay {
+			key: "zfs-2026-11-02",
+			day: "2026-11-02",
+			body: &essay("2026-11-02"),
+			taken_at: NOW,
+		};
+		cards_essay_repo::keep(&mut pool.acquire().await.unwrap(), &public).await.unwrap();
+		assert_eq!(tidy(&pool, &mine, NOW).await.unwrap(), Tidied::default(), "held: its refusal is its row on the board");
+
+		sqlx::query("DELETE FROM account").execute(&pool).await.unwrap();
+		mine.subject = None;
+		let thumbnail = String::from("thumbnail-cards-essay-") + WEEK;
+		let named = |folder: &Path, name: &str, kind: &str| folder.join(String::from(name) + kind);
+		let left = [
+			named(&mine.status, WEEK, ".again.log"),
+			named(&mine.status, WEEK, ".cache.log"),
+			named(&mine.status, &(String::from(".") + WEEK), ".log"),
+			named(&mine.assets.asks, &thumbnail, ""),
+			named(&mine.assets.status, &thumbnail, ".failed.log"),
+			named(&mine.assets.status, &thumbnail, ".refused"),
+			mine.assets.work.join(&thumbnail).join("page.html"),
+			named(&mine.work, &(String::from(".") + WEEK), ".gave"),
+			mine.assets.renders.join(&thumbnail).join("thumbnail.png"),
+		];
+		lay(&left);
+		// One the database lost, not one let go.
+		let unknown = mine.renders.join("lost-2026-11-03").join(super::super::VIDEO);
+		lay(std::slice::from_ref(&unknown));
+		let done = tidy(&pool, &mine, NOW).await.unwrap();
+		assert_eq!((done.removed, done.failed), (1, 0));
+		for file in &left {
+			assert!(!file.exists(), "{}", file.display());
+		}
+		assert!(!mine.assets.work.join(&thumbnail).exists() && !mine.assets.renders.join(&thumbnail).exists());
+		assert!(!mine.status.join(String::from(WEEK) + ".failed.log").exists());
+		assert!(said_of_public.exists(), "a public essay's stays");
+		assert!(unknown.exists(), "nor is a public essay's video for want of its row");
+		// The account is made again and has the file before a render under way
+		// when the first left puts its video and its log in place.
+		account(&pool, ME).await;
+		let body = spoken_essay("2027-01-18", &["never-sent"]);
+		let item = mailbox_repo::ItemIn {
+			folder: "brief",
+			name: WEEK_FILE,
+			seq: 1,
+			sha256: "s",
+			body: &body,
+		};
+		mailbox_repo::keep_item(&mut pool.acquire().await.unwrap(), ME, item, "2027-01-18T16:00:30.000Z")
+			.await
+			.unwrap();
+		let late = [named(&mine.status, WEEK, ".failed.log"), mine.renders.join(WEEK).join(super::super::VIDEO)];
+		lay(&late);
+		let again: Vec<String> = cards_essay_repo::held(&mut pool.acquire().await.unwrap(), Reader::Account(ME))
+			.await
+			.unwrap()
+			.into_iter()
+			.filter(|essay| essay.owner.is_some())
+			.map(|essay| essay.key)
+			.collect();
+		assert_eq!(again, ["quickfire-2027-w02-20270118160030000-2027-01-18"], "its key is its own");
+		assert_eq!(tidy(&pool, &mine, NOW).await.unwrap().removed, 1);
+		assert!(late.iter().all(|file| !file.exists()));
+		assert_eq!(tidy(&pool, &mine, NOW).await.unwrap(), Tidied::default(), "nothing is left");
+	}
+
+	/// What the view reads as an essay and `is_essay` does not (JSON the one
+	/// takes and the other doesn't) is a refused row once, never given, and no
+	/// failure of every pass.
+	#[tokio::test]
+	async fn an_owners_essay_only_the_view_reads_is_refused_and_not_a_failing_pass() {
+		let (pool, dir) = (pool().await, tempfile::tempdir().unwrap());
+		let mut mine = given(dir.path());
+		mine.subject = Some(String::from(ME));
+		account(&pool, ME).await;
+		let lone = br#"{"schema":"some-ui.cut-list/2","stamp":{"date":"2027-01-18"},"title":"\ud800"}"#;
+		assert!(!is_essay(lone, WEEK));
+		mailed(&pool, 1, WEEK_FILE, lone).await;
+		let fake = Fake::default();
+		fake.answer("index.json", Ok(Answer { status: 404, body: Vec::new() }));
+		let done = run_once(&pool, &fake, &mine, &clock).await.unwrap();
+		assert_eq!((done.exported, done.refused, done.failures.len()), (0, 1, 0));
+		assert!(mine.status.join(String::from(WEEK) + ".failed.log").exists());
+		assert!(!dir.path().join(String::from(WEEK) + ".json").exists());
+	}
+
+	/// An account that goes between a pass's read and its receipt has none
+	/// written, and the pass goes on.
+	#[tokio::test]
+	async fn an_account_gone_before_its_essays_receipt_leaves_none_and_ends_no_pass() {
+		let pool = pool().await;
+		let mut conn = pool.acquire().await.unwrap();
+		let withdrew = cards_essay_repo::withdraw(&mut conn, WEEK, ME, "why", 0, NOW).await;
+		assert!(!unless_gone(withdrew).unwrap());
+		assert!(!unless_gone(cards_essay_repo::supersede(&mut conn, WEEK, 0, NOW).await).unwrap());
+		assert!(cards_essay_repo::gone(&mut conn).await.unwrap().is_empty());
+		assert!(unless_gone(Err(sqlx::Error::PoolClosed)).is_err(), "a storage failure is still one");
+	}
+
+	/// A public essay of an owner's essay's name is another essay: both are
+	/// given, and theirs stays theirs. One of the shape only an owner's own has
+	/// is never taken.
+	#[tokio::test]
+	async fn a_public_essay_of_an_owners_essays_name_is_another_essay() {
+		const PUBLIC: &str = "quickfire-2027-w02-2027-01-18";
+		let (pool, dir) = (pool().await, tempfile::tempdir().unwrap());
+		let mut mine = given(dir.path());
+		mine.subject = Some(String::from(ME));
+		account(&pool, ME).await;
+		mailed(&pool, 1, WEEK_FILE, &essay("2027-01-18")).await;
+		let fake = Fake::default();
+		fake.ok("index.json", &index(&[PUBLIC, WEEK]));
+		fake.ok(&(String::from(PUBLIC) + ".json"), &essay("2027-01-18"));
+		let done = run_once(&pool, &fake, &mine, &clock).await.unwrap();
+		assert_eq!((done.added, done.exported, done.failures.as_slice()), (1, 2, &["unreadable"][..]));
+		assert_eq!(fake.asked(), ["index.json", "quickfire-2027-w02-2027-01-18.json"]);
+		let mut conn = pool.acquire().await.unwrap();
+		let them = Reader::Account("them");
+		assert!(!cards_essay_repo::holds(&mut conn, them, WEEK).await.unwrap());
+		assert!(cards_essay_repo::holds(&mut conn, them, PUBLIC).await.unwrap());
+	}
+
+	/// An owner's essay plays its owner's takes, whoever the mailbox is set to
+	/// now: a take they deleted withdraws it, with their receipt.
+	#[tokio::test]
+	async fn a_deleted_take_withdraws_its_owners_essay_when_the_mailbox_is_anothers() {
+		for exported in [true, false] {
+			let (pool, dir) = (pool().await, tempfile::tempdir().unwrap());
+			let mut other = given(dir.path());
+			other.subject = Some(String::from("them"));
+			account(&pool, "them").await;
+			hold_take(&pool, "why").await;
+			mailed(&pool, 1, WEEK_FILE, &spoken_essay("2027-01-18", &["why"])).await;
+			let fake = Fake::default();
+			fake.answer("index.json", Ok(Answer { status: 404, body: Vec::new() }));
+			let waits = run_once(&pool, &fake, &other, &clock).await.unwrap();
+			assert_eq!(waits.wanted_takes.iter().map(|wanted| wanted.subject.as_str()).collect::<Vec<_>>(), [ME]);
+			if exported {
+				hear(&pool, "why", "It renders nothing.", Some("heard")).await;
+				assert_eq!(run_once(&pool, &fake, &other, &clock).await.unwrap().exported, 1);
+			}
+			delete_from_my_data(&pool, "why").await;
+			let tidied = tidy(&pool, &other, NOW).await.unwrap().withdrawn;
+			let passed = run_once(&pool, &fake, &other, &clock).await.unwrap().withdrawn;
+			assert_eq!((tidied, passed), (usize::from(exported), usize::from(!exported)));
+			let mut conn = pool.acquire().await.unwrap();
+			assert_eq!(cards_essay_repo::withdrawn(&mut conn, ME).await.unwrap()[0].note, "why");
+			assert!(cards_essay_repo::withdrawn(&mut conn, "them").await.unwrap().is_empty());
+			assert!(!dir.path().join(String::from(WEEK) + ".json").exists());
+		}
+	}
+
+	/// A later essay lets go an older one of its slug only when both are the
+	/// same owner's: a public one and an account's never touch each other.
+	#[tokio::test]
+	async fn an_essay_is_superseded_only_by_one_of_its_owners() {
+		let (pool, dir) = (pool().await, tempfile::tempdir().unwrap());
+		let mut mine = given(dir.path());
+		mine.subject = Some(String::from(ME));
+		account(&pool, ME).await;
+		let fake = Fake::default();
+		// Each older by turns: `one`'s older is public, `two`'s is the owner's.
+		let public = ["one-2027-01-11", "two-2027-01-18"];
+		fake.ok("index.json", &index(&public));
+		for key in public {
+			fake.ok(&(String::from(key) + ".json"), &essay(&key[key.len() - 10..]));
+		}
+		mailed(&pool, 1, "cards-essay-one-2027-01-18.json", &essay("2027-01-18")).await;
+		mailed(&pool, 2, "cards-essay-two-2027-01-11.json", &essay("2027-01-11")).await;
+		let done = run_once(&pool, &fake, &mine, &clock).await.unwrap();
+		assert_eq!((done.exported, done.superseded), (4, 0));
+
+		mailed(&pool, 3, "cards-essay-two-2027-01-25.json", &essay("2027-01-25")).await;
+		assert_eq!(run_once(&pool, &fake, &mine, &clock).await.unwrap().superseded, 1);
+		let gone = cards_essay_repo::gone(&mut pool.acquire().await.unwrap()).await.unwrap();
+		assert_eq!(gone, ["two-20270118160000000-2027-01-11"], "the owner's own older one, and no public one");
+
+		// A later one that will never be given lets nothing go.
+		let lone = br#"{"schema":"some-ui.cut-list/2","stamp":{"date":"2027-01-25"},"title":"\ud800"}"#;
+		mailed(&pool, 4, "cards-essay-one-2027-01-25.json", lone).await;
+		let done = run_once(&pool, &fake, &mine, &clock).await.unwrap();
+		assert_eq!((done.superseded, done.refused), (0, 1));
+		// Written again as it says, the good one lets go both, its refusal too.
+		mailed(&pool, 5, "cards-essay-one-2027-02-01.json", &essay("2027-02-01")).await;
+		assert_eq!(run_once(&pool, &fake, &mine, &clock).await.unwrap().superseded, 2);
+		assert!(!mine.status.join("one-20270118160000000-2027-01-25.refused").exists());
+		let gone = cards_essay_repo::gone(&mut pool.acquire().await.unwrap()).await.unwrap();
+		assert_eq!(gone.len(), 3);
+		assert!(!gone.contains(&String::from("one-2027-01-11")), "the public one stays");
+	}
+
+	/// `cards_essay_own`, which every reader goes through, and [`is_essay`],
+	/// which the export asks again, are one rule but for JSON the two parse
+	/// differently (a lone surrogate, a key twice), with room in an owner's key
+	/// for when home received it. The mailbox counts what either does not read.
+	#[tokio::test]
+	async fn the_view_and_the_pass_read_the_same_files_as_essays() {
+		let pool = pool().await;
+		account(&pool, ME).await;
+		let good = String::from_utf8(essay("2027-01-18")).unwrap();
+		let long = |n: usize| "a".repeat(n) + "-2027-01-18";
+		let cases: Vec<(String, String)> = [
+			("week-2027-01-18", good.as_str()),
+			("7-2027-01-18", &good),
+			("a-b-2027-01-19", &good),
+			("a--b-2027-01-18", &good),
+			("-2027-01-18", &good),
+			("2027-01-18", &good),
+			("a_b-2027-01-18", &good),
+			("Week-2027-01-18", &good),
+			("w\u{e9}ek-2027-01-18", &good),
+			(&long(99), &good),
+			(&long(100), &good),
+			("feb-2027-02-30", r#"{"schema":"some-ui.cut-list/2","stamp":{"date":"2027-02-30"}}"#),
+			("bare-2027-01-18", "not json"),
+			("empty-2027-01-18", ""),
+			("list-2027-01-18", "[]"),
+			("schemaless-2027-01-18", r#"{"stamp":{"date":"2027-01-18"}}"#),
+			("other-2027-01-18", r#"{"schema":"some-ui.transcript/1","stamp":{"date":"2027-01-18"}}"#),
+			("numbered-2027-01-18", r#"{"schema":2,"stamp":{"date":"2027-01-18"}}"#),
+			("unstamped-2027-01-18", r#"{"schema":"some-ui.cut-list/2"}"#),
+			("stamped-2027-01-18", r#"{"schema":"some-ui.cut-list/2","stamp":"2027-01-18"}"#),
+			("trailing-2027-01-18", r#"{"schema":"some-ui.cut-list/2","stamp":{"date":"2027-01-18"}} x"#),
+		]
+		.into_iter()
+		.map(|(key, body)| (key.to_owned(), body.to_owned()))
+		.collect();
+		for (seq, (key, body)) in (1..).zip(&cases) {
+			mailed(&pool, seq, &["cards-essay-", key, ".json"].concat(), body.as_bytes()).await;
+		}
+		let held = cards_essay_repo::held(&mut pool.acquire().await.unwrap(), Reader::Home).await.unwrap();
+		let held: BTreeSet<String> = held.iter().map(|essay| cards_essay_repo::file_key(&essay.key).unwrap()).collect();
+		let read: BTreeSet<String> = cases
+			.iter()
+			.filter(|(key, body)| key.len() <= MAX_KEY - 18 && is_essay(body.as_bytes(), key))
+			.map(|(key, _)| key.clone())
+			.collect();
+		assert_eq!(held, read);
+		assert_eq!(read.len(), 3, "{read:?}");
+	}
+
+	/// Through every step of an owner's essay, refused, given and tidied, the
+	/// log says counts and kinds, never its title or what it says.
+	#[tokio::test]
+	async fn no_log_line_of_a_pass_carries_what_an_owners_essay_says() {
+		let (captured, _guard) = crate::privacy::capture();
+		let (pool, dir) = (pool().await, tempfile::tempdir().unwrap());
+		let mut mine = given(dir.path());
+		mine.subject = Some(String::from(ME));
+		let mut week: Value = serde_json::from_slice(&spoken_essay("2027-01-18", &["why"])).unwrap();
+		week["title"] = Value::from("My-week-in-types");
+		week["shots"][0]["said"] = Value::from("I-picked-useMemo");
+		account(&pool, ME).await;
+		mailed(&pool, 1, WEEK_FILE, week.to_string().as_bytes()).await;
+		let fake = Fake::default();
+		let refused = run_once(&pool, &fake, &mine, &clock).await;
+		assert_eq!(refused.as_ref().unwrap().refused, 1);
+		super::super::log_pass(&refused);
+		hold_take_of(&pool, "why", "quickfire", "2027-w02-react:q1").await;
+		hear(&pool, "why", "It-renders-nothing", Some("heard")).await;
+		let done = run_once(&pool, &fake, &mine, &clock).await;
+		assert_eq!(done.as_ref().unwrap().exported, 1);
+		super::super::log_pass(&done);
+		tidy(&pool, &mine, NOW).await.unwrap();
+		let lines = captured.lines();
+		assert!(lines.iter().any(|line| line.contains("cards essays pass")), "{lines:#?}");
+		for said in ["My-week-in-types", "I-picked-useMemo", "It-renders-nothing"] {
+			assert!(!lines.iter().any(|line| line.contains(said)), "{lines:#?}");
+		}
 	}
 
 	/// An essay with a spoken card waits until every take it names is heard,
@@ -1716,7 +2357,7 @@ mod tests {
 		if matches!(stage, Stage::Made) {
 			assert_eq!(tidy(&pool, &mine, NOW).await.unwrap().takes_removed, 1, "made: its takes go first");
 			let mut conn = pool.acquire().await.unwrap();
-			cards_essay_repo::record_link(&mut conn, key, "dQw4w9WgXcQ", NOW).await.unwrap();
+			cards_essay_repo::record_link(&mut conn, ME, key, "dQw4w9WgXcQ", NOW).await.unwrap();
 		}
 		assert_eq!(tidy(&pool, &mine, NOW).await.unwrap(), Tidied::default(), "{stage:?}: nothing deleted, nothing to do");
 
@@ -1765,7 +2406,7 @@ mod tests {
 		assert_eq!((next.exported, next.refused, next.waiting), (0, 0, 0), "{stage:?}: never given again, nor said refused");
 		assert!(!essays.join(String::from(key) + ".json").exists());
 		assert!(!mine.status.join(String::from(key) + ".refused").exists());
-		let held: Vec<_> = crate::cards_essays::held(&pool).await.unwrap().into_iter().map(|held| held.key).collect();
+		let held: Vec<_> = crate::cards_essays::held(&pool, Reader::Home).await.unwrap().into_iter().map(|held| held.key).collect();
 		assert_eq!(held, [other], "{stage:?}: off Studio › Renders");
 		let mut conn = pool.acquire().await.unwrap();
 		let feed: Vec<_> = crate::feeds::Feed::CardsEssay.held(&mut conn, ME).await.unwrap().into_iter().map(|held| held.key).collect();
@@ -1813,7 +2454,7 @@ mod tests {
 		assert!(dir.path().join(String::from(given_old) + ".json").exists(), "until the tidy");
 		tidy(&pool, &mine, NOW).await.unwrap();
 		assert!(!dir.path().join(String::from(given_old) + ".json").exists(), "taken back from the worker");
-		let held: Vec<_> = crate::cards_essays::held(&pool).await.unwrap().into_iter().map(|held| held.key).collect();
+		let held: Vec<_> = crate::cards_essays::held(&pool, Reader::Home).await.unwrap().into_iter().map(|held| held.key).collect();
 		assert_eq!(held, [made, later[1], later[2], later[0]], "off Studio › Renders and the alerts; a made video stays");
 
 		let again = run_once(&pool, &fake, &mine, &clock).await.unwrap();
@@ -1877,7 +2518,58 @@ mod tests {
 		assert_eq!(level(&clean), Some(0.0));
 	}
 
-	/// Superseding lets go of what was never made: a video a superseded
+	/// A video made of an essay in the moment it was superseded, before the
+	/// tidy: an owner's own goes, since no list shows it and the later one
+	/// takes its place. A public one's is kept, until a take it plays is
+	/// deleted (docs/identity.md, rule (c)); one that plays no deleted take
+	/// stays for good. The later ones
+	/// are not touched.
+	#[tokio::test]
+	async fn no_superseded_essays_video_outlives_a_deleted_take_and_an_owners_goes_at_once() {
+		let (pool, dir) = (pool().await, tempfile::tempdir().unwrap());
+		let mut mine = given(&dir.path().join("essays"));
+		mine.subject = Some(String::from(ME));
+		for take in ["take-own", "take-said", "take-kept"] {
+			hold_take(&pool, take).await;
+			hear(&pool, take, "Hello there.", Some("heard")).await;
+		}
+		let (own, said, kept) = ("week-20270118160000000-2027-01-11", "said-2027-01-11", "kept-2027-01-11");
+		let fake = Fake::default();
+		fake.ok("index.json", &index(&[said, kept]));
+		fake.ok("said-2027-01-11.json", &spoken_essay("2027-01-11", &["take-said"]));
+		fake.ok("kept-2027-01-11.json", &spoken_essay("2027-01-11", &["take-kept"]));
+		mailed(&pool, 1, "cards-essay-week-2027-01-11.json", &spoken_essay("2027-01-11", &["take-own"])).await;
+		assert_eq!(run_once(&pool, &fake, &mine, &clock).await.unwrap().exported, 3);
+
+		let later = ["said-2027-01-18", "kept-2027-01-18"];
+		fake.ok("index.json", &index(&[said, kept, later[0], later[1]]));
+		for key in later {
+			fake.ok(&(String::from(key) + ".json"), &essay("2027-01-18"));
+		}
+		mailed(&pool, 2, "cards-essay-week-2027-01-18.json", &essay("2027-01-18")).await;
+		assert_eq!(run_once(&pool, &fake, &mine, &clock).await.unwrap().superseded, 3);
+		for key in [own, said, kept] {
+			stand(&mine, key, Stage::Made);
+		}
+		let made = |key: &str| mine.renders.join(key).exists();
+		tidy(&pool, &mine, NOW).await.unwrap();
+		assert_eq!((made(own), made(said), made(kept)), (false, true, true));
+		assert!([own, said, kept].iter().all(|key| !mine.essays.join(String::from(*key) + ".json").exists()));
+
+		delete_from_my_data(&pool, "take-own").await;
+		delete_from_my_data(&pool, "take-said").await;
+		tidy(&pool, &mine, NOW).await.unwrap();
+		assert_eq!((made(own), made(said), made(kept)), (false, false, true));
+		// One that an older home kept is found by its renders folder alone.
+		stand(&mine, own, Stage::Made);
+		tidy(&pool, &mine, NOW).await.unwrap();
+		assert_eq!((made(own), made(kept)), (false, true));
+		for key in ["week-20270118160000000-2027-01-18", later[0], later[1]] {
+			assert!(mine.essays.join(String::from(key) + ".json").exists(), "{key} is still the worker's to make");
+		}
+	}
+
+	/// Superseding lets go of what was never made: a video a superseded public
 	/// essay has after all is kept by the tidy, its other files taken back.
 	#[tokio::test]
 	async fn the_tidy_keeps_a_video_a_superseded_essay_has() {
@@ -1932,7 +2624,9 @@ mod tests {
 		)
 		.await
 		.unwrap();
-		cards_essay_repo::record_link(&mut pool.acquire().await.unwrap(), linked, "dQw4w9WgXcQ", NOW).await.unwrap();
+		cards_essay_repo::record_link(&mut pool.acquire().await.unwrap(), ME, linked, "dQw4w9WgXcQ", NOW)
+			.await
+			.unwrap();
 		let done = run_once(&pool, &fake, &mine, &clock).await.unwrap();
 		assert_eq!(done.superseded, 0);
 		assert!(cards_essay_repo::gone(&mut pool.acquire().await.unwrap()).await.unwrap().is_empty());
@@ -1968,7 +2662,7 @@ mod tests {
 			[(key, "take-1", 0)]
 		);
 		drop(conn);
-		assert!(crate::cards_essays::held(&pool).await.unwrap().is_empty(), "off Studio › Renders");
+		assert!(crate::cards_essays::held(&pool, Reader::Home).await.unwrap().is_empty(), "off Studio › Renders");
 		let again = run_once(&pool, &fake, &mine, &clock).await.unwrap();
 		assert_eq!((again.exported, again.refused, again.withdrawn), (0, 0, 0), "never looked at again");
 		assert_eq!(tidy(&pool, &mine, NOW).await.unwrap(), Tidied::default());

@@ -44,12 +44,23 @@ pub fn record_pass(result: &Result<Pass, sqlx::Error>) {
 	}
 }
 
+/// `at`, Unix seconds, to the end of its hour.
+///
+/// The gauges count the owner's own essays too (paulgsc/some-ui#4472), and
+/// `/metrics` asks for no session, so this one does not say the second one
+/// came, which is in its key (`cards_essay_own`). The mailbox pass's own gauges
+/// still say when it last ran, to about the second. Up, not down: what waits is said to have
+/// waited up to an hour less than it has, so no alert is early.
+const fn to_the_hour(at: i64) -> i64 {
+	at.saturating_add(3599).div_euclid(3600).saturating_mul(3600)
+}
+
 /// What the render worker has made of the essays home holds. A time that is
-/// not there reads 0.
+/// not there reads 0; one that is, [`to_the_hour`].
 pub fn record_renders(seen: &Renders) {
 	metrics::gauge!("cards_essay_render_waiting").set(count(seen.waiting));
 	metrics::gauge!("cards_essay_render_failed").set(count(seen.failed));
-	metrics::gauge!("cards_essay_render_oldest_waiting_taken_timestamp_seconds").set(seen.oldest_waiting_taken.map_or(0.0, as_f64));
+	metrics::gauge!("cards_essay_render_oldest_waiting_taken_timestamp_seconds").set(seen.oldest_waiting_taken.map_or(0.0, |at| as_f64(to_the_hour(at))));
 }
 
 /// What the render worker has made is unknown: the tick could not read it.
@@ -80,10 +91,50 @@ mod tests {
 			.into_vec()
 			.into_iter()
 			.filter_map(|(key, _, _, value)| match value {
-				DebugValue::Gauge(value) => Some((key.key().name().to_owned(), value.into_inner())),
+				DebugValue::Gauge(value) => {
+					assert_eq!(key.key().labels().count(), 0, "a label could name an essay");
+					Some((key.key().name().to_owned(), value.into_inner()))
+				}
 				_ => None,
 			})
 			.collect()
+	}
+
+	/// With only an owner's own essay waiting, the gauges say that one waits
+	/// and since about when: no key, no label, and not the second home
+	/// received it, which its key has.
+	#[tokio::test]
+	async fn an_owners_essay_waiting_is_a_count_and_an_hour() {
+		let pool = sqlx::sqlite::SqlitePoolOptions::new().max_connections(1).connect("sqlite::memory:").await.unwrap();
+		crate::schema::MIGRATOR.run(&pool).await.unwrap();
+		sqlx::query("INSERT INTO account (subject_id, user_handle) VALUES ('me', 'me')")
+			.execute(&pool)
+			.await
+			.unwrap();
+		let item = mailbox_repo::ItemIn {
+			folder: "brief",
+			name: "cards-essay-quickfire-2027-w02-2027-01-18.json",
+			seq: 1,
+			sha256: "s",
+			body: br#"{"schema":"some-ui.cut-list/2","stamp":{"date":"2027-01-18"}}"#,
+		};
+		mailbox_repo::keep_item(&mut pool.acquire().await.unwrap(), "me", item, "2027-01-18T16:20:31.457Z")
+			.await
+			.unwrap();
+		let dir = tempfile::tempdir().unwrap();
+		let seen = crate::cards_essays::observe(&pool, &dir.path().join("renders"), &dir.path().join("status")).await.unwrap();
+		let mut said = gauges(|| record_renders(&seen));
+		said.sort_by(|a, b| a.0.cmp(&b.0));
+		let hour = chrono::DateTime::parse_from_rfc3339("2027-01-18T17:00:00Z").unwrap().timestamp();
+		assert_eq!(
+			said,
+			[
+				(String::from("cards_essay_render_failed"), 0.0),
+				(String::from("cards_essay_render_oldest_waiting_taken_timestamp_seconds"), super::as_f64(hour)),
+				(String::from("cards_essay_render_waiting"), 1.0),
+			]
+		);
+		assert_eq!(super::to_the_hour(hour), hour, "a time on the hour is its own");
 	}
 
 	/// #1227 (OA6): renders the tick could not read are `NaN` on exactly the

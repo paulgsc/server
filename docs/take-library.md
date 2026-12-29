@@ -221,9 +221,10 @@ Invariants:
    is not listed, since the video plays nothing for it.
 3. **A video gone uses nothing.** A week or essay let go or withdrawn is not
    listed.
-4. **Only the caller's.** Every read takes the subject. Cards essays are the
-   mailbox subject's alone (`mailbox::pass_subject`), as their pass reads
-   them, so no other subject sees them. The essay revision given to the render
+4. **Only the caller's.** Every read takes the subject. A public cards
+   essay plays the mailbox subject's takes (`mailbox::pass_subject`), as its
+   pass reads them, and one from an account's mailbox plays that account's
+   (paulgsc/some-ui#4472), so no other subject sees either. The essay revision given to the render
    is read from the drive only for that subject: the drive holds its essays
    alone.
 5. **Nothing per note** (C1384). A list reads each video family the subject

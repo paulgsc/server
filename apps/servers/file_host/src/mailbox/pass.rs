@@ -1644,6 +1644,17 @@ async fn keep(db: &SqlitePool, deletion: &DeletionLock, subject: &str, item: Ite
 	};
 	let unread = unread.or_else(|| (!follows).then_some("a revision that follows its week as it stood (C2565)"));
 	let change = mailbox_repo::keep_item(&mut tx, subject, item, now).await?;
+	// A cards essay of the owner's own (paulgsc/some-ui#4472) is made only when
+	// both the view every reader goes through, asked now that it is held, and
+	// the pass that gives it to the worker read it as one.
+	let essay = in_brief.then(|| item.name.strip_prefix("cards-essay-")).flatten();
+	let unread = match essay.filter(|_| unread.is_none()) {
+		Some(file) => {
+			let given = file.strip_suffix(".json").is_some_and(|key| crate::cards_essays::pass::is_essay(item.body, key));
+			(!given || !cards_essay_repo::reads_as_own(&mut tx, subject, item.name).await?).then_some("a cards essay")
+		}
+		None => unread,
+	};
 	if let (Change::Added, Some((at, sha256))) = (change, &listed) {
 		let listed = voice_repo::on_drive::Listed { at, name: item.name, sha256 };
 		voice_repo::on_drive::record(&mut tx, subject, listed, now).await?;
@@ -4904,6 +4915,30 @@ mod tests {
 		assert!(archive_pass(&pool, &vault).await.archived.is_empty(), "nothing old is left");
 	}
 
+	/// The mailbox drops an owner's essay after its ninety days, and home, whose
+	/// copy is the essay, still holds it for its owner alone.
+	#[tokio::test]
+	async fn an_owners_essay_outlives_the_mailboxs_copy_of_it() {
+		let (pool, vault) = (pool().await, Vault::default());
+		let body = serde_json::json!({ "schema": "some-ui.cut-list/2", "stamp": { "date": "2026-07-01" }, "shots": [] }).to_string();
+		vault.add("brief", 1, "cards-essay-quickfire-2026-w27-2026-07-01.json", &body, OLD);
+		// Pulled by one pass and archived by it or the next.
+		let mut archived = archive_pass(&pool, &vault).await.archived;
+		archived.extend(archive_pass(&pool, &vault).await.archived);
+		assert_eq!(archived, ["archived"]);
+		assert!(vault.names().is_empty(), "the mailbox has dropped it");
+		let mut conn = pool.acquire().await.unwrap();
+		let essays = cards_essay_repo::held(&mut conn, cards_essay_repo::Reader::Home).await.unwrap();
+		assert_eq!(essays.len(), 1);
+		for (who, reader, holds) in [
+			("the owner", cards_essay_repo::Reader::Account(OWNER), true),
+			("home", cards_essay_repo::Reader::Home, true),
+			("another account", cards_essay_repo::Reader::Account("them"), false),
+		] {
+			assert_eq!(cards_essay_repo::holds(&mut conn, reader, &essays[0].key).await.unwrap(), holds, "{who}");
+		}
+	}
+
 	#[tokio::test]
 	async fn a_file_home_cannot_store_stays_live() {
 		let (held, vault) = (pool().await, Vault::default());
@@ -6346,6 +6381,41 @@ mod tests {
 		assert_eq!(pass(&pool, &fake).await.unwrap().kept, 1);
 		pass_at(&pool, &fake, "2026-10-23T15:15:00.000Z").await.unwrap();
 		assert_eq!(failures(&snapshotter), [(String::from("read_body"), 1)]);
+	}
+	/// A cards essay of the owner's (paulgsc/some-ui#4472) that will never be
+	/// made is a failure the owner hears of, once: one whose stamp is another
+	/// day's, or that either reader of it does not read. A good one is none, a public essay
+	/// of its name or not.
+	#[tokio::test]
+	async fn an_owners_essay_that_will_not_be_taken_is_counted_once_when_kept() {
+		let (captured, _guard) = crate::privacy::capture();
+		let recorder = metrics_util::debugging::DebuggingRecorder::new();
+		let snapshotter = recorder.snapshotter();
+		let _recorder = metrics::set_default_local_recorder(&recorder);
+		let (pool, fake) = (pool().await, Fake::default());
+		let public = cards_essay_repo::Essay {
+			key: "held-2027-01-18",
+			day: "2027-01-18",
+			body: b"{}",
+			taken_at: "now",
+		};
+		cards_essay_repo::keep(&mut pool.acquire().await.unwrap(), &public).await.unwrap();
+		let stamped = |day: &str| serde_json::json!({ "schema": "some-ui.cut-list/2", "title": "My-week-in-types", "stamp": { "date": day }, "shots": [] }).to_string();
+		fake.add(10, "cards-essay-good-2027-01-18.json", &stamped("2027-01-18"));
+		fake.add(11, "cards-essay-held-2027-01-18.json", &stamped("2027-01-18"));
+		fake.add(12, "cards-essay-misdated-2027-01-18.json", &stamped("2027-01-19"));
+		// JSON that names its schema twice: the view reads the first, the pass
+		// the last, and one that either does not read is never made.
+		let first = stamped("2027-01-18").replacen('{', r#"{"schema":"no","#, 1);
+		fake.add(13, "cards-essay-first-2027-01-18.json", &first);
+		let last = r#"{"schema":"some-ui.cut-list/2","stamp":{"date":"2027-01-18"},"schema":"no"}"#;
+		fake.add(14, "cards-essay-last-2027-01-18.json", last);
+		assert_eq!(pass_at(&pool, &fake, "2027-01-18T17:00:00.000Z").await.unwrap().kept, 5);
+		pass_at(&pool, &fake, "2027-01-18T17:15:00.000Z").await.unwrap();
+		assert_eq!(failures(&snapshotter), [(String::from("read_body"), 3)]);
+		let lines = captured.lines();
+		assert!(lines.iter().any(|line| line.contains("a cards essay")), "{lines:#?}");
+		assert!(!lines.iter().any(|line| line.contains("My-week-in-types")), "{lines:#?}");
 	}
 
 	/// Home's memory of its last index lives as long as the poller: after a

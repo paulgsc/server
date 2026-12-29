@@ -229,7 +229,8 @@ above the button that deletes (invariant 22):
 | Quickfire: every pick the owner made on a card (paulgsc/some-ui#4472) | `quickfire_pick` |
 | Rust Rounds' essay videos: their links and what was let go (their files on the drive go too: invariant 23) | `rust_essay_video_link`, `rust_essay_video_deletion` |
 | A week of mock interview's essay videos: the same, for its essay (IW6; invariant 23) | `interview_essay_video_link`, `interview_essay_video_deletion` |
-| Cards essays withdrawn because a take their spoken cards played was deleted: which, and that take's id (the essay and its link are no one's and stay; invariant 23) | `cards_essay_video_deletion` |
+| Cards essays withdrawn because a take their spoken cards played was deleted: which, and that take's id (a public essay and its link are no one's and stay; invariant 23) | `cards_essay_video_deletion` |
+| Cards essays of the owner's own: each `YouTube` link recorded for one, and which went and why (the essay itself goes with `mailbox_item`, its files on the drive by the tidy after; invariant 23) | `cards_essay_own_link`, `cards_essay_own_deletion` |
 | How each recording ended | `app_event` |
 | Each week's engagement report, as written for its video, and that video's links and what was let go (its files on the drive go too: invariant 34) | `report_week`, `report_video_link`, `report_video_deletion` |
 | Sign-in | `account`, `passkey`, `auth_session` |
@@ -616,6 +617,18 @@ nowhere is marked as such and belongs to review.
      `stage_want`), in one statement per note that checks the subject still
      holds it (`stage_repo::replace`;
      `an_unknown_waiter_is_refused_and_an_unknown_item_is_not_wanted`).
+     Its receipts of an owner's own essay (`cards_essay_own_deletion`) are
+     written without the lock. The tidy, which writes some, holds the feeds'
+     folders by then, and a phone's request takes this lock first and those
+     second, so taking it there could stop both and the deletion. Each,
+     wherever the pass writes it, is in a `BEGIN
+     IMMEDIATE` transaction that first reads the essay through
+     `cards_essay_own`, which has only accounts that exist, so none is written
+     for a deleted one
+     (`an_account_gone_before_its_essays_receipt_leaves_none_and_ends_no_pass`).
+     The receipt a pass writes for a deleted take, of a public cards essay or of
+     a Rust Rounds or mock interview essay, has neither the lock nor that check
+     yet (paulgsc/server#1815).
    - the conversation renders' pass (`conversation_renders::pass`, PDG2 d2),
      which takes the lock around keeping each step it gave
      (`conversation_render`) and each version it withdrew
@@ -1682,7 +1695,9 @@ nowhere is marked as such and belongs to review.
     for `quickfire`, its `ref` the set and the card, `2027-w02-react:q1`
     (`rust_round_repo::quickfire::parse_ref`; any other `ref` is a `422`),
     with nothing beside it. It is heard as every other note is, not verbatim
-    as an interview take, and filed for the mailbox and read back as one. No essay render plays one.
+    as an interview take, and filed for the mailbox and read back as one. Only
+    a cards essay plays one, under the essay-render exception below: the
+    owner's own, from their mailbox.
     `voice_note` and `voice_note_audio` are the only place home
     holds a recording (the catalogue's `activities.audio` is an activity's
     disclosure copy, text), and the Jobs mailbox never carries one
@@ -1746,8 +1761,12 @@ nowhere is marked as such and belongs to review.
     takes, renders and work folders; it is never given to the worker again
     and no list shows it (`cards_essay_repo::gone`), and a video a render
     under way finishes after that is removed by the next minute's tidy,
-    while its cut list stays in `cards_essay`; `GET /cards-essays/:key/video`
-    never serves a withdrawn one meanwhile, and an essay never given is
+    while its cut list stays in `cards_essay`; an essay a later one of its
+    slug superseded has no such receipt, but a video a render finished of it
+    all the same goes too, a public one's once a take it plays is deleted and
+    an owner's own at once
+    (`no_superseded_essays_video_outlives_a_deleted_take_and_an_owners_goes_at_once`);
+    `GET /cards-essays/:key/video` never serves a withdrawn one meanwhile, and an essay never given is
     withdrawn by the pass the same way. Receipts are read as the mailbox
     subject's (`mailbox::pass_subject`), so while none resolves nothing is
     withdrawn; a made video once the account is gone is
@@ -1759,14 +1778,42 @@ nowhere is marked as such and belongs to review.
     take down"). A cards essay is kept once,
     so what it plays is its one body's, and a spoken card has no silence to
     play in a take's place (C812): any such take withdraws it. (d) is
-    some-ui's side (what My data says of a cards video). *Enforced by*
+    some-ui's side (what My data says of a cards video).
+    **A cards essay from the mailbox is its owner's** (paulgsc/some-ui#4472):
+    one in `brief` as `cards-essay-<key>.json` can say what they picked in a
+    week of Quickfire, so it comes privately, plays its owner's takes, and only
+    their account may list it, play it, link it or see it on Studio › Renders.
+    It is their `mailbox_item` and nothing else: `cards_essay` has no row of
+    it. Every read of an essay goes through the view `cards_essay_held`, which
+    says whose each is (`cards_essay_repo::Reader`). Its key has when home
+    received it, so it is never another essay's: not a public one's of the
+    same name, nor another account's that holds the same file. What a render
+    makes after its account is gone is no one's, and goes. Its `YouTube` link
+    is in `cards_essay_own_link` and its receipt in `cards_essay_own_deletion`,
+    and both leave with the account as every other feed's of the owner's do.
+    Once its account is gone no one holds it, and the tidy removes its input,
+    takes, video, work, refusal and thumbnail's ask. That runs each minute,
+    but waits for a pass under way, and stops no recorder: what a render under
+    way still writes goes at the first tidy after it. `/metrics`, which asks
+    for no session, counts these essays among the cards essays waiting and
+    failed, as it already counts Rust Rounds' and mock interview's, and says
+    since when the oldest waits to the end of that hour; never a key, a title
+    or whose (`an_owners_essay_waiting_is_a_count_and_an_hour`). The mailbox pass's
+    gauges still say when it last ran, so someone who watches both can tell
+    about when one came. One from
+    `paulgsc/testing` stays public, and no one's. *Enforced by*
     `cards_essays::pass`' `no_copy_of_a_take_outlives_its_video_or_its_note`,
+    `an_essay_in_the_mailbox_is_taken_while_the_public_index_fails_and_waits_for_its_take`,
+    `an_essay_from_the_mailbox_leaves_the_drive_with_its_account`,
+    `every_read_of_an_owners_essay_is_its_accounts_alone`,
+    `what_was_said_of_an_owners_essay_goes_with_their_account_and_reaches_no_later_one`,
     `every_kind_of_unheard_or_gone_take_is_said_and_a_wait_is_no_refusal`,
     `a_spoken_card_is_given_its_takes_once_each_is_heard`,
     `a_take_deleted_before_during_or_after_the_render_withdraws_its_essay_for_good`,
     `an_essay_never_given_is_withdrawn_by_the_pass_not_refused`
     and `only_a_deleted_take_an_essay_plays_withdraws_it`, and
     `cards_essay_repo`'s
+    `a_private_essay_is_its_accounts_alone_and_leaves_whole_with_it` and
     `an_essay_whose_take_is_deleted_is_withdrawn_both_steps_at_once_linked_or_not_and_leaves_with_the_account`.
     **A conversation essay's podcast and video are the same exception, under
     the same four rules** (the owner, 2026-12-09,
@@ -2727,8 +2774,12 @@ nowhere is marked as such and belongs to review.
     archives a key (invariant 21), fetching its bytes once it has been
     live for `MAILBOX_ARCHIVE_DAYS` (at least 30) and passing over one the
     mailbox still holds back (`403`), into `mailbox_archive`, which no route
-    reads. One whose set never reached home goes with the next due. So no route, count or status says whether a pick was
-    right.
+    reads. One whose set never reached home goes with the next due. So no
+    route, count or status of a set, a pick or a key says whether a pick was
+    right. The routine's essay about a closed week (invariant 23's cards essay
+    from the mailbox) may say so in its own words. Home works out nothing
+    from them: it shows its title, and a failed render's scene names, as they
+    are written, to nobody but its owner.
     `quickfire_pick` keeps every pick the owner makes on a card (the
     choice's letter, when, and when it reached home), before or after the
     set's `due`; the latest stands. It is the subject's, read only by them

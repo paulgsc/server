@@ -2503,7 +2503,10 @@ mod tests {
 		let (status, deleted) = remove(&app, "/voice-notes/t2", &phone).await;
 		assert_eq!(status, StatusCode::OK);
 		assert_eq!(deleted["receipt"]["went"], json!(["recording"]));
-		let body = cards_essay_repo::body(&mut pool.acquire().await.unwrap(), "zfs-2026-11-02").await.unwrap().unwrap();
+		let body = cards_essay_repo::body(&mut pool.acquire().await.unwrap(), cards_essay_repo::Reader::Home, "zfs-2026-11-02")
+			.await
+			.unwrap()
+			.unwrap();
 		assert!(
 			crate::cards_essays::pass::spoken_takes(&body).contains(&String::from("t2")),
 			"the rule the pass withdraws by names it"

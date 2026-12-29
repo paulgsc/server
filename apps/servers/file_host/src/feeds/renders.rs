@@ -534,7 +534,7 @@ pub async fn seen_of(db: &SqlitePool, folders: &Folders, subject: &str, shelf: S
 		}
 		Shelf::CardsEssay => {
 			let Some((renders, status)) = &folders.cards_essays else { return Ok(None) };
-			let held = crate::cards_essays::held(db).await?;
+			let held = crate::cards_essays::held(db, cards_essay_repo::Reader::Account(subject)).await?;
 			let mut seen = seen(shelf, &held, &[], renders, status).await;
 			name_failures(db, &mut seen).await?;
 			(seen, renders, status)
@@ -1381,6 +1381,14 @@ pub async fn read(db: &SqlitePool, folders: &Folders, subject: &str, now: i64) -
 		}
 	}
 	let mut job = job_of(folders).await;
+	// Another account's own cards essay is no one else's to hear of
+	// (paulgsc/some-ui#4472), nor its thumbnail.
+	if let Some(key) = job.as_ref().and_then(cards_essay_key) {
+		let mut conn = db.acquire().await?;
+		if !cards_essay_repo::holds(&mut conn, cards_essay_repo::Reader::Account(subject), key).await? {
+			job = None;
+		}
+	}
 	if let Some(job) = job.as_mut() {
 		// A run's progress is its job's only: one left by another job is not.
 		let progress = small(&folders.lane.join("job.progress")).await.as_deref().and_then(Progress::parse);
@@ -1411,7 +1419,7 @@ async fn name_failures(db: &SqlitePool, seen: &mut FeedSeen) -> Result<(), sqlx:
 	for key in keys {
 		let body = {
 			let mut conn = db.acquire().await?;
-			cards_essay_repo::body(&mut conn, &key).await?
+			cards_essay_repo::body(&mut conn, cards_essay_repo::Reader::Home, &key).await?
 		};
 		let Some(essay) = body.and_then(|body| serde_json::from_slice::<serde_json::Value>(&body).ok()) else {
 			continue;
@@ -1427,6 +1435,14 @@ async fn name_failures(db: &SqlitePool, seen: &mut FeedSeen) -> Result<(), sqlx:
 		}
 	}
 	Ok(())
+}
+
+/// The cards essay `job` is of, when it is one's, or one's thumbnail's.
+fn cards_essay_key(job: &Job) -> Option<&str> {
+	if job.kind == Shelf::CardsEssay.as_str() {
+		return Some(&job.key);
+	}
+	job.key.strip_prefix(crate::cards_essays::pass::THUMBNAIL_JOB)
 }
 
 /// The job the lane holds, as `job.state` names it, if any: its kind and

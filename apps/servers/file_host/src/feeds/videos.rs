@@ -243,7 +243,7 @@ pub async fn list(db: &SqlitePool, feed: Feed, subject: &str, renders: &Path) ->
 		let receipts = feed.receipts(&mut tx, subject).await?;
 		let (conversations, conversation_links) = conversations_of(&mut tx, feed, subject).await?;
 		let titles: std::collections::BTreeMap<String, String> = match feed {
-			Feed::CardsEssay => cards_essay_repo::titles(&mut tx)
+			Feed::CardsEssay => cards_essay_repo::titles(&mut tx, cards_essay_repo::Reader::Account(subject))
 				.await?
 				.into_iter()
 				.filter_map(|(key, title)| Some((key, title_line(&title?)?)))
