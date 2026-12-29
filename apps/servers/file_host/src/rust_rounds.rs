@@ -1,4 +1,4 @@
-//! Home records each Rust Rounds program on arrival (paulgsc/some-ui#2234,
+//! Home records each Rust program of Rust Rounds on arrival (paulgsc/some-ui#2234,
 //! RR3).
 //!
 //! The phone puts a round (`PUT /api/v1/rust-rounds/:id`, kept in

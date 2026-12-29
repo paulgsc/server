@@ -1,11 +1,13 @@
 //! `/api/v1/rust-rounds` and `/api/v1/rust-weeks` — Rust Rounds' rounds and
-//! weeks on home, and what the rust-runner recorded for each of their
+//! weeks on home, and what the rust-runner recorded for each of their Rust
 //! programs (paulgsc/some-ui#2234, RR3; #2687, RR12).
 //!
 //! A week is the routine's: it arrives through the mailbox (`mailbox::pass`
-//! keeps it in `brief` as `rust-week-<id>.json` and queues its programs, a
-//! `/2` week's academy starters included), so
-//! there is no `PUT` for one, and these routes only read it.
+//! keeps it in `brief` as `rust-week-<id>.json` and queues its Rust programs,
+//! a `/2` week's academy starters included), so there is no `PUT` for one,
+//! and these routes only read it. In a `/2` week, a program whose `language` is
+//! `typescript` (paulgsc/some-ui#4475) is listed like any other, but home never records
+//! it: its `runs` are always `[]`, so nothing should wait for one.
 //!
 //! ```text
 //! GET /rust-weeks        → { weeks: [{ id, sha256, receivedAt }] }: the caller's, newest week first

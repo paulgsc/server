@@ -2551,8 +2551,9 @@ nowhere is marked as such and belongs to review.
     the mailbox's subject (invariant 19), listed and read only by that
     subject (`GET /rust-weeks` and `GET /rust-weeks/:id`; another subject's
     week is a `404`). Its programs (each ticket's, and in a `/2` week each
-    academy exercise's starter, RR25) join `rust_round_source` in the
-    transaction that keeps it; a week kept by a build that could not read
+    academy exercise's starter, RR25; only those in Rust,
+    paulgsc/some-ui#4475) join `rust_round_source` in the transaction that
+    keeps it; a week kept by a build that could not read
     its schema joins it at the first mailbox pass after the upgrade, which
     queues every held week once per process (queueing is idempotent). They
     are as nobody's as a round's. What those three tables keep past an account's deletion, their times included, is
