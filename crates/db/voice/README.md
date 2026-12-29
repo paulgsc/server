@@ -26,7 +26,9 @@ note is a voice note said for `rust-round`
 interview take one said for `interview`, its `ref` the week's question
 (`<week>:<question>`) or the teleprompter card it reads
 (`<week>:read:<card>`), each with nothing beside it
-(`migrations/20261113002100_add_interview_to_voice_note.up.sql`). A note the
+(`migrations/20261113002100_add_interview_to_voice_note.up.sql`). A Quickfire
+reason is one said for `quickfire`, its `ref` the set and the card
+(`2027-w02-react:q1`), with nothing beside it. A note the
 owner let go of on the phone is set aside, never deleted: one mark per note
 in `voice_note_set_aside`, the first standing. The transcriber's queue, the
 transcripts home files for the mailbox and the reflections index skip it,

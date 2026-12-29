@@ -2157,6 +2157,7 @@ mod tests {
 				voice_repo::Of::RustRound => ("borrowing:c1", ""),
 				voice_repo::Of::Interview => ("2026-w49:q1", ""),
 				voice_repo::Of::Day => ("2026-12-07", ""),
+				voice_repo::Of::Quickfire => ("2027-w02-react:q1", ""),
 				voice_repo::Of::Reflection
 				| voice_repo::Of::Jobs
 				| voice_repo::Of::Scene

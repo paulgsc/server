@@ -27,6 +27,7 @@ pub mod phrases;
 pub mod presence;
 pub mod previews;
 pub mod push;
+pub mod quickfire_sets;
 pub mod readiness;
 pub mod renders;
 pub mod routine;

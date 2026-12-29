@@ -325,14 +325,14 @@ async fn held_week(conn: &mut SqliteConnection, subject: &str, id: &str) -> Resu
 	Ok(week)
 }
 
-fn refused(err: RoundError, words: &'static str) -> FileHostError {
+pub(crate) fn refused(err: RoundError, words: &'static str) -> FileHostError {
 	match err {
 		RoundError::Rewritten => FileHostError::Conflict(words),
 		RoundError::Storage(err) => FileHostError::Sqlite(err),
 	}
 }
 
-const fn change_word(change: Change) -> (StatusCode, &'static str) {
+pub(crate) const fn change_word(change: Change) -> (StatusCode, &'static str) {
 	match change {
 		Change::Added => (StatusCode::CREATED, "added"),
 		Change::Unchanged => (StatusCode::OK, "unchanged"),

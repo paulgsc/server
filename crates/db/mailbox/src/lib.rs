@@ -870,8 +870,9 @@ pub struct Heard {
 /// (20261122004001 judged those that ran out before verdicts were). Only
 /// a note said for a kind a routine reads is one (`reflection`, `jobs`,
 /// `scene`, `studio`, `rust-round`, which a Rust Rounds tutor reads:
-/// paulgsc/some-ui#2237, RR6, and `interview`, which the interview week's
-/// routine reads: paulgsc/some-ui#2932, IW1), as the mailbox's `transcript` folder takes no
+/// paulgsc/some-ui#2237, RR6, `interview`, which the interview week's
+/// routine reads: paulgsc/some-ui#2932, IW1, and `quickfire`, which
+/// Quickfire's reads: paulgsc/some-ui#4472), as the mailbox's `transcript` folder takes no
 /// other `of`: a game bite leaves home only inside the weekly bundle
 /// (paulgsc/some-ui#2074, GWB8), and a soundbite, a grammar-lens take or a
 /// `LeetType` spoken answer never does, since no routine reads them
@@ -901,7 +902,7 @@ pub async fn unfiled_transcripts(conn: &mut SqliteConnection, subject: &str, lim
 		   FROM voice_transcript AS heard
 		   JOIN voice_note AS note ON note.subject_id = heard.subject_id AND note.note_id = heard.note_id
 		   WHERE heard.subject_id = ?1
-		     AND note.of_kind IN ('reflection', 'jobs', 'scene', 'studio', 'rust-round', 'interview')
+		     AND note.of_kind IN ('reflection', 'jobs', 'scene', 'studio', 'rust-round', 'interview', 'quickfire')
 		     AND ((heard.outcome = 'heard'
 		           AND trim(heard.text, char(9, 10, 11, 12, 13, 32, 133, 160, 5760, 8192, 8193, 8194, 8195, 8196, 8197, 8198, 8199, 8200, 8201, 8202, 8232, 8233, 8239, 8287, 12288)) <> '')
 		          OR ((heard.outcome = 'silent' OR (heard.outcome = 'heard' AND trim(heard.text, char(9, 10, 11, 12, 13, 32, 133, 160, 5760, 8192, 8193, 8194, 8195, 8196, 8197, 8198, 8199, 8200, 8201, 8202, 8232, 8233, 8239, 8287, 12288)) = ''))
@@ -1787,6 +1788,47 @@ pub async fn interview_essay_holders(conn: &mut SqliteConnection, week: &str) ->
 	Ok(holders)
 }
 
+/// What a Quickfire set's name starts with
+/// (`rust_round_repo::quickfire::MAILBOX_PREFIX`, paulgsc/some-ui#4472).
+const QUICKFIRE_PREFIX: &str = "quickfire-set-";
+
+/// The first name past every [`QUICKFIRE_PREFIX`] name: `.` is the character
+/// after `-`.
+const QUICKFIRE_PAST: &str = "quickfire-set.";
+
+/// The newest `limit` Quickfire sets `subject` holds.
+///
+/// Each a file under `quickfire-set-<week>-<topic>.json`, newest week first,
+/// then by topic; every one for a negative `limit`. A set is never revised,
+/// so each is one file. Whether the body says what its name does is the
+/// reader's to check.
+///
+/// It walks the primary key's range of set names backwards, so it reads no
+/// more sets than `limit`, however many `brief` holds.
+///
+/// # Errors
+/// Any `sqlx` failure.
+pub async fn quickfire_sets(conn: &mut SqliteConnection, subject: &str, limit: i64) -> Result<Vec<HeldWeek>, MailboxError> {
+	let mut sets = sqlx::query_as!(
+		HeldWeek,
+		r#"SELECT substr(name, length(?2) + 1, length(name) - length(?2) - 5) AS "id!: String", 1 AS "revision!: i64", sha256 AS "sha256!: String", pulled_at AS "pulled_at!: String", body AS "body!: Vec<u8>"
+		   FROM mailbox_item
+		   WHERE subject_id = ?1 AND folder = 'brief' AND name > ?2 AND name < ?3
+		     AND name GLOB ?2 || '[0-9][0-9][0-9][0-9]-w[0-9][0-9]-?*.json'
+		   ORDER BY name DESC
+		   LIMIT ?4"#,
+		subject,
+		QUICKFIRE_PREFIX,
+		QUICKFIRE_PAST,
+		limit
+	)
+	.fetch_all(&mut *conn)
+	.await?;
+	// The week is the id's first eight characters, which the `GLOB` holds.
+	sets.sort_by(|a, b| b.id.get(..8).cmp(&a.id.get(..8)).then_with(|| a.id.cmp(&b.id)));
+	Ok(sets)
+}
+
 /// One week home holds, whole.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WeekFile {
@@ -1797,7 +1839,7 @@ pub struct WeekFile {
 }
 
 /// `subject`'s week named `name` in `brief`, if home holds it: a week of
-/// Rust Rounds' or of mock interview's, by its whole name.
+/// Rust Rounds' or of mock interview's, or a Quickfire set, by its whole name.
 ///
 /// # Errors
 /// Any `sqlx` failure.

@@ -25,7 +25,8 @@
 //! A failure to reach or read the mailbox, or to write, ends the pass with
 //! what it kept so far, and the next pass tries again from the cursor. A file
 //! that does not check out (its bytes are not what the listing said, it is
-//! not JSON, or its name already holds other bytes) is refused and counted,
+//! not JSON, its name already holds other bytes, or it is a Jobs brief or a
+//! Quickfire set that does not read as one) is refused and counted,
 //! and the pass goes on: one bad file never holds back the days after it.
 //! A refused file that is the newest in its folder is asked for again each
 //! pass until a newer one is kept, since the cursor is the highest `seq` held.
@@ -115,6 +116,7 @@ use chrono::{DateTime, SecondsFormat, Utc};
 use leetype_log_repo::{Event, LogError, SessionEvents};
 use mailbox_kit::{Archive, Folder, Mailbox, MailboxError, MailboxTransport, Put, Restore, PAGE_LIMIT};
 use mailbox_repo::{Answer, ArchiveIn, Change, Heard, ItemIn};
+use rust_round_repo::quickfire;
 use serde::de::IgnoredAny;
 use sha2::{Digest, Sha256};
 use sqlx::SqlitePool;
@@ -641,11 +643,12 @@ pub async fn run_once<T: MailboxTransport>(
 		let call = super::index::put_call_index(db, mailbox, subject, &last_index.call, now, &mut outcome).await;
 		let rust = super::index::put_rust_index(db, mailbox, subject, deletion, &last_index.rust, now, &mut outcome).await;
 		let interview = super::index::put_interview_index(db, mailbox, subject, deletion, &last_index.interview, now, &mut outcome).await;
+		let quickfire = super::index::put_quickfire_index(db, mailbox, subject, &last_index.quickfire, now, &mut outcome).await;
 		let phones = super::index::put_phones_index(db, mailbox, subject, &last_index.phones, now, &mut outcome).await;
 		// What the mailbox last answered for each routine, so a put that did
 		// not reach it leaves that routine as it stood.
 		failure::open(Step::MailboxPutIndex, last_index.open());
-		jobs.and(reflections).and(call).and(rust).and(interview).and(phones)
+		jobs.and(reflections).and(call).and(rust).and(interview).and(quickfire).and(phones)
 	};
 	let asks = match archiving {
 		Some(archiving) if !outcome.no_account => answer_asks(db, archiving, subject, &mut outcome).await.inspect(|()| {
@@ -776,6 +779,13 @@ async fn read_one<T: MailboxTransport>(
 	// JOBMAIL-STEP).
 	if folder == Folder::Brief && jobs_repo::brief::is_brief_name(&item.name) && !jobs_repo::brief::reads(&item.name, &body) {
 		outcome.refused.push("not_a_brief");
+		return Ok(true);
+	}
+	// A Quickfire set is kept only if it reads as one under its own name, as
+	// home would serve what else it says, an answer included, to the phone
+	// (paulgsc/some-ui#4472).
+	if folder == Folder::Brief && item.name.starts_with(quickfire::MAILBOX_PREFIX) && !quickfire::read(&body).is_ok_and(|set| quickfire::mailbox_name(&set.id) == item.name) {
+		outcome.refused.push("not_a_set");
 		return Ok(true);
 	}
 	let kept = ItemIn {
@@ -3444,7 +3454,7 @@ mod tests {
 	/// kept before verdicts were (`old`) is answered too, with none stored.
 	#[tokio::test]
 	async fn a_note_of_every_kind_a_routine_reads_is_answered_though_nothing_was_heard() {
-		const READ: [&str; 6] = ["reflection", "jobs", "scene", "studio", "rust-round", "interview"];
+		const READ: [&str; 7] = ["reflection", "jobs", "scene", "studio", "rust-round", "interview", "quickfire"];
 		let (pool, fake) = (pool().await, Fake::default());
 		for of in READ.into_iter().chain(["soundbite", "lens", "leetype"]) {
 			for (how, outcome, verdict) in [
@@ -6632,6 +6642,91 @@ mod tests {
 		restarted.add(10, "rust-week-2026-w46.json", &week.to_string());
 		assert_eq!(pass_at(&pool, &restarted, "2026-11-16T10:00:00.000Z").await.unwrap().indexed, ["added"]);
 		assert_eq!(rust(&restarted), [put[1].clone()]);
+	}
+
+	/// A Quickfire set (paulgsc/some-ui#4472) that says more than the format
+	/// does, an answer say, or that is not the one its name says, is refused
+	/// and never kept; the one after it is.
+	#[tokio::test]
+	async fn a_quickfire_set_that_says_an_answer_is_never_kept() {
+		use crate::handlers::quickfire_sets::tests::set_body;
+		let (pool, fake) = (pool().await, Fake::default());
+		let mut told = set_body("2027-w02-react");
+		told["cards"][0]["answer"] = serde_json::json!("B");
+		fake.add(10, "quickfire-set-2027-w02-react.json", &told.to_string());
+		fake.add(11, "quickfire-set-2027-w02-rust.json", &set_body("2027-w02-nextjs").to_string());
+		fake.add(12, "quickfire-set-2027-w02-typescript.json", &set_body("2027-w02-typescript").to_string());
+		let outcome = pass_at(&pool, &fake, "2027-01-11T17:00:00.000Z").await.unwrap();
+		assert_eq!((outcome.kept, outcome.refused), (1, vec!["not_a_set", "not_a_set"]));
+		let held: Vec<String> = sqlx::query_scalar("SELECT name FROM mailbox_item").fetch_all(&pool).await.unwrap();
+		assert_eq!(held, ["quickfire-set-2027-w02-typescript.json"]);
+	}
+
+	/// Quickfire's index (paulgsc/some-ui#4472) holds each closed set's
+	/// record as its route answers it: none before `due`, once after it, and
+	/// again when a late pick changes it.
+	#[tokio::test]
+	async fn the_quickfire_index_puts_each_closed_sets_picks_and_takes() {
+		use crate::handlers::quickfire_sets::{reads_as_named, set_record, tests::set_body};
+		let (pool, fake) = (pool().await, Fake::default());
+		let puts = |fake: &Fake| -> Vec<serde_json::Value> {
+			let puts = fake.indexes.lock().unwrap();
+			puts
+				.iter()
+				.filter(|(name, _)| name.starts_with("index-quickfire-"))
+				.map(|(_, body)| serde_json::from_str(body).unwrap())
+				.collect()
+		};
+		for (seq, id) in [(10, "2027-w02-rust"), (11, "2027-w02-react"), (12, "2027-w03-react")] {
+			fake.add(seq, &rust_round_repo::quickfire::mailbox_name(id), &set_body(id).to_string());
+		}
+		pass_at(&pool, &fake, "2027-01-12T17:00:00.000Z").await.unwrap();
+		let pick = |choice: &str, at: &str| rust_round_repo::quickfire::Pick {
+			card: String::from("q1"),
+			choice: choice.to_owned(),
+			at: at.to_owned(),
+		};
+		let put = |pick| {
+			let pool = pool.clone();
+			async move {
+				let mut conn = pool.acquire().await.unwrap();
+				rust_round_repo::quickfire::put_pick(&mut conn, OWNER, "2027-w02-react", &pick, "2027-01-12T18:00:01.000Z")
+					.await
+					.unwrap();
+			}
+		};
+		put(pick("A", "2027-01-12T18:00:00.000Z")).await;
+		sqlx::query(
+			"INSERT INTO voice_note (subject_id, note_id, of_kind, of_ref, recorded_at, content_type, size, sha256, stored_at)
+			 VALUES (?1, 'why', 'quickfire', '2027-w02-react:q1', '2027-01-12T18:01:00.000Z', 'audio/webm', 1, 's', 'now')",
+		)
+		.bind(OWNER)
+		.execute(&pool)
+		.await
+		.unwrap();
+		pass_at(&pool, &fake, "2027-01-17T20:00:00.000Z").await.unwrap();
+		assert!(puts(&fake).is_empty(), "no set is due yet");
+
+		pass_at(&pool, &fake, "2027-01-18T08:15:00.000Z").await.unwrap();
+		pass_at(&pool, &fake, "2027-01-18T09:15:00.000Z").await.unwrap();
+		let first = puts(&fake);
+		assert_eq!(first.len(), 1, "once while nothing moves");
+		assert_eq!(
+			(&first[0]["routine"], &first[0]["asOf"]),
+			(&serde_json::json!("quickfire"), &serde_json::json!("2027-01-18T07:59:00.000Z"))
+		);
+		let sets: Vec<&serde_json::Value> = first[0]["sets"].as_array().unwrap().iter().map(|set| &set["set"]).collect();
+		assert_eq!(sets, ["2027-w02-react", "2027-w02-rust"], "the open week's is not there");
+		let set = reads_as_named("2027-w02-react", set_body("2027-w02-react").to_string().as_bytes()).unwrap();
+		let record = set_record(&mut pool.acquire().await.unwrap(), OWNER, set, "2027-01-18T08:15:00.000Z").await.unwrap();
+		assert_eq!(first[0]["sets"][0], serde_json::to_value(record).unwrap(), "as the route answers it");
+		assert_eq!(first[0]["sets"][0]["cards"][0]["takes"][0]["take"], serde_json::json!("why"));
+
+		put(pick("B", "2027-01-18T10:00:00.000Z")).await;
+		pass_at(&pool, &fake, "2027-01-18T10:15:00.000Z").await.unwrap();
+		let again = puts(&fake);
+		assert_eq!(again.len(), 2, "a late pick is put");
+		assert_eq!(again[1]["sets"][0]["cards"][0]["pick"]["choice"], serde_json::json!("B"));
 	}
 
 	/// IW4 (paulgsc/some-ui#2935): an interview week is put as Rust Rounds'

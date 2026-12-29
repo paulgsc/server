@@ -35,7 +35,7 @@ pub const PASS_ERROR_CLASSES: [&str; 10] = [
 
 /// Every value `mailbox_poll_items_refused_total`'s `why` label can take: see
 /// `mailbox::pass::Outcome::refused`.
-pub const REFUSALS: [&str; 9] = [
+pub const REFUSALS: [&str; 10] = [
 	"mismatch",
 	"bad_name",
 	"not_json",
@@ -45,6 +45,7 @@ pub const REFUSALS: [&str; 9] = [
 	"too_big",
 	"not_an_outcome",
 	"not_a_brief",
+	"not_a_set",
 ];
 
 /// Every value `mailbox_poll_items_handed_total`'s `answer` label can take:

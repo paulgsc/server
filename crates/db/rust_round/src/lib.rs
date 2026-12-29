@@ -48,12 +48,17 @@
 //!   paulgsc/some-ui#3250): [`work_span`] keeps each span's start and close,
 //!   one span open at a time, append-only and the subject's
 //!   (`migrations/20261119000200_create_rust_work_span_event.up.sql`).
+//! - **What the owner picked in Quickfire** (paulgsc/some-ui#4472):
+//!   [`quickfire`] reads a topic's weekly set and keeps each pick on it,
+//!   append-only and the subject's
+//!   (`migrations/20261229000100_create_quickfire_pick.up.sql`).
 
 pub mod draft;
 pub mod essay;
 pub mod essay_video;
 pub mod interview;
 pub mod log;
+pub mod quickfire;
 pub mod revision;
 pub mod round;
 pub mod sent;
