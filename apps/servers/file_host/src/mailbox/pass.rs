@@ -1331,6 +1331,7 @@ async fn archive_old<T: MailboxTransport>(
 		// Paged, so files that stay live at the head (each counted below)
 		// never hold back the old ones behind them.
 		let mut after = 0;
+		let mut finished = false;
 		for _ in 0..PAGES_PER_PASS {
 			let items = archiving.mailbox.list(folder, after, PAGE_LIMIT).await.map_err(Failure::Mailbox)?;
 			let full = items.len() >= PAGE_LIMIT as usize;
@@ -1353,10 +1354,12 @@ async fn archive_old<T: MailboxTransport>(
 				}
 			}
 			if young || !full {
+				finished = true;
 				break;
 			}
 		}
-		if matches!(folder, Folder::QuickfireKey) {
+		// Only a walk that reached the end: one that broke off starts again.
+		if finished && matches!(folder, Folder::QuickfireKey) {
 			let mut conn = db.acquire().await.map_err(Failure::Storage)?;
 			let left = mailbox_repo::quickfire_keys_due(&mut conn, subject, &cutoff).await.map_err(storage)?;
 			*walked(keys_walked) = left;
@@ -6854,6 +6857,29 @@ mod tests {
 		assert_eq!((idle.archived.len(), seen.len()), (0, 27), "{seen:?}");
 		set_with_key(&pool, &vault, 4, "2026-w21-react", OLD, false).await;
 		assert_eq!(asked(&pool, &vault, "2026-10-23T17:00:00.000Z").await.0.archived, ["held", "archived"]);
+	}
+
+	/// A walk that breaks off is not remembered: the next pass lists the
+	/// folder again for the keys behind where it stopped, whether an ask
+	/// failed or the pass had archived its most.
+	#[tokio::test]
+	async fn a_walk_of_the_keys_that_breaks_off_is_walked_again() {
+		let (pool, vault) = (pool().await, Vault::default());
+		set_with_key(&pool, &vault, 1, "2026-w20-react", OLD, false).await;
+		set_with_key(&pool, &vault, 2, "2026-w20-rust", OLD, false).await;
+		*vault.deletes_reach.lock().unwrap() = Some(Reach::Never);
+		assert!(vault_pass_at(&pool, &vault, "2026-10-23T15:00:00.000Z").await.is_err());
+		*vault.deletes_reach.lock().unwrap() = None;
+		let (next, _) = asked(&pool, &vault, "2026-10-23T16:00:00.000Z").await;
+		assert_eq!(next.archived, ["archived", "archived"], "the one whose ask failed, then the one behind it");
+
+		for seq in 0..21 {
+			let id = ["2026-w", &(21 + seq).to_string(), "-react"].concat();
+			set_with_key(&pool, &vault, 10 + seq, &id, OLD, false).await;
+		}
+		assert_eq!(asked(&pool, &vault, "2026-10-23T17:00:00.000Z").await.0.archived.len(), 20);
+		assert_eq!(asked(&pool, &vault, "2026-10-23T18:00:00.000Z").await.0.archived.len(), 1);
+		assert_eq!(asked(&pool, &vault, "2026-10-23T19:00:00.000Z").await.1.len(), 27);
 	}
 
 	/// A key stored whose ask heard no answer is asked for again by name,
