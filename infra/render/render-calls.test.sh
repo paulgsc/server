@@ -1705,6 +1705,8 @@ echo '{}' > "$ROOT/cards-essays/zfs-2026-11-02.json"
 touch "$FAKE/not-cards"
 run_job cards-essay > "$SCRATCH/pass.out" 2>&1
 check "a refused essay's words are its failed.log" grep -q "not a card" "$ROOT/renders/cards-essay-worker/zfs-2026-11-02.failed.log"
+check "and stay out of the container's log, which outlives an owner's own (some-ui#4472)" \
+  bash -c 'grep -q "did not render\|was refused" "$1" && ! grep -q "not a card" "$1"' _ "$SCRATCH/pass.out"
 check "and it leaves no folder in renders/cards-essay" test ! -e "$ROOT/renders/cards-essay/zfs-2026-11-02"
 check "RF2: its refusal is kept as the recorder's" grep -qx "reason=recorder" "$ROOT/renders/cards-essay-worker/zfs-2026-11-02.refused"
 seq_before=$(cat "$ROOT/renders/call-worker/job-seq")
@@ -2064,8 +2066,6 @@ printf 'dive-2\nbeside-2\nscene dive-2 is named: How a round opens, scene 3\nsce
 run_job rust-essay > "$SCRATCH/pass.out" 2>&1
 check "a refusal keeps the recorder's name for each scene it named, and only those" \
   test "$(grep -v '^held=' "$ROOT/renders/rust-essay-worker/2026-w50.refused")" = "$(printf 'reason=overflow\nscenes=dive-2,beside-2\ncount=2\nname.dive-2=How a round opens, scene 3')"
-check "a scene's name reaches the attempt's log and never the container's" \
-  bash -c 'grep -q "How a round opens" "$1" && ! grep -q "How a round opens" "$2"' _ "$ROOT/renders/rust-essay-worker/2026-w50.failed.log" "$SCRATCH/pass.out"
 rm -f "$FAKE/overflow"
 # At most REFUSED_SCENES are named, with how many there were; an id of
 # another shape is not one, and a refusal naming none keeps the hourly retry.

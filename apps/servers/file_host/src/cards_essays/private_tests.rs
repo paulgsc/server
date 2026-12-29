@@ -151,3 +151,22 @@ async fn no_log_line_of_a_recheck_or_the_metrics_carries_what_an_owners_essay_sa
 	assert!(lines.iter().any(|line| line.contains("the capture reads")), "{lines:#?}");
 	assert!(!lines.iter().any(|line| line.contains(TITLE) || line.contains(PICKED)), "{lines:#?}");
 }
+
+/// What the render lane holds is on every phone's board, but another
+/// account's own essay, or its thumbnail, is on none but its owner's; and one
+/// no account holds any more is on none.
+#[tokio::test]
+async fn an_owners_essay_rendering_now_is_on_no_other_accounts_board() {
+	let (pool, dir) = (homes_two_essays().await, tempfile::tempdir().unwrap());
+	let folders = again(dir.path()).folders;
+	for (subject, own) in [("me", true), ("them", false), ("no-such-account", false)] {
+		for (key, shown) in [(OWN, own), (PUBLIC, true), ("quickfire-2027-w01-2027-01-11", false)] {
+			for (kind, prefix) in [("cards-essay", ""), ("asset", "thumbnail-cards-essay-")] {
+				let state = ["id=1\nkind=", kind, "\nkey=", prefix, key, "\nstate=rendering\nsince=1800299000\nstate_since=1800299000\nyields=0\n"].concat();
+				write(&folders.lane.join("job.state"), &state);
+				let now = renders::read(&pool, &folders, subject, NOW).await.unwrap().now;
+				assert_eq!(now.is_some(), shown, "{kind} {key}: {subject}");
+			}
+		}
+	}
+}

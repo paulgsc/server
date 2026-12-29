@@ -44,8 +44,9 @@ WHERE item.subject_id = account.subject_id
 -- Every essay home holds, with whose it is (`subject_id` NULL for a public
 -- one): the one rule every reader goes through (`cards_essay_repo`).
 -- The drive keys an essay's files by its key alone, so a key is one essay's:
--- the one that came first. A public essay's key is never an owner's, and one
--- more than one account holds is none of theirs.
+-- the one that came first. A public essay's key is never an owner's, and of
+-- two accounts that hold one, it is the one's whose file home had first (home's
+-- mailbox can be pointed at another account).
 CREATE VIEW cards_essay_held AS
 SELECT essay_key, day, taken_at, body, NULL AS subject_id, NULL AS item_name
 FROM cards_essay
@@ -55,7 +56,7 @@ FROM cards_essay_own AS own
 WHERE NOT EXISTS (SELECT 1 FROM cards_essay AS public WHERE public.essay_key = own.essay_key)
   AND NOT EXISTS (
     SELECT 1 FROM cards_essay_own AS other
-    WHERE other.item_name = own.item_name AND other.subject_id <> own.subject_id
+    WHERE other.item_name = own.item_name AND (other.taken_at, other.subject_id) < (own.taken_at, own.subject_id)
   );
 
 -- The other half of "first": no public essay is kept under a key an account's

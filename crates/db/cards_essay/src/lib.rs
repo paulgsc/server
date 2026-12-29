@@ -182,8 +182,7 @@ pub async fn holds_live(conn: &mut SqliteConnection, key: &str) -> Result<bool, 
 	Ok(holds(conn, Reader::Home, key).await? && !is_gone(conn, key).await?)
 }
 
-/// Whether `key` is an essay's, whoever may read it, one two accounts hold
-/// included: another that comes under it is never made.
+/// Whether `key` is an essay's, whoever may read it: another that comes under it is never made.
 ///
 /// # Errors
 /// A storage failure.
@@ -568,9 +567,9 @@ mod tests {
 		.unwrap();
 	}
 
-	/// An essay from a mailbox is read by its account and home alone, by none
-	/// once two accounts hold it, and by no one once its account is gone,
-	/// when its body, link and receipt are gone too. `cards_essay` never has
+	/// An essay from a mailbox is read by its account and home alone, a second
+	/// account that comes to hold it included, and by no one once its account
+	/// is gone, when its body, link and receipt are gone too. `cards_essay` never has
 	/// a row of it, so a binary that reads that table alone never shows it.
 	#[tokio::test]
 	async fn a_private_essay_is_its_accounts_alone_and_leaves_whole_with_it() {
@@ -601,10 +600,9 @@ mod tests {
 		}
 
 		file(&mut conn, "b", &item_name(KEY), week.as_bytes()).await;
-		for reader in [Reader::Home, Reader::Account("a"), Reader::Account("b")] {
-			assert!(!holds(&mut conn, reader, KEY).await.unwrap(), "two hold it: {reader:?}");
-		}
-		assert!(is_taken(&mut conn, KEY).await.unwrap(), "and its key is still taken");
+		assert_eq!(find(&mut conn, Reader::Home, KEY).await.unwrap().unwrap().owner.as_deref(), Some("a"), "the first keeps it");
+		assert!(holds(&mut conn, Reader::Account("a"), KEY).await.unwrap());
+		assert!(!holds(&mut conn, Reader::Account("b"), KEY).await.unwrap(), "though they hold the file too");
 		sqlx::query("DELETE FROM account WHERE subject_id = 'b'").execute(&mut *conn).await.unwrap();
 		assert!(holds(&mut conn, Reader::Account("a"), KEY).await.unwrap());
 
