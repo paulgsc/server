@@ -29,6 +29,10 @@
 
 /// This build's contract epoch. See the module doc for when it moves.
 ///
+/// 59 came with no route change: `PUT /voice-notes/:id` takes a note said for
+/// `jobs-answer`, which it refused (paulgsc/some-ui#4552). A phone sends again
+/// a note this home refused once this number moves.
+///
 /// 58 came with no route change: `PUT /phone/running` takes `oldest`, which it
 /// refused the whole report for (paulgsc/some-ui#4582). A phone asks for this
 /// number before it sends one.
@@ -37,7 +41,7 @@
 /// fraction of a millisecond, which it refused. A phone sends again what this
 /// home refused once this number moves, not once home is released (paulgsc/some-ui
 /// `apps/www/src/lib/home-link/sent.ts`, RFA1).
-pub const CONTRACT_EPOCH: u32 = 58;
+pub const CONTRACT_EPOCH: u32 = 59;
 
 /// The lowest epoch this build still serves. Raised when a client-breaking
 /// route change lands; at most [`CONTRACT_EPOCH`].

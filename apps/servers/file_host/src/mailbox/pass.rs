@@ -3684,7 +3684,7 @@ mod tests {
 	async fn a_note_of_every_kind_a_routine_reads_is_answered_though_nothing_was_heard() {
 		const READ: [&str; 7] = ["reflection", "jobs", "scene", "studio", "rust-round", "interview", "quickfire"];
 		let (pool, fake) = (pool().await, Fake::default());
-		for of in READ.into_iter().chain(["soundbite", "lens", "leetype"]) {
+		for of in READ.into_iter().chain(["soundbite", "lens", "leetype", "jobs-answer"]) {
 			for (how, outcome, verdict) in [
 				("silent", "silent", Some("nothing_said")),
 				("old", "silent", None),
