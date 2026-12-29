@@ -20,8 +20,9 @@
 //! - **One row per distinct program** (`rust_round_source`), stored with the
 //!   round or the week ([`queue_week`], RR12) that first holds it, in the
 //!   same transaction. A `/2` week's academy starters (RR25) are programs
-//!   too, queued after its tickets'. It is the recording pass's queue, in the order
-//!   programs arrived.
+//!   too, queued after its tickets'. A week's program in another language
+//!   than Rust ([`week::Language`]) has no row: it stays in the week alone.
+//!   It is the recording pass's queue, in the order programs arrived.
 //! - **Runs are keyed to the bytes and the toolchain** (EX2, RX4):
 //!   `rust_round_run` holds one row per program and toolchain, written only
 //!   by [`keep_run`].
@@ -290,20 +291,26 @@ async fn queue(conn: &mut SqliteConnection, source: &str, now: &str) -> Result<u
 /// once. Its key (`week::academy_key`) is what the week's read names it by,
 /// never stored.
 ///
+/// Only Rust is queued ([`week::Language::is_recorded`],
+/// paulgsc/some-ui#4475): a program or starter in another language is kept in
+/// the week and never reaches the runner.
+///
 /// Idempotent: queueing a week again writes nothing for a program home
 /// holds, so the mailbox pass queues every held week again once per process
 /// (`file_host`'s `mailbox::pass::queue_held_weeks`), and a week kept while
 /// home could not read it (by a build older than its schema) has its programs
 /// queued by the first pass after the upgrade. Returns the rows written, 0
-/// for a week whose every program home holds.
+/// for a week whose every Rust program home holds.
 ///
 /// # Errors
 /// Any `sqlx` failure.
 pub async fn queue_week(conn: &mut SqliteConnection, week: &week::Week, now: &str) -> Result<u64, sqlx::Error> {
-	let starters = week.academy.iter().map(|starter| &starter.source);
+	let starters = week.academy.iter().map(|starter| (starter.language, &starter.source));
 	let mut written = 0;
-	for source in week.programs.iter().map(|program| &program.source).chain(starters) {
-		written += queue(conn, source, now).await?;
+	for (language, source) in week.programs.iter().map(|program| (program.language, &program.source)).chain(starters) {
+		if language.is_recorded() {
+			written += queue(conn, source, now).await?;
+		}
 	}
 	Ok(written)
 }
@@ -727,5 +734,47 @@ mod tests {
 			.await
 			.unwrap();
 		assert_eq!(queued, ["2026-11-16T08:00:00.000Z"; 2], "the first queueing stands");
+	}
+
+	/// paulgsc/some-ui#4475: a week's TypeScript ticket and a TypeScript
+	/// starter between two Rust ones are not queued; the Rust ones are, in
+	/// order. The same week with no `language` queues every program.
+	#[tokio::test]
+	async fn a_week_queues_only_its_rust_programs() {
+		let mut held = json!({ "schema": "some-ui.rust-week/2", "id": "2026-w47", "tickets": [
+			{ "id": "TB-101", "program": "fn main() {}\n", "academy": [
+				{ "starter": "fn main() { 11; }\n" },
+				{ "starter": "let a = 12;\n", "language": "typescript" },
+				{ "starter": "fn main() { 13; }\n", "language": "rust" },
+			] },
+			{ "id": "TB-102", "program": "let b = 2;\n", "language": "typescript", "academy": [{ "starter": "fn main() { 21; }\n" }] },
+		] });
+		let queued = |held: String| async move {
+			let pool = pool().await;
+			let read = week::read(held.as_bytes()).unwrap();
+			let mut conn = pool.acquire().await.unwrap();
+			let written = queue_week(&mut conn, &read, "2026-11-16T08:00:00.000Z").await.unwrap();
+			let sources: Vec<String> = sqlx::query_scalar("SELECT source FROM rust_round_source ORDER BY seq").fetch_all(&mut *conn).await.unwrap();
+			assert_eq!(written, u64::try_from(sources.len()).unwrap());
+			sources
+		};
+		assert_eq!(
+			queued(held.to_string()).await,
+			["fn main() {}\n", "fn main() { 11; }\n", "fn main() { 13; }\n", "fn main() { 21; }\n"]
+		);
+
+		held["tickets"][1].as_object_mut().unwrap().remove("language");
+		held["tickets"][0]["academy"][1].as_object_mut().unwrap().remove("language");
+		assert_eq!(
+			queued(held.to_string()).await,
+			[
+				"fn main() {}\n",
+				"let b = 2;\n",
+				"fn main() { 11; }\n",
+				"let a = 12;\n",
+				"fn main() { 13; }\n",
+				"fn main() { 21; }\n"
+			]
+		);
 	}
 }

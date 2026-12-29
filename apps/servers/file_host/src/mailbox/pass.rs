@@ -1483,8 +1483,9 @@ async fn cursor(db: &SqlitePool, subject: &str, folder: Folder) -> Result<i64, s
 /// (`voice_repo::on_drive`, paulgsc/some-ui#2401). A week of Rust Rounds,
 /// new in `brief` as `rust-week-<id>.json` (`some-ui.rust-week/1` or `/2`,
 /// paulgsc/some-ui#2687, #3249), has each ticket's program and each academy
-/// starter queued for the recorder
-/// in the same transaction (`rust_round_repo::queue_week`). So does a
+/// starter that is Rust queued for the recorder in the same transaction
+/// (`rust_round_repo::queue_week`; one in another language is only kept,
+/// paulgsc/some-ui#4475). So does a
 /// revision of a week, `rust-week-<id>-r<N>.json` carrying the same `id`
 /// (RR34, C2564): it is kept beside the revisions before it, and the newest
 /// that reads and follows the week as it stood (C2565) is the week from then

@@ -1,6 +1,6 @@
 //! What home reads of a week of Rust Rounds: the least it needs to keep it
-//! and to record its programs (paulgsc/some-ui#2687, RR12; `/2`: #3249 RR25,
-//! #3257 RR29).
+//! and to record its Rust programs (paulgsc/some-ui#2687, RR12; `/2`: #3249
+//! RR25, #3257 RR29).
 //!
 //! The format is paulgsc/some-ui's `some-ui.rust-week/1` and `/2`
 //! (`packages/ui/rust-rounds/src/lib/formats/week.ts`, RR11), and the
@@ -13,16 +13,21 @@
 //!   encoding and that it is one JSON object;
 //! - its `schema` tag, [`WEEK_SCHEMA`] or [`WEEK_SCHEMA_V2`];
 //! - its `id`, the ISO week it opens (`2026-w46`), which names it for good;
-//! - its tickets' ids and every ticket's `program`, the bytes it records;
+//! - its tickets' ids and every ticket's `program`, the bytes it records when
+//!   they are Rust;
+//! - in a `/2` week, the `language` of a ticket's `program` and of an
+//!   exercise's `starter` ([`Language`], paulgsc/some-ui#4475): Rust when it
+//!   says none. A program in another language is still required, kept and
+//!   served, and home never records it;
 //! - how many speak-to points each ticket has (RR24, paulgsc/some-ui#3248),
 //!   so a take of one point can be checked against them: `speakTo`'s length
 //!   in a `/1` week, `forks`' in a `/2` week, where fork n is point n
 //!   ([`points_field`]). The points' words are never read here;
 //! - in a `/2` week, each ticket's `academy`: 1 to [`ACADEMY_MAX`] items,
 //!   each item's `kind` ([`AcademyKind`], RR38 paulgsc/some-ui#4060, C2551),
-//!   and each exercise's `starter`, which it records too, under
-//!   [`academy_key`] (`TB-101/academy/1`), by the item's place among all
-//!   the academy's items;
+//!   and each exercise's `starter`, which it records too when it is Rust,
+//!   under [`academy_key`] (`TB-101/academy/1`), by the item's place among
+//!   all the academy's items;
 //! - its `opening`, when it carries one (paulgsc/some-ui#3269, C736): the
 //!   standing set's `version` and how many questions it asks, 1 to
 //!   [`OPENING_MOST`], so a take of an answer can be checked against them
@@ -35,7 +40,7 @@
 //! Anything else (the company, the story, the speak-to points' words or
 //! forks, an exercise's prose and `expect`, the tutor's guess) is kept as it
 //! came and never read here. A `/1` week reads exactly as it did before `/2`:
-//! an `academy` on one of its tickets is not read.
+//! an `academy` or a `language` on one of its tickets is not read.
 
 use crate::round::Problem;
 use serde_json::Value;
@@ -75,7 +80,7 @@ pub const WEEK_CEILING: usize = crate::round::ROUND_CEILING;
 /// anyway does not read, so it is kept and the week stands as the revision
 /// before it (`mailbox_repo::current_revisions`).
 ///
-/// Each program a week holds still goes to the runner alone, one request
+/// Each Rust program a week holds still goes to the runner alone, one request
 /// each, under the runner's own `REQUEST_CEILING` (64 KiB,
 /// `rust_rounds_wire::protocol`), which this does not change: a starter
 /// past it is kept, and recorded as `refused`, `too-large`, as any program
@@ -87,11 +92,12 @@ pub const ACADEMY_MAX: usize = 8;
 
 /// What an academy item is, by its `kind` (RR38, paulgsc/some-ui#4060,
 /// C2551 item 5): one family of items, of which only an exercise holds a
-/// program for home to record.
+/// program.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AcademyKind {
 	/// An exercise, with no `kind` (as every item was before RR38) or
-	/// `"starter"`: it must hold its `starter`, which home records.
+	/// `"starter"`: it must hold its `starter`, which home records when it
+	/// is Rust ([`Language`]).
 	Starter,
 	/// `"tour"` or `"whatIf"`: prose and a patch the phone shows. It holds
 	/// no starter, and home records nothing of it.
@@ -109,6 +115,42 @@ impl AcademyKind {
 				_ => None,
 			},
 			Some(_) => None,
+		}
+	}
+}
+
+/// What a ticket's `program` or an exercise's `starter` is written in, by the
+/// `language` beside it in a `/2` week (paulgsc/some-ui#4475).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Language {
+	/// No `language` (as every program was before) or `"rust"`: home records it.
+	Rust,
+	/// `"typescript"`: kept and served as the week holds it, never recorded.
+	TypeScript,
+}
+
+impl Language {
+	/// The language `holder` (a ticket or an academy item) says its program
+	/// is in, or `None` for any `language` but those.
+	fn of(holder: &Value) -> Option<Self> {
+		match holder.get("language") {
+			None => Some(Self::Rust),
+			Some(Value::String(language)) => match language.as_str() {
+				"rust" => Some(Self::Rust),
+				"typescript" => Some(Self::TypeScript),
+				_ => None,
+			},
+			Some(_) => None,
+		}
+	}
+
+	/// Whether home queues a program in this language for the recorder, and
+	/// so may hold runs of it: only Rust, the one language the runner takes.
+	#[must_use]
+	pub const fn is_recorded(self) -> bool {
+		match self {
+			Self::Rust => true,
+			Self::TypeScript => false,
 		}
 	}
 }
@@ -133,7 +175,9 @@ pub struct OpeningSet {
 pub struct TicketProgram {
 	/// The ticket's key, like `QM-311`.
 	pub ticket: String,
-	/// `main.rs`, exactly.
+	/// What `source` is written in.
+	pub language: Language,
+	/// The program (`main.rs`, for Rust), exactly.
 	pub source: String,
 	/// How many speak-to points the ticket has; 0 when it lists none, so no
 	/// take of a point can name one of its points.
@@ -149,7 +193,9 @@ pub struct Starter {
 	pub ticket: String,
 	/// Its place in that academy, from 1.
 	pub exercise: usize,
-	/// `main.rs`, exactly.
+	/// What `source` is written in.
+	pub language: Language,
+	/// The starter (`main.rs`, for Rust), exactly.
 	pub source: String,
 }
 
@@ -260,6 +306,9 @@ pub fn academy_key(ticket: &str, exercise: usize) -> String {
 	String::from(ticket) + "/academy/" + &exercise.to_string()
 }
 
+/// What is wrong with a `language` [`Language`] does not read.
+const LANGUAGE_WHY: &str = "must be rust or typescript";
+
 /// Which format a week says it is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Schema {
@@ -286,7 +335,8 @@ fn points_field(schema: Option<Schema>) -> &'static str {
 /// unknown) week past [`WEEK_CEILING`]; not UTF-8 or not one JSON object; a
 /// missing or other `schema`; an `id` that is not an ISO week; no
 /// `tickets`; a ticket whose id is not a key or is used twice, or that has
-/// no `program`; in a `/2` week, a ticket whose `academy` does not hold 1 to
+/// no `program`; in a `/2` week, a ticket or an exercise whose `language` is
+/// not one [`Language`] reads, a ticket whose `academy` does not hold 1 to
 /// [`ACADEMY_MAX`] items, an item whose `kind` is not one [`AcademyKind`]
 /// reads, or an exercise with no `starter`; an `opening`
 /// whose `version` is not a whole number from 1 or whose `exchanges` do not
@@ -334,12 +384,19 @@ pub fn read(body: &[u8]) -> Result<Week, Vec<Problem>> {
 					problems.push((at(".id"), "is used by an earlier ticket"));
 					continue;
 				}
+				// A `/1` week has no `language`: every program is Rust.
+				let language = if schema == Some(Schema::V2) { Language::of(ticket) } else { Some(Language::Rust) };
+				let Some(language) = language else {
+					problems.push((at(".language"), LANGUAGE_WHY));
+					continue;
+				};
 				let Some(source) = ticket.get("program").and_then(Value::as_str) else {
 					problems.push((at(".program"), "must be the program, as text"));
 					continue;
 				};
 				programs.push(TicketProgram {
 					ticket: key.to_owned(),
+					language,
 					source: source.to_owned(),
 					points: ticket.get(points_field(schema)).and_then(Value::as_array).map_or(0, Vec::len),
 				});
@@ -421,6 +478,10 @@ fn read_academy(ticket: &Value, key: &str, at: &impl Fn(&str) -> String, academy
 				continue;
 			}
 		}
+		let Some(language) = Language::of(exercise) else {
+			problems.push((at(&(String::from(".academy[") + &index.to_string() + "].language")), LANGUAGE_WHY));
+			continue;
+		};
 		let Some(source) = exercise.get("starter").and_then(Value::as_str) else {
 			problems.push((at(&(String::from(".academy[") + &index.to_string() + "].starter")), "must be the starter, as text"));
 			continue;
@@ -429,6 +490,7 @@ fn read_academy(ticket: &Value, key: &str, at: &impl Fn(&str) -> String, academy
 			key: academy_key(key, index + 1),
 			ticket: key.to_owned(),
 			exercise: index + 1,
+			language,
 			source: source.to_owned(),
 		});
 	}
@@ -464,7 +526,8 @@ pub fn is_ticket_key(key: &str) -> bool {
 #[cfg(test)]
 mod tests {
 	use super::{
-		academy_key, follows, is_ticket_key, is_week_id, mailbox_name, parse_name, read, revision_name, OpeningSet, Starter, TicketProgram, WEEK_CEILING, WEEK_V2_CEILING,
+		academy_key, follows, is_ticket_key, is_week_id, mailbox_name, parse_name, read, revision_name, Language, OpeningSet, Starter, TicketProgram, WEEK_CEILING,
+		WEEK_V2_CEILING,
 	};
 	use serde_json::{json, Value};
 
@@ -592,11 +655,13 @@ mod tests {
 			vec![
 				TicketProgram {
 					ticket: String::from("QM-311"),
+					language: Language::Rust,
 					source: String::from("fn main() {}\n"),
 					points: 2,
 				},
 				TicketProgram {
 					ticket: String::from("QM-312"),
+					language: Language::Rust,
 					source: String::from("fn main() { x }\n"),
 					points: 0,
 				},
@@ -643,6 +708,7 @@ mod tests {
 				key: String::from("TB-101/academy/3"),
 				ticket: String::from("TB-101"),
 				exercise: 3,
+				language: Language::Rust,
 				source: file["tickets"][0]["academy"][2]["starter"].as_str().unwrap().to_owned(),
 			}
 		);
@@ -707,6 +773,64 @@ mod tests {
 		file["tickets"][2]["academy"] = json!([{ "kind": "starter" }]);
 		let fields: Vec<String> = super::read(file.to_string().as_bytes()).unwrap_err().into_iter().map(|(field, _)| field).collect();
 		assert_eq!(fields, ["tickets[0].academy[1].kind", "tickets[1].academy[0].kind", "tickets[2].academy[0].starter"]);
+	}
+
+	/// paulgsc/some-ui#4475: a ticket's program and an exercise's starter are
+	/// Rust unless their `language` says TypeScript, each by its own field,
+	/// and a starter keeps its key by its place whatever its language.
+	#[test]
+	fn a_program_is_rust_unless_its_language_says_otherwise() {
+		let mut file = tallowbrook();
+		file["tickets"][0]["language"] = json!("rust");
+		file["tickets"][0]["academy"][1]["language"] = json!("typescript");
+		file["tickets"][1]["language"] = json!("typescript");
+		let read = read(file.to_string().as_bytes()).unwrap();
+		let tickets: Vec<(&str, Language, usize)> = read.programs.iter().map(|program| (program.ticket.as_str(), program.language, program.points)).collect();
+		assert_eq!(tickets, [("TB-101", Language::Rust, 2), ("TB-102", Language::TypeScript, 1), ("TB-103", Language::Rust, 1)]);
+		assert_eq!(read.programs[1].source, file["tickets"][1]["program"].as_str().unwrap(), "read as it came");
+		let starters: Vec<(&str, Language)> = read.academy.iter().map(|starter| (starter.key.as_str(), starter.language)).collect();
+		assert_eq!(
+			starters,
+			[
+				("TB-101/academy/1", Language::Rust),
+				("TB-101/academy/2", Language::TypeScript),
+				("TB-101/academy/3", Language::Rust),
+				("TB-102/academy/1", Language::Rust),
+				("TB-103/academy/1", Language::Rust),
+			],
+			"a starter's language is its own, not its ticket's"
+		);
+	}
+
+	/// Any other `language` is refused at its field, and a TypeScript program
+	/// or starter must still be there. A tour's `language` is not read.
+	#[test]
+	fn an_unknown_language_is_refused_at_its_field() {
+		let fields = |file: &Value| -> Vec<String> { read(file.to_string().as_bytes()).unwrap_err().into_iter().map(|(field, _)| field).collect() };
+		for unknown in [json!("python"), json!("TypeScript"), json!(""), json!(null), json!(7)] {
+			let mut file = tallowbrook();
+			file["tickets"][1]["language"] = unknown.clone();
+			file["tickets"][0]["academy"][2]["language"] = unknown.clone();
+			assert_eq!(fields(&file), ["tickets[0].academy[2].language", "tickets[1].language"], "{unknown}");
+		}
+		let mut file = tallowbrook();
+		file["tickets"][0]["academy"][0] = json!({ "kind": "starter", "language": "typescript" });
+		file["tickets"][1]["language"] = json!("typescript");
+		file["tickets"][1].as_object_mut().unwrap().remove("program");
+		assert_eq!(fields(&file), ["tickets[0].academy[0].starter", "tickets[1].program"]);
+		let mut file = tallowbrook();
+		file["tickets"][0]["academy"][0] = json!({ "kind": "tour", "language": "python" });
+		assert!(read(file.to_string().as_bytes()).is_ok());
+	}
+
+	/// A `/1` week has no `language`: one it carries is not read, and its
+	/// programs are Rust.
+	#[test]
+	fn a_v1_week_reads_no_language() {
+		for language in ["typescript", "python"] {
+			let body = week(&json!([{ "id": "QM-311", "program": "fn main() {}\n", "language": language }]));
+			assert_eq!(read(&body).unwrap().programs[0].language, Language::Rust, "{language}");
+		}
 	}
 
 	/// A `/2` ticket's points are its forks (fork n is point n); a `speakTo`

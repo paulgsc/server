@@ -36,6 +36,7 @@ use axum::{
 	Json,
 };
 use chrono::{SecondsFormat, Utc};
+use rust_round_repo::week::Language;
 use rust_round_repo::{content_hash, Change, RoundEntry, RoundError, StoredRun, LIST_LIMIT, REWRITTEN};
 use serde::Serialize;
 use serde_json::value::RawValue;
@@ -245,10 +246,11 @@ pub(crate) struct WeekWithRuns {
 pub(crate) struct TicketRuns {
 	/// The ticket's key, `QM-311`.
 	pub ticket: String,
-	/// The hex SHA-256 of the program as the runner is sent it.
+	/// The hex SHA-256 of the program's bytes, as the runner is sent them.
 	pub source_hash: String,
 	/// Every run kept for these bytes, under any toolchain, in the order
-	/// kept; empty until the pass records it.
+	/// kept; empty until the pass records it, and always for one that is not
+	/// Rust.
 	pub runs: Vec<RunKept>,
 }
 
@@ -263,10 +265,11 @@ pub(crate) struct StarterRuns {
 	pub ticket: String,
 	/// Its place in that academy, from 1.
 	pub exercise: usize,
-	/// The hex SHA-256 of the starter as the runner is sent it.
+	/// The hex SHA-256 of the starter's bytes, as the runner is sent them.
 	pub source_hash: String,
 	/// Every run kept for these bytes, under any toolchain, in the order
-	/// kept; empty until the pass records it.
+	/// kept; empty until the pass records it, and always for one that is not
+	/// Rust.
 	pub runs: Vec<RunKept>,
 }
 
@@ -358,8 +361,10 @@ pub(crate) async fn current_week(
 /// `GET /rust-weeks/:id`: the week as home keeps it, and every run kept
 /// for each of its programs.
 ///
-/// Each ticket's program and, in a `/2` week, each academy starter. The `ETag` is the hash of the body, so it
-/// changes when a run is kept; `If-None-Match` answers `304`.
+/// Each ticket's program and, in a `/2` week, each academy starter; one that
+/// is not Rust is never recorded, so its runs are always empty
+/// (paulgsc/some-ui#4475). The `ETag` is the hash of the body, so it changes
+/// when a run is kept; `If-None-Match` answers `304`.
 ///
 /// # Errors
 /// 401 without a session, 403 for a browser's, 404 for a week the caller's
@@ -374,6 +379,17 @@ pub(crate) async fn get_week(paired: Paired, State(db): State<SqlitePool>, heade
 	let mut conn = db.acquire().await?;
 	let body = week_with_runs(&mut conn, paired.subject.as_str(), &id).await?.ok_or(FileHostError::NotFound)?;
 	tagged(&headers, body)
+}
+
+/// [`runs_of`] a week's program, or its hash and no runs when home does not
+/// record `language`: the same bytes may be held as a Rust program, whose runs
+/// say nothing of this one.
+async fn week_runs(conn: &mut sqlx::SqliteConnection, language: Language, source: &str) -> Result<(String, Vec<RunKept>), FileHostError> {
+	if language.is_recorded() {
+		runs_of(conn, source).await
+	} else {
+		Ok((content_hash(source.as_bytes()), Vec::new()))
+	}
 }
 
 /// The body `GET /rust-weeks/:id` answers `subject` for week `id`, or `None`
@@ -395,7 +411,7 @@ pub(crate) async fn week_with_runs(conn: &mut sqlx::SqliteConnection, subject: &
 	};
 	let mut tickets = Vec::with_capacity(read.programs.len());
 	for program in read.programs {
-		let (source_hash, runs) = runs_of(conn, &program.source).await?;
+		let (source_hash, runs) = week_runs(conn, program.language, &program.source).await?;
 		tickets.push(TicketRuns {
 			ticket: program.ticket,
 			source_hash,
@@ -404,7 +420,7 @@ pub(crate) async fn week_with_runs(conn: &mut sqlx::SqliteConnection, subject: &
 	}
 	let mut academy = Vec::with_capacity(read.academy.len());
 	for starter in read.academy {
-		let (source_hash, runs) = runs_of(conn, &starter.source).await?;
+		let (source_hash, runs) = week_runs(conn, starter.language, &starter.source).await?;
 		academy.push(StarterRuns {
 			key: starter.key,
 			ticket: starter.ticket,
@@ -1040,6 +1056,71 @@ mod tests {
 			assert_eq!(starter["runs"][0]["rustc"]["stdout"], "ok\n");
 		}
 		assert_eq!(got["tickets"][1]["runs"][0]["ended"], "recorded");
+	}
+
+	/// paulgsc/some-ui#4475: a week's TypeScript ticket and starter are listed
+	/// where they stand, with their hashes and no runs, even when the same
+	/// bytes are recorded as a Rust program; the Rust ones carry their runs.
+	#[tokio::test]
+	async fn a_typescript_program_is_listed_with_its_hash_and_no_runs() {
+		let state = state().await;
+		let pool = state.pool.clone();
+		let phone = session(&state, A, Carrier::Bearer).await;
+		let app = module().into_table_router().with_state(state);
+		let week = json!({ "schema": "some-ui.rust-week/2", "id": "2026-w46", "tickets": [
+			{ "id": "TB-101", "program": "fn main() {}\n", "academy": [
+				{ "starter": "fn main() { 1; }\n" },
+				{ "starter": "let a = 2;\n", "language": "typescript" },
+				{ "starter": "fn main() { 3; }\n" },
+			] },
+			{ "id": "TB-102", "program": "fn main() {}\n", "language": "typescript", "academy": [{ "kind": "tour" }] },
+		] });
+		let body = week.to_string();
+		hold_file(&pool, A, 1, "rust-week-2026-w46.json", &body).await;
+		let read = rust_round_repo::week::read(body.as_bytes()).unwrap();
+		rust_round_repo::queue_week(&mut pool.acquire().await.unwrap(), &read, "2026-11-09T08:00:00.000Z")
+			.await
+			.unwrap();
+		let done = crate::rust_rounds::pass::run_once(
+			&pool,
+			&Arc::new(Prints),
+			Duration::from_secs(600),
+			crate::rust_rounds::pass::Waits::SERVER,
+			&mut crate::contention::fake::guard(crate::contention::fake::State::Calm).0,
+			&CancellationToken::new(),
+			&|| String::from("now"),
+		)
+		.await
+		.unwrap();
+		assert_eq!(done.recorded, 3, "the Rust ticket's program and the two Rust starters");
+
+		let (status, _, got) = call(&app, Method::GET, WEEK, Some(&phone), None, b"").await;
+		assert_eq!(status, StatusCode::OK);
+		assert_eq!(got["week"], week);
+		let listed = |list: &Value, name: &str| -> Vec<(String, String, usize)> {
+			list
+				.as_array()
+				.unwrap()
+				.iter()
+				.map(|each| {
+					let text = |field: &str| each[field].as_str().unwrap().to_owned();
+					(text(name), text("sourceHash"), each["runs"].as_array().unwrap().len())
+				})
+				.collect()
+		};
+		let entry = |name: &str, source: &str, runs: usize| (name.to_owned(), rust_round_repo::content_hash(source.as_bytes()), runs);
+		assert_eq!(
+			listed(&got["tickets"], "ticket"),
+			[entry("TB-101", "fn main() {}\n", 1), entry("TB-102", "fn main() {}\n", 0)]
+		);
+		assert_eq!(
+			listed(&got["academy"], "key"),
+			[
+				entry("TB-101/academy/1", "fn main() { 1; }\n", 1),
+				entry("TB-101/academy/2", "let a = 2;\n", 0),
+				entry("TB-101/academy/3", "fn main() { 3; }\n", 1),
+			]
+		);
 	}
 
 	/// A round is its putter's: another subject lists none of it, reads its
