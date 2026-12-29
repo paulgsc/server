@@ -748,20 +748,22 @@ async fn retire(db: &SqlitePool, given: &Given, clock: &(dyn Fn() -> DateTime<Ut
 		(cards_essay_repo::held(&mut conn, Reader::Home).await?, cards_essay_repo::gone(&mut conn).await?)
 	};
 	let gone: HashSet<&str> = gone.iter().map(String::as_str).collect();
-	// By the slug its file has: an owner's own key has when it was received.
-	let mut live: BTreeMap<Option<&str>, BTreeMap<String, &str>> = BTreeMap::new();
-	for essay in held.iter().filter(|essay| !gone.contains(essay.key.as_str())) {
-		let named = cards_essay_repo::file_key(&essay.key).unwrap_or_else(|| essay.key.clone());
-		live.entry(essay.owner.as_deref()).or_default().insert(named, &essay.key);
-	}
-	let mut replaced: Vec<String> = Vec::new();
-	for keys in live.values() {
-		let older = super::supersede::superseded(keys.keys().map(String::as_str));
-		replaced.extend(keys.iter().filter(|(named, _)| older.contains(*named)).map(|(_, key)| (*key).to_owned()));
-	}
-	if replaced.is_empty() {
+	let mut live: Vec<_> = held.iter().filter(|essay| !gone.contains(essay.key.as_str())).collect();
+	if replaced_among(&live).is_empty() {
 		return Ok(());
 	}
+	// One an owner's essay replaces goes for good, so only for one that will be
+	// given (`export`): the view may read what [`is_essay`] does not.
+	let mut unread = HashSet::new();
+	for essay in live.iter().filter(|essay| essay.owner.is_some()) {
+		let mut conn = db.acquire().await?;
+		let body = cards_essay_repo::body(&mut conn, Reader::Home, &essay.key).await?;
+		if !body.is_some_and(|body| is_essay(&body, &essay.key)) {
+			unread.insert(essay.key.as_str());
+		}
+	}
+	live.retain(|essay| !unread.contains(essay.key.as_str()));
+	let mut replaced = replaced_among(&live);
 	replaced.sort();
 	let linked: HashSet<String> = {
 		let mut conn = db.acquire().await?;
@@ -789,6 +791,23 @@ async fn retire(db: &SqlitePool, given: &Given, clock: &(dyn Fn() -> DateTime<Ut
 		clear_refused(&given.status, &key).await;
 	}
 	Ok(())
+}
+
+/// The keys of `live` a later essay of the same slug and owner replaces
+/// (`super::supersede`), the slug being its file's: an owner's own key has when
+/// it was received.
+fn replaced_among(live: &[&cards_essay_repo::HeldEssay]) -> Vec<String> {
+	let mut owners: BTreeMap<Option<&str>, BTreeMap<String, &str>> = BTreeMap::new();
+	for essay in live {
+		let named = cards_essay_repo::file_key(&essay.key).unwrap_or_else(|| essay.key.clone());
+		owners.entry(essay.owner.as_deref()).or_default().insert(named, &essay.key);
+	}
+	let mut replaced = Vec::new();
+	for keys in owners.values() {
+		let older = super::supersede::superseded(keys.keys().map(String::as_str));
+		replaced.extend(keys.iter().filter(|(named, _)| older.contains(*named)).map(|(_, key)| (*key).to_owned()));
+	}
+	replaced
 }
 
 /// Whether an essay is surely unmade: no render under way (`work`) and no
@@ -1752,10 +1771,17 @@ mod tests {
 		assert_eq!(run_once(&pool, &fake, &mine, &clock).await.unwrap().superseded, 1);
 		let gone = cards_essay_repo::gone(&mut pool.acquire().await.unwrap()).await.unwrap();
 		assert_eq!(gone, ["two-20270118160000000-2027-01-11"], "the owner's own older one, and no public one");
+
+		// A later one that will never be given lets nothing go.
+		let lone = br#"{"schema":"some-ui.cut-list/2","stamp":{"date":"2027-01-25"},"title":"\ud800"}"#;
+		mailed(&pool, 4, "cards-essay-one-2027-01-25.json", lone).await;
+		let done = run_once(&pool, &fake, &mine, &clock).await.unwrap();
+		assert_eq!((done.superseded, done.refused), (0, 1));
 	}
 
 	/// `cards_essay_own`, which every reader goes through, and [`is_essay`],
-	/// which the export asks again, are one rule for all but malformed JSON,
+	/// which the export asks again, are one rule but for JSON the two parse
+	/// differently (a lone surrogate, a key twice),
 	/// with room in an owner's key for when home received it. The mailbox counts
 	/// what either does not read.
 	#[tokio::test]
