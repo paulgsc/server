@@ -110,6 +110,7 @@
 //! Last, a take whose pickup left the mailbox a day ago with no answer goes
 //! back to `cooking` ([`put_back`], paulgsc/server#1706).
 
+use super::index::KeysWalked;
 use crate::auth::DeletionLock;
 use crate::failure::{self, Failure as Counted, Step};
 use chrono::{DateTime, SecondsFormat, Utc};
@@ -141,9 +142,10 @@ pub const ITEMS_PER_PASS: u32 = 20;
 /// this is the only way one reaches home: never read ([`READS`]), its bytes
 /// fetched only once it has been live for `MAILBOX_ARCHIVE_DAYS`, and served
 /// by no route. The folder is listed only while a set home kept that long ago
-/// has a key not archived yet (`mailbox_repo::quickfire_keys_due`), and once
-/// for each such list of keys, so an idle pass makes no request for it. A key
-/// whose set never reached home is so never archived. It is last, so a
+/// has a key not archived yet (`mailbox_repo::quickfire_keys_due`), and not
+/// again until a walk could find more ([`KeysWalked::worth_walking`]), so an
+/// idle pass makes no request for it. A walk takes every key old enough, so
+/// one whose set never reached home goes with the next due. It is last, so a
 /// mailbox without the folder holds back no other.
 ///
 /// Home's index is a view it recomputes from records it keeps, not a record
@@ -1279,7 +1281,7 @@ async fn archive_old<T: MailboxTransport>(
 	archiving: &Archiving<'_, T>,
 	subject: &str,
 	deletion: &DeletionLock,
-	keys_walked: &Mutex<Vec<String>>,
+	keys_walked: &Mutex<KeysWalked>,
 	now: &(impl Fn() -> String + Sync),
 	outcome: &mut Outcome,
 ) -> Result<(), Failure> {
@@ -1317,11 +1319,9 @@ async fn archive_old<T: MailboxTransport>(
 			let mut conn = db.acquire().await.map_err(Failure::Storage)?;
 			let due = match folder {
 				Folder::Picked => mailbox_repo::picked_due(&mut conn, subject, &cutoff).await,
-				// Not for the same keys twice: one the mailbox lacks or holds
-				// back would have an idle pass list the folder for good.
 				Folder::QuickfireKey => mailbox_repo::quickfire_keys_due(&mut conn, subject, &cutoff)
 					.await
-					.map(|due| !due.is_empty() && *walked(keys_walked) != due),
+					.map(|due| walked(keys_walked).worth_walking(subject, &due, &cutoff)),
 				_ => mailbox_repo::filed_due(&mut conn, subject, folder.as_str(), &cutoff).await,
 			};
 			if !due.map_err(storage)? {
@@ -1331,14 +1331,16 @@ async fn archive_old<T: MailboxTransport>(
 		// Paged, so files that stay live at the head (each counted below)
 		// never hold back the old ones behind them.
 		let mut after = 0;
-		let mut finished = false;
+		// Once a walk reaches the end: when the first file too young to take
+		// went live, if there is one.
+		let mut ended: Option<Option<String>> = None;
 		for _ in 0..PAGES_PER_PASS {
 			let items = archiving.mailbox.list(folder, after, PAGE_LIMIT).await.map_err(Failure::Mailbox)?;
 			let full = items.len() >= PAGE_LIMIT as usize;
 			after = items.last().map_or(after, |item| item.seq);
 			// Later `seq`s went live later: the first young file ends the folder.
 			let old: Vec<_> = items.iter().take_while(|item| item.live_since() <= cutoff.as_str()).collect();
-			let young = old.len() < items.len();
+			let young = items.get(old.len());
 			for item in old {
 				if budget == 0 {
 					return Ok(());
@@ -1349,27 +1351,31 @@ async fn archive_old<T: MailboxTransport>(
 				};
 				outcome.archived.push(answer);
 				// Only a file fetched spends the budget.
-				if !matches!(answer, "unread" | "rewritten") {
+				if !matches!(answer, "unread" | "rewritten" | "held") {
 					budget -= 1;
 				}
 			}
-			if young || !full {
-				finished = true;
+			if young.is_some() || !full {
+				ended = Some(young.map(|item| item.live_since().to_owned()));
 				break;
 			}
 		}
 		// Only a walk that reached the end: one that broke off starts again.
-		if finished && matches!(folder, Folder::QuickfireKey) {
+		if let (Some(young), Folder::QuickfireKey) = (ended, folder) {
 			let mut conn = db.acquire().await.map_err(Failure::Storage)?;
 			let left = mailbox_repo::quickfire_keys_due(&mut conn, subject, &cutoff).await.map_err(storage)?;
-			*walked(keys_walked) = left;
+			*walked(keys_walked) = KeysWalked {
+				subject: subject.to_owned(),
+				left,
+				young,
+			};
 		}
 	}
 	Ok(())
 }
 
-/// The keys `quickfire-key`'s last whole walk left due.
-fn walked(keys: &Mutex<Vec<String>>) -> std::sync::MutexGuard<'_, Vec<String>> {
+/// What `quickfire-key`'s last whole walk left.
+fn walked(keys: &Mutex<KeysWalked>) -> std::sync::MutexGuard<'_, KeysWalked> {
 	keys.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
@@ -1413,7 +1419,7 @@ async fn archive_one<T: MailboxTransport>(
 		Ok(body) => body,
 		Err(err @ (MailboxError::Mismatch | MailboxError::BadName)) => return Ok(Some(err.kind())),
 		// The mailbox gives no one a Quickfire key's bytes until the Monday
-		// after its week (paulgsc/some-ui#4472): it waits for a later pass.
+		// after its week (paulgsc/some-ui#4472): it waits for the next walk.
 		// Any other folder's `403` is a token that may not archive it.
 		Err(MailboxError::Forbidden) if matches!(folder, Folder::QuickfireKey) => return Ok(Some("held")),
 		Err(err) => return Err(Failure::Mailbox(err)),
@@ -6857,6 +6863,21 @@ mod tests {
 		assert_eq!((idle.archived.len(), seen.len()), (0, 27), "{seen:?}");
 		set_with_key(&pool, &vault, 4, "2026-w21-react", OLD, false).await;
 		assert_eq!(asked(&pool, &vault, "2026-10-23T17:00:00.000Z").await.0.archived, ["held", "archived"]);
+	}
+
+	/// A key that came a day after its set is due before it is old enough: a
+	/// pass between the two leaves it, asks for nothing more, and takes it
+	/// once it is, though no other key came due.
+	#[tokio::test]
+	async fn a_key_put_after_its_set_is_archived_once_it_is_old_enough() {
+		let (pool, vault) = (pool().await, Vault::default());
+		set_with_key(&pool, &vault, 1, "2026-w20-react", OLD, true).await;
+		vault.add("quickfire-key", 1, "quickfire-key-2026-w20-react.json", "{}", "2026-07-02T00:00:00.000Z");
+		for (now, requests) in [("2026-09-29T12:00:00.000Z", 28), ("2026-09-29T13:00:00.000Z", 27)] {
+			let (between, seen) = asked(&pool, &vault, now).await;
+			assert_eq!((between.archived.len(), seen.len()), (0, requests), "{now}: {seen:?}");
+		}
+		assert_eq!(asked(&pool, &vault, "2026-09-30T12:00:00.000Z").await.0.archived, ["archived"]);
 	}
 
 	/// A walk that breaks off is not remembered: the next pass lists the

@@ -1351,14 +1351,14 @@ nowhere is marked as such and belongs to review.
       mailbox held them (they must match the listing's SHA-256), its hash,
       size, sequence number, when it was first put and when home stored it.
       Read only by the poller, to put a file back when the routine asks, to
-      ask again for a file of the five kinds below whose ask heard no
+      ask again for a file of the six kinds below whose ask heard no
       answer, and, by name and when it was stored only, for the reflections
       index to leave out a reflection, prompt or list of opened lessons home
       archived.
     - `mailbox_archive_answer`, written only by the poller with the archive
       token (invariant 21): the mailbox's answer each time home asked it to
       drop a written reflection, a drama prompt, a note on an episode, a
-      pickup or its answer home
+      pickup or its answer, or a Quickfire key home
       holds in `mailbox_archive` (`archived`,
       `unchanged`, `mismatch`, `refused` or `gone`), and when. Any answer is
       final, as a hand-off's is.
@@ -1483,7 +1483,12 @@ nowhere is marked as such and belongs to review.
     ask any of them back (paulgsc/some-ui `apps/mailbox`, `ASKED`); a
     pickup's answer, in `picked`, goes only once the mailbox has let its
     pickup go (`mailbox_repo::picked_due`, `pickup_gone`), so the routine
-    never finds a take without its answer; their words are
+    never finds a take without its answer. A Quickfire key
+    (`quickfire-key`) is home's to file or read in no other way, so its
+    folder is listed only while a set home has held for the wait has a key
+    not archived (`mailbox_repo::quickfire_keys_due`), and not again until a
+    walk could find more than the last did
+    (`mailbox::index::KeysWalked`, in memory). The others' words are
     `written_reflection`'s, `drama_prompt`'s and `episode_note`'s in any case
     (invariants 29, 31 and 38). Storing one makes it due no more, so a
     listing would never find it again: the poller records the mailbox's
@@ -2719,10 +2724,10 @@ nowhere is marked as such and belongs to review.
     since what else it said could be an answer. **Home never reads the
     answers:** the routine keeps each set's key in the mailbox's
     `quickfire-key` folder, which the pass does not read (`READS`). It only
-    archives a key (invariant 21), fetching its bytes once its set has been
-    home for `MAILBOX_ARCHIVE_DAYS` (at least 30) and passing over one the
+    archives a key (invariant 21), fetching its bytes once it has been
+    live for `MAILBOX_ARCHIVE_DAYS` (at least 30) and passing over one the
     mailbox still holds back (`403`), into `mailbox_archive`, which no route
-    reads. A key whose set never reached home stays in the mailbox. So no route, count or status says whether a pick was
+    reads. One whose set never reached home goes with the next due. So no route, count or status says whether a pick was
     right.
     `quickfire_pick` keeps every pick the owner makes on a card (the
     choice's letter, when, and when it reached home), before or after the
@@ -2742,6 +2747,7 @@ nowhere is marked as such and belongs to review.
     `a_quickfire_set_an_older_home_kept_is_read_and_a_bad_one_never_is`,
     `a_quickfire_key_is_only_ever_archived_and_costs_an_idle_pass_nothing`,
     `a_key_held_back_or_missing_is_passed_over_and_asked_for_once`,
+    `a_key_put_after_its_set_is_archived_once_it_is_old_enough`,
     `no_route_reads_the_archive_or_a_quickfire_key` and
     `the_quickfire_index_puts_each_closed_sets_picks_and_takes`, and the
     account-deletion test (invariant 12). *Not enforced:* that a set's own

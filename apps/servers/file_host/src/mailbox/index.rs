@@ -897,10 +897,31 @@ pub struct LastIndexes {
 	/// (`pass::record_waiting_outcomes`, paulgsc/some-ui#3789): once per
 	/// process, `ITEMS_PER_PASS` a pass until none is left to record.
 	pub outcomes_recorded: AtomicBool,
-	/// The Quickfire keys the last whole walk of their folder left due
-	/// (`pass::archive_old`, paulgsc/some-ui#4472): while they are the same,
-	/// it is not listed again.
-	pub keys_walked: Mutex<Vec<String>>,
+	/// What the last whole walk of the Quickfire keys' folder left
+	/// (`pass::archive_old`, paulgsc/some-ui#4472).
+	pub keys_walked: Mutex<KeysWalked>,
+}
+
+/// What a whole walk of `quickfire-key` left, so an idle pass does not list
+/// the folder again for keys the mailbox lacks or holds back.
+#[derive(Debug, Default)]
+pub struct KeysWalked {
+	/// Whose keys.
+	pub subject: String,
+	/// The names still due (`mailbox_repo::quickfire_keys_due`).
+	pub left: Vec<String>,
+	/// When the first key too young to take went live: a key can come after
+	/// its set, and so be due before it is old enough.
+	pub young: Option<String>,
+}
+
+impl KeysWalked {
+	/// Whether walking the folder for `subject`'s `due` keys could find one
+	/// the last walk did not, with files live since `cutoff` old enough.
+	#[must_use]
+	pub fn worth_walking(&self, subject: &str, due: &[String], cutoff: &str) -> bool {
+		!due.is_empty() && (self.subject != subject || self.left != due || self.young.as_deref().is_some_and(|since| since <= cutoff))
+	}
 }
 
 impl LastIndexes {
