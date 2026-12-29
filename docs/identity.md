@@ -2720,8 +2720,9 @@ nowhere is marked as such and belongs to review.
     answers:** the routine keeps each set's key in the mailbox's
     `quickfire-key` folder, which the pass does not read (`READS`). It only
     archives a key (invariant 21), fetching its bytes once it has been live
-    for `MAILBOX_ARCHIVE_DAYS` (at least 30), into `mailbox_archive`, which
-    no route reads. So no route, count or status says whether a pick was
+    for `MAILBOX_ARCHIVE_DAYS` (at least 30) and passing over one the
+    mailbox still holds back (`403`), into `mailbox_archive`, which no route
+    reads. So no route, count or status says whether a pick was
     right.
     `quickfire_pick` keeps every pick the owner makes on a card (the
     choice's letter, when, and when it reached home), before or after the
@@ -2740,6 +2741,7 @@ nowhere is marked as such and belongs to review.
     `mailbox::pass`'s `a_quickfire_set_that_says_an_answer_is_never_kept`,
     `a_quickfire_set_an_older_home_kept_is_read_and_a_bad_one_never_is`,
     `a_quickfire_key_is_only_ever_archived`,
+    `a_key_the_mailbox_holds_back_is_passed_over`,
     `no_route_reads_the_archive_or_a_quickfire_key` and
     `the_quickfire_index_puts_each_closed_sets_picks_and_takes`, and the
     account-deletion test (invariant 12). *Not enforced:* that a set's own

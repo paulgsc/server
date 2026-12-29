@@ -1389,6 +1389,10 @@ async fn archive_one<T: MailboxTransport>(
 	let body = match archiving.mailbox.get(folder, item).await {
 		Ok(body) => body,
 		Err(err @ (MailboxError::Mismatch | MailboxError::BadName)) => return Ok(Some(err.kind())),
+		// The mailbox gives no one a Quickfire key's bytes until the Monday
+		// after its week (paulgsc/some-ui#4472): it waits for a later pass.
+		// Any other folder's `403` is a token that may not archive it.
+		Err(MailboxError::Forbidden) if matches!(folder, Folder::QuickfireKey) => return Ok(Some("held")),
 		Err(err) => return Err(Failure::Mailbox(err)),
 	};
 	let file = ArchiveIn {
@@ -4748,6 +4752,9 @@ mod tests {
 						.collect();
 					Ok(answer(200, &serde_json::json!({ "items": listed }).to_string()))
 				}
+				// What some-ui's Worker answers for a key whose week's Monday
+				// has not come.
+				(Method::Get, "items", Some(name)) if folder == "quickfire-key" && name.contains("held") => Ok(answer(403, r#"{"error":"forbidden"}"#)),
 				(Method::Get, "items", Some(name)) => {
 					let found = self
 						.live
@@ -6777,6 +6784,18 @@ mod tests {
 		assert!(!seen.iter().any(|request| request.contains("w40")), "{seen:?}");
 		let read: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM mailbox_item").fetch_one(&pool).await.unwrap();
 		assert_eq!(read, 0);
+	}
+
+	/// A key the mailbox still holds back (`403`) is passed over, the one
+	/// after it is archived, and the pass does not fail; nothing of it is kept.
+	#[tokio::test]
+	async fn a_key_the_mailbox_holds_back_is_passed_over() {
+		let (pool, vault) = (pool().await, Vault::default());
+		vault.add("quickfire-key", 1, "quickfire-key-held.json", "{}", OLD);
+		vault.add("quickfire-key", 2, "quickfire-key-2026-w20-react.json", "{}", OLD);
+		assert_eq!(archive_pass_ending(&pool, &vault).await.unwrap().archived, ["held", "archived"]);
+		assert_eq!(vault.names(), ["quickfire-key-held.json"]);
+		assert_eq!(archived_home(&pool).await.len(), 1);
 	}
 
 	/// No route can serve an archived file, a Quickfire key among them: the

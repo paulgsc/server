@@ -59,8 +59,9 @@ pub const ANSWERS: [&str; 5] = ["added", "unchanged", "conflict", "refused", "un
 /// (`bad_name`), home holds other bytes under it (`rewritten`), it is a
 /// file home has not kept for the phone or an answer whose take is still live
 /// (`unread`), the mailbox refused it
-/// as too young (`refused`), or it was gone (`gone`).
-pub const ARCHIVE_ANSWERS: [&str; 8] = ["archived", "unchanged", "mismatch", "bad_name", "rewritten", "unread", "refused", "gone"];
+/// as too young (`refused`), it was gone (`gone`), or it is a Quickfire key
+/// the mailbox gives no one yet (`held`).
+pub const ARCHIVE_ANSWERS: [&str; 9] = ["archived", "unchanged", "mismatch", "bad_name", "rewritten", "unread", "refused", "gone", "held"];
 
 /// Every value `mailbox_poll_items_restored_total`'s `answer` label can take.
 ///
