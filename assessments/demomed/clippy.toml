@@ -1,0 +1,12 @@
+# This deliberately standalone take-home is not a Home worker. No production
+# route inventory, outbound telemetry sink, deployment configuration or database.
+# Its CLI writes JSON to stdout; it never logs a secret or patient record.
+allow-unwrap-in-tests = true
+doc-valid-idents = ["DemoMed", ".."]
+disallowed-methods = [
+  { path = "core::result::Result::ok", reason = "preserve errors explicitly" },
+  { path = "core::result::Result::unwrap_or", reason = "preserve errors explicitly" },
+  { path = "core::result::Result::unwrap_or_default", reason = "preserve errors explicitly" },
+  { path = "core::result::Result::unwrap_or_else", reason = "preserve errors explicitly" },
+  { path = "std::env::var", reason = "use clap Config" },
+]

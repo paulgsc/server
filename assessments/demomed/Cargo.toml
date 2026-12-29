@@ -1,0 +1,35 @@
+[package]
+name = "demomed-assessment"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+repository = "https://github.com/paulgsc/server"
+readme = "README.md"
+description = "Standalone API integration and scoring assessment with synthetic test data"
+categories = ["command-line-utilities"]
+keywords = ["assessment", "api", "validation"]
+
+# Deliberately independent of production services, deployment and their dependency graph.
+[workspace]
+
+[dependencies]
+clap = { version = "4.5.8", features = ["derive", "env"] }
+reqwest = { version = "0.12.23", default-features = false, features = ["json", "rustls-tls"] }
+serde = { version = "1.0.152", features = ["derive"] }
+serde_json = "1.0.93"
+thiserror = "1.0.48"
+tokio = { version = "1.41.0", features = ["macros", "rt-multi-thread", "time", "net"] }
+httpdate = "1.0"
+axum = "0.7.5"
+
+[lints.rust]
+unsafe_code = "forbid"
+unreachable_pub = "warn"
+
+[lints.clippy]
+all = { level = "deny", priority = -1 }
+pedantic = { level = "deny", priority = -1 }
+nursery = { level = "deny", priority = -1 }
+cargo = { level = "deny", priority = -1 }
+multiple_crate_versions = "allow"
+unwrap_used = "deny"

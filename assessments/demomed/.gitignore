@@ -1,0 +1,6 @@
+/target/
+.env
+.env.*
+!.env.example
+assessment-result.json
+submission-receipt.json
