@@ -614,13 +614,17 @@ mod tests {
 		}
 		let week = cut_list("My week", "2027-01-18");
 		file(&mut conn, "a", FILE, week.as_bytes()).await;
-		for (reader, reads) in [(Reader::Home, true), (Reader::Account("a"), true), (Reader::Account("b"), false)] {
-			assert_eq!(holds(&mut conn, reader, KEY).await.unwrap(), reads, "{reader:?}");
-			assert_eq!(body(&mut conn, reader, KEY).await.unwrap().is_some(), reads, "{reader:?}");
+		for (who, reader, reads) in [
+			("home", Reader::Home, true),
+			("the owner", Reader::Account("a"), true),
+			("another account", Reader::Account("b"), false),
+		] {
+			assert_eq!(holds(&mut conn, reader, KEY).await.unwrap(), reads, "{who}");
+			assert_eq!(body(&mut conn, reader, KEY).await.unwrap().is_some(), reads, "{who}");
 			let owners: Vec<_> = held(&mut conn, reader).await.unwrap().into_iter().map(|essay| essay.owner).collect();
-			assert_eq!(owners.len(), usize::from(reads), "{reader:?}");
-			assert!(owners.iter().all(|owner| owner.as_deref() == Some("a")), "{reader:?}");
-			assert_eq!(titles(&mut conn, reader).await.unwrap().len(), usize::from(reads), "{reader:?}");
+			assert_eq!(owners.len(), usize::from(reads), "{who}");
+			assert!(owners.iter().all(|owner| owner.as_deref() == Some("a")), "{who}");
+			assert_eq!(titles(&mut conn, reader).await.unwrap().len(), usize::from(reads), "{who}");
 		}
 		let rows: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM cards_essay").fetch_one(&mut *conn).await.unwrap();
 		assert_eq!(rows, 0, "an older binary reads this table alone");
@@ -628,16 +632,24 @@ mod tests {
 		assert_eq!(record_link(&mut conn, "b", KEY, "dQw4w9WgXcQ", "now").await.unwrap(), Linked::NoEssay);
 		assert_eq!(record_link(&mut conn, "a", KEY, "dQw4w9WgXcQ", "now").await.unwrap(), Linked::Added);
 		assert_eq!(record_link(&mut conn, "a", KEY, "dQw4w9WgXcQ", "now").await.unwrap(), Linked::Held);
-		for (reader, reads) in [(Reader::Home, 1), (Reader::Account("a"), 1), (Reader::Account("b"), 0)] {
-			assert_eq!(links(&mut conn, reader).await.unwrap().len(), reads, "{reader:?}");
+		for (who, reader, reads) in [
+			("home", Reader::Home, 1),
+			("the owner", Reader::Account("a"), 1),
+			("another account", Reader::Account("b"), 0),
+		] {
+			assert_eq!(links(&mut conn, reader).await.unwrap().len(), reads, "{who}");
 		}
 
 		// The same file reaches another account: another essay, theirs alone.
 		file_at(&mut conn, "b", FILE, week.as_bytes(), "2027-01-18T16:15:00.123Z").await;
-		for (reader, mine, theirs) in [(Reader::Home, true, true), (Reader::Account("a"), true, false), (Reader::Account("b"), false, true)] {
-			assert_eq!(holds(&mut conn, reader, KEY).await.unwrap(), mine, "{reader:?}");
-			assert_eq!(holds(&mut conn, reader, THEIRS).await.unwrap(), theirs, "{reader:?}");
-			assert_eq!(held(&mut conn, reader).await.unwrap().len(), usize::from(mine) + usize::from(theirs), "{reader:?}");
+		for (who, reader, mine, theirs) in [
+			("home", Reader::Home, true, true),
+			("the owner", Reader::Account("a"), true, false),
+			("another account", Reader::Account("b"), false, true),
+		] {
+			assert_eq!(holds(&mut conn, reader, KEY).await.unwrap(), mine, "{who}");
+			assert_eq!(holds(&mut conn, reader, THEIRS).await.unwrap(), theirs, "{who}");
+			assert_eq!(held(&mut conn, reader).await.unwrap().len(), usize::from(mine) + usize::from(theirs), "{who}");
 		}
 
 		assert!(withdraw(&mut conn, KEY, "b", "note-1", 5, "t").await.is_err(), "not theirs to withdraw");
@@ -681,8 +693,8 @@ mod tests {
 		assert_eq!(keep(&mut conn, &essay("two-2027-01-18", b"public", "now")).await.unwrap(), Kept::Added);
 		for name in ["one", "two"] {
 			let (public, mine) = ([name, "-2027-01-18"].concat(), [name, "-20270118160000000-2027-01-18"].concat());
-			for reader in [Reader::Home, Reader::Account("a"), Reader::Account("b")] {
-				assert_eq!(body(&mut conn, reader, &public).await.unwrap().as_deref(), Some(&b"public"[..]), "{reader:?}");
+			for (who, reader) in [("home", Reader::Home), ("the owner", Reader::Account("a")), ("another account", Reader::Account("b"))] {
+				assert_eq!(body(&mut conn, reader, &public).await.unwrap().as_deref(), Some(&b"public"[..]), "{who}");
 			}
 			assert_eq!(body(&mut conn, Reader::Account("a"), &mine).await.unwrap().as_deref(), Some(own.as_bytes()));
 			assert_eq!(body(&mut conn, Reader::Account("b"), &mine).await.unwrap(), None);

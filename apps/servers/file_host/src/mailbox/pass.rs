@@ -4930,12 +4930,12 @@ mod tests {
 		let mut conn = pool.acquire().await.unwrap();
 		let essays = cards_essay_repo::held(&mut conn, cards_essay_repo::Reader::Home).await.unwrap();
 		assert_eq!(essays.len(), 1);
-		for (reader, holds) in [
-			(cards_essay_repo::Reader::Account(OWNER), true),
-			(cards_essay_repo::Reader::Home, true),
-			(cards_essay_repo::Reader::Account("them"), false),
+		for (who, reader, holds) in [
+			("the owner", cards_essay_repo::Reader::Account(OWNER), true),
+			("home", cards_essay_repo::Reader::Home, true),
+			("another account", cards_essay_repo::Reader::Account("them"), false),
 		] {
-			assert_eq!(cards_essay_repo::holds(&mut conn, reader, &essays[0].key).await.unwrap(), holds, "{reader:?}");
+			assert_eq!(cards_essay_repo::holds(&mut conn, reader, &essays[0].key).await.unwrap(), holds, "{who}");
 		}
 	}
 
