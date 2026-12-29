@@ -5,8 +5,8 @@
 //! A week is the routine's: it arrives through the mailbox (`mailbox::pass`
 //! keeps it in `brief` as `rust-week-<id>.json` and queues its Rust programs,
 //! a `/2` week's academy starters included), so there is no `PUT` for one,
-//! and these routes only read it. A program whose `language` is `typescript`
-//! (paulgsc/some-ui#4475) is listed like any other, but home never records
+//! and these routes only read it. In a `/2` week, a program whose `language` is
+//! `typescript` (paulgsc/some-ui#4475) is listed like any other, but home never records
 //! it: its `runs` are always `[]`, so nothing should wait for one.
 //!
 //! ```text

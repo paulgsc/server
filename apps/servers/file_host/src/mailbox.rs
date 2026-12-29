@@ -12,7 +12,7 @@
 //! `GET /api/v1/routine/files` serves them. `LeetType`'s session files arrive
 //! in `leetype`, and `GET /api/v1/leetype/session-files` serves them. A week
 //! of Rust Rounds rides `brief` as `rust-week-<id>.json`, and a revision of
-//! it as `rust-week-<id>-r<N>.json` (RR34), its programs queued for the
+//! it as `rust-week-<id>-r<N>.json` (RR34), its Rust programs queued for the
 //! recorder as it is kept, and `GET /api/v1/rust-weeks` serves each week's
 //! newest revision that reads.
 //!

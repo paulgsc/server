@@ -246,7 +246,7 @@ pub(crate) struct WeekWithRuns {
 pub(crate) struct TicketRuns {
 	/// The ticket's key, `QM-311`.
 	pub ticket: String,
-	/// The hex SHA-256 of the program's bytes, as the runner is sent them.
+	/// The hex SHA-256 of the program's bytes, exactly as the week holds them.
 	pub source_hash: String,
 	/// Every run kept for these bytes, under any toolchain, in the order
 	/// kept; empty until the pass records it, and always for one that is not
@@ -265,7 +265,7 @@ pub(crate) struct StarterRuns {
 	pub ticket: String,
 	/// Its place in that academy, from 1.
 	pub exercise: usize,
-	/// The hex SHA-256 of the starter's bytes, as the runner is sent them.
+	/// The hex SHA-256 of the starter's bytes, exactly as the week holds them.
 	pub source_hash: String,
 	/// Every run kept for these bytes, under any toolchain, in the order
 	/// kept; empty until the pass records it, and always for one that is not
@@ -1070,7 +1070,7 @@ mod tests {
 		let week = json!({ "schema": "some-ui.rust-week/2", "id": "2026-w46", "tickets": [
 			{ "id": "TB-101", "program": "fn main() {}\n", "academy": [
 				{ "starter": "fn main() { 1; }\n" },
-				{ "starter": "let a = 2;\n", "language": "typescript" },
+				{ "starter": "fn main() { 1; }\n", "language": "typescript" },
 				{ "starter": "fn main() { 3; }\n" },
 			] },
 			{ "id": "TB-102", "program": "fn main() {}\n", "language": "typescript", "academy": [{ "kind": "tour" }] },
@@ -1117,7 +1117,7 @@ mod tests {
 			listed(&got["academy"], "key"),
 			[
 				entry("TB-101/academy/1", "fn main() { 1; }\n", 1),
-				entry("TB-101/academy/2", "let a = 2;\n", 0),
+				entry("TB-101/academy/2", "fn main() { 1; }\n", 0),
 				entry("TB-101/academy/3", "fn main() { 3; }\n", 1),
 			]
 		);

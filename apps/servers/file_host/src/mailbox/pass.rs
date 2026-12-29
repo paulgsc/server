@@ -816,7 +816,7 @@ async fn read_one<T: MailboxTransport>(
 	Ok(true)
 }
 
-/// Queues the programs of every week of Rust Rounds `subject` holds that
+/// Queues the Rust programs of every week of Rust Rounds `subject` holds that
 /// reads as the week its name says, once per process (RR25,
 /// paulgsc/some-ui#3249), under the deletion hold in one `BEGIN IMMEDIATE`
 /// transaction, as [`keep`] queues a new one. The weeks are read inside that
