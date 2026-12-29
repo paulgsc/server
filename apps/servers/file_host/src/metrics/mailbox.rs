@@ -35,7 +35,7 @@ pub const PASS_ERROR_CLASSES: [&str; 10] = [
 
 /// Every value `mailbox_poll_items_refused_total`'s `why` label can take: see
 /// `mailbox::pass::Outcome::refused`.
-pub const REFUSALS: [&str; 9] = [
+pub const REFUSALS: [&str; 10] = [
 	"mismatch",
 	"bad_name",
 	"not_json",
@@ -45,6 +45,7 @@ pub const REFUSALS: [&str; 9] = [
 	"too_big",
 	"not_an_outcome",
 	"not_a_brief",
+	"not_a_set",
 ];
 
 /// Every value `mailbox_poll_items_handed_total`'s `answer` label can take:
@@ -58,8 +59,9 @@ pub const ANSWERS: [&str; 5] = ["added", "unchanged", "conflict", "refused", "un
 /// (`bad_name`), home holds other bytes under it (`rewritten`), it is a
 /// file home has not kept for the phone or an answer whose take is still live
 /// (`unread`), the mailbox refused it
-/// as too young (`refused`), or it was gone (`gone`).
-pub const ARCHIVE_ANSWERS: [&str; 8] = ["archived", "unchanged", "mismatch", "bad_name", "rewritten", "unread", "refused", "gone"];
+/// as too young (`refused`), it was gone (`gone`), or it is a Quickfire key
+/// the mailbox gives no one yet (`held`).
+pub const ARCHIVE_ANSWERS: [&str; 9] = ["archived", "unchanged", "mismatch", "bad_name", "rewritten", "unread", "refused", "gone", "held"];
 
 /// Every value `mailbox_poll_items_restored_total`'s `answer` label can take.
 ///

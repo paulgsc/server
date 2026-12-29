@@ -31,6 +31,7 @@ pub(crate) mod phrases;
 pub(crate) mod presence;
 pub(crate) mod previews;
 pub(crate) mod push;
+pub(crate) mod quickfire_sets;
 pub(crate) mod readiness;
 pub(crate) mod renders;
 pub(crate) mod routine;

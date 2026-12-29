@@ -46,7 +46,7 @@ const MAX_USED_PERCENT: u32 = 1_000;
 /// table lacks: `hunches`, the shop's that wait for `POST /phrases/lookup`. No phone
 /// reports `conversations`, `feedVideos` or `ideaLists`, of which it keeps
 /// none of its own, or `routineOpened`, which it can't tell home took.
-const KINDS: [&str; 28] = [
+const KINDS: [&str; 29] = [
 	"aph",
 	"appEvents",
 	"clock",
@@ -62,6 +62,7 @@ const KINDS: [&str; 28] = [
 	"leetype",
 	"practiceSessions",
 	"prompts",
+	"quickfirePicks",
 	"reflections",
 	"roundLog",
 	"routineOpened",

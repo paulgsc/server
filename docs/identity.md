@@ -226,6 +226,7 @@ above the button that deletes (invariant 22):
 | What the phone noted beside a soundbite or a LeetType spoken answer | `study_note` |
 | Rust Rounds' rounds, weeks sent, card-era log and work spans | `rust_round`, `rust_week_sent`, `rust_week_draft`, `rust_week_final`, `rust_week_paste`, `rust_round_log`, `rust_work_span_event` |
 | The interview week: what the owner sent of each week (or of a real job step's mock session, paulgsc/some-ui#3844), a draft until its deadline and final at it | `interview_week_draft`, `interview_week_final` |
+| Quickfire: every pick the owner made on a card (paulgsc/some-ui#4472) | `quickfire_pick` |
 | Rust Rounds' essay videos: their links and what was let go (their files on the drive go too: invariant 23) | `rust_essay_video_link`, `rust_essay_video_deletion` |
 | A week of mock interview's essay videos: the same, for its essay (IW6; invariant 23) | `interview_essay_video_link`, `interview_essay_video_deletion` |
 | Cards essays withdrawn because a take their spoken cards played was deleted: which, and that take's id (the essay and its link are no one's and stay; invariant 23) | `cards_essay_video_deletion` |
@@ -1183,8 +1184,9 @@ nowhere is marked as such and belongs to review.
       The poller files each `voice_transcript` row that heard something
       (a silence and a failure only as below) of a note said for `reflection`, `jobs`,
       `scene`, `studio`, `rust-round` (a Rust Rounds tutor reads what was
-      said on each card; paulgsc/some-ui#2237) or `interview` (the interview
-      week's routine reads each answer and read; paulgsc/some-ui#2932), the
+      said on each card; paulgsc/some-ui#2237), `interview` (the interview
+      week's routine reads each answer and read; paulgsc/some-ui#2932) or
+      `quickfire` (Quickfire's routine reads the reasons; paulgsc/some-ui#4472), the
       kinds a routine reads and
       the mailbox's `transcript` folder takes (never a game bite, a soundbite, a
       grammar-lens take or a LeetType spoken answer; paulgsc/some-ui#2180),
@@ -1349,14 +1351,14 @@ nowhere is marked as such and belongs to review.
       mailbox held them (they must match the listing's SHA-256), its hash,
       size, sequence number, when it was first put and when home stored it.
       Read only by the poller, to put a file back when the routine asks, to
-      ask again for a file of the five kinds below whose ask heard no
+      ask again for a file of the six kinds below whose ask heard no
       answer, and, by name and when it was stored only, for the reflections
       index to leave out a reflection, prompt or list of opened lessons home
       archived.
     - `mailbox_archive_answer`, written only by the poller with the archive
       token (invariant 21): the mailbox's answer each time home asked it to
       drop a written reflection, a drama prompt, a note on an episode, a
-      pickup or its answer home
+      pickup or its answer, or a Quickfire key home
       holds in `mailbox_archive` (`archived`,
       `unchanged`, `mismatch`, `refused` or `gone`), and when. Any answer is
       final, as a hand-off's is.
@@ -1481,7 +1483,12 @@ nowhere is marked as such and belongs to review.
     ask any of them back (paulgsc/some-ui `apps/mailbox`, `ASKED`); a
     pickup's answer, in `picked`, goes only once the mailbox has let its
     pickup go (`mailbox_repo::picked_due`, `pickup_gone`), so the routine
-    never finds a take without its answer; their words are
+    never finds a take without its answer. A Quickfire key
+    (`quickfire-key`) is home's to file or read in no other way, so its
+    folder is listed only while a set home has held for the wait has a key
+    not archived (`mailbox_repo::quickfire_keys_due`), and not again until a
+    walk could find more than the last did
+    (`mailbox::pass::KeysWalked`, in memory). The others' words are
     `written_reflection`'s, `drama_prompt`'s and `episode_note`'s in any case
     (invariants 29, 31 and 38). Storing one makes it due no more, so a
     listing would never find it again: the poller records the mailbox's
@@ -1565,7 +1572,7 @@ nowhere is marked as such and belongs to review.
     `voice_note` describes each voice note the phone sends home
     (paulgsc/server#460): what it was said for (`reflection`, `jobs`,
     `scene`, `game`, `studio`, `soundbite`, `lens`, `leetype`,
-    `rust-round`, `interview`, `hunch` or `day`; since C1893 the kinds are
+    `rust-round`, `interview`, `hunch`, `day` or `quickfire`; since C1893 the kinds are
     held by the type, `voice_repo::Of`, and no CHECK lists them) and which one, when the phone recorded it and when it reached
     home, its container (`audio/webm`, `audio/ogg` or `audio/mp4`), its size
     and SHA-256. `voice_note_audio` holds its bytes as the phone sent them,
@@ -1671,6 +1678,11 @@ nowhere is marked as such and belongs to review.
     read back as a Rust Rounds note's is (below). The essay-render exception
     below covers `interview` takes too, under the same four rules (owner,
     paulgsc/some-ui#2931, 2026-11-13; IW6, paulgsc/some-ui#2937, #899).
+    **A Quickfire reason is a voice note** too (paulgsc/some-ui#4472): said
+    for `quickfire`, its `ref` the set and the card, `2027-w02-react:q1`
+    (`rust_round_repo::quickfire::parse_ref`; any other `ref` is a `422`),
+    with nothing beside it. It is heard as every other note is, not verbatim
+    as an interview take, and filed for the mailbox and read back as one. No essay render plays one.
     `voice_note` and `voice_note_audio` are the only place home
     holds a recording (the catalogue's `activities.audio` is an activity's
     disclosure copy, text), and the Jobs mailbox never carries one
@@ -2704,6 +2716,45 @@ nowhere is marked as such and belongs to review.
     `voice_repo::interview`'s `each_questions_first_is_its_earliest_note`,
     `mailbox::pass`'s `the_interview_index_puts_each_week_final_once_its_deadline_passes`,
     and the account-deletion test (invariant 12).
+    **Quickfire** (paulgsc/some-ui#4472) is kept and read the same way. A
+    set is the routine's, a `brief` file (`quickfire-set-<id>.json`) served
+    only to its own subject (`GET /quickfire-sets[/:id]`), and kept only
+    when it reads as one with no field beyond its format's
+    (`rust_round_repo::quickfire::read`; refused as `not_a_set` otherwise),
+    since what else it said could be an answer. **Home never reads the
+    answers:** the routine keeps each set's key in the mailbox's
+    `quickfire-key` folder, which the pass does not read (`READS`). It only
+    archives a key (invariant 21), fetching its bytes once it has been
+    live for `MAILBOX_ARCHIVE_DAYS` (at least 30) and passing over one the
+    mailbox still holds back (`403`), into `mailbox_archive`, which no route
+    reads. One whose set never reached home goes with the next due. So no route, count or status says whether a pick was
+    right.
+    `quickfire_pick` keeps every pick the owner makes on a card (the
+    choice's letter, when, and when it reached home), before or after the
+    set's `due`; the latest stands. It is the subject's, read only by them
+    (`GET /quickfire-sets/:id/record`, with the ids of the `quickfire` notes
+    said for each card, but those set aside), append-only, and deleted only
+    with the account. The record of each closed set among the 85 newest (17 weeks when all
+    five topics have one; fewer if they would not fit its ceiling) reaches the subject's own mailbox as
+    `index-quickfire-*` (`mailbox::index::quickfire`) under the same terms
+    as `index-rust-*`. Not yet counted by `GET /subjects/me/kept` (#844).
+    *Enforced by* `rust_round_repo::quickfire`'s
+    `a_set_with_anything_the_format_lacks_is_refused` and
+    `a_pick_is_never_rewritten_and_leaves_with_its_account`,
+    `handlers::quickfire_sets`'
+    `a_set_reads_back_as_the_routine_put_it_and_only_for_its_subject` and
+    `a_pick_is_kept_and_nothing_says_whether_it_was_right`,
+    `mailbox::pass`'s `a_quickfire_set_that_says_an_answer_is_never_kept`,
+    `a_quickfire_set_an_older_home_kept_is_read_and_a_bad_one_never_is`,
+    `a_quickfire_key_is_only_ever_archived_and_costs_an_idle_pass_nothing`,
+    `a_key_held_back_or_missing_is_passed_over_and_asked_for_once`,
+    `a_key_put_after_its_set_is_archived_once_it_is_old_enough`,
+    `no_route_reads_the_archive_or_a_quickfire_key`,
+    `the_quickfire_index_puts_each_closed_sets_picks_and_takes` and
+    `the_quickfire_index_reaches_seventeen_weeks_and_says_what_a_full_one_leaves_out`, and the
+    account-deletion test (invariant 12). *Not enforced:* that a set's own
+    words (a question, who it is `by`) give no answer away; the routine
+    writes them.
 
 29. **The owner's written reflections are append-only, one per id, and only
     their text, session and time reach the mailbox.** `written_reflection`

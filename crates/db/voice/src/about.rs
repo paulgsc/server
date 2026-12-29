@@ -23,6 +23,7 @@ use crate::{
 };
 use game_scenarios::{Half, Phase, Scenario};
 use rust_round_repo::interview::{Rung, Sent};
+use rust_round_repo::quickfire::parse_ref;
 use serde::Serialize;
 use sqlx::SqliteConnection;
 use std::collections::BTreeMap;
@@ -71,6 +72,9 @@ pub enum Detail {
 	Hunch { hunch: String },
 	/// A day said for Clock: the day, `YYYY-MM-DD`.
 	Day { day: String },
+	/// A reason said for a Quickfire pick: the set and its card
+	/// (paulgsc/some-ui#4472).
+	Quickfire { set: String, card: Option<String> },
 	/// A `LeetType` answer: the session file and its screen.
 	Leetype { file: String, screen: Option<String> },
 	/// A note said on a Rust Rounds card, a week's ticket or a pasted error.
@@ -277,6 +281,13 @@ pub fn about(of: Of, of_ref: &str, idea: Option<(String, String)>) -> About {
 		Of::Studio => studio(of_ref, idea),
 		Of::RustRound => rust_round(of_ref),
 		Of::Interview => interview(of_ref),
+		Of::Quickfire => {
+			let (set, card) = parse_ref(of_ref).map_or((of_ref, None), |(set, card)| (set, Some(card.to_owned())));
+			About {
+				key: key(of.as_str(), set),
+				detail: Detail::Quickfire { set: set.to_owned(), card },
+			}
+		}
 	}
 }
 
@@ -703,6 +714,15 @@ mod tests {
 				question: Some("about-you".into()),
 				card: None,
 				rung: None
+			}
+		);
+		let reason = about(Of::Quickfire, "2027-w02-react:q1", None);
+		assert_eq!(reason.key, "quickfire:2027-w02-react", "a set's reasons are found together");
+		assert_eq!(
+			reason.detail,
+			Detail::Quickfire {
+				set: "2027-w02-react".into(),
+				card: Some("q1".into())
 			}
 		);
 	}

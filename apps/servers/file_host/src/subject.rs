@@ -164,6 +164,10 @@ pub const SUBJECT_SCOPED_TABLES: &[(&str, &str)] = &[
 		"a browser's push endpoint — stable per browser, and known to its push service; see docs/identity.md",
 	),
 	(
+		"quickfire_pick",
+		"what the owner picked on each Quickfire card (paulgsc/some-ui#4472): the set, the card, the choice's letter, when they picked and when it reached home, every pick kept. Never whether it was right, which home does not know. See docs/identity.md invariant 28",
+	),
+	(
 		"report_video_deletion",
 		"each step of a week's engagement report video let go (paulgsc/some-ui ENG12, #2700): the week, video or rest, its YouTube id, the bytes that went and when. See docs/identity.md invariant 34",
 	),

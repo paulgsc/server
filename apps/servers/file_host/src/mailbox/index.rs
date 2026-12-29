@@ -91,6 +91,9 @@
 //! **The interview essay routine's index** is [`interview`]'s: each final
 //! interview week's record, built the same way (paulgsc/some-ui#2935, IW4).
 //!
+//! **Quickfire's index** is [`quickfire`]'s: each closed set's record, the
+//! owner's picks and spoken reasons (paulgsc/some-ui#4472).
+//!
 //! **The phones' index** is [`phones`]'s, for no routine but the owner's
 //! sessions: each paired phone's build and counts of recordings
 //! (paulgsc/some-ui#4345).
@@ -110,12 +113,14 @@ mod applications;
 pub mod call;
 pub mod interview;
 pub mod phones;
+pub mod quickfire;
 pub mod reflections;
 pub mod rust;
 
 pub(super) use call::put_call_index;
 pub(super) use interview::put_interview_index;
 pub(super) use phones::put_phones_index;
+pub(super) use quickfire::put_quickfire_index;
 pub(super) use reflections::put_reflections_index;
 pub(super) use rust::put_rust_index;
 
@@ -880,6 +885,7 @@ pub struct LastIndexes {
 	pub call: LastIndex,
 	pub rust: LastIndex,
 	pub interview: LastIndex,
+	pub quickfire: LastIndex,
 	pub phones: LastIndex,
 	/// Whether a pass of this process has queued the programs of every week
 	/// of Rust Rounds home holds (`pass::queue_held_weeks`, RR25): once per
@@ -891,6 +897,9 @@ pub struct LastIndexes {
 	/// (`pass::record_waiting_outcomes`, paulgsc/some-ui#3789): once per
 	/// process, `ITEMS_PER_PASS` a pass until none is left to record.
 	pub outcomes_recorded: AtomicBool,
+	/// What the last whole walk of the Quickfire keys' folder left
+	/// (`pass::archive_old`, paulgsc/some-ui#4472).
+	pub keys_walked: tokio::sync::Mutex<super::pass::KeysWalked>,
 }
 
 impl LastIndexes {
@@ -898,7 +907,7 @@ impl LastIndexes {
 	/// failure that persists until what it counts moves (#1201).
 	#[must_use]
 	pub fn open(&self) -> usize {
-		[&self.jobs, &self.reflections, &self.call, &self.rust, &self.interview, &self.phones]
+		[&self.jobs, &self.reflections, &self.call, &self.rust, &self.interview, &self.quickfire, &self.phones]
 			.into_iter()
 			.filter(|last| last.failed())
 			.count()

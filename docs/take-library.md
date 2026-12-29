@@ -39,7 +39,7 @@ disappears. I can't see the things I've recorded", and takes have "one
 common home that is an ergonomic place to filter through, sort through, and
 find". Every kind of voice note home accepts (`voice_repo::Of`: reflection,
 jobs, scene, game, studio, soundbite, lens, leetype, rust-round, interview,
-hunch, day)
+hunch, day, quickfire)
 is a take of the library, in one shape.
 
 - **One shape, one per-kind part.** Every take has its id, `kind`, when it
@@ -52,7 +52,7 @@ is a take of the library, in one shape.
   added to `Of` does not compile until it says what its takes are about
   (and `every_kind_says_what_its_takes_are_about` walks every kind). Each
   `about` has a `key` (`game:<game>`, `interview:<week>`,
-  `rust-round:<week or round>`, `studio:<project>`, `idea:<idea>`, the
+  `rust-round:<week or round>`, `quickfire:<set>`, `studio:<project>`, `idea:<idea>`, the
   `ref` itself for the rest) the read filters on. A game bite's `about`
   also carries the game's name (`NE @ CHI`, from the newest summary home
   fetched of it), the bite as the phone described it and the reconciler's

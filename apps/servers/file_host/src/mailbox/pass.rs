@@ -25,7 +25,8 @@
 //! A failure to reach or read the mailbox, or to write, ends the pass with
 //! what it kept so far, and the next pass tries again from the cursor. A file
 //! that does not check out (its bytes are not what the listing said, it is
-//! not JSON, or its name already holds other bytes) is refused and counted,
+//! not JSON, its name already holds other bytes, or it is a Jobs brief or a
+//! Quickfire set that does not read as one) is refused and counted,
 //! and the pass goes on: one bad file never holds back the days after it.
 //! A refused file that is the newest in its folder is asked for again each
 //! pass until a newer one is kept, since the cursor is the highest `seq` held.
@@ -115,6 +116,7 @@ use chrono::{DateTime, SecondsFormat, Utc};
 use leetype_log_repo::{Event, LogError, SessionEvents};
 use mailbox_kit::{Archive, Folder, Mailbox, MailboxError, MailboxTransport, Put, Restore, PAGE_LIMIT};
 use mailbox_repo::{Answer, ArchiveIn, Change, Heard, ItemIn};
+use rust_round_repo::quickfire;
 use serde::de::IgnoredAny;
 use sha2::{Digest, Sha256};
 use sqlx::SqlitePool;
@@ -134,6 +136,16 @@ pub const ITEMS_PER_PASS: u32 = 20;
 /// hundred bytes each, one per reply an application gets, and the mail pass
 /// reads every one of them on every run.
 ///
+/// A Quickfire key (paulgsc/some-ui#4472) says which choices are right, so
+/// this is the only way one reaches home: never read ([`READS`]), its bytes
+/// fetched only once it has been live for `MAILBOX_ARCHIVE_DAYS`, and served
+/// by no route. The folder is listed only while a set home kept that long ago
+/// has a key not archived yet (`mailbox_repo::quickfire_keys_due`), and not
+/// again until a walk could find more ([`KeysWalked::worth_walking`]), so an
+/// idle pass makes no request for it. A walk takes every key old enough, so
+/// one whose set never reached home goes with the next due. It is last, so a
+/// mailbox without the folder holds back no other.
+///
 /// Home's index is a view it recomputes from records it keeps, not a record
 /// (owner, paulgsc/server#509): the mailbox holds only the latest per
 /// routine and drops the one before when home puts a new one, so there is
@@ -145,7 +157,7 @@ pub const ITEMS_PER_PASS: u32 = 20;
 /// (`picked`) only once one is due whose pickup has gone (`picked_due`), and one home stored is asked for again only
 /// while its ask has no answer (`mailbox_repo::unanswered_archives`), so none
 /// adds a request to an idle pass.
-pub const ARCHIVES: [Folder; 15] = [
+pub const ARCHIVES: [Folder; 16] = [
 	Folder::Brief,
 	Folder::Decisions,
 	Folder::Scout,
@@ -161,6 +173,7 @@ pub const ARCHIVES: [Folder; 15] = [
 	Folder::Feedback,
 	Folder::Pickup,
 	Folder::Picked,
+	Folder::QuickfireKey,
 ];
 
 /// The days a file of the owner's words stays live in the mailbox: their
@@ -188,7 +201,7 @@ const fn days_live(folder: Folder, after_days: u64) -> u64 {
 }
 
 /// The folders whose asks a pass answers: every one it archives but
-/// `reflection`, `prompt`, `feedback`, `pickup` and `picked`.
+/// `reflection`, `prompt`, `feedback`, `pickup`, `picked` and `quickfire-key`.
 ///
 /// The routine cannot ask a written reflection, a drama prompt, an episode's
 /// note or a take made ready back (paulgsc/some-ui `apps/mailbox`,
@@ -641,11 +654,12 @@ pub async fn run_once<T: MailboxTransport>(
 		let call = super::index::put_call_index(db, mailbox, subject, &last_index.call, now, &mut outcome).await;
 		let rust = super::index::put_rust_index(db, mailbox, subject, deletion, &last_index.rust, now, &mut outcome).await;
 		let interview = super::index::put_interview_index(db, mailbox, subject, deletion, &last_index.interview, now, &mut outcome).await;
+		let quickfire = super::index::put_quickfire_index(db, mailbox, subject, &last_index.quickfire, now, &mut outcome).await;
 		let phones = super::index::put_phones_index(db, mailbox, subject, &last_index.phones, now, &mut outcome).await;
 		// What the mailbox last answered for each routine, so a put that did
 		// not reach it leaves that routine as it stood.
 		failure::open(Step::MailboxPutIndex, last_index.open());
-		jobs.and(reflections).and(call).and(rust).and(interview).and(phones)
+		jobs.and(reflections).and(call).and(rust).and(interview).and(quickfire).and(phones)
 	};
 	let asks = match archiving {
 		Some(archiving) if !outcome.no_account => answer_asks(db, archiving, subject, &mut outcome).await.inspect(|()| {
@@ -659,7 +673,7 @@ pub async fn run_once<T: MailboxTransport>(
 		_ => Ok(()),
 	};
 	let old = match archiving {
-		Some(archiving) if !outcome.no_account => archive_old(db, archiving, subject, deletion, now, &mut outcome).await,
+		Some(archiving) if !outcome.no_account => archive_old(db, archiving, subject, deletion, &last_index.keys_walked, now, &mut outcome).await,
 		_ => Ok(()),
 	};
 	// Only once this pass went through every answer it found: one still
@@ -777,6 +791,22 @@ async fn read_one<T: MailboxTransport>(
 	if folder == Folder::Brief && jobs_repo::brief::is_brief_name(&item.name) && !jobs_repo::brief::reads(&item.name, &body) {
 		outcome.refused.push("not_a_brief");
 		return Ok(true);
+	}
+	// A Quickfire set is kept only if it reads as one under its own name, as
+	// home would serve what else it says, an answer included, to the phone
+	// (paulgsc/some-ui#4472).
+	if folder == Folder::Brief && item.name.starts_with(quickfire::MAILBOX_PREFIX) {
+		let problems = match quickfire::read(&body) {
+			Ok(set) if quickfire::mailbox_name(&set.id) == item.name => Vec::new(),
+			Ok(_) => vec![(String::from("id"), "is not the one its name says")],
+			Err(problems) => problems,
+		};
+		if !problems.is_empty() {
+			// Home's own words for each field, never the set's.
+			tracing::warn!(?problems, "a Quickfire set was refused");
+			outcome.refused.push("not_a_set");
+			return Ok(true);
+		}
 	}
 	let kept = ItemIn {
 		folder: folder.as_str(),
@@ -1240,6 +1270,28 @@ async fn answer_asks<T: MailboxTransport>(db: &SqlitePool, archiving: &Archiving
 	Ok(())
 }
 
+/// What a whole walk of `quickfire-key` left, so an idle pass does not list
+/// the folder again for keys the mailbox lacks or holds back.
+#[derive(Debug, Default)]
+pub struct KeysWalked {
+	/// Whose keys.
+	pub subject: String,
+	/// The names still due (`mailbox_repo::quickfire_keys_due`).
+	pub left: Vec<String>,
+	/// When the first key too young to take went live: a key can come after
+	/// its set, and so be due before it is old enough.
+	pub young: Option<String>,
+}
+
+impl KeysWalked {
+	/// Whether walking the folder for `subject`'s `due` keys could find one
+	/// the last walk did not, with files live since `cutoff` old enough.
+	#[must_use]
+	pub fn worth_walking(&self, subject: &str, due: &[String], cutoff: &str) -> bool {
+		!due.is_empty() && (self.subject != subject || self.left != due || self.young.as_deref().is_some_and(|since| since <= cutoff))
+	}
+}
+
 /// Archives the files live in the mailbox for their folder's [`days_live`], oldest
 /// first, at most [`ITEMS_PER_PASS`]. Each is stored in `mailbox_archive`
 /// before the mailbox is asked to drop it, and the ask names the bytes home
@@ -1249,6 +1301,7 @@ async fn archive_old<T: MailboxTransport>(
 	archiving: &Archiving<'_, T>,
 	subject: &str,
 	deletion: &DeletionLock,
+	keys_walked: &tokio::sync::Mutex<KeysWalked>,
 	now: &(impl Fn() -> String + Sync),
 	outcome: &mut Outcome,
 ) -> Result<(), Failure> {
@@ -1284,25 +1337,37 @@ async fn archive_old<T: MailboxTransport>(
 				return Ok(());
 			}
 			let mut conn = db.acquire().await.map_err(Failure::Storage)?;
-			let due = if matches!(folder, Folder::Picked) {
-				mailbox_repo::picked_due(&mut conn, subject, &cutoff).await
-			} else {
-				mailbox_repo::filed_due(&mut conn, subject, folder.as_str(), &cutoff).await
+			let due = match folder {
+				Folder::Picked => mailbox_repo::picked_due(&mut conn, subject, &cutoff).await,
+				Folder::QuickfireKey => {
+					let walked = keys_walked.lock().await;
+					let due = mailbox_repo::quickfire_keys_due(&mut conn, subject, &cutoff).await;
+					due.map(|due| walked.worth_walking(subject, &due, &cutoff))
+				}
+				_ => mailbox_repo::filed_due(&mut conn, subject, folder.as_str(), &cutoff).await,
 			};
 			if !due.map_err(storage)? {
 				continue;
 			}
 		}
+		// Forgotten as the walk starts, so one that breaks off is made again,
+		// whatever an earlier one left.
+		if matches!(folder, Folder::QuickfireKey) {
+			*keys_walked.lock().await = KeysWalked::default();
+		}
 		// Paged, so files that stay live at the head (each counted below)
 		// never hold back the old ones behind them.
 		let mut after = 0;
+		// Once a walk reaches the end: when the first file too young to take
+		// went live, if there is one.
+		let mut ended: Option<Option<String>> = None;
 		for _ in 0..PAGES_PER_PASS {
 			let items = archiving.mailbox.list(folder, after, PAGE_LIMIT).await.map_err(Failure::Mailbox)?;
 			let full = items.len() >= PAGE_LIMIT as usize;
 			after = items.last().map_or(after, |item| item.seq);
 			// Later `seq`s went live later: the first young file ends the folder.
 			let old: Vec<_> = items.iter().take_while(|item| item.live_since() <= cutoff.as_str()).collect();
-			let young = old.len() < items.len();
+			let young = items.get(old.len());
 			for item in old {
 				if budget == 0 {
 					return Ok(());
@@ -1313,13 +1378,23 @@ async fn archive_old<T: MailboxTransport>(
 				};
 				outcome.archived.push(answer);
 				// Only a file fetched spends the budget.
-				if !matches!(answer, "unread" | "rewritten") {
+				if !matches!(answer, "unread" | "rewritten" | "held") {
 					budget -= 1;
 				}
 			}
-			if young || !full {
+			if young.is_some() || !full {
+				ended = Some(young.map(|item| item.live_since().to_owned()));
 				break;
 			}
+		}
+		if let (Some(young), Folder::QuickfireKey) = (ended, folder) {
+			let mut conn = db.acquire().await.map_err(Failure::Storage)?;
+			let left = mailbox_repo::quickfire_keys_due(&mut conn, subject, &cutoff).await.map_err(storage)?;
+			*keys_walked.lock().await = KeysWalked {
+				subject: subject.to_owned(),
+				left,
+				young,
+			};
 		}
 	}
 	Ok(())
@@ -1364,6 +1439,10 @@ async fn archive_one<T: MailboxTransport>(
 	let body = match archiving.mailbox.get(folder, item).await {
 		Ok(body) => body,
 		Err(err @ (MailboxError::Mismatch | MailboxError::BadName)) => return Ok(Some(err.kind())),
+		// The mailbox gives no one a Quickfire key's bytes until the Monday
+		// after its week (paulgsc/some-ui#4472): it waits for the next walk.
+		// Any other folder's `403` is a token that may not archive it.
+		Err(MailboxError::Forbidden) if matches!(folder, Folder::QuickfireKey) => return Ok(Some("held")),
 		Err(err) => return Err(Failure::Mailbox(err)),
 	};
 	let file = ArchiveIn {
@@ -1420,10 +1499,13 @@ fn conveyor_failed(err: voice_repo::VoiceError) -> mailbox_repo::MailboxError {
 }
 
 /// The folders whose archive answers home records (`mailbox_archive_answer`):
-/// a written reflection's, a drama prompt's, an episode note's, a pickup's and its answer's, which home lists only while one is due, so a stored one whose ask heard no answer
+/// a written reflection's, a drama prompt's, an episode note's, a pickup's and its answer's, and a Quickfire key, which home lists only while one is due, so a stored one whose ask heard no answer
 /// would never be listed again.
 const fn answers_recorded(folder: Folder) -> bool {
-	matches!(folder, Folder::Reflection | Folder::Prompt | Folder::Feedback | Folder::Pickup | Folder::Picked)
+	matches!(
+		folder,
+		Folder::Reflection | Folder::Prompt | Folder::Feedback | Folder::Pickup | Folder::Picked | Folder::QuickfireKey
+	)
 }
 
 /// Asks the mailbox to drop `item`, whose bytes home holds in
@@ -3444,7 +3526,7 @@ mod tests {
 	/// kept before verdicts were (`old`) is answered too, with none stored.
 	#[tokio::test]
 	async fn a_note_of_every_kind_a_routine_reads_is_answered_though_nothing_was_heard() {
-		const READ: [&str; 6] = ["reflection", "jobs", "scene", "studio", "rust-round", "interview"];
+		const READ: [&str; 7] = ["reflection", "jobs", "scene", "studio", "rust-round", "interview", "quickfire"];
 		let (pool, fake) = (pool().await, Fake::default());
 		for of in READ.into_iter().chain(["soundbite", "lens", "leetype"]) {
 			for (how, outcome, verdict) in [
@@ -4723,6 +4805,9 @@ mod tests {
 						.collect();
 					Ok(answer(200, &serde_json::json!({ "items": listed }).to_string()))
 				}
+				// What some-ui's Worker answers for a key whose week's Monday
+				// has not come.
+				(Method::Get, "items", Some(name)) if folder == "quickfire-key" && name.contains("held") => Ok(answer(403, r#"{"error":"forbidden"}"#)),
 				(Method::Get, "items", Some(name)) => {
 					let found = self
 						.live
@@ -6632,6 +6717,419 @@ mod tests {
 		restarted.add(10, "rust-week-2026-w46.json", &week.to_string());
 		assert_eq!(pass_at(&pool, &restarted, "2026-11-16T10:00:00.000Z").await.unwrap().indexed, ["added"]);
 		assert_eq!(rust(&restarted), [put[1].clone()]);
+	}
+
+	/// A Quickfire set (paulgsc/some-ui#4472) that says more than the format
+	/// does, an answer say, or that is not the one its name says, is refused
+	/// and never kept; the one after it is.
+	#[tokio::test]
+	async fn a_quickfire_set_that_says_an_answer_is_never_kept() {
+		use crate::handlers::quickfire_sets::tests::set_body;
+		let (pool, fake) = (pool().await, Fake::default());
+		let mut told = set_body("2027-w02-react");
+		told["cards"][0]["answer"] = serde_json::json!("B");
+		fake.add(10, "quickfire-set-2027-w02-react.json", &told.to_string());
+		fake.add(11, "quickfire-set-2027-w02-rust.json", &set_body("2027-w02-nextjs").to_string());
+		fake.add(12, "quickfire-set-2027-w02-typescript.json", &set_body("2027-w02-typescript").to_string());
+		let outcome = pass_at(&pool, &fake, "2027-01-11T17:00:00.000Z").await.unwrap();
+		assert_eq!((outcome.kept, outcome.refused), (1, vec!["not_a_set", "not_a_set"]));
+		let held: Vec<String> = sqlx::query_scalar("SELECT name FROM mailbox_item").fetch_all(&pool).await.unwrap();
+		assert_eq!(held, ["quickfire-set-2027-w02-typescript.json"]);
+	}
+
+	/// Quickfire's index (paulgsc/some-ui#4472) holds each closed set's
+	/// record as its route answers it: none before `due`, once after it, and
+	/// again when a late pick changes it.
+	#[tokio::test]
+	async fn the_quickfire_index_puts_each_closed_sets_picks_and_takes() {
+		use crate::handlers::quickfire_sets::{reads_as_named, set_record, tests::set_body};
+		let (pool, fake) = (pool().await, Fake::default());
+		let puts = |fake: &Fake| -> Vec<serde_json::Value> {
+			let puts = fake.indexes.lock().unwrap();
+			puts
+				.iter()
+				.filter(|(name, _)| name.starts_with("index-quickfire-"))
+				.map(|(_, body)| serde_json::from_str(body).unwrap())
+				.collect()
+		};
+		for (seq, id) in [(10, "2027-w02-rust"), (11, "2027-w02-react"), (12, "2027-w03-react")] {
+			fake.add(seq, &rust_round_repo::quickfire::mailbox_name(id), &set_body(id).to_string());
+		}
+		pass_at(&pool, &fake, "2027-01-12T17:00:00.000Z").await.unwrap();
+		let pick = |choice: &str, at: &str| rust_round_repo::quickfire::Pick {
+			card: String::from("q1"),
+			choice: choice.to_owned(),
+			at: at.to_owned(),
+		};
+		let put = |pick| {
+			let pool = pool.clone();
+			async move {
+				let mut conn = pool.acquire().await.unwrap();
+				rust_round_repo::quickfire::put_pick(&mut conn, OWNER, "2027-w02-react", &pick, "2027-01-12T18:00:01.000Z")
+					.await
+					.unwrap();
+			}
+		};
+		put(pick("A", "2027-01-12T18:00:00.000Z")).await;
+		sqlx::query(
+			"INSERT INTO voice_note (subject_id, note_id, of_kind, of_ref, recorded_at, content_type, size, sha256, stored_at)
+			 VALUES (?1, 'why', 'quickfire', '2027-w02-react:q1', '2027-01-12T18:01:00.000Z', 'audio/webm', 1, 's', 'now')",
+		)
+		.bind(OWNER)
+		.execute(&pool)
+		.await
+		.unwrap();
+		pass_at(&pool, &fake, "2027-01-17T20:00:00.000Z").await.unwrap();
+		assert!(puts(&fake).is_empty(), "no set is due yet");
+
+		pass_at(&pool, &fake, "2027-01-18T08:15:00.000Z").await.unwrap();
+		pass_at(&pool, &fake, "2027-01-18T09:15:00.000Z").await.unwrap();
+		let first = puts(&fake);
+		assert_eq!(first.len(), 1, "once while nothing moves");
+		assert_eq!(
+			(&first[0]["routine"], &first[0]["asOf"]),
+			(&serde_json::json!("quickfire"), &serde_json::json!("2027-01-18T07:59:00.000Z"))
+		);
+		let sets: Vec<&serde_json::Value> = first[0]["sets"].as_array().unwrap().iter().map(|set| &set["set"]).collect();
+		assert_eq!(sets, ["2027-w02-react", "2027-w02-rust"], "the open week's is not there");
+		let set = reads_as_named("2027-w02-react", set_body("2027-w02-react").to_string().as_bytes()).unwrap();
+		let record = set_record(&mut pool.acquire().await.unwrap(), OWNER, set, "2027-01-18T08:15:00.000Z").await.unwrap();
+		assert_eq!(first[0]["sets"][0], serde_json::to_value(record).unwrap(), "as the route answers it");
+		assert_eq!(first[0]["sets"][0]["cards"][0]["takes"][0]["take"], serde_json::json!("why"));
+
+		put(pick("B", "2027-01-18T10:00:00.000Z")).await;
+		pass_at(&pool, &fake, "2027-01-18T10:15:00.000Z").await.unwrap();
+		let again = puts(&fake);
+		assert_eq!(again.len(), 2, "a late pick is put");
+		assert_eq!(again[1]["sets"][0]["cards"][0]["pick"]["choice"], serde_json::json!("B"));
+
+		sqlx::query(
+			"INSERT INTO voice_note (subject_id, note_id, of_kind, of_ref, recorded_at, content_type, size, sha256, stored_at)
+			 VALUES (?1, 'more', 'quickfire', '2027-w02-react:q1', '2027-01-18T10:20:00.000Z', 'audio/webm', 1, 's', 'now')",
+		)
+		.bind(OWNER)
+		.execute(&pool)
+		.await
+		.unwrap();
+		pass_at(&pool, &fake, "2027-01-18T10:30:00.000Z").await.unwrap();
+		let takes = &puts(&fake)[2]["sets"][0]["cards"][0]["takes"];
+		assert_eq!(takes[1]["take"], serde_json::json!("more"), "and so is a late take");
+
+		sqlx::query("DELETE FROM voice_note WHERE note_id = 'why'").execute(&pool).await.unwrap();
+		pass_at(&pool, &fake, "2027-01-18T10:45:00.000Z").await.unwrap();
+		let takes = &puts(&fake)[3]["sets"][0]["cards"][0]["takes"];
+		assert_eq!(takes.as_array().unwrap().len(), 1, "a take deleted from My data is listed no more: {takes}");
+		assert_eq!(takes[0]["take"], serde_json::json!("more"));
+	}
+
+	/// The index reaches back seventeen weeks of every topic and no further,
+	/// and one that would be over the mailbox's ceiling leaves out its oldest
+	/// sets and says so once, with the pass that puts it.
+	#[tokio::test]
+	async fn the_quickfire_index_reaches_seventeen_weeks_and_says_what_a_full_one_leaves_out() {
+		let (captured, _guard) = crate::privacy::capture();
+		let (pool, fake) = (pool().await, Fake::default());
+		let sets = |fake: &Fake| -> Vec<String> {
+			let body = {
+				let puts = fake.indexes.lock().unwrap();
+				puts.iter().rfind(|(name, _)| name.starts_with("index-quickfire-")).unwrap().1.clone()
+			};
+			assert!(body.len() <= super::MAILBOX_BODY_CEILING);
+			let index: serde_json::Value = serde_json::from_str(&body).unwrap();
+			index["sets"].as_array().unwrap().iter().map(|set| set["set"].as_str().unwrap().to_owned()).collect()
+		};
+		let told = || captured.lines().iter().filter(|line| line.contains("its oldest sets were left out")).count();
+		let mut conn = pool.acquire().await.unwrap();
+		for week in 2..20 {
+			for (topic, seq) in rust_round_repo::quickfire::TOPICS.iter().zip(week * 10..) {
+				let id = [if week < 10 { "2027-w0" } else { "2027-w" }, &week.to_string(), "-", topic].concat();
+				let mut body = crate::handlers::quickfire_sets::tests::set_body(&id);
+				if *topic == "decisions" {
+					// Its cards are decisions alone.
+					body["cards"].as_array_mut().unwrap().remove(0);
+					body["cards"][0]["id"] = serde_json::json!("q1");
+				}
+				let body = body.to_string();
+				let item = super::ItemIn {
+					folder: "brief",
+					name: &rust_round_repo::quickfire::mailbox_name(&id),
+					seq,
+					sha256: &sha(&body),
+					body: body.as_bytes(),
+				};
+				mailbox_repo::keep_item(&mut conn, OWNER, item, "2027-01-11T17:00:00.000Z").await.unwrap();
+			}
+		}
+		drop(conn);
+		pass_at(&pool, &fake, "2027-06-01T17:00:00.000Z").await.unwrap();
+		let whole = sets(&fake);
+		assert_eq!(whole.len(), 85, "eighteen weeks are held, and all are closed");
+		assert!(!whole.iter().any(|set| set.starts_with("2027-w02")), "the eighteenth back is not there");
+		assert_eq!(whole.iter().filter(|set| set.starts_with("2027-w03")).count(), 5);
+		assert_eq!(told(), 0);
+
+		// Late picks on two sets, each under the ceiling and the two over it: the
+		// index stops short of the older one.
+		sqlx::query(
+			"WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 7000)
+			 INSERT INTO quickfire_pick (subject_id, set_id, card, choice, at, received_at)
+			 SELECT ?1, week.column1, 'q1', 'A', strftime('%Y-%m-%dT%H:%M:%S.000Z', '2027-05-20', '+' || i || ' seconds'), '2027-05-30T00:00:00.000Z'
+			 FROM n CROSS JOIN (VALUES ('2027-w19-react'), ('2027-w10-react')) AS week",
+		)
+		.bind(OWNER)
+		.execute(&pool)
+		.await
+		.unwrap();
+		pass_at(&pool, &fake, "2027-06-01T18:00:00.000Z").await.unwrap();
+		let cut = sets(&fake);
+		let older = whole.iter().position(|set| set == "2027-w10-react").unwrap();
+		assert_eq!(cut, whole[..older], "the newest stay, as many as fit");
+		assert_eq!(told(), 1);
+		pass_at(&pool, &fake, "2027-06-01T19:00:00.000Z").await.unwrap();
+		assert_eq!(told(), 1, "nothing moved, so nothing is put or said");
+	}
+
+	/// A set (`2026-w20-react`) home kept in `brief` at `kept_at`, and its key,
+	/// live in the mailbox since then unless `keyless`.
+	async fn set_with_key(pool: &SqlitePool, vault: &Vault, seq: i64, id: &str, kept_at: &str, keyless: bool) {
+		let body = crate::handlers::quickfire_sets::tests::set_body(id).to_string();
+		let item = super::ItemIn {
+			folder: "brief",
+			name: &rust_round_repo::quickfire::mailbox_name(id),
+			seq,
+			sha256: &sha(&body),
+			body: body.as_bytes(),
+		};
+		mailbox_repo::keep_item(&mut pool.acquire().await.unwrap(), OWNER, item, kept_at).await.unwrap();
+		if !keyless {
+			vault.add("quickfire-key", seq, &["quickfire-key-", id, ".json"].concat(), "{}", kept_at);
+		}
+	}
+
+	/// What a pass at `now` asked of the mailbox but the indexes it put.
+	async fn asked(pool: &SqlitePool, vault: &Vault, now: &str) -> (Outcome, Vec<String>) {
+		vault.seen.lock().unwrap().clear();
+		let outcome = vault_pass_at(pool, vault, now).await.unwrap();
+		let seen = vault.seen.lock().unwrap().iter().filter(|request| !request.contains("/v1/index/")).cloned().collect();
+		(outcome, seen)
+	}
+
+	/// A Quickfire key (paulgsc/some-ui#4472) is archived once its set has
+	/// been home for the wait, and touched no other way: with none due an idle
+	/// pass makes MI6's 27 requests; the due one costs one listing, its bytes
+	/// and the ask; then 27 again. A young one's bytes are never fetched, and
+	/// home's own token (which the vault holds to the folders home reads)
+	/// never names the folder.
+	#[tokio::test]
+	async fn a_quickfire_key_is_only_ever_archived_and_costs_an_idle_pass_nothing() {
+		let (pool, vault) = (pool().await, Vault::default());
+		set_with_key(&pool, &vault, 1, "2026-w20-react", OLD, false).await;
+		set_with_key(&pool, &vault, 2, "2026-w40-react", YOUNG, false).await;
+		let (idle, seen) = asked(&pool, &vault, "2026-09-28T15:00:00.000Z").await;
+		assert_eq!((idle.archived.len(), seen.len()), (0, 27), "neither is due: {seen:?}");
+
+		let (done, seen) = asked(&pool, &vault, "2026-10-23T15:00:00.000Z").await;
+		assert_eq!(done.archived, ["archived"]);
+		let keys: Vec<&String> = seen.iter().filter(|request| request.contains("/v1/quickfire-key/")).collect();
+		assert_eq!((seen.len(), keys.len()), (30, 3), "one listing, the bytes and the ask: {seen:?}");
+		assert!(keys[0].starts_with("Get /v1/quickfire-key/items?"), "{keys:?}");
+		assert!(!keys.iter().any(|request| request.contains("w40")), "{keys:?}");
+		assert_eq!(
+			archived_home(&pool).await,
+			[(String::from("quickfire-key"), String::from("quickfire-key-2026-w20-react.json"), b"{}".to_vec())]
+		);
+		let (_, seen) = asked(&pool, &vault, "2026-10-23T16:00:00.000Z").await;
+		assert_eq!(seen.len(), 27, "nothing due is left: {seen:?}");
+	}
+
+	/// A key the mailbox holds back (`403`) is passed over and the one after
+	/// it archived. Neither it nor a key that never came has the folder listed
+	/// again, until another key is due.
+	#[tokio::test]
+	async fn a_key_held_back_or_missing_is_passed_over_and_asked_for_once() {
+		let (pool, vault) = (pool().await, Vault::default());
+		vault.add("quickfire-key", 1, "quickfire-key-held.json", "{}", OLD);
+		set_with_key(&pool, &vault, 2, "2026-w20-react", OLD, false).await;
+		set_with_key(&pool, &vault, 3, "2026-w20-rust", OLD, true).await;
+		assert_eq!(asked(&pool, &vault, "2026-10-23T15:00:00.000Z").await.0.archived, ["held", "archived"]);
+		assert_eq!(vault.names(), ["quickfire-key-held.json"]);
+		let (idle, seen) = asked(&pool, &vault, "2026-10-23T16:00:00.000Z").await;
+		assert_eq!((idle.archived.len(), seen.len()), (0, 27), "{seen:?}");
+		set_with_key(&pool, &vault, 4, "2026-w21-react", OLD, false).await;
+		assert_eq!(asked(&pool, &vault, "2026-10-23T17:00:00.000Z").await.0.archived, ["held", "archived"]);
+	}
+
+	/// A key that came a day after its set is due before it is old enough: a
+	/// pass between the two leaves it, asks for nothing more, and takes it
+	/// once it is, though no other key came due.
+	#[tokio::test]
+	async fn a_key_put_after_its_set_is_archived_once_it_is_old_enough() {
+		let (pool, vault) = (pool().await, Vault::default());
+		set_with_key(&pool, &vault, 1, "2026-w20-react", OLD, true).await;
+		vault.add("quickfire-key", 1, "quickfire-key-2026-w20-react.json", "{}", "2026-07-02T00:00:00.000Z");
+		for (now, requests) in [("2026-09-29T12:00:00.000Z", 28), ("2026-09-29T13:00:00.000Z", 27)] {
+			let (between, seen) = asked(&pool, &vault, now).await;
+			assert_eq!((between.archived.len(), seen.len()), (0, requests), "{now}: {seen:?}");
+		}
+		assert_eq!(asked(&pool, &vault, "2026-09-30T12:00:00.000Z").await.0.archived, ["archived"]);
+	}
+
+	/// A walk that breaks off is not remembered: the next pass lists the
+	/// folder again for the keys behind where it stopped, whether an ask
+	/// failed or the pass had archived its most.
+	#[tokio::test]
+	async fn a_walk_of_the_keys_that_breaks_off_is_walked_again() {
+		let (pool, vault) = (pool().await, Vault::default());
+		set_with_key(&pool, &vault, 1, "2026-w20-react", OLD, false).await;
+		set_with_key(&pool, &vault, 2, "2026-w20-rust", OLD, false).await;
+		*vault.deletes_reach.lock().unwrap() = Some(Reach::Never);
+		assert!(vault_pass_at(&pool, &vault, "2026-10-23T15:00:00.000Z").await.is_err());
+		*vault.deletes_reach.lock().unwrap() = None;
+		let (next, _) = asked(&pool, &vault, "2026-10-23T16:00:00.000Z").await;
+		assert_eq!(next.archived, ["archived", "archived"], "the one whose ask failed, then the one behind it");
+
+		for seq in 0..21 {
+			let id = ["2026-w", &(21 + seq).to_string(), "-react"].concat();
+			set_with_key(&pool, &vault, 10 + seq, &id, OLD, false).await;
+		}
+		assert_eq!(asked(&pool, &vault, "2026-10-23T17:00:00.000Z").await.0.archived.len(), 20);
+		assert_eq!(asked(&pool, &vault, "2026-10-23T18:00:00.000Z").await.0.archived.len(), 1);
+		assert_eq!(asked(&pool, &vault, "2026-10-23T19:00:00.000Z").await.1.len(), 27);
+	}
+
+	/// The keys left due after a broken walk can be the very ones an earlier
+	/// whole walk left: it is walked again all the same.
+	#[tokio::test]
+	async fn a_broken_walk_forgets_what_an_earlier_one_left() {
+		let (pool, vault) = (pool().await, Vault::default());
+		set_with_key(&pool, &vault, 1, "2026-w20-react", OLD, true).await;
+		assert!(asked(&pool, &vault, "2026-10-23T15:00:00.000Z").await.0.archived.is_empty(), "its key never came");
+		set_with_key(&pool, &vault, 2, "2026-w20-rust", OLD, false).await;
+		vault.add("quickfire-key", 3, "quickfire-key-2026-w20-react.json", "{}", OLD);
+		*vault.deletes_reach.lock().unwrap() = Some(Reach::Never);
+		assert!(vault_pass_at(&pool, &vault, "2026-10-23T16:00:00.000Z").await.is_err());
+		*vault.deletes_reach.lock().unwrap() = None;
+		let (next, _) = asked(&pool, &vault, "2026-10-23T17:00:00.000Z").await;
+		assert_eq!(next.archived, ["archived", "archived"], "the one whose ask failed, and the late one");
+	}
+
+	/// Keys held back cost none of a pass's archives: a full pass's worth of
+	/// them never holds back the one behind.
+	#[tokio::test]
+	async fn held_keys_do_not_hold_back_the_one_behind_them() {
+		let (pool, vault) = (pool().await, Vault::default());
+		for seq in 0..i64::from(ITEMS_PER_PASS) {
+			vault.add("quickfire-key", seq + 1, &["quickfire-key-held-", &seq.to_string(), ".json"].concat(), "{}", OLD);
+		}
+		set_with_key(&pool, &vault, 30, "2026-w20-react", OLD, false).await;
+		let (done, _) = asked(&pool, &vault, "2026-10-23T15:00:00.000Z").await;
+		assert_eq!(done.archived.last(), Some(&"archived"));
+	}
+
+	/// What one account's walk left says nothing of another's.
+	#[test]
+	fn a_walk_is_remembered_for_its_own_subject() {
+		let left = vec![String::from("quickfire-key-2026-w20-react.json")];
+		let walked = super::KeysWalked {
+			subject: String::from("a"),
+			left: left.clone(),
+			young: None,
+		};
+		assert!(!walked.worth_walking("a", &left, OLD));
+		assert!(walked.worth_walking("b", &left, OLD));
+		assert!(!walked.worth_walking("b", &[], OLD));
+	}
+
+	/// A key stored whose ask heard no answer is asked for again by name,
+	/// though no key is due.
+	#[tokio::test]
+	async fn a_key_whose_archive_heard_no_answer_is_asked_for_again() {
+		let (pool, vault) = (pool().await, Vault::default());
+		set_with_key(&pool, &vault, 1, "2026-w20-react", OLD, false).await;
+		*vault.deletes_reach.lock().unwrap() = Some(Reach::Never);
+		assert!(vault_pass_at(&pool, &vault, "2026-10-23T15:00:00.000Z").await.is_err());
+		*vault.deletes_reach.lock().unwrap() = None;
+		assert_eq!(asked(&pool, &vault, "2026-10-23T16:00:00.000Z").await.0.archived, ["archived"]);
+		assert!(vault.names().is_empty());
+	}
+
+	/// No route can serve an archived file, a Quickfire key among them: the
+	/// archive's bytes have one reader, which answers the mailbox's asks, and
+	/// no handler or route names it, the archive or the key's folder.
+	#[test]
+	fn no_route_reads_the_archive_or_a_quickfire_key() {
+		let sources = |dir: &str| -> Vec<(String, String)> {
+			let mut files = Vec::new();
+			crate::lifecycle::rust_files(&std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(dir), &mut files);
+			assert!(!files.is_empty(), "{dir}");
+			files
+				.into_iter()
+				.map(|file| {
+					let source = std::fs::read_to_string(&file).unwrap();
+					let served = source.split("#[cfg(test)]").next().unwrap().to_owned();
+					(file.display().to_string(), served)
+				})
+				.collect()
+		};
+		for (file, source) in sources("src/handlers").into_iter().chain(sources("src/routes")) {
+			for named in [
+				"mailbox_archive",
+				"archived_body",
+				"archived_sha256",
+				"unanswered_archives",
+				"quickfire-key",
+				"QuickfireKey",
+			] {
+				assert!(!source.contains(named), "{file} names {named}");
+			}
+		}
+		let count = |dir: &str, named: &str| -> Vec<(String, usize)> {
+			let found = sources(dir).into_iter().map(|(file, source)| (file, source.matches(named).count()));
+			found
+				.filter(|(_, times)| *times > 0)
+				.map(|(file, times)| (file.rsplit_once("/src/").unwrap().0.rsplit('/').next().unwrap().to_owned(), times))
+				.collect()
+		};
+		assert_eq!(count("src", "::archived_body("), [(String::from("file_host"), 1)], "the ask's answer");
+		// Every query that reads the archive: its bytes for an ask, its hash
+		// for a name, the names of folders whose asks went unanswered, and
+		// whether a folder's file by name has gone. A new one is looked at here.
+		let queries = [(String::from("drama_prompt"), 1), (String::from("mailbox"), 9)];
+		assert_eq!(count("../../../crates/db", "FROM mailbox_archive "), queries);
+		assert!(count("src", "FROM mailbox_archive ").is_empty(), "home's own code asks through those");
+	}
+
+	/// A set home kept as a plain file before it knew sets
+	/// (paulgsc/some-ui#4472) is read from where it stands: nothing is queued
+	/// for one, so the first pass after the upgrade indexes it. One that says
+	/// an answer was kept then too, and stays out.
+	#[tokio::test]
+	async fn a_quickfire_set_an_older_home_kept_is_read_and_a_bad_one_never_is() {
+		use crate::handlers::quickfire_sets::tests::set_body;
+		let (pool, fake) = (pool().await, Fake::default());
+		let mut told = set_body("2027-w02-rust");
+		told["cards"][0]["answer"] = serde_json::json!("B");
+		for (seq, name, body) in [
+			(1, "quickfire-set-2027-w02-react.json", set_body("2027-w02-react")),
+			(2, "quickfire-set-2027-w02-rust.json", told),
+		] {
+			let body = body.to_string();
+			let item = super::ItemIn {
+				folder: "brief",
+				name,
+				seq,
+				sha256: &hex::encode(Sha256::digest(body.as_bytes())),
+				body: body.as_bytes(),
+			};
+			mailbox_repo::keep_item(&mut pool.acquire().await.unwrap(), OWNER, item, "2027-01-11T09:00:00.000Z")
+				.await
+				.unwrap();
+		}
+		pass_at(&pool, &fake, "2027-01-18T08:15:00.000Z").await.unwrap();
+		let puts = fake.indexes.lock().unwrap().clone();
+		let index: serde_json::Value = serde_json::from_str(&puts.iter().find(|(name, _)| name.starts_with("index-quickfire-")).unwrap().1).unwrap();
+		let sets: Vec<&serde_json::Value> = index["sets"].as_array().unwrap().iter().map(|set| &set["set"]).collect();
+		assert_eq!(sets, ["2027-w02-react"]);
 	}
 
 	/// IW4 (paulgsc/some-ui#2935): an interview week is put as Rust Rounds'

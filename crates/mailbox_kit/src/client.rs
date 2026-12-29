@@ -73,6 +73,10 @@ pub enum Folder {
 	/// `outcome`, `mail-waiting` or `step-settled` event. Named for the
 	/// outcomes it held first.
 	Outcome,
+	/// Which choice of a Quickfire set's cards is right (paulgsc/some-ui#4472),
+	/// put by the routine and read by it. `file_host` never reads one: it
+	/// archives each, unread, long after its set was due.
+	QuickfireKey,
 }
 
 impl Folder {
@@ -81,7 +85,7 @@ impl Folder {
 	/// [`Self::Outcome`], which it does not archive yet, [`Self::Snips`], which the mailbox never archives,
 	/// and the deploy relay's two, which envctl reads and puts, not
 	/// `file_host` (`file_host`'s `mailbox::pass::ARCHIVES`).
-	pub const ALL: [Self; 20] = [
+	pub const ALL: [Self; 21] = [
 		Self::Brief,
 		Self::Decisions,
 		Self::Scout,
@@ -102,6 +106,7 @@ impl Folder {
 		Self::Deploy,
 		Self::Deployed,
 		Self::Outcome,
+		Self::QuickfireKey,
 	];
 
 	/// The name in the mailbox's URLs, and in `mailbox_repo`'s rows.
@@ -128,6 +133,7 @@ impl Folder {
 			Self::Deploy => "deploy",
 			Self::Deployed => "deployed",
 			Self::Outcome => "outcome",
+			Self::QuickfireKey => "quickfire-key",
 		}
 	}
 }

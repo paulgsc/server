@@ -13,6 +13,7 @@ edition.workspace = true
 
 [dependencies]
 chrono = { workspace = true }
+chrono-tz = "0.10"
 call_week_repo = { workspace = true }
 hex = "0.4.3"
 serde = { workspace = true, features = ["derive"] }

@@ -43,6 +43,9 @@
 //! - **An interview take is a voice note** (paulgsc/some-ui#2932, IW1), said
 //!   for [`Of::Interview`], its `ref` as [`is_interview_ref`] says, and
 //!   nothing beside it. Its audio is read back as a Rust Rounds note's is.
+//! - **A Quickfire reason is a voice note** (paulgsc/some-ui#4472), said for
+//!   [`Of::Quickfire`], its `ref` the card it is about
+//!   (`rust_round_repo::quickfire::parse_ref`), and nothing beside it.
 //! - **Per subject, and only per subject.** Every query takes the subject and
 //!   filters on it; nothing reads across subjects.
 //! - **No background writer of a note.** The one caller of [`put_note`] is
@@ -110,6 +113,7 @@ pub mod interview;
 pub mod kept;
 pub mod meaning;
 pub mod on_drive;
+pub mod quickfire;
 mod rust_ref;
 pub mod set_aside;
 pub mod takes;
@@ -219,6 +223,11 @@ kinds! {
 	/// into Clock rows only when the phone asks (`clock_repo::heard`):
 	/// nothing is stored from it but the note and its hearing.
 	Day => "day",
+	/// The owner's reasoning for what they picked on a Quickfire card
+	/// (paulgsc/some-ui#4472). Its `ref` is the set and the card,
+	/// `2027-w02-react:q1` (`rust_round_repo::quickfire::parse_ref`), and a
+	/// card may have several.
+	Quickfire => "quickfire",
 }
 
 impl Of {
@@ -768,7 +777,7 @@ pub fn describe(id: &str, said: Said<'_>, body: &[u8]) -> Result<Note, Vec<Probl
 	if of.is_none() {
 		problems.push((
 			"of",
-			"not what a note is said for: reflection, jobs, scene, game, studio, soundbite, lens, leetype, rust-round, interview, hunch or day",
+			"not what a note is said for: reflection, jobs, scene, game, studio, soundbite, lens, leetype, rust-round, interview, hunch, day or quickfire",
 		));
 	}
 	let of_ref = said.of_ref.filter(|of_ref| is_name(of_ref, MAX_REF_CHARS));
@@ -793,6 +802,10 @@ pub fn describe(id: &str, said: Said<'_>, body: &[u8]) -> Result<Note, Vec<Probl
 		}
 		(Some(Of::Day), Some(of_ref)) if date_of(of_ref).is_none() => {
 			problems.push(("ref", "not the day it is about: YYYY-MM-DD"));
+			None
+		}
+		(Some(Of::Quickfire), Some(of_ref)) if rust_round_repo::quickfire::parse_ref(of_ref).is_none() => {
+			problems.push(("ref", "not the Quickfire card it is about: <set>:<card>, like 2027-w02-react:q1"));
 			None
 		}
 		(Some(Of::Game), Some(of_ref)) if !is_game_ref(of_ref) => {
@@ -1222,12 +1235,14 @@ pub async fn put_note(conn: &mut SqliteConnection, subject: &str, note: &Note, b
 ///   hunch is a recording home keeps (paulgsc/server#1261, KP4).
 /// - [`Of::Day`]: as every other kind, under the same ruling: a day said
 ///   for Clock is a recording home keeps (paulgsc/some-ui#3712, CLK9).
+/// - [`Of::Quickfire`]: as every other kind, under the same ruling: a reason
+///   said for a pick is a recording home keeps (paulgsc/some-ui#4472).
 ///
 /// So every kind is played back, and still only to the note's own subject's
 /// paired phone. The kinds are listed one by one, not taken from every
 /// [`Of`], so a kind added later is not played back until someone lists it
 /// and says why.
-pub const PLAYED_BACK: [Of; 12] = [
+pub const PLAYED_BACK: [Of; 13] = [
 	Of::Reflection,
 	Of::Jobs,
 	Of::Scene,
@@ -1240,6 +1255,7 @@ pub const PLAYED_BACK: [Of; 12] = [
 	Of::Interview,
 	Of::Hunch,
 	Of::Day,
+	Of::Quickfire,
 ];
 
 /// What home holds of a note's audio short of its bytes: its container and
@@ -2839,7 +2855,8 @@ mod tests {
 	/// gives back, listed by hand so a kind added later stays home until it
 	/// is listed (IW1,
 	/// paulgsc/some-ui#2932, adds `interview` to both; KP4,
-	/// paulgsc/server#1261, adds `hunch` to both).
+	/// paulgsc/server#1261, adds `hunch` to both; paulgsc/some-ui#4472 adds
+	/// `quickfire` to both).
 	#[test]
 	fn the_kinds_and_the_kinds_played_back_are_pinned() {
 		assert_eq!(
@@ -2856,7 +2873,8 @@ mod tests {
 				"rust-round",
 				"interview",
 				"hunch",
-				"day"
+				"day",
+				"quickfire"
 			]
 		);
 		for of in Of::ALL {
@@ -2876,7 +2894,8 @@ mod tests {
 				"rust-round",
 				"interview",
 				"hunch",
-				"day"
+				"day",
+				"quickfire"
 			]
 		);
 	}
@@ -3137,6 +3156,18 @@ mod tests {
 		let refused = describe("h1", said_take("hunch", &"a".repeat(65)), b"said").unwrap_err();
 		assert_eq!(refused.iter().map(|(field, _)| *field).collect::<Vec<_>>(), ["ref"]);
 		assert!(describe("l1", said_take("lens", &"a".repeat(65)), b"said").is_ok(), "the rule is the hunch's alone");
+	}
+
+	/// A Quickfire reason names a set and a card a set can have
+	/// (paulgsc/some-ui#4472).
+	#[test]
+	fn a_quickfire_reason_names_its_card() {
+		let note = describe("w1", said_take("quickfire", "2027-w02-react:q1"), b"said").unwrap();
+		assert_eq!((note.of, note.of_ref.as_str()), (Of::Quickfire, "2027-w02-react:q1"));
+		for refused in ["2027-w02-react", "2027-w02-go:q1", "2027-w02-react:q13", "2027-w02-react:q1:B"] {
+			let problems = describe("w1", said_take("quickfire", refused), b"said").unwrap_err();
+			assert_eq!(problems.iter().map(|(field, _)| *field).collect::<Vec<_>>(), ["ref"], "{refused}");
+		}
 	}
 
 	/// A day note names its day as a bare date, by the date rule a game
