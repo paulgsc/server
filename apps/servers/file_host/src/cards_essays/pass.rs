@@ -21,10 +21,9 @@
 //!   its account may read it (`cards_essay_repo::Reader`), it plays that
 //!   account's takes, and it leaves with the account: the minute's [`tidy`]
 //!   removes all the worker was given and made of an essay no one holds. One
-//!   that does not read as its name's essay is
-//!   never made, and the mailbox pass counts it as a failure when it comes
-//!   (`mailbox`'s `read_body`, which reaches the owner's alerts), since nothing
-//!   can replace it.
+//!   that does not read as its name's essay is never made, and the mailbox
+//!   pass counts it as a failure when it comes (`mailbox`'s `read_body`, which
+//!   reaches the owner's alerts), since its file is never taken again.
 //! - **No two essays share a key**, since the drive, the render lane and the
 //!   routes name one by it alone. An owner's own has when home received it in
 //!   its key (`cards_essay_repo::file_key`), so it is never a public essay's,
@@ -70,10 +69,13 @@
 //!   kept (a page whose capture run expired, `page-gone`) is written again
 //!   under a new day. Once home holds the newer, [`retire`] lets the older
 //!   go for good if it has no video: both receipts in
-//!   `cards_essay_video_deletion`, cause `superseded`, naming no one, so
+//!   `cards_essay_video_deletion`, cause `superseded`, naming no one, or for
+//!   an owner's own one in `cards_essay_own_deletion`, theirs, so
 //!   `cards_essay_repo::gone` keeps it off every list and from the worker,
 //!   its refusal goes, and the minute's [`tidy`] removes what of it the
-//!   worker held. An essay with a video is never superseded.
+//!   worker held. An essay with a video is never superseded,
+//!   and only one of the same owner's that will be given replaces any
+//!   (`super::supersede`).
 //! - **No copy outlives its need** ([`tidy`], each minute, as
 //!   `rust_essays::tidy`): once an essay's video is made its media folders
 //!   go, and before then an essay given with an item home no longer holds
@@ -1023,8 +1025,9 @@ async fn withdrawn_ungiven(
 /// every refusal is.
 ///
 /// The view reads it by the same rule in SQL, and the worker is given only
-/// what both read. Nothing can replace it, so it is said once on the board and
-/// is not a failure of every pass.
+/// what both read. Its file is never taken again, so it is said once on the board,
+/// until a later essay of its slug replaces it, and is not a failure of every
+/// pass.
 async fn refused_unread(given: &Given, key: &str, body: &[u8], pass: &mut Pass) -> bool {
 	if is_essay(body, key) {
 		return false;
@@ -1040,7 +1043,8 @@ async fn refused_unread(given: &Given, key: &str, body: &[u8], pass: &mut Pass) 
 }
 
 /// The words of an owner's essay that does not read as its key's.
-const UNREADABLE: &str = "home refused this essay before the render: it does not read as the essay its name says: write it again under another slug or day\n";
+const UNREADABLE: &str =
+	"home refused this essay before the render: it does not read as the essay its name says: write it again under the same slug and a later day, which retires this one\n";
 
 /// Whether a conversation episode of the cards-essay feed holds `key`: given
 /// its video and not withdrawn (`feeds::conversation`).
@@ -1510,7 +1514,7 @@ mod tests {
 	/// while the public index fails, waits for the Quickfire reason it plays
 	/// to be heard, and is then given with it. One whose stamp is another
 	/// day's is never made, and is no failure here: the mailbox pass counted
-	/// it when it came, and nothing can replace it.
+	/// it when it came.
 	#[tokio::test]
 	async fn an_essay_in_the_mailbox_is_taken_while_the_public_index_fails_and_waits_for_its_take() {
 		let (pool, dir) = (pool().await, tempfile::tempdir().unwrap());
