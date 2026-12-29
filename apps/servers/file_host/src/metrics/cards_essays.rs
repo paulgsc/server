@@ -47,8 +47,9 @@ pub fn record_pass(result: &Result<Pass, sqlx::Error>) {
 /// `at`, Unix seconds, to the end of its hour.
 ///
 /// The gauges count the owner's own essays too (paulgsc/some-ui#4472), and
-/// `/metrics` asks for no session, so it never says the second one came, which
-/// is in its key (`cards_essay_own`). Up, not down: what waits is said to have
+/// `/metrics` asks for no session, so this one does not say the second one
+/// came, which is in its key (`cards_essay_own`). The mailbox pass's own gauges
+/// still say when it last ran, to about the second. Up, not down: what waits is said to have
 /// waited up to an hour less than it has, so no alert is early.
 const fn to_the_hour(at: i64) -> i64 {
 	at.saturating_add(3599).div_euclid(3600).saturating_mul(3600)
@@ -100,7 +101,7 @@ mod tests {
 	}
 
 	/// With only an owner's own essay waiting, the gauges say that one waits
-	/// and since about when: no key, no label, and never the second home
+	/// and since about when: no key, no label, and not the second home
 	/// received it, which its key has.
 	#[tokio::test]
 	async fn an_owners_essay_waiting_is_a_count_and_an_hour() {

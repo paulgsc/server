@@ -626,8 +626,9 @@ nowhere is marked as such and belongs to review.
      `cards_essay_own`, which has only accounts that exist, so none is written
      for a deleted one
      (`an_account_gone_before_its_essays_receipt_leaves_none_and_ends_no_pass`).
-     A public essay's receipt, and a Rust Rounds or mock interview essay's, has
-     neither the lock nor that check yet (paulgsc/server#1815).
+     The receipt a pass writes for a deleted take, of a public cards essay or of
+     a Rust Rounds or mock interview essay, has neither the lock nor that check
+     yet (paulgsc/server#1815).
    - the conversation renders' pass (`conversation_renders::pass`, PDG2 d2),
      which takes the lock around keeping each step it gave
      (`conversation_render`) and each version it withdrew
@@ -1791,7 +1792,9 @@ nowhere is marked as such and belongs to review.
     for no session, counts these essays among the cards essays waiting and
     failed, as it already counts Rust Rounds' and mock interview's, and says
     since when the oldest waits to the end of that hour; never a key, a title
-    or whose (`an_owners_essay_waiting_is_a_count_and_an_hour`). One from
+    or whose (`an_owners_essay_waiting_is_a_count_and_an_hour`). The mailbox pass's
+    gauges still say when it last ran, so someone who watches both can tell
+    about when one came. One from
     `paulgsc/testing` stays public, and no one's. *Enforced by*
     `cards_essays::pass`' `no_copy_of_a_take_outlives_its_video_or_its_note`,
     `an_essay_in_the_mailbox_is_taken_while_the_public_index_fails_and_waits_for_its_take`,
