@@ -1328,6 +1328,11 @@ async fn archive_old<T: MailboxTransport>(
 				continue;
 			}
 		}
+		// Forgotten as the walk starts, so one that breaks off is made again,
+		// whatever an earlier one left.
+		if matches!(folder, Folder::QuickfireKey) {
+			*walked(keys_walked) = KeysWalked::default();
+		}
 		// Paged, so files that stay live at the head (each counted below)
 		// never hold back the old ones behind them.
 		let mut after = 0;
@@ -1360,7 +1365,6 @@ async fn archive_old<T: MailboxTransport>(
 				break;
 			}
 		}
-		// Only a walk that reached the end: one that broke off starts again.
 		if let (Some(young), Folder::QuickfireKey) = (ended, folder) {
 			let mut conn = db.acquire().await.map_err(Failure::Storage)?;
 			let left = mailbox_repo::quickfire_keys_due(&mut conn, subject, &cutoff).await.map_err(storage)?;
@@ -6901,6 +6905,49 @@ mod tests {
 		assert_eq!(asked(&pool, &vault, "2026-10-23T17:00:00.000Z").await.0.archived.len(), 20);
 		assert_eq!(asked(&pool, &vault, "2026-10-23T18:00:00.000Z").await.0.archived.len(), 1);
 		assert_eq!(asked(&pool, &vault, "2026-10-23T19:00:00.000Z").await.1.len(), 27);
+	}
+
+	/// The keys left due after a broken walk can be the very ones an earlier
+	/// whole walk left: it is walked again all the same.
+	#[tokio::test]
+	async fn a_broken_walk_forgets_what_an_earlier_one_left() {
+		let (pool, vault) = (pool().await, Vault::default());
+		set_with_key(&pool, &vault, 1, "2026-w20-react", OLD, true).await;
+		assert!(asked(&pool, &vault, "2026-10-23T15:00:00.000Z").await.0.archived.is_empty(), "its key never came");
+		set_with_key(&pool, &vault, 2, "2026-w20-rust", OLD, false).await;
+		vault.add("quickfire-key", 3, "quickfire-key-2026-w20-react.json", "{}", OLD);
+		*vault.deletes_reach.lock().unwrap() = Some(Reach::Never);
+		assert!(vault_pass_at(&pool, &vault, "2026-10-23T16:00:00.000Z").await.is_err());
+		*vault.deletes_reach.lock().unwrap() = None;
+		let (next, _) = asked(&pool, &vault, "2026-10-23T17:00:00.000Z").await;
+		assert_eq!(next.archived, ["archived", "archived"], "the one whose ask failed, and the late one");
+	}
+
+	/// Keys held back cost none of a pass's archives: a full pass's worth of
+	/// them never holds back the one behind.
+	#[tokio::test]
+	async fn held_keys_do_not_hold_back_the_one_behind_them() {
+		let (pool, vault) = (pool().await, Vault::default());
+		for seq in 0..i64::from(ITEMS_PER_PASS) {
+			vault.add("quickfire-key", seq + 1, &["quickfire-key-held-", &seq.to_string(), ".json"].concat(), "{}", OLD);
+		}
+		set_with_key(&pool, &vault, 30, "2026-w20-react", OLD, false).await;
+		let (done, _) = asked(&pool, &vault, "2026-10-23T15:00:00.000Z").await;
+		assert_eq!(done.archived.last(), Some(&"archived"));
+	}
+
+	/// What one account's walk left says nothing of another's.
+	#[test]
+	fn a_walk_is_remembered_for_its_own_subject() {
+		let left = vec![String::from("quickfire-key-2026-w20-react.json")];
+		let walked = super::KeysWalked {
+			subject: String::from("a"),
+			left: left.clone(),
+			young: None,
+		};
+		assert!(!walked.worth_walking("a", &left, OLD));
+		assert!(walked.worth_walking("b", &left, OLD));
+		assert!(!walked.worth_walking("b", &[], OLD));
 	}
 
 	/// A key stored whose ask heard no answer is asked for again by name,
