@@ -618,9 +618,10 @@ nowhere is marked as such and belongs to review.
      holds it (`stage_repo::replace`;
      `an_unknown_waiter_is_refused_and_an_unknown_item_is_not_wanted`).
      Its receipts of an owner's own essay (`cards_essay_own_deletion`) are
-     written without the lock: the tidy holds the feeds' folders by then, and
-     a phone's request takes this lock first and those second, so taking it
-     there could stop both and the deletion. Each is written in a `BEGIN
+     written without the lock. The tidy, which writes some, holds the feeds'
+     folders by then, and a phone's request takes this lock first and those
+     second, so taking it there could stop both and the deletion. Each,
+     wherever the pass writes it, is in a `BEGIN
      IMMEDIATE` transaction that first reads the essay through
      `cards_essay_own`, which has only accounts that exist, so none is written
      for a deleted one

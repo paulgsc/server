@@ -1754,9 +1754,10 @@ mod tests {
 		assert_eq!(gone, ["two-20270118160000000-2027-01-11"], "the owner's own older one, and no public one");
 	}
 
-	/// `cards_essay_own`, which every reader goes through and the mailbox counts
-	/// by, and [`is_essay`], which the export asks again, are one rule, with
-	/// room in an owner's key for when home received it.
+	/// `cards_essay_own`, which every reader goes through, and [`is_essay`],
+	/// which the export asks again, are one rule for all but malformed JSON,
+	/// with room in an owner's key for when home received it. The mailbox counts
+	/// what either does not read.
 	#[tokio::test]
 	async fn the_view_and_the_pass_read_the_same_files_as_essays() {
 		let pool = pool().await;

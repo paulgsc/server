@@ -226,7 +226,8 @@ pub async fn holds_live(conn: &mut SqliteConnection, key: &str) -> Result<bool, 
 /// Its cut list's top-level `title` when that is a string, extracted by
 /// `SQLite` so no body crosses into the server (`SQLite` still parses each one,
 /// so a call is O(essays held), as the feed's list already is); `None` for
-/// an essay whose cut list has none (or one that is not text).
+/// an essay whose cut list has none (or one that is not text, or not UTF-8,
+/// which `SQLite` lets through: one such never fails the others' list).
 ///
 /// # Errors
 /// A storage failure.
@@ -236,14 +237,18 @@ pub async fn titles(conn: &mut SqliteConnection, reader: Reader<'_>) -> Result<V
 		r#"SELECT essay_key AS "key!: String",
 		          CASE WHEN json_valid(CAST(body AS TEXT))
 		               THEN CASE WHEN json_type(CAST(body AS TEXT), '$.title') = 'text'
-		                         THEN json_extract(CAST(body AS TEXT), '$.title') END
-		          END AS "title?: String"
+		                         THEN CAST(json_extract(CAST(body AS TEXT), '$.title') AS BLOB) END
+		          END AS "title?: Vec<u8>"
 		   FROM cards_essay_held WHERE subject_id IS NULL OR ?1 IS NULL OR subject_id = ?1"#,
 		account
 	)
 	.fetch_all(&mut *conn)
 	.await?;
-	Ok(rows.into_iter().map(|row| (row.key, row.title)).collect())
+	let text = |title: Vec<u8>| match String::from_utf8(title) {
+		Ok(title) => Some(title),
+		Err(_not_text) => None,
+	};
+	Ok(rows.into_iter().map(|row| (row.key, row.title.and_then(text))).collect())
 }
 
 /// What [`record_link`] did.
@@ -747,6 +752,23 @@ mod tests {
 			.await
 			.unwrap();
 		assert_eq!(private, None);
+	}
+
+	/// A title that is no UTF-8 is none, and fails no list it is in.
+	#[tokio::test]
+	async fn a_title_that_does_not_decode_is_none_and_fails_no_other() {
+		let pool = pool().await;
+		let mut conn = pool.acquire().await.unwrap();
+		account(&mut conn, "a").await;
+		let mut raw = cut_list("?", "2027-01-18").into_bytes();
+		let at = raw.iter().position(|byte| *byte == b'?').unwrap();
+		raw[at] = 0xff;
+		file(&mut conn, "a", &item_name("raw-2027-01-18"), &raw).await;
+		file(&mut conn, "a", &item_name("lone-2027-01-18"), cut_list("\\ud800", "2027-01-18").as_bytes()).await;
+		file(&mut conn, "a", &item_name("week-2027-01-18"), cut_list("My week", "2027-01-18").as_bytes()).await;
+		let mut titles: Vec<_> = titles(&mut conn, Reader::Account("a")).await.unwrap().into_iter().map(|(_, title)| title).collect();
+		titles.sort();
+		assert_eq!(titles, [None, None, Some(String::from("My week"))]);
 	}
 
 	/// Letting an owner's own go names them, in their own table.
