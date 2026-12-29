@@ -640,6 +640,31 @@ mod tests {
 		assert_eq!(bodies, [unsaid, undated, dated], "each as the phone sent it");
 	}
 
+	/// paulgsc/some-ui#4395: the days a share says were left untouched are
+	/// stored and read back as sent, and one that didn't say is never later
+	/// made to say none.
+	#[tokio::test]
+	async fn a_shares_untouched_days_are_kept_as_sent() {
+		let pool = pool().await;
+		let share = |id: &str| {
+			json!({ "id": id, "at": "2026-10-20T15:05:00.000Z", "type": "shared", "kind": "decisions", "day": "2026-10-20",
+				"file": "decisions-2026-10-20.json", "through": 7, "voice": [] })
+		};
+		let (unsaid, mut none, mut some) = (share("e1"), share("e2"), share("e3"));
+		none["untouched"] = json!([]);
+		some["untouched"] = json!(["2026-10-19", "2026-10-18"]);
+		for event in [&unsaid, &none, &some] {
+			assert_eq!(put(&pool, A, event).await.unwrap(), Change::Added);
+			assert_eq!(put(&pool, A, event).await.unwrap(), Change::Unchanged, "a resend writes nothing");
+		}
+		let mut now_none = unsaid.clone();
+		now_none["untouched"] = json!([]);
+		assert!(matches!(put(&pool, A, &now_none).await, Err(JobsError::Rewritten)));
+		let held = record(&mut pool.acquire().await.unwrap(), A).await.unwrap();
+		let bodies: Vec<Value> = held.events.iter().map(|event| serde_json::to_value(event).unwrap()).collect();
+		assert_eq!(bodies, [unsaid, none, some], "each as the phone sent it");
+	}
+
 	#[tokio::test]
 	async fn a_refused_event_writes_nothing() {
 		let pool = pool().await;

@@ -77,6 +77,7 @@ pub const API_V1_BASE_PATH: &str = "/api/v1";
 
 pub use crate::websocket::WebSocketFsm;
 pub use config::*;
+pub use handlers::phone::names as phone_names;
 pub use handlers::utterance::UtteranceMetadata;
 pub use health::perform_health_check;
 pub use metrics::{ObservabilityError, OtelGuard};
