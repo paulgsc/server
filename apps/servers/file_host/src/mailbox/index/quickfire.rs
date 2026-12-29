@@ -23,7 +23,8 @@
 //! key's range, and per closed set its picks and its takes, each a keyed
 //! range. It writes nothing. A body over the mailbox's ceiling drops its
 //! oldest sets until it fits. So a pick or a take that comes after a
-//! set has left the newest is in its record and not here.
+//! set has left the newest is in its record and not here, and one
+//! made after the mailbox has archived the set's key can't be marked.
 //!
 //! **What it carries:** the subject's own sets, and nothing beyond them
 //! (docs/identity.md invariant 28); nothing of a record reaches a log line.

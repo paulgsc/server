@@ -17,9 +17,11 @@
 //! ([`read`]): unlike the other weeks, which home keeps with what it does not
 //! read, an extra field here could be an answer, and home would serve it to
 //! the phone before the owner picks. So every object of it is read whole.
-//! The refusal logs each field and why, in home's own words. The routine puts
-//! the set again under its name; one the mailbox already holds under that
-//! name has to be replaced there, since a set has no revisions.
+//! The refusal logs each field and why, in home's own words. A refused set was
+//! not kept, so a corrected one may still come under its name, if the mailbox
+//! takes one. One a home from before Quickfire kept as a plain file stays as
+//! it is (`mailbox_item` is append-only): it is never served, and that topic
+//! has no set that week.
 //!
 //! **Nothing here says whether a pick was right**, since nothing here knows.
 //!

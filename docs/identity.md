@@ -1676,8 +1676,8 @@ nowhere is marked as such and belongs to review.
     **A Quickfire reason is a voice note** too (paulgsc/some-ui#4472): said
     for `quickfire`, its `ref` the set and the card, `2027-w02-react:q1`
     (`rust_round_repo::quickfire::parse_ref`; any other `ref` is a `422`),
-    with nothing beside it, heard, filed for the mailbox and read back as
-    an interview take is. No essay render plays one.
+    with nothing beside it. It is heard as every other note is, not verbatim
+    as an interview take, and filed for the mailbox and read back as one. No essay render plays one.
     `voice_note` and `voice_note_audio` are the only place home
     holds a recording (the catalogue's `activities.audio` is an activity's
     disclosure copy, text), and the Jobs mailbox never carries one

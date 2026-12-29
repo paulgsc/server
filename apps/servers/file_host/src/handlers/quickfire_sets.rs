@@ -104,7 +104,9 @@ pub(crate) struct TakeSaid {
 pub(crate) fn reads_as_named(id: &str, body: &[u8]) -> Option<Set> {
 	let set = quickfire::read(body).ok().filter(|set| set.id == id);
 	if set.is_none() {
-		tracing::error!(kind = "unreadable", "a file held under a Quickfire set's name is not that set; left out");
+		// Not an error: nothing can replace the file, so it would say so on
+		// every read of it, and each `error!` counts against the alert.
+		tracing::warn!(kind = "unreadable", "a file held under a Quickfire set's name is not that set; left out");
 	}
 	set
 }

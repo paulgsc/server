@@ -2196,6 +2196,7 @@ mod tests {
 				"interview-plain",
 				"jobs-aside",
 				"jobs-plain",
+				"quickfire-plain",
 				"reflection-plain",
 				"rust-round-plain",
 				"scene-plain",

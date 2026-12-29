@@ -508,7 +508,11 @@ pub fn is_week_id(id: &str) -> bool {
 	let Some((year, week)) = id.split_once("-w") else {
 		return false;
 	};
-	year.len() == 4 && year.bytes().all(|byte| byte.is_ascii_digit()) && week.len() == 2 && week.parse::<u8>().is_ok_and(|week| (1..=53).contains(&week))
+	year.len() == 4
+		&& year.bytes().all(|byte| byte.is_ascii_digit())
+		&& week.len() == 2
+		&& week.bytes().all(|byte| byte.is_ascii_digit())
+		&& week.parse::<u8>().is_ok_and(|week| (1..=53).contains(&week))
 }
 
 /// A ticket's key, as the format writes one: `QM-311`.

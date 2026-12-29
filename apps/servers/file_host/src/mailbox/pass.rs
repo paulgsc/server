@@ -6828,15 +6828,20 @@ mod tests {
 				assert!(!source.contains(named), "{file} names {named}");
 			}
 		}
-		let readers: Vec<String> = sources("src")
-			.into_iter()
-			.chain(sources("../../../crates/db"))
-			.flat_map(|(file, source)| {
-				let calls = source.matches("archived_body(").count() + source.matches("body FROM mailbox_archive").count();
-				std::iter::repeat_n(file.rsplit('/').next().unwrap().to_owned(), calls)
-			})
-			.collect();
-		assert_eq!(readers, ["pass.rs", "lib.rs", "lib.rs"], "the ask's answer, and the one query it calls");
+		let count = |dir: &str, named: &str| -> Vec<(String, usize)> {
+			let found = sources(dir).into_iter().map(|(file, source)| (file, source.matches(named).count()));
+			found
+				.filter(|(_, times)| *times > 0)
+				.map(|(file, times)| (file.rsplit_once("/src/").unwrap().0.rsplit('/').next().unwrap().to_owned(), times))
+				.collect()
+		};
+		assert_eq!(count("src", "::archived_body("), [(String::from("file_host"), 1)], "the ask's answer");
+		// Every query that reads the archive: its bytes for an ask, its hash
+		// for a name, the names of folders whose asks went unanswered, and
+		// whether a folder's file by name has gone. A new one is looked at here.
+		let queries = [(String::from("drama_prompt"), 1), (String::from("mailbox"), 8)];
+		assert_eq!(count("../../../crates/db", "FROM mailbox_archive "), queries);
+		assert!(count("src", "FROM mailbox_archive ").is_empty(), "home's own code asks through those");
 	}
 
 	/// A set home kept as a plain file before it knew sets
