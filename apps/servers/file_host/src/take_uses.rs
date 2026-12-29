@@ -29,9 +29,9 @@
 //! essays and one body each; the queued videos' newest revisions), then one
 //! map lookup per note. Nothing runs per note.
 //!
-//! **Whose.** Every read takes the subject. The cards essays are the mailbox
-//! subject's alone (`mailbox::pass_subject`), as their pass reads them, so
-//! another subject sees none of them.
+//! **Whose.** Every read takes the subject. A public cards essay plays the
+//! mailbox subject's takes (`mailbox::pass_subject`), as its pass reads them,
+//! and an account's own that account's, so another subject sees neither.
 
 use crate::auth::owner::Owner;
 use crate::rust_essays::{self, Kind};

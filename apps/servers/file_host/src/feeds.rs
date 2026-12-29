@@ -31,7 +31,8 @@
 //!
 //! **Whose.** The call's, Playoff Delta's and the cards essays' episodes are
 //! no one's: what was said by home's speaker about a public week, or about
-//! public repositories at stamped commits. An essay's is its subject's,
+//! public repositories at stamped commits; but a cards essay from an
+//! account's mailbox is that account's (paulgsc/some-ui#4472). An essay's is its subject's,
 //! since its video plays the owner's own takes (docs/identity.md invariant
 //! 23's one named exception), and so is an engagement report's, written from
 //! the owner's own records (`report_week`), so every method that reads or

@@ -1190,7 +1190,7 @@ alive() {
 # `assembling`) and keeps a count, never a file's name or a line's words;
 # every line goes on to the worker's output as before. A recorder that says
 # none of them (a clip's walk) leaves no progress. Of a cards essay
-# those count lines are all that goes on, and of a thumbnail none: an essay can be its
+# those counts are all that goes on, a file's name left off, and of a thumbnail none: an essay can be its
 # owner's alone (some-ui#4472), and what a recorder says of one, a scene's name
 # or a refusal, may quote it. The attempt's log has every line, and goes with
 # the essay.
@@ -1200,7 +1200,9 @@ progress() {
   since=$(date +%s)
   while IFS= read -r line; do
     case $job:$line in
-      cards-essay:'scenes '* | cards-essay:'recorded '* | cards-essay:assembling) printf '%s\n' "$line" ;;
+      cards-essay:'recorded '*) echo recorded ;;
+      cards-essay:assembling) echo assembling ;;
+      cards-essay:'scenes '*) [[ "${line#scenes }" =~ ^[0-9]{1,6}$ ]] && printf '%s\n' "$line" ;;
       cards-essay:* | asset:*) ;;
       *) printf '%s\n' "$line" ;;
     esac

@@ -189,6 +189,21 @@ pub async fn find(conn: &mut SqliteConnection, reader: Reader<'_>, key: &str) ->
 	.await
 }
 
+/// Whether the file `name` of `subject`'s `brief` reads as an essay of their
+/// own (`cards_essay_own`).
+///
+/// # Errors
+/// A storage failure.
+pub async fn reads_as_own(conn: &mut SqliteConnection, subject: &str, name: &str) -> Result<bool, sqlx::Error> {
+	sqlx::query_scalar!(
+		r#"SELECT EXISTS (SELECT 1 FROM cards_essay_own WHERE subject_id = ?1 AND item_name = ?2) AS "own!: bool""#,
+		subject,
+		name
+	)
+	.fetch_one(&mut *conn)
+	.await
+}
+
 /// Whether `reader` may read an essay of `key`.
 ///
 /// # Errors

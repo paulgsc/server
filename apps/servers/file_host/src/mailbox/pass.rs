@@ -1608,10 +1608,6 @@ async fn keep(db: &SqlitePool, deletion: &DeletionLock, subject: &str, item: Ite
 	// one the phone could never be shown is heard of here (RR40).
 	let names_answer = in_brief && item.name.starts_with(drama_prompt_repo::ANSWER_PREFIX);
 	let answer_reads = names_answer && drama_prompt_repo::read_answer(item.name, item.body).is_some();
-	// A cards essay of the owner's own (paulgsc/some-ui#4472): one that does
-	// not read as its name's is never taken (`cards_essays::pass`).
-	let essay_key = in_brief.then(|| item.name.strip_prefix("cards-essay-")?.strip_suffix(".json")).flatten();
-	let essay_unread = essay_key.is_some_and(|key| !crate::cards_essays::pass::is_own_essay(item.body, key));
 	// Named as one of those, and not reading as it: kept as a plain brief,
 	// counted once, when it is first kept (#1175).
 	let unread = [
@@ -1620,7 +1616,6 @@ async fn keep(db: &SqlitePool, deletion: &DeletionLock, subject: &str, item: Ite
 		(names_interview && !interview_reads, "a mock interview's week"),
 		(names_picked && picked.is_none(), "a pickup's answer"),
 		(names_answer && !answer_reads, "the answer to a Rust Rounds ask"),
-		(essay_unread, "a cards essay"),
 	]
 	.into_iter()
 	.find_map(|(unread, what)| unread.then_some(what));
@@ -1649,6 +1644,15 @@ async fn keep(db: &SqlitePool, deletion: &DeletionLock, subject: &str, item: Ite
 	};
 	let unread = unread.or_else(|| (!follows).then_some("a revision that follows its week as it stood (C2565)"));
 	let change = mailbox_repo::keep_item(&mut tx, subject, item, now).await?;
+	// A cards essay of the owner's own (paulgsc/some-ui#4472), asked of the
+	// view every reader goes through, now that it is held: one it does not read
+	// is never made.
+	let names_essay = in_brief && item.name.starts_with("cards-essay-");
+	let unread = if names_essay && unread.is_none() && !cards_essay_repo::reads_as_own(&mut tx, subject, item.name).await? {
+		Some("a cards essay")
+	} else {
+		unread
+	};
 	if let (Change::Added, Some((at, sha256))) = (change, &listed) {
 		let listed = voice_repo::on_drive::Listed { at, name: item.name, sha256 };
 		voice_repo::on_drive::record(&mut tx, subject, listed, now).await?;
@@ -6378,7 +6382,8 @@ mod tests {
 	}
 	/// A cards essay of the owner's (paulgsc/some-ui#4472) that will never be
 	/// made is a failure the owner hears of, once: one whose stamp is another
-	/// day's. A good one is none, a public essay of its name or not.
+	/// day's, or that the view does not read. A good one is none, a public essay
+	/// of its name or not.
 	#[tokio::test]
 	async fn an_owners_essay_that_will_not_be_taken_is_counted_once_when_kept() {
 		let (captured, _guard) = crate::privacy::capture();
@@ -6397,9 +6402,12 @@ mod tests {
 		fake.add(10, "cards-essay-good-2027-01-18.json", &stamped("2027-01-18"));
 		fake.add(11, "cards-essay-held-2027-01-18.json", &stamped("2027-01-18"));
 		fake.add(12, "cards-essay-misdated-2027-01-18.json", &stamped("2027-01-19"));
-		assert_eq!(pass_at(&pool, &fake, "2027-01-18T17:00:00.000Z").await.unwrap().kept, 3);
+		// JSON that names its schema twice, which two readers take differently.
+		let twice = stamped("2027-01-18").replacen('{', r#"{"schema":"no","#, 1);
+		fake.add(13, "cards-essay-twice-2027-01-18.json", &twice);
+		assert_eq!(pass_at(&pool, &fake, "2027-01-18T17:00:00.000Z").await.unwrap().kept, 4);
 		pass_at(&pool, &fake, "2027-01-18T17:15:00.000Z").await.unwrap();
-		assert_eq!(failures(&snapshotter), [(String::from("read_body"), 1)]);
+		assert_eq!(failures(&snapshotter), [(String::from("read_body"), 2)]);
 		let lines = captured.lines();
 		assert!(lines.iter().any(|line| line.contains("a cards essay")), "{lines:#?}");
 		assert!(!lines.iter().any(|line| line.contains("My-week-in-types")), "{lines:#?}");

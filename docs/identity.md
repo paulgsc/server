@@ -617,6 +617,14 @@ nowhere is marked as such and belongs to review.
      `stage_want`), in one statement per note that checks the subject still
      holds it (`stage_repo::replace`;
      `an_unknown_waiter_is_refused_and_an_unknown_item_is_not_wanted`).
+     Its receipts of an owner's own essay (`cards_essay_own_deletion`) are
+     written without the lock: the tidy holds the feeds' folders by then, and
+     a phone's request takes this lock first and those second, so taking it
+     there could stop both and the deletion. Each is written in a `BEGIN
+     IMMEDIATE` transaction that first reads the essay through
+     `cards_essay_own`, which has only accounts that exist, so none is written
+     for a deleted one
+     (`an_account_gone_before_its_essays_receipt_leaves_none_and_ends_no_pass`).
    - the conversation renders' pass (`conversation_renders::pass`, PDG2 d2),
      which takes the lock around keeping each step it gave
      (`conversation_render`) and each version it withdrew

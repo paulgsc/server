@@ -239,12 +239,14 @@ pub fn is_essay(body: &[u8], key: &str) -> bool {
 	cut_list && stamped.is_some() && stamped == day_of(key)
 }
 
-/// Whether an account's own essay's file, `cards-essay-<key>.json`, reads as
-/// one (`cards_essay_own`, which is this rule in SQL): as any other, with
-/// room in its key for when home received it.
-#[must_use]
-pub fn is_own_essay(body: &[u8], key: &str) -> bool {
-	key.len() <= MAX_KEY - 18 && is_essay(body, key)
+/// Whether a receipt was written, `done`, in a transaction that reads the
+/// essay again first: not one whose account went since the pass read it, which
+/// has no receipt to keep and must not end the pass for the others.
+fn unless_gone(done: Result<bool, sqlx::Error>) -> Result<bool, sqlx::Error> {
+	match done {
+		Err(sqlx::Error::RowNotFound) => Ok(false),
+		done => done,
+	}
 }
 
 /// Fetches `url` ([`fetch_capped`] at [`MAX_BODY`]), pushing a failure's
@@ -489,7 +491,9 @@ pub struct Tidied {
 ///   until it has, so a video a render under way finishes after its essay
 ///   was withdrawn goes within a minute too;
 /// - an account's own that no one holds has all of them removed, its video
-///   too: that account is gone;
+///   too: that account is gone. Were the database restored from a copy older
+///   than its file, it would go as well, since nothing on the drive tells the
+///   two apart, and what may be a gone account's is not kept;
 /// - an essay a take of whose was deleted from My data or let go
 ///   ([`deleted_of`]) is withdrawn for good, video made or not: both
 ///   receipts (`cards_essay_repo::withdraw`), then all of its files;
@@ -573,7 +577,7 @@ pub async fn tidy(db: &SqlitePool, given: &Given, now: &str) -> Result<Tidied, s
 			if let Some(note) = deleted_of(db, subject, &spoken_takes(&found.body)).await? {
 				let size = i64::try_from(crate::call_weeks::render::bytes_under(&render).await).unwrap_or(i64::MAX);
 				let mut tx = db.begin_with("BEGIN IMMEDIATE").await?;
-				let withdrew = cards_essay_repo::withdraw(&mut tx, key, subject, &note, size, now).await?;
+				let withdrew = unless_gone(cards_essay_repo::withdraw(&mut tx, key, subject, &note, size, now).await)?;
 				tx.commit().await?;
 				// Not withdrawn here: gone already by another cause (a let-go,
 				// some-ui#2999), whose own writer removes it step by step.
@@ -779,7 +783,7 @@ async fn retire(db: &SqlitePool, given: &Given, clock: &(dyn Fn() -> DateTime<Ut
 			continue;
 		}
 		let mut tx = db.begin_with("BEGIN IMMEDIATE").await?;
-		let let_go = cards_essay_repo::supersede(&mut tx, &key, size, &now).await?;
+		let let_go = unless_gone(cards_essay_repo::supersede(&mut tx, &key, size, &now).await)?;
 		tx.commit().await?;
 		pass.superseded += usize::from(let_go);
 		clear_refused(&given.status, &key).await;
@@ -857,7 +861,7 @@ async fn export(db: &SqlitePool, given: &Given, clock: &(dyn Fn() -> DateTime<Ut
 				// What a render taken back mid-way left, which the tidy removes.
 				let size = i64::try_from(crate::call_weeks::render::bytes_under(&given.renders.join(&essay.key)).await).unwrap_or(i64::MAX);
 				let mut tx = db.begin_with("BEGIN IMMEDIATE").await?;
-				let withdrew = cards_essay_repo::withdraw(&mut tx, &essay.key, subject, &note, size, &now).await?;
+				let withdrew = unless_gone(cards_essay_repo::withdraw(&mut tx, &essay.key, subject, &note, size, &now).await)?;
 				tx.commit().await?;
 				pass.withdrawn += usize::from(withdrew);
 				clear_refused(&given.status, &essay.key).await;
@@ -1653,6 +1657,19 @@ mod tests {
 		assert!(!dir.path().join(String::from(WEEK) + ".json").exists());
 	}
 
+	/// An account that goes between a pass's read and its receipt has none
+	/// written, and the pass goes on.
+	#[tokio::test]
+	async fn an_account_gone_before_its_essays_receipt_leaves_none_and_ends_no_pass() {
+		let pool = pool().await;
+		let mut conn = pool.acquire().await.unwrap();
+		let withdrew = cards_essay_repo::withdraw(&mut conn, WEEK, ME, "why", 0, NOW).await;
+		assert!(!unless_gone(withdrew).unwrap());
+		assert!(!unless_gone(cards_essay_repo::supersede(&mut conn, WEEK, 0, NOW).await).unwrap());
+		assert!(cards_essay_repo::gone(&mut conn).await.unwrap().is_empty());
+		assert!(unless_gone(Err(sqlx::Error::PoolClosed)).is_err(), "a storage failure is still one");
+	}
+
 	/// A public essay of an owner's essay's name is another essay: both are
 	/// given, and theirs stays theirs. One of the shape only an owner's own has
 	/// is never taken.
@@ -1732,8 +1749,9 @@ mod tests {
 		assert_eq!(gone, ["two-20270118160000000-2027-01-11"], "the owner's own older one, and no public one");
 	}
 
-	/// `cards_essay_own`, which every reader goes through, and [`is_own_essay`],
-	/// which the mailbox counts by and the export asks again, are one rule.
+	/// `cards_essay_own`, which every reader goes through and the mailbox counts
+	/// by, and [`is_essay`], which the export asks again, are one rule, with
+	/// room in an owner's key for when home received it.
 	#[tokio::test]
 	async fn the_view_and_the_pass_read_the_same_files_as_essays() {
 		let pool = pool().await;
@@ -1771,7 +1789,11 @@ mod tests {
 		}
 		let held = cards_essay_repo::held(&mut pool.acquire().await.unwrap(), Reader::Home).await.unwrap();
 		let held: BTreeSet<String> = held.iter().map(|essay| cards_essay_repo::file_key(&essay.key).unwrap()).collect();
-		let read: BTreeSet<String> = cases.iter().filter(|(key, body)| is_own_essay(body.as_bytes(), key)).map(|(key, _)| key.clone()).collect();
+		let read: BTreeSet<String> = cases
+			.iter()
+			.filter(|(key, body)| key.len() <= MAX_KEY - 18 && is_essay(body.as_bytes(), key))
+			.map(|(key, _)| key.clone())
+			.collect();
 		assert_eq!(held, read);
 		assert_eq!(read.len(), 3, "{read:?}");
 	}

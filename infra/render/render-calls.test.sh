@@ -426,6 +426,9 @@ if [ "$1" = tests/record/cards.ts ]; then
   echo intermediate > "$out/$key/cache/frame"
   cp "$file" "$out/$key/cut-list.json"
   echo '[]' > "$out/$key/shot-times.json"
+  echo 'scenes 1'
+  echo 'scenes of the owner'
+  echo 'recorded 01-what-the-owner-picked.mp4'
   echo assembling
   echo "cards of $key" > "$out/$key/cards.mp4"
   too_large "$out/$key/cards.mp4"
@@ -1675,7 +1678,7 @@ mkdir -p "$SCRATCH/same-day"
 for key in zfs-2026-11-14 btrfs-2026-11-14 ext4-2026-11-13; do echo '{}' > "$SCRATCH/same-day/$key.json"; done
 check "essays of one day go by their key" \
   test "$(INPUT=$SCRATCH/same-day episodes cards-essay | tr '\n' ' ')" = "ext4-2026-11-13 btrfs-2026-11-14 zfs-2026-11-14 "
-run_job cards-essay > "$SCRATCH/pass.out" 2>&1
+run_job cards-essay > "$SCRATCH/cards.out" 2>&1
 check "an essay is recorded from its cut list, into its job's work folder, the older day first" \
   test "$(head -n 1 "$FAKE/cards-runs")" = "$ROOT/cards-essays/zfs-2026-11-02.json $ROOT/renders/cards-essay-work"
 check "and kept whole in renders/cards-essay" \
@@ -1683,6 +1686,8 @@ check "and kept whole in renders/cards-essay" \
   -a -e "$ROOT/renders/cards-essay/zfs-2026-11-02/shot-times.json"
 check "without its cache, and its work gone" \
   test ! -e "$ROOT/renders/cards-essay/zfs-2026-11-02/cache" -a ! -e "$ROOT/renders/cards-essay-work/zfs-2026-11-02"
+check "its counts go on to the container's log, and no word or file's name of it (some-ui#4472)" \
+  bash -c 'grep -qx "scenes 1" "$1" && grep -qx recorded "$1" && grep -qx assembling "$1" && ! grep -q owner "$1"' _ "$SCRATCH/cards.out"
 check "with the caps every job has" grep -qx -- --max-video-mb "$FAKE/args-cards"
 # Said by home's speaker, as the call is (EXPLAIN6, #878): a spoken cards
 # essay's scenes, its chapters' intros included, are Kokoro's, so its
