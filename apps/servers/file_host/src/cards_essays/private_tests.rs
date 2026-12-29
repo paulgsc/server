@@ -4,9 +4,10 @@
 //! anyone's, and no log line carries its title or what it says.
 
 use crate::cards_essays::{Recheck, VIDEO};
-use crate::feeds::{renders, videos, Feed, Recorded};
+use crate::feeds::{renders, videos, Feed};
 use crate::renders_again::{self, Again, Asset};
 use crate::take_uses;
+use call_week_repo::video::Recorded;
 use sqlx::{sqlite::SqlitePoolOptions, SqlitePool};
 use std::path::Path;
 
