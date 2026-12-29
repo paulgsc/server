@@ -22,9 +22,10 @@
 //! **Bounded per pass:** one read of the newest [`NEWEST_SETS`] sets off the
 //! key's range, and per closed set its picks and its takes, each a keyed
 //! range. It writes nothing. A body over the mailbox's ceiling drops its
-//! oldest sets until it fits, and the log says how many. So a pick or a take that comes after a
-//! set has left the newest is in its record and not here, and one
-//! made after the mailbox has archived the set's key can't be marked.
+//! oldest sets until it fits, and once the mailbox has taken it the log says
+//! how many. So a pick or a take that comes after a set has left the newest is
+//! in its record and not here, and one made after the mailbox has archived the
+//! set's key can't be marked.
 //!
 //! **What it carries:** the subject's own sets, and nothing beyond them
 //! (docs/identity.md invariant 28); nothing of a record reaches a log line.
@@ -42,14 +43,14 @@ use crate::mailbox::pass::{storage, Failure, Outcome, MAILBOX_BODY_CEILING};
 /// The routine this index is for, as its name and `routine` say.
 pub const QUICKFIRE: &str = "quickfire";
 
-/// How many of the newest sets a pass looks at: every topic's of 17 weeks,
-/// the open one and up to 16 closed.
+/// How many of the newest sets a pass looks at: 17 weeks of every topic's,
+/// usually the open one and 16 closed.
 ///
 /// More than the other weekly indexes, since the routine works out what to
 /// ask again from every closed set's picks, and reads them only here. It can
 /// mark only a set whose key is still in the mailbox, which home archives
 /// after `MAILBOX_ARCHIVE_DAYS` (90 by default), so its memory is about 12 to
-/// 13 weeks and not these 16.
+/// 13 weeks and not these 17.
 #[allow(clippy::cast_possible_wrap)] // five topics
 pub const NEWEST_SETS: i64 = 17 * TOPICS.len() as i64;
 
@@ -139,17 +140,22 @@ pub(in crate::mailbox) async fn put_quickfire_index<T: MailboxTransport>(
 	};
 	let before = outcome.indexed.len();
 	put_index(mailbox, &index_name(QUICKFIRE, &stamp), body, (last, computed), outcome).await?;
-	// Said once the mailbox has taken such an index, so never on a pass that
-	// puts none.
-	if dropped > 0 && outcome.indexed.iter().skip(before).any(|answer| *answer == "added") {
+	say_dropped(dropped, outcome.indexed.get(before..));
+	Ok(())
+}
+
+/// Says that an index was cut short by `dropped` sets once the mailbox has
+/// taken it (`answers`, what this put was told), so never on a pass that puts
+/// none.
+fn say_dropped(dropped: usize, answers: Option<&[&'static str]>) {
+	if dropped > 0 && answers.is_some_and(|answers| answers.contains(&"added")) {
 		tracing::warn!(dropped, "the Quickfire index was over the mailbox's ceiling; its oldest sets were left out");
 	}
-	Ok(())
 }
 
 #[cfg(test)]
 mod tests {
-	use super::quickfire_index;
+	use super::{quickfire_index, say_dropped};
 	use crate::handlers::quickfire_sets::{CardRecord, SetRecord};
 	use crate::mailbox::pass::MAILBOX_BODY_CEILING;
 	use rust_round_repo::quickfire::{Kind, StoredPick};
@@ -192,5 +198,24 @@ mod tests {
 		let index: Value = serde_json::from_slice(&body).unwrap();
 		let kept: Vec<&Value> = index["sets"].as_array().unwrap().iter().map(|set| &set["set"]).collect();
 		assert_eq!(kept, ["2027-w02-react"], "the newest set is kept");
+	}
+
+	/// Sets left out are said once, with the put that left them out: not when
+	/// none were, and not while the mailbox has not taken the index.
+	#[test]
+	fn sets_left_out_are_said_only_of_an_index_the_mailbox_took() {
+		for (dropped, answers, said) in [
+			(2, Some(&["added"][..]), 1),
+			(0, Some(&["added"][..]), 0),
+			(2, Some(&["refused"][..]), 0),
+			(2, Some(&[][..]), 0),
+			(2, None, 0),
+		] {
+			let (captured, _guard) = crate::privacy::capture();
+			say_dropped(dropped, answers);
+			let lines = captured.lines();
+			let told = lines.iter().filter(|line| line.contains("its oldest sets were left out")).count();
+			assert_eq!(told, said, "{dropped} {answers:?}: {lines:#?}");
+		}
 	}
 }
