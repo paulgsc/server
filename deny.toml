@@ -61,26 +61,11 @@ allow = [
 # bumps, dead-dependency removals, targeted version/feature bumps, and
 # finally removing the orphaned `sdk` crate -- see #344 for the full
 # history), reaching zero open advisories.
-#
-# The one entry below is the only surviving `ignore`, added deliberately
-# rather than reflexively: it's for a crate this workspace genuinely still
-# uses (confirmed by direct `grep`, not assumed), reachable through a
-# dependency neither this workspace nor its immediate dependent controls,
-# where the advisory's own "Solution:" field reads "No safe upgrade is
-# available!" -- verified directly via `cargo deny check advisories`, not
-# inferred from the advisory's prose. A second entry, for
-# `google-apis-common` (RUSTSEC-2025-0066), lived here until the crate that
-# needed it (`sdk`) was removed entirely as dead weight -- it had zero
-# consumers in the workspace, orphaned since an earlier PR stripped its
-# only caller without removing the crate itself. That removal also cleared
-# the two legacy `oauth2`/`yup-oauth2` dependency chains that were the rest
-# of #344's remaining advisories, without needing the scoping decision
-# originally planned for them.
 [advisories]
 ignore = [
   # Constant-time arithmetic that can branch on secrets in `crypto-bigint`
-  # 0.5.5. Reachable only via `web-push 0.11.0` -> `jwt-simple 0.12.17` ->
-  # `elliptic-curve 0.13` (k256, p256, p384). The fix is 0.7.6, on the
+  # 0.5.5. Reachable via `web-push 0.11.0`, and `fcm_kit`, -> `jwt-simple
+  # 0.12.17` -> `elliptic-curve 0.13` (k256, p256, p384). The fix is 0.7.6, on the
   # `elliptic-curve` 0.14 line that `jwt-simple` 0.13+ uses, but `web-push`
   # 0.11.0 is the latest release and pins `jwt-simple` 0.12, so no version
   # bump reaches it. Accepted by the owner (2026-10-24).

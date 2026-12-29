@@ -97,8 +97,8 @@ nursery = { level = "deny", priority = 2 }
 cargo = { level = "deny", priority = 2 }
 
 # Duplicate transitive versions are not ours to resolve. `web-push` reaches
-# `jwt-simple` -> `superboring`, which pulls a second major of `cpufeatures`,
-# `heck`, `r-efi`, and `wit-bindgen`; nothing short of forking the dependency
+# `jwt-simple` -> `superboring`, which pulls a second major of several
+# cryptography crates; nothing short of forking the dependency
 # changes that. Left denied, the lint fails the build of every crate in the
 # workspace for a fact none of them can act on, so it is off deliberately
 # rather than by accident. The rest of the `cargo` group still applies.
