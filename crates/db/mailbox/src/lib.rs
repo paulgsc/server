@@ -1829,6 +1829,37 @@ pub async fn quickfire_sets(conn: &mut SqliteConnection, subject: &str, limit: i
 	Ok(sets)
 }
 
+/// The names of the Quickfire keys due to be archived, oldest set first.
+///
+/// One for each set `subject` has held since `cutoff` or before whose key
+/// (`quickfire-key-<id>.json`, paulgsc/some-ui#4472) is not in
+/// `mailbox_archive`. Home reads only its own tables here, so with none due a
+/// pass makes no request for them (MI6): the range of set names, five a week,
+/// and one probe of the archive's key for each.
+///
+/// # Errors
+/// Any `sqlx` failure.
+pub async fn quickfire_keys_due(conn: &mut SqliteConnection, subject: &str, cutoff: &str) -> Result<Vec<String>, MailboxError> {
+	let due = sqlx::query_scalar!(
+		r#"SELECT 'quickfire-key-' || substr(held.name, length(?2) + 1) AS "name!: String"
+		   FROM mailbox_item AS held
+		   WHERE held.subject_id = ?1 AND held.folder = 'brief' AND held.name > ?2 AND held.name < ?3 AND held.pulled_at <= ?4
+		     AND NOT EXISTS (
+		       SELECT 1 FROM mailbox_archive AS archived
+		       WHERE archived.subject_id = held.subject_id AND archived.folder = 'quickfire-key'
+		         AND archived.name = 'quickfire-key-' || substr(held.name, length(?2) + 1)
+		     )
+		   ORDER BY held.name"#,
+		subject,
+		QUICKFIRE_PREFIX,
+		QUICKFIRE_PAST,
+		cutoff
+	)
+	.fetch_all(&mut *conn)
+	.await?;
+	Ok(due)
+}
+
 /// One week home holds, whole.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WeekFile {

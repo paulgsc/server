@@ -122,7 +122,7 @@ pub const INTERVAL: Duration = Duration::from_secs(3600);
 /// minutes and MI3's stale check keeps its 1,080 s (C64). After a failure it
 /// keeps `MailboxPollerFailing`'s 45 minutes at three failed passes in a row,
 /// and `JobsNoticeFailing`'s and `SnipsPickupFailing`'s (#1229).
-/// A bell down all day is 96 passes, 28 requests each: MI6's 2,688.
+/// A bell down all day is 96 passes, 27 requests each: MI6's 2,592.
 pub const UNHELD: Duration = Duration::from_secs(900);
 
 /// How long a `LeetType` session waits before a pass files its log.

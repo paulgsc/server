@@ -897,6 +897,10 @@ pub struct LastIndexes {
 	/// (`pass::record_waiting_outcomes`, paulgsc/some-ui#3789): once per
 	/// process, `ITEMS_PER_PASS` a pass until none is left to record.
 	pub outcomes_recorded: AtomicBool,
+	/// The Quickfire keys the last whole walk of their folder left due
+	/// (`pass::archive_old`, paulgsc/some-ui#4472): while they are the same,
+	/// it is not listed again.
+	pub keys_walked: Mutex<Vec<String>>,
 }
 
 impl LastIndexes {
