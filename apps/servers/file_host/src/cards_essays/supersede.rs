@@ -19,9 +19,9 @@ use std::collections::{HashMap, HashSet};
 
 /// An essay not gone, by what tells which it replaces.
 #[derive(Debug)]
-pub struct Live<'a> {
-	pub owner: Option<&'a str>,
-	pub key: &'a str,
+pub(crate) struct Live<'a> {
+	pub(crate) owner: Option<&'a str>,
+	pub(crate) key: &'a str,
 	slug: String,
 	day: &'a str,
 }
@@ -29,7 +29,7 @@ pub struct Live<'a> {
 impl<'a> Live<'a> {
 	/// `essay`, by the name its file has (an owner's own key has when it was
 	/// received); `None` for a key that is none.
-	pub fn of(essay: &'a HeldEssay) -> Option<Self> {
+	pub(crate) fn of(essay: &'a HeldEssay) -> Option<Self> {
 		let named = cards_essay_repo::file_key(&essay.key).unwrap_or_else(|| essay.key.clone());
 		let day = day_of(&essay.key)?;
 		Some(Self {
@@ -41,7 +41,7 @@ impl<'a> Live<'a> {
 	}
 
 	/// The essays it is one of: its owner's, of its slug.
-	pub fn family(&self) -> (Option<&str>, &str) {
+	pub(crate) fn family(&self) -> (Option<&str>, &str) {
 		(self.owner, &self.slug)
 	}
 }
@@ -50,7 +50,7 @@ impl<'a> Live<'a> {
 /// `<YYYY-MM-DD>`, of one that is not in `unread`, which will never be given
 /// and so replaces none.
 #[must_use]
-pub fn superseded<'l, 'a>(live: &'l [Live<'a>], unread: &HashSet<&str>) -> Vec<&'l Live<'a>> {
+pub(crate) fn superseded<'l, 'a>(live: &'l [Live<'a>], unread: &HashSet<&str>) -> Vec<&'l Live<'a>> {
 	let mut newest: HashMap<(Option<&str>, &str), &str> = HashMap::new();
 	for essay in live.iter().filter(|essay| !unread.contains(essay.key)) {
 		let held = newest.entry(essay.family()).or_insert(essay.day);
