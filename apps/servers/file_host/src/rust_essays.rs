@@ -65,7 +65,7 @@
 //! Cost: one read of the subject's essays in `brief` (one a week, each tens
 //! of KiB) every [`INTERVAL`], and per essay not yet given, its week's file
 //! and one `BEGIN IMMEDIATE` transaction; per Rust Rounds essay given, once,
-//! its week again and one indexed read of each of its programs' runs (the
+//! its week again and one indexed read of each of its Rust programs' runs (the
 //! route's [`WEEK_FILE`]); one `stat` per essay each minute.
 //!
 //! **An essay owed and overdue** (paulgsc/some-ui#3478): each pass also
@@ -121,7 +121,7 @@ pub(crate) const ESSAY_FILE: &str = "essay.json";
 ///
 /// A snapshot, taken once when the essay is given: a run kept after that is
 /// not in it, and a folder given is never written again but by a new
-/// revision. A week's programs are queued when the week reaches home, a week
+/// revision. A week's Rust programs are queued when the week reaches home, a week
 /// before its essay can be given, so their runs are normally long kept.
 pub(crate) const WEEK_FILE: &str = "week.json";
 
@@ -680,7 +680,7 @@ async fn held_rust_week(conn: &mut sqlx::SqliteConnection, subject: &str, week: 
 /// What [`WEEK_FILE`] holds for `kind`'s essay of `week`: the Rust Rounds
 /// week with its runs, as the route answers it, or `None` for an interview
 /// essay or a week `subject` does not hold. One read of the week and one
-/// of each of its programs' runs, once per essay given.
+/// of each of its Rust programs' runs, once per essay given.
 async fn week_file(db: &SqlitePool, kind: Kind, subject: &str, week: &str) -> Result<Option<Vec<u8>>, sqlx::Error> {
 	if kind != Kind::RustRounds {
 		return Ok(None);

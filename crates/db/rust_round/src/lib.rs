@@ -275,7 +275,7 @@ async fn queue(conn: &mut SqliteConnection, source: &str, now: &str) -> Result<u
 	Ok(written.rows_affected())
 }
 
-/// Queue each of `week`'s programs home does not hold yet, received `now`.
+/// Queue each of `week`'s Rust programs home does not hold yet, received `now`.
 ///
 /// Every ticket's program, in ticket order, then (for a `/2` week) every
 /// academy's starter, ticket by ticket in exercise order (RR25,
@@ -285,7 +285,7 @@ async fn queue(conn: &mut SqliteConnection, source: &str, now: &str) -> Result<u
 /// RR12, paulgsc/some-ui#2687. The week itself is kept by the mailbox pass,
 /// as the routine's files are (`mailbox_repo`'s `rust-week` folder); call
 /// this in the transaction that keeps it, so a week home reads is never held
-/// with its programs unqueued. A starter is a program like any other: one row per
+/// with a Rust program unqueued. A starter is a program like any other: one row per
 /// distinct source, recorded and read by its bytes, so a starter that is
 /// also a ticket's program (or another week's) is one program, recorded
 /// once. Its key (`week::academy_key`) is what the week's read names it by,

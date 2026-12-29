@@ -38,7 +38,7 @@ pub trait Namespace: Serialize + DeserializeOwned + Default + PartialEq {
 /// pass; paused, it skips its passes, rounds and weeks are still kept and
 /// their programs wait, and recording resumes from the first waiting program
 /// when it is turned back on. **On by default**, as D1 of Rust Rounds has it
-/// (every program recorded on arrival): with nothing set, home records.
+/// (every Rust program recorded on arrival): with nothing set, home records.
 ///
 /// It replaced `RUST_ROUNDS_ENABLED` (owner, 2026-11-08, on #2357): with the
 /// runner in home's stack on every deploy, the variable only said whether
