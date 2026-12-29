@@ -66,14 +66,17 @@ pub const WEEK_CEILING: usize = crate::round::ROUND_CEILING;
 /// quotes (≈ +15%). Each exercise's prose (title, why, tries, clarity,
 /// keywords, tests, expect) is about 1 KB more: 32 KB. Each ticket's forks
 /// (up to 6 questions of 2 to 6 options, each a decision, its case and the
-/// model it rests on), program and spec are about 4 KB: 16 KB. The week's
-/// own prose (company, story, SLA, references) is about 2 KB. In all
-/// 56 + 32 + 16 + 2 = 106 KB, under 128 KiB with a fifth to spare. The
+/// model it rests on), program and spec are about 4 KB: 16 KB. A TypeScript
+/// ticket's `ran` (paulgsc/some-ui#4475) is up to 4 KiB of output, and its
+/// diagnostics: about 16 KB for four, before the diagnostics. The week's own
+/// prose (company, story, SLA, references) is about 2 KB. In all
+/// 56 + 32 + 16 + 16 + 2 = 122 KB and those diagnostics, against 128 KiB;
+/// some-ui refuses a week past it before putting one in the mailbox. The
 /// sample `/2` week, Tallowbrook (3 tickets, 5 exercises), is 11.5 KB.
 ///
 /// A week revised to fold a focus in (RR34, [`parse_name`]) may hold up to 6
 /// tickets, a cap on their count, not a promise that 6 full tickets fit:
-/// 6 tickets of 8 exercises is about 84 + 48 + 24 + 2 = 158 KB, past this
+/// 6 tickets of 8 exercises is about 84 + 48 + 24 + 24 + 2 = 182 KB, past this
 /// ceiling, which stays (the coordinator, 2026-12-21; raising it is the
 /// owner's call). The routine's `fold` refuses to put a revision past it
 /// (paulgsc/some-ui C700) and says the week is full. One that reaches home
@@ -828,8 +831,8 @@ mod tests {
 
 	/// The text paulgsc/some-ui's Monday run looks for in this file, at the
 	/// commit home runs, to learn that home takes TypeScript
-	/// (paulgsc/some-ui#4475). Without it, weeks go back to Rust and nothing
-	/// says so. Split here so that only the arm itself can match.
+	/// (paulgsc/some-ui#4475). Without it, weeks go back to Rust. Split
+	/// here so that only the arm itself can match.
 	#[test]
 	fn the_typescript_arm_is_spelled_as_the_monday_run_looks_for_it() {
 		let arm = ["\"typescript\"", " =>"].concat();
