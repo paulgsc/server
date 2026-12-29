@@ -1695,7 +1695,9 @@ nowhere is marked as such and belongs to review.
     for `quickfire`, its `ref` the set and the card, `2027-w02-react:q1`
     (`rust_round_repo::quickfire::parse_ref`; any other `ref` is a `422`),
     with nothing beside it. It is heard as every other note is, not verbatim
-    as an interview take, and filed for the mailbox and read back as one. No essay render plays one.
+    as an interview take, and filed for the mailbox and read back as one. Only
+    a cards essay plays one, under the essay-render exception below: the
+    owner's own, from their mailbox.
     `voice_note` and `voice_note_audio` are the only place home
     holds a recording (the catalogue's `activities.audio` is an activity's
     disclosure copy, text), and the Jobs mailbox never carries one
@@ -2772,8 +2774,12 @@ nowhere is marked as such and belongs to review.
     archives a key (invariant 21), fetching its bytes once it has been
     live for `MAILBOX_ARCHIVE_DAYS` (at least 30) and passing over one the
     mailbox still holds back (`403`), into `mailbox_archive`, which no route
-    reads. One whose set never reached home goes with the next due. So no route, count or status says whether a pick was
-    right.
+    reads. One whose set never reached home goes with the next due. So no
+    route, count or status of a set, a pick or a key says whether a pick was
+    right. The routine's essay about a closed week (invariant 23's cards essay
+    from the mailbox) may say so in its own words. Home works out nothing
+    from them: it shows its title, and a failed render's scene names, as they
+    are written, to nobody but its owner.
     `quickfire_pick` keeps every pick the owner makes on a card (the
     choice's letter, when, and when it reached home), before or after the
     set's `due`; the latest stands. It is the subject's, read only by them
