@@ -23,6 +23,7 @@ itself where the other side keeps it as one:
       game-scenarios.snapshot.json           <- dump-game-scenarios
       game-live-messages.snapshot.json       <- dump-game-live-messages
       moved-messages.snapshot.json           <- dump-moved-messages
+      phone-names.snapshot.json              <- dump-phone-names
 
 `.github/workflows/routes.yml` runs the dumps and passes their outputs in
 (`--dumps`), with some-ui's `main` checked out (`--some-ui`). some-ui's copies
@@ -32,6 +33,11 @@ that repo alone; a name that matches no file, or more than one, fails.
 A change to a file some-ui writes lands there first: here, the check goes red
 until some-ui's `main` has it. From then on it is red on every pull request
 here that runs it, until this repo's copy follows.
+
+The phone names are lists some-ui tests its own names against. Its copy may
+lack one home lists, as when home lists a new one first: some-ui's own test
+fails once a phone sends it. Here it fails for a name home doesn't list, or a
+whole list the copy lacks.
 
 The comparison is of parsed JSON. An array whose items all carry an `id` is
 compared by id, so a difference names the item (`[id=interview]`) rather
@@ -83,6 +89,8 @@ class Pair:
 	copy_in_some_ui: str | None = None
 	# The file some-ui keeps, where there is no dump (a file name to find there).
 	kept_in_some_ui: str | None = None
+	# Lists of names by what they are for: the copy may lack some of the dump's.
+	names: bool = False
 
 
 PAIRS = (
@@ -95,6 +103,7 @@ PAIRS = (
 	Pair("game scenarios", "the server's", "game-scenarios.json", copy_in_some_ui="game-scenarios.snapshot.json"),
 	Pair("game live messages", "the server's", "game-live-messages.json", copy_in_some_ui="game-live-messages.snapshot.json"),
 	Pair("moved messages", "the server's", "moved-messages.json", copy_in_some_ui="moved-messages.snapshot.json"),
+	Pair("phone names", "the server's", "phone-names.json", copy_in_some_ui="phone-names.snapshot.json", names=True),
 )
 
 # Regenerating the catalog fixture makes tests/catalog_parity.rs fail until the
@@ -162,6 +171,12 @@ def differences(dump: Any, copy: Any, path: str = "") -> list[str]:
 	return []
 
 
+def unlisted(dump: dict[str, list[str]], copy: dict[str, list[str]]) -> list[str]:
+	"""Every name in `copy` that `dump` lacks, and every list `copy` has none of."""
+	missing = [f"/{part}: only in the dump" for part in sorted(dump.keys() - copy.keys())]
+	return missing + [f"/{part}: {json.dumps(name)} only in the copy" for part in sorted(copy) for name in copy[part] if name not in dump.get(part, [])]
+
+
 def find_in_some_ui(some_ui: Path, name: str) -> Path:
 	listed = subprocess.run(["git", "-C", str(some_ui), "ls-files", "--", f"*{name}"], check=True, capture_output=True, text=True).stdout.split()
 	matches = [path for path in listed if Path(path).name == name]
@@ -186,9 +201,11 @@ def check(some_ui: Path, dumps: Path, pairs: tuple[Pair, ...] = PAIRS, known: di
 			kept, remedy = "dump", f"Regenerate it from {pair.source} dump."
 		else:
 			kept, remedy = "file", f"The dump here is {pair.source} own file: copy that over, or land its change there first."
+		if pair.names:
+			remedy = "A new name is listed here first, then in some-ui's copy of `dump-phone-names`; one going away leaves some-ui first."
 		copy = json.loads(copy_path.read_text())
 		where = copy_path.relative_to(REPO_ROOT) if pair.copy_here is not None else f"some-ui/{copy_path.relative_to(some_ui)}"
-		found = differences(dump, copy)
+		found = unlisted(dump, copy) if pair.names else differences(dump, copy)
 		for difference in found:
 			key = (pair.name, difference)
 			seen.add(key)
@@ -198,7 +215,7 @@ def check(some_ui: Path, dumps: Path, pairs: tuple[Pair, ...] = PAIRS, known: di
 				print(f"::error title=Fixture differs ({pair.name})::{where} {difference}. {remedy}")
 				failures += 1
 		if not found:
-			print(f"{pair.name}: {where} matches {pair.source} {kept}")
+			print(f"{pair.name}: {where} {'holds no name home lacks' if pair.names else f'matches {pair.source} {kept}'}")
 	for key, why in known.items():
 		if key not in seen:
 			print(f"::error title=Known difference is gone ({key[0]})::{key[1]} no longer occurs ({why}). Delete it from KNOWN in scripts/check_client_fixtures.py.")
@@ -216,8 +233,27 @@ def self_test() -> None:
 	assert differences({"x": [1, 2]}, {"x": [1]}) == ["/x: 2 items in the dump, 1 in the copy"]
 	assert differences({"x": 1}, {"x": 1.0}) == ["/x: 1 in the dump, 1.0 in the copy"]
 	assert differences({"x": None}, {"x": False}) == ["/x: null in the dump, false in the copy"]
+	assert unlisted({"kinds": ["a", "b"], "off": []}, {"kinds": ["b"], "off": []}) == []
+	assert unlisted({"kinds": ["a"], "off": []}, {"kinds": ["a", "c"]}) == ["/off: only in the dump", '/kinds: "c" only in the copy']
+	assert unlisted({"kinds": ["a"]}, {"kinds": ["a"], "new": ["d"]}) == ['/new: "d" only in the copy']
 	kept_as_a_file_is_compared()
+	names_may_lack_one()
 	print("self-test passed")
+
+
+def names_may_lack_one() -> None:
+	"""The phone names against a copy that lacks one of home's, and one that leads."""
+	pairs = tuple(pair for pair in PAIRS if pair.name == "phone names")
+	assert len(pairs) == 1 and pairs[0].dump is not None and pairs[0].copy_in_some_ui is not None
+	for theirs, fails, says in ((["a"], 0, "holds no name home lacks"), (["a", "c"], 1, '/kinds: "c" only in the copy')):
+		with tempfile.TemporaryDirectory() as tree, contextlib.redirect_stdout(io.StringIO()) as said:
+			some_ui = Path(tree)
+			subprocess.run(["git", "init", "-q", tree], check=True)
+			(some_ui / pairs[0].copy_in_some_ui).write_text(json.dumps({"kinds": theirs}))
+			subprocess.run(["git", "-C", tree, "add", "."], check=True)
+			(some_ui / pairs[0].dump).write_text(json.dumps({"kinds": ["a", "b"]}))
+			assert check(some_ui, some_ui, pairs, {}) == fails
+		assert says in said.getvalue()
 
 
 def kept_as_a_file_is_compared() -> None:
