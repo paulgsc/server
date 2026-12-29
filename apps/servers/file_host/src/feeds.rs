@@ -350,7 +350,7 @@ impl Feed {
 			Self::Report => app_event_repo::report_video::links(conn, subject).await,
 			// Oldest first within each essay, so the newest is the one left.
 			Self::CardsEssay => {
-				let links: BTreeMap<String, Link> = cards_essay_repo::links(conn)
+				let links: BTreeMap<String, Link> = cards_essay_repo::links(conn, cards_essay_repo::Reader::Account(subject))
 					.await?
 					.into_iter()
 					.map(|link| {
@@ -394,7 +394,7 @@ impl Feed {
 				conversation::record_link(conn, subject, self.as_str(), key, youtube_id, now).await
 			}
 			Self::CardsEssay if !self.holds(conn, subject, key).await? => Ok(Recorded::NoWeek),
-			Self::CardsEssay => Ok(match cards_essay_repo::record_link(conn, key, youtube_id, now).await? {
+			Self::CardsEssay => Ok(match cards_essay_repo::record_link(conn, subject, key, youtube_id, now).await? {
 				cards_essay_repo::Linked::Added => Recorded::Added,
 				cards_essay_repo::Linked::Held => Recorded::Held,
 				cards_essay_repo::Linked::NoEssay => Recorded::NoWeek,

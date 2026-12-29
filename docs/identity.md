@@ -229,7 +229,8 @@ above the button that deletes (invariant 22):
 | Quickfire: every pick the owner made on a card (paulgsc/some-ui#4472) | `quickfire_pick` |
 | Rust Rounds' essay videos: their links and what was let go (their files on the drive go too: invariant 23) | `rust_essay_video_link`, `rust_essay_video_deletion` |
 | A week of mock interview's essay videos: the same, for its essay (IW6; invariant 23) | `interview_essay_video_link`, `interview_essay_video_deletion` |
-| Cards essays withdrawn because a take their spoken cards played was deleted: which, and that take's id (the essay and its link name no one and stay; one from the owner's mailbox keeps only its key and day, its body leaving with `mailbox_item`; invariant 23) | `cards_essay_video_deletion` |
+| Cards essays withdrawn because a take their spoken cards played was deleted: which, and that take's id (a public essay and its link are no one's and stay; an owner's own keeps only its key and day; invariant 23) | `cards_essay_video_deletion` |
+| Each YouTube link recorded for a cards essay of the owner's own (its body goes with `mailbox_item`, its files on the drive within a minute; invariant 23) | `cards_essay_own_link` |
 | How each recording ended | `app_event` |
 | Each week's engagement report, as written for its video, and that video's links and what was let go (its files on the drive go too: invariant 34) | `report_week`, `report_video_link`, `report_video_deletion` |
 | Sign-in | `account`, `passkey`, `auth_session` |
@@ -1767,7 +1768,9 @@ nowhere is marked as such and belongs to review.
     essay goes through the view `cards_essay_held`, which says whose each is
     (`cards_essay_repo::Reader`); one two accounts hold is neither's. Its
     body is in `mailbox_item` alone, and `cards_essay` keeps its key and day,
-    which name no one. Once its account is gone it is no one's, and the next
+    which name no one. Its `YouTube` link is in `cards_essay_own_link`, and
+    leaves with the account as every other feed's link of the owner's does.
+    Once its account is gone it is no one's, and the next
     minute's tidy removes its input, takes, video, work and refusal. One from
     `paulgsc/testing` stays public, and no one's. *Enforced by*
     `cards_essays::pass`' `no_copy_of_a_take_outlives_its_video_or_its_note`,

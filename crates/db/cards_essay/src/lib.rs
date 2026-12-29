@@ -305,39 +305,75 @@ pub struct Link {
 	pub recorded_at: String,
 }
 
-/// Records `youtube_id` as the essay `key`'s link, once per video.
+/// Records `youtube_id` as the essay `key`'s link for `subject`, once per
+/// video: a public essay's in `cards_essay_link`, an owner's own in
+/// `cards_essay_own_link`, which leaves with their account.
 ///
 /// # Errors
 /// A storage failure, or an id the table's checks refuse.
-pub async fn record_link(conn: &mut SqliteConnection, key: &str, youtube_id: &str, now: &str) -> Result<Linked, sqlx::Error> {
-	if !holds(conn, Reader::Home, key).await? {
-		return Ok(Linked::NoEssay);
-	}
-	let done = sqlx::query!(
-		"INSERT INTO cards_essay_link (essay_key, youtube_id, recorded_at) VALUES (?, ?, ?)
-		 ON CONFLICT (essay_key, youtube_id) DO NOTHING",
-		key,
-		youtube_id,
-		now,
-	)
-	.execute(&mut *conn)
-	.await?;
+pub async fn record_link(conn: &mut SqliteConnection, subject: &str, key: &str, youtube_id: &str, now: &str) -> Result<Linked, sqlx::Error> {
+	let private = held(conn, Reader::Account(subject))
+		.await?
+		.into_iter()
+		.find(|essay| essay.key == key)
+		.map(|essay| essay.private);
+	let done = match private {
+		None => return Ok(Linked::NoEssay),
+		Some(true) => {
+			sqlx::query!(
+				"INSERT INTO cards_essay_own_link (subject_id, essay_key, youtube_id, recorded_at) VALUES (?, ?, ?, ?)
+				 ON CONFLICT (subject_id, essay_key, youtube_id) DO NOTHING",
+				subject,
+				key,
+				youtube_id,
+				now,
+			)
+			.execute(&mut *conn)
+			.await?
+		}
+		Some(false) => {
+			sqlx::query!(
+				"INSERT INTO cards_essay_link (essay_key, youtube_id, recorded_at) VALUES (?, ?, ?)
+				 ON CONFLICT (essay_key, youtube_id) DO NOTHING",
+				key,
+				youtube_id,
+				now,
+			)
+			.execute(&mut *conn)
+			.await?
+		}
+	};
 	Ok(if done.rows_affected() == 1 { Linked::Added } else { Linked::Held })
 }
 
-/// Every link recorded, by essay, oldest first within each: the last of an
-/// essay's is its link now.
+/// Every link `reader` may read, by essay, oldest first within each: the last
+/// of an essay's is its link now.
 ///
 /// # Errors
 /// A storage failure.
-pub async fn links(conn: &mut SqliteConnection) -> Result<Vec<Link>, sqlx::Error> {
+pub async fn links(conn: &mut SqliteConnection, reader: Reader<'_>) -> Result<Vec<Link>, sqlx::Error> {
+	let account = reader.account();
 	sqlx::query_as!(
 		Link,
-		r#"SELECT essay_key AS "key!", youtube_id AS "youtube_id!", recorded_at AS "recorded_at!"
-		   FROM cards_essay_link ORDER BY essay_key, recorded_at, youtube_id"#
+		r#"SELECT essay_key AS "key!: String", youtube_id AS "youtube_id!: String", recorded_at AS "recorded_at!: String"
+		   FROM (SELECT essay_key, youtube_id, recorded_at FROM cards_essay_link
+		         UNION ALL
+		         SELECT essay_key, youtube_id, recorded_at FROM cards_essay_own_link WHERE ?1 IS NULL OR subject_id = ?1)
+		   ORDER BY essay_key, recorded_at, youtube_id"#,
+		account
 	)
 	.fetch_all(&mut *conn)
 	.await
+}
+
+/// Whether an essay is kept under `key`, whoever may read it.
+///
+/// # Errors
+/// A storage failure.
+pub async fn is_kept(conn: &mut SqliteConnection, key: &str) -> Result<bool, sqlx::Error> {
+	sqlx::query_scalar!(r#"SELECT EXISTS (SELECT 1 FROM cards_essay WHERE essay_key = ?) AS "kept!: bool""#, key)
+		.fetch_one(&mut *conn)
+		.await
 }
 
 /// An essay withdrawn because a take it plays went from home.
@@ -371,7 +407,12 @@ pub async fn withdraw(conn: &mut SqliteConnection, key: &str, subject: &str, not
 		return Ok(false);
 	}
 	// Oldest first within each essay, so its newest is the last.
-	let link = links(conn).await?.into_iter().rev().find(|link| link.key == key).map(|link| link.youtube_id);
+	let link = links(conn, Reader::Account(subject))
+		.await?
+		.into_iter()
+		.rev()
+		.find(|link| link.key == key)
+		.map(|link| link.youtube_id);
 	for (step, bytes) in [("video", size), ("rest", 0)] {
 		sqlx::query!(
 			"INSERT INTO cards_essay_video_deletion (essay_key, step, cause, subject_id, youtube_id, note_id, size, deleted_at)
@@ -520,7 +561,7 @@ mod tests {
 
 	/// An essay from a mailbox is read by its account and home alone, by none
 	/// once two accounts hold it, and by no one once its account is gone,
-	/// when its body is gone too; its row, link and key name no one and stay.
+	/// when its body is gone too; its link goes too; its row names no one and stays.
 	#[tokio::test]
 	async fn a_private_essay_is_its_accounts_alone_and_its_body_leaves_with_it() {
 		const KEY: &str = "quickfire-2027-w02-2027-01-18";
@@ -559,7 +600,15 @@ mod tests {
 			assert_eq!(titles(&mut conn, reader).await.unwrap().len(), usize::from(reads), "{reader:?}");
 		}
 		assert!(ownerless(&mut conn).await.unwrap().is_empty());
-		record_link(&mut conn, KEY, "dQw4w9WgXcQ", "now").await.unwrap();
+		assert_eq!(record_link(&mut conn, "b", KEY, "dQw4w9WgXcQ", "now").await.unwrap(), Linked::NoEssay);
+		assert_eq!(record_link(&mut conn, "a", KEY, "dQw4w9WgXcQ", "now").await.unwrap(), Linked::Added);
+		assert_eq!(record_link(&mut conn, "a", KEY, "dQw4w9WgXcQ", "now").await.unwrap(), Linked::Held);
+		for (reader, reads) in [(Reader::Home, 1), (Reader::Account("a"), 1), (Reader::Account("b"), 0)] {
+			assert_eq!(links(&mut conn, reader).await.unwrap().len(), reads, "{reader:?}");
+		}
+		for statement in ["UPDATE cards_essay_own_link SET recorded_at = 'x'", "DELETE FROM cards_essay_own_link"] {
+			assert!(sqlx::query(statement).execute(&mut *conn).await.is_err(), "{statement}");
+		}
 
 		offer("b").execute(&mut *conn).await.unwrap();
 		for reader in [Reader::Home, Reader::Account("a"), Reader::Account("b")] {
@@ -574,7 +623,7 @@ mod tests {
 		assert_eq!(ownerless(&mut conn).await.unwrap(), [KEY]);
 		let left: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM mailbox_item").fetch_one(&mut *conn).await.unwrap();
 		assert_eq!(left, 0);
-		assert_eq!(links(&mut conn).await.unwrap().len(), 1);
+		assert!(links(&mut conn, Reader::Home).await.unwrap().is_empty(), "the owner's link leaves with them");
 	}
 
 	/// Whichever is taken first keeps its key: a public essay never replaces
@@ -778,12 +827,24 @@ mod tests {
 		let mut conn = pool.acquire().await.unwrap();
 		keep(&mut conn, &essay("zfs-2026-11-02", b"{}", "2026-11-14T08:00:00.000Z")).await.unwrap();
 		let (first, second) = ("dQw4w9WgXcQ", "aaaaaaaaaaa");
-		assert_eq!(record_link(&mut conn, "zfs-2026-11-02", first, "2026-11-15T08:00:00.000Z").await.unwrap(), Linked::Added);
-		assert_eq!(record_link(&mut conn, "zfs-2026-11-02", first, "2026-11-15T09:00:00.000Z").await.unwrap(), Linked::Held);
-		assert_eq!(record_link(&mut conn, "zfs-2026-11-02", second, "2026-11-15T10:00:00.000Z").await.unwrap(), Linked::Added);
-		assert_eq!(record_link(&mut conn, "ext4-2026-11-03", first, "2026-11-15T10:00:00.000Z").await.unwrap(), Linked::NoEssay);
-		assert!(record_link(&mut conn, "zfs-2026-11-02", "not-an-id", "t").await.is_err(), "the table checks the id");
-		let links = links(&mut conn).await.unwrap();
+		assert_eq!(
+			record_link(&mut conn, "a", "zfs-2026-11-02", first, "2026-11-15T08:00:00.000Z").await.unwrap(),
+			Linked::Added
+		);
+		assert_eq!(
+			record_link(&mut conn, "a", "zfs-2026-11-02", first, "2026-11-15T09:00:00.000Z").await.unwrap(),
+			Linked::Held
+		);
+		assert_eq!(
+			record_link(&mut conn, "a", "zfs-2026-11-02", second, "2026-11-15T10:00:00.000Z").await.unwrap(),
+			Linked::Added
+		);
+		assert_eq!(
+			record_link(&mut conn, "a", "ext4-2026-11-03", first, "2026-11-15T10:00:00.000Z").await.unwrap(),
+			Linked::NoEssay
+		);
+		assert!(record_link(&mut conn, "a", "zfs-2026-11-02", "not-an-id", "t").await.is_err(), "the table checks the id");
+		let links = links(&mut conn, Reader::Home).await.unwrap();
 		assert_eq!(
 			links
 				.iter()
@@ -816,7 +877,7 @@ mod tests {
 		for key in ["zfs-2026-11-02", "ext4-2026-11-03", "btrfs-2026-11-04", "xfs-2026-11-05"] {
 			keep(&mut conn, &essay(key, b"{}", "t")).await.unwrap();
 		}
-		record_link(&mut conn, "ext4-2026-11-03", "dQw4w9WgXcQ", "t").await.unwrap();
+		record_link(&mut conn, "a", "ext4-2026-11-03", "dQw4w9WgXcQ", "t").await.unwrap();
 		assert!(withdraw(&mut conn, "zfs-2026-11-02", "me", "note-1", 1234, "2026-11-21T00:00:00.000Z").await.unwrap());
 		assert!(!withdraw(&mut conn, "zfs-2026-11-02", "me", "note-2", 1, "t").await.unwrap(), "once");
 		assert!(withdraw(&mut conn, "ext4-2026-11-03", "me", "note-3", 0, "t").await.unwrap());
@@ -840,7 +901,7 @@ mod tests {
 		] {
 			assert!(sqlx::query(statement).execute(&mut *conn).await.is_err(), "{statement}");
 		}
-		record_link(&mut conn, "xfs-2026-11-05", "aaaaaaaaaaa", "t").await.unwrap();
+		record_link(&mut conn, "a", "xfs-2026-11-05", "aaaaaaaaaaa", "t").await.unwrap();
 		sqlx::query("INSERT INTO cards_essay_video_deletion VALUES ('xfs-2026-11-05', 'video', 'let-go', NULL, 'aaaaaaaaaaa', NULL, 0, 't')")
 			.execute(&mut *conn)
 			.await

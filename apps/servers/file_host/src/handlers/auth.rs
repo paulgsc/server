@@ -1699,6 +1699,7 @@ mod tests {
 		// take's subject's. One essay each, keyed plain by the subject's hex.
 		"INSERT INTO cards_essay (essay_key, day, sha256, size, body, taken_at) VALUES (lower(hex(?1)) || '-2026-11-21', '2026-11-21', printf('%064d', 0), 2, x'7b7d', 'now')",
 		"INSERT INTO cards_essay_video_deletion (essay_key, step, cause, subject_id, youtube_id, note_id, size, deleted_at) VALUES (lower(hex(?1)) || '-2026-11-21', 'video', 'take-deleted', ?1, NULL, 'n', 1, 'now')",
+		"INSERT INTO cards_essay_own_link (subject_id, essay_key, youtube_id, recorded_at) VALUES (?1, 'quickfire-2027-w02-2027-01-18', 'dQw4w9WgXcQ', 'now')",
 		"INSERT INTO rust_essay_video_deletion (subject_id, week_id, step, cause, youtube_id, note_id, size, deleted_at) VALUES (?1, '2026-w46', 'video', 'let-go', 'dQw4w9WgXcQ', NULL, 1, 'now')",
 		"INSERT INTO interview_essay_video_link (subject_id, week_id, youtube_id, recorded_at) VALUES (?1, '2026-w47', 'dQw4w9WgXcQ', 'now')",
 		"INSERT INTO interview_essay_video_deletion (subject_id, week_id, step, cause, youtube_id, note_id, size, deleted_at) VALUES (?1, '2026-w47', 'video', 'let-go', 'dQw4w9WgXcQ', NULL, 1, 'now')",

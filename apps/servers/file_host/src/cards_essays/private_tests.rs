@@ -125,6 +125,15 @@ async fn every_read_of_an_owners_essay_is_its_accounts_alone() {
 		let linked = Feed::CardsEssay.record_link(&mut conn, subject, OWN, "dQw4w9WgXcQ", "now").await.unwrap();
 		assert!(matches!(linked, Recorded::NoWeek), "the link: {subject}");
 	}
+	let linked = Feed::CardsEssay
+		.record_link(&mut pool.acquire().await.unwrap(), "me", OWN, "dQw4w9WgXcQ", "now")
+		.await
+		.unwrap();
+	assert!(matches!(linked, Recorded::Added));
+	for (subject, own) in [("me", true), ("them", false), ("no-such-account", false)] {
+		let links = Feed::CardsEssay.links(&mut pool.acquire().await.unwrap(), subject).await.unwrap();
+		assert_eq!(links.contains_key(OWN), own, "the link read back: {subject}");
+	}
 	let lines = captured.lines();
 	assert!(!lines.iter().any(|line| line.contains(TITLE) || line.contains(PICKED)), "{lines:#?}");
 }

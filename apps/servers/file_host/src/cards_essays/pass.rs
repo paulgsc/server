@@ -20,8 +20,11 @@
 //!   repository. Its body stays in `mailbox_item`, only its account may read
 //!   it (`cards_essay_repo::Reader`), and once that account is gone the
 //!   minute's [`tidy`] removes all the worker was given and made of it. One
-//!   that does not read as its name's essay is passed over: the mailbox pass
-//!   counted it when it was kept, and nothing can replace it.
+//!   that does not read as its name's essay, or whose key home already keeps
+//!   an essay under, is passed over: whichever came first keeps the key, and
+//!   the mailbox pass counted this one as a failure (`mailbox`'s `read_body`,
+//!   which reaches the owner's alerts) when it was kept, since nothing can
+//!   replace it.
 //! - **Checked before kept.** The index must read as
 //!   `some-ui.cards-index/1`, each essay `{"key": …}` with a key
 //!   [`is_key`] takes, `<slug>-<YYYY-MM-DD>`. An entry that isn't one (a day
@@ -562,7 +565,9 @@ async fn take_mailbox(db: &SqlitePool, subject: Option<&str>, clock: &(dyn Fn() 
 		let taken_at = clock().to_rfc3339_opts(SecondsFormat::Millis, true);
 		match cards_essay_repo::keep_private(&mut conn, &offered.key, day, &taken_at).await? {
 			Kept::Added => pass.added += 1,
-			Kept::Held => pass.held += 1,
+			// Another took the key since the read above; the mailbox pass
+			// counts every one whose key was held when it came.
+			Kept::Held => pass.failures.push("key-held"),
 		}
 	}
 	Ok(())
@@ -656,7 +661,7 @@ async fn retire(db: &SqlitePool, given: &Given, clock: &(dyn Fn() -> DateTime<Ut
 	replaced.sort();
 	let linked: HashSet<String> = {
 		let mut conn = db.acquire().await?;
-		cards_essay_repo::links(&mut conn).await?.into_iter().map(|link| link.key).collect()
+		cards_essay_repo::links(&mut conn, Reader::Home).await?.into_iter().map(|link| link.key).collect()
 	};
 	let mut exists = |path: &Path| path.try_exists();
 	for key in replaced {
@@ -1853,7 +1858,7 @@ mod tests {
 		if matches!(stage, Stage::Made) {
 			assert_eq!(tidy(&pool, &mine, NOW).await.unwrap().takes_removed, 1, "made: its takes go first");
 			let mut conn = pool.acquire().await.unwrap();
-			cards_essay_repo::record_link(&mut conn, key, "dQw4w9WgXcQ", NOW).await.unwrap();
+			cards_essay_repo::record_link(&mut conn, ME, key, "dQw4w9WgXcQ", NOW).await.unwrap();
 		}
 		assert_eq!(tidy(&pool, &mine, NOW).await.unwrap(), Tidied::default(), "{stage:?}: nothing deleted, nothing to do");
 
@@ -2069,7 +2074,9 @@ mod tests {
 		)
 		.await
 		.unwrap();
-		cards_essay_repo::record_link(&mut pool.acquire().await.unwrap(), linked, "dQw4w9WgXcQ", NOW).await.unwrap();
+		cards_essay_repo::record_link(&mut pool.acquire().await.unwrap(), ME, linked, "dQw4w9WgXcQ", NOW)
+			.await
+			.unwrap();
 		let done = run_once(&pool, &fake, &mine, &clock).await.unwrap();
 		assert_eq!(done.superseded, 0);
 		assert!(cards_essay_repo::gone(&mut pool.acquire().await.unwrap()).await.unwrap().is_empty());

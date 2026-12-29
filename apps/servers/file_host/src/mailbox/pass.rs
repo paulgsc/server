@@ -1648,6 +1648,10 @@ async fn keep(db: &SqlitePool, deletion: &DeletionLock, subject: &str, item: Ite
 		None => true,
 	};
 	let unread = unread.or_else(|| (!follows).then_some("a revision that follows its week as it stood (C2565)"));
+	let unread = match essay_key.filter(|_| unread.is_none()) {
+		Some(key) if cards_essay_repo::is_kept(&mut tx, key).await? => Some("a cards essay under a key home does not hold"),
+		_ => unread,
+	};
 	let change = mailbox_repo::keep_item(&mut tx, subject, item, now).await?;
 	if let (Change::Added, Some((at, sha256))) = (change, &listed) {
 		let listed = voice_repo::on_drive::Listed { at, name: item.name, sha256 };
@@ -6351,6 +6355,30 @@ mod tests {
 		assert_eq!(pass(&pool, &fake).await.unwrap().kept, 1);
 		pass_at(&pool, &fake, "2026-10-23T15:15:00.000Z").await.unwrap();
 		assert_eq!(failures(&snapshotter), [(String::from("read_body"), 1)]);
+	}
+	/// A cards essay of the owner's (paulgsc/some-ui#4472) that will never be
+	/// made is a failure the owner hears of, once: one whose stamp is another
+	/// day's, and one whose key a public essay holds. A good one is none.
+	#[tokio::test]
+	async fn an_owners_essay_that_will_not_be_taken_is_counted_once_when_kept() {
+		let recorder = metrics_util::debugging::DebuggingRecorder::new();
+		let snapshotter = recorder.snapshotter();
+		let _recorder = metrics::set_default_local_recorder(&recorder);
+		let (pool, fake) = (pool().await, Fake::default());
+		let public = cards_essay_repo::Essay {
+			key: "held-2027-01-18",
+			day: "2027-01-18",
+			body: b"{}",
+			taken_at: "now",
+		};
+		cards_essay_repo::keep(&mut pool.acquire().await.unwrap(), &public).await.unwrap();
+		let stamped = |day: &str| serde_json::json!({ "schema": "some-ui.cut-list/2", "stamp": { "date": day }, "shots": [] }).to_string();
+		fake.add(10, "cards-essay-good-2027-01-18.json", &stamped("2027-01-18"));
+		fake.add(11, "cards-essay-held-2027-01-18.json", &stamped("2027-01-18"));
+		fake.add(12, "cards-essay-misdated-2027-01-18.json", &stamped("2027-01-19"));
+		assert_eq!(pass_at(&pool, &fake, "2027-01-18T17:00:00.000Z").await.unwrap().kept, 3);
+		pass_at(&pool, &fake, "2027-01-18T17:15:00.000Z").await.unwrap();
+		assert_eq!(failures(&snapshotter), [(String::from("read_body"), 2)]);
 	}
 
 	/// Home's memory of its last index lives as long as the poller: after a

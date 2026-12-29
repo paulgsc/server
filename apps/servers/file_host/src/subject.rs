@@ -188,6 +188,10 @@ pub const SUBJECT_SCOPED_TABLES: &[(&str, &str)] = &[
 		"each session of the owner's card-era Rust Rounds log (paulgsc/some-ui#2689, RR14), every revision as the phone sent it: the cards played, what was picked or skipped, which voice notes were said on them (by id), what rustc printed, the pins, the errors pasted from their own code, and the cards the tutor guessed wrong; when it started and reached home. See docs/identity.md invariant 28",
 	),
 	(
+		"cards_essay_own_link",
+		"each YouTube link the owner recorded for a cards essay of their own (paulgsc/some-ui#4472): the essay's key, the video's id and when. See docs/identity.md invariant 23",
+	),
+	(
 		"cards_essay_video_deletion",
 		"each cards essay withdrawn because a take its spoken cards played was deleted from My data or let go (paulgsc/server#1055): the essay's key, video or rest, that take's voice-note id, the essay's YouTube id if it had one, the bytes that went and when. See docs/identity.md invariant 23",
 	),
