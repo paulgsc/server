@@ -41,7 +41,6 @@ async fn homes_two_essays() -> SqlitePool {
 	};
 	let mut conn = pool.acquire().await.unwrap();
 	mailbox_repo::keep_item(&mut conn, "me", item, "2027-01-18T16:00:00.000Z").await.unwrap();
-	cards_essay_repo::keep_private(&mut conn, OWN, "2027-01-18", "2027-01-18T16:00:00.000Z").await.unwrap();
 	let public = cards_essay_repo::Essay {
 		key: PUBLIC,
 		day: "2026-11-02",
@@ -138,9 +137,10 @@ async fn every_read_of_an_owners_essay_is_its_accounts_alone() {
 	assert!(!lines.iter().any(|line| line.contains(TITLE) || line.contains(PICKED)), "{lines:#?}");
 }
 
-/// The passes read it whole, and say counts and kinds of it.
+/// `Run again` and the minute's metrics read it whole, and say counts and
+/// kinds of it. The passes' own lines are `pass`' tests'.
 #[tokio::test]
-async fn no_log_line_of_a_pass_carries_what_an_owners_essay_says() {
+async fn no_log_line_of_a_recheck_or_the_metrics_carries_what_an_owners_essay_says() {
 	let (captured, _guard) = crate::privacy::capture();
 	let (pool, dir) = (homes_two_essays().await, tempfile::tempdir().unwrap());
 	let again = again(dir.path());

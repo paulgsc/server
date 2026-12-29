@@ -23,8 +23,9 @@
 //! without a token, and writes one table, `cards_essay`, append-only: an
 //! essay is kept once, as first served ([`pass`]'s module doc has the rest).
 //!
-//! It also takes the owner's own essays from the mailbox's `brief` folder
-//! (paulgsc/some-ui#4472), which only their account may read ([`pass`]).
+//! It also gives the worker each account's own essays, held in the `brief`
+//! files home copied from their mailbox (paulgsc/some-ui#4472), which only
+//! their account may read ([`pass`]).
 //!
 //! **What it says.** Each pass's start and whether it failed, and each
 //! minute what the render worker has made of the essays held ([`observe`]):
@@ -197,11 +198,11 @@ impl Recheck {
 	pub async fn refusal(&self, db: &SqlitePool, key: &str) -> Result<Rechecked, sqlx::Error> {
 		let given = given(db, self.configured.as_deref(), self.fetching, &self.deletion).await?;
 		let mut conn = db.acquire().await?;
-		let Some(body) = cards_essay_repo::body(&mut conn, Reader::Home, key).await? else {
+		let Some(found) = cards_essay_repo::find(&mut conn, Reader::Home, key).await? else {
 			return Ok(Rechecked::Clear);
 		};
-		let essay = serde_json::from_slice::<serde_json::Value>(&body).unwrap_or(serde_json::Value::Null);
-		match crate::essay_media::for_essay(&mut conn, &given.sources(), &essay).await {
+		let essay = serde_json::from_slice::<serde_json::Value>(&found.body).unwrap_or(serde_json::Value::Null);
+		match crate::essay_media::for_essay(&mut conn, &given.sources(found.owner.as_deref()), &essay).await {
 			Ok(crate::essay_media::Given::Refused(refusal)) => Ok(Rechecked::Refused(refusal)),
 			Ok(_) => Ok(Rechecked::Clear),
 			Err(crate::essay_media::Failed::Unreadable) => Ok(Rechecked::Unreadable),
@@ -307,6 +308,12 @@ async fn given(db: &SqlitePool, configured: Option<&str>, fetching: bool, deleti
 		pages: fetching.then(|| std::path::PathBuf::from(crate::snips::PAGES_FOLDER)),
 		walks: fetching.then(|| std::path::PathBuf::from(crate::snips::WALKS_FOLDER)),
 		work: std::path::PathBuf::from(WORK_FOLDER),
+		assets: pass::AssetFolders {
+			asks: std::path::PathBuf::from(crate::renders_again::ASKS_FOLDER),
+			status: std::path::PathBuf::from(crate::renders_again::ASSET_STATUS_FOLDER),
+			renders: std::path::PathBuf::from("/app/dbs/renders/asset"),
+			work: std::path::PathBuf::from("/app/dbs/renders/asset-work"),
+		},
 		deletion: deletion.clone(),
 	})
 }

@@ -1189,11 +1189,15 @@ alive() {
 # reads only the recorder's own count lines (`scenes <n>`, `recorded <file>`,
 # `assembling`) and keeps a count, never a file's name or a line's words;
 # every line goes on to the worker's output as before. A recorder that says
-# none of them (a clip's walk) leaves no progress.
+# none of them (a clip's walk) leaves no progress. A scene's name (SCENE_NAMED)
+# is the one line kept out of that output: it is the essay's own words, and an
+# essay can be its owner's alone (some-ui#4472). The attempt's log has it, for
+# the refusal, and that goes with the essay.
 progress() {
   local line scene=0 scenes='' station=recording since
   since=$(date +%s)
   while IFS= read -r line; do
+    [[ "$line" =~ $SCENE_NAMED ]] && continue
     printf '%s\n' "$line"
     case $line in
       'scenes '*)

@@ -1649,7 +1649,7 @@ async fn keep(db: &SqlitePool, deletion: &DeletionLock, subject: &str, item: Ite
 	};
 	let unread = unread.or_else(|| (!follows).then_some("a revision that follows its week as it stood (C2565)"));
 	let unread = match essay_key.filter(|_| unread.is_none()) {
-		Some(key) if cards_essay_repo::is_kept(&mut tx, key).await? => Some("a cards essay under a key home does not hold"),
+		Some(key) if cards_essay_repo::is_taken(&mut tx, key).await? => Some("a cards essay under a key home does not hold"),
 		_ => unread,
 	};
 	let change = mailbox_repo::keep_item(&mut tx, subject, item, now).await?;
@@ -6361,6 +6361,7 @@ mod tests {
 	/// day's, and one whose key a public essay holds. A good one is none.
 	#[tokio::test]
 	async fn an_owners_essay_that_will_not_be_taken_is_counted_once_when_kept() {
+		let (captured, _guard) = crate::privacy::capture();
 		let recorder = metrics_util::debugging::DebuggingRecorder::new();
 		let snapshotter = recorder.snapshotter();
 		let _recorder = metrics::set_default_local_recorder(&recorder);
@@ -6372,13 +6373,16 @@ mod tests {
 			taken_at: "now",
 		};
 		cards_essay_repo::keep(&mut pool.acquire().await.unwrap(), &public).await.unwrap();
-		let stamped = |day: &str| serde_json::json!({ "schema": "some-ui.cut-list/2", "stamp": { "date": day }, "shots": [] }).to_string();
+		let stamped = |day: &str| serde_json::json!({ "schema": "some-ui.cut-list/2", "title": "My-week-in-types", "stamp": { "date": day }, "shots": [] }).to_string();
 		fake.add(10, "cards-essay-good-2027-01-18.json", &stamped("2027-01-18"));
 		fake.add(11, "cards-essay-held-2027-01-18.json", &stamped("2027-01-18"));
 		fake.add(12, "cards-essay-misdated-2027-01-18.json", &stamped("2027-01-19"));
 		assert_eq!(pass_at(&pool, &fake, "2027-01-18T17:00:00.000Z").await.unwrap().kept, 3);
 		pass_at(&pool, &fake, "2027-01-18T17:15:00.000Z").await.unwrap();
 		assert_eq!(failures(&snapshotter), [(String::from("read_body"), 2)]);
+		let lines = captured.lines();
+		assert!(lines.iter().any(|line| line.contains("a cards essay")), "{lines:#?}");
+		assert!(!lines.iter().any(|line| line.contains("My-week-in-types")), "{lines:#?}");
 	}
 
 	/// Home's memory of its last index lives as long as the poller: after a

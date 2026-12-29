@@ -2064,6 +2064,8 @@ printf 'dive-2\nbeside-2\nscene dive-2 is named: How a round opens, scene 3\nsce
 run_job rust-essay > "$SCRATCH/pass.out" 2>&1
 check "a refusal keeps the recorder's name for each scene it named, and only those" \
   test "$(grep -v '^held=' "$ROOT/renders/rust-essay-worker/2026-w50.refused")" = "$(printf 'reason=overflow\nscenes=dive-2,beside-2\ncount=2\nname.dive-2=How a round opens, scene 3')"
+check "a scene's name reaches the attempt's log and never the container's" \
+  bash -c 'grep -q "How a round opens" "$1" && ! grep -q "How a round opens" "$2"' _ "$ROOT/renders/rust-essay-worker/2026-w50.failed.log" "$SCRATCH/pass.out"
 rm -f "$FAKE/overflow"
 # At most REFUSED_SCENES are named, with how many there were; an id of
 # another shape is not one, and a refusal naming none keeps the hourly retry.

@@ -106,6 +106,7 @@ const TABLE_LIFECYCLE: &[(&str, Lifecycle, &str)] = &[
 	("cards_essay", AppendOnly, "each cards essay's cut list as home first kept it; never deleted"),
 	("cards_essay_link", AppendOnly, "each cards essay's YouTube link; never deleted"),
 	("cards_essay_own_link", AppendOnly, "each YouTube link of an owner's own cards essay (paulgsc/some-ui#4472); deleted only with its account"),
+	("cards_essay_own_deletion", AppendOnly, "a receipt of an owner's own cards essay going (paulgsc/some-ui#4472); deleted only with its account"),
 	("cards_essay_video_deletion", AppendOnly, "a receipt per step of a cards essay's video going; deleted only with its account"),
 	("clip_frame", AppendOnly, "each clip's rendered frames, kept on home; never deleted"),
 	("conversation_event", AppendOnly, "each event of a conversation essay's record, ordered by its number (HOST16-S); deleted only with its account"),

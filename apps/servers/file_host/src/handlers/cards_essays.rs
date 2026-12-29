@@ -216,14 +216,14 @@ mod tests {
 		let own = "quickfire-2027-w02-2027-01-18";
 		std::fs::create_dir_all(renders.join(own)).unwrap();
 		std::fs::write(renders.join(own).join("cards.mp4"), b"mp4").unwrap();
-		sqlx::query(
-			"INSERT INTO mailbox_item (subject_id, folder, name, seq, sha256, size, body, pulled_at)
-			 VALUES ('me', 'brief', 'cards-essay-quickfire-2027-w02-2027-01-18.json', 1, 's', 2, x'7b7d', 'now')",
-		)
-		.execute(&db)
-		.await
-		.unwrap();
-		cards_essay_repo::keep_private(&mut db.acquire().await.unwrap(), own, "2027-01-18", "now").await.unwrap();
+		let item = mailbox_repo::ItemIn {
+			folder: "brief",
+			name: "cards-essay-quickfire-2027-w02-2027-01-18.json",
+			seq: 1,
+			sha256: "s",
+			body: br#"{"schema":"some-ui.cut-list/2","stamp":{"date":"2027-01-18"}}"#,
+		};
+		mailbox_repo::keep_item(&mut db.acquire().await.unwrap(), "me", item, "now").await.unwrap();
 		assert!(video_file(&db, "me", renders, own).await.is_ok());
 		assert!(not_found(video_file(&db, "them", renders, own).await), "another account's phone");
 	}

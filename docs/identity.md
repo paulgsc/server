@@ -229,8 +229,8 @@ above the button that deletes (invariant 22):
 | Quickfire: every pick the owner made on a card (paulgsc/some-ui#4472) | `quickfire_pick` |
 | Rust Rounds' essay videos: their links and what was let go (their files on the drive go too: invariant 23) | `rust_essay_video_link`, `rust_essay_video_deletion` |
 | A week of mock interview's essay videos: the same, for its essay (IW6; invariant 23) | `interview_essay_video_link`, `interview_essay_video_deletion` |
-| Cards essays withdrawn because a take their spoken cards played was deleted: which, and that take's id (a public essay and its link are no one's and stay; an owner's own keeps only its key and day; invariant 23) | `cards_essay_video_deletion` |
-| Each YouTube link recorded for a cards essay of the owner's own (its body goes with `mailbox_item`, its files on the drive within a minute; invariant 23) | `cards_essay_own_link` |
+| Cards essays withdrawn because a take their spoken cards played was deleted: which, and that take's id (a public essay and its link are no one's and stay; invariant 23) | `cards_essay_video_deletion` |
+| Cards essays of the owner's own: each `YouTube` link recorded for one, and which went and why (the essay itself goes with `mailbox_item`, its files on the drive within a minute; invariant 23) | `cards_essay_own_link`, `cards_essay_own_deletion` |
 | How each recording ended | `app_event` |
 | Each week's engagement report, as written for its video, and that video's links and what was let go (its files on the drive go too: invariant 34) | `report_week`, `report_video_link`, `report_video_deletion` |
 | Sign-in | `account`, `passkey`, `auth_session` |
@@ -1763,26 +1763,28 @@ nowhere is marked as such and belongs to review.
     some-ui's side (what My data says of a cards video).
     **A cards essay from the mailbox is its owner's** (paulgsc/some-ui#4472):
     one in `brief` as `cards-essay-<key>.json` can say what they picked in a
-    week of Quickfire, so it comes privately and only its account may list
-    it, play it, link it or see it on Studio › Renders. Every read of an
-    essay goes through the view `cards_essay_held`, which says whose each is
-    (`cards_essay_repo::Reader`); one two accounts hold is neither's. Its
-    body is in `mailbox_item` alone, and `cards_essay` keeps its key and day,
-    which name no one. Its `YouTube` link is in `cards_essay_own_link`, and
-    leaves with the account as every other feed's link of the owner's does.
-    Once its account is gone it is no one's, and the next
-    minute's tidy removes its input, takes, video, work and refusal. One from
-    `paulgsc/testing` stays public, and no one's. *Enforced by*
+    week of Quickfire, so it comes privately, plays its owner's takes, and only
+    their account may list it, play it, link it or see it on Studio › Renders.
+    It is their `mailbox_item` and nothing else: `cards_essay` has no row of
+    it. Every read of an essay goes through the view `cards_essay_held`, which
+    says whose each is (`cards_essay_repo::Reader`); one two accounts hold is
+    neither's. Its `YouTube` link is in `cards_essay_own_link` and its receipt
+    in `cards_essay_own_deletion`, and both leave with the account as every
+    other feed's of the owner's do. Once its account is gone no one holds it,
+    and the next minute's tidy removes its input, takes, video, work, refusal
+    and thumbnail's ask. A key is the first essay's to come under it, public or
+    not. One from `paulgsc/testing` stays public, and no one's. *Enforced by*
     `cards_essays::pass`' `no_copy_of_a_take_outlives_its_video_or_its_note`,
     `an_essay_in_the_mailbox_is_taken_while_the_public_index_fails_and_waits_for_its_take`,
     `an_essay_from_the_mailbox_leaves_the_drive_with_its_account`,
+    `every_read_of_an_owners_essay_is_its_accounts_alone`,
     `every_kind_of_unheard_or_gone_take_is_said_and_a_wait_is_no_refusal`,
     `a_spoken_card_is_given_its_takes_once_each_is_heard`,
     `a_take_deleted_before_during_or_after_the_render_withdraws_its_essay_for_good`,
     `an_essay_never_given_is_withdrawn_by_the_pass_not_refused`
     and `only_a_deleted_take_an_essay_plays_withdraws_it`, and
     `cards_essay_repo`'s
-    `a_private_essay_is_its_accounts_alone_and_its_body_leaves_with_it` and
+    `a_private_essay_is_its_accounts_alone_and_leaves_whole_with_it` and
     `an_essay_whose_take_is_deleted_is_withdrawn_both_steps_at_once_linked_or_not_and_leaves_with_the_account`.
     **A conversation essay's podcast and video are the same exception, under
     the same four rules** (the owner, 2026-12-09,
