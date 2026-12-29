@@ -459,9 +459,12 @@ fn stopped_at<T: DeserializeOwned>(event: Map<String, Value>, fields: &[&'static
 		// A key written twice: a map holds only one of them.
 		return OFF_SHAPE;
 	};
-	let (at, why) = (err.path().to_string(), err.inner().to_string());
+	// A fault inside a field's own value is that field's.
+	let path = err.path().to_string();
+	let at = path.split(['.', '[']).next();
+	let why = err.inner().to_string();
 	let missing = |field: &&&str| why.starts_with(&(String::from("missing field `") + field + "`"));
-	let kind = fields.iter().find(|field| at == **field).map(|field| (*field, "is not the kind of value it holds"));
+	let kind = fields.iter().find(|field| at == Some(**field)).map(|field| (*field, "is not the kind of value it holds"));
 	kind.or_else(|| fields.iter().find(missing).map(|field| (*field, "is missing"))).unwrap_or(OFF_SHAPE)
 }
 
@@ -477,7 +480,9 @@ pub fn parse_event(id: &str, body: &[u8]) -> Result<Event, Vec<Problem>> {
 	}
 	// Straight from the bytes, so a key written twice is refused rather than
 	// read as its last copy.
-	let event: Event = serde_json::from_slice(body).map_err(|_| vec![off_shape(body)])?;
+	let Ok(event) = serde_json::from_slice::<Event>(body) else {
+		return Err(vec![off_shape(body)]);
+	};
 	let mut problems = Vec::new();
 	if !is_id(id) {
 		problems.push(("id", "must be the phone's id: 1 to 64 letters, digits, `-` or `_`"));
@@ -562,7 +567,7 @@ mod tests {
 		times.extend((1..500).map(|n| f64::from(n).mul_add(173.3, 1.0 / f64::from(n)).to_string()));
 		for ms in times {
 			let sent = outcome().to_string().replace("5231", "412").replace("412", &ms);
-			let parsed = parse_event("e1", sent.as_bytes()).unwrap_or_else(|problems| panic!("{ms}: {problems:?}"));
+			let parsed = parse_event("e1", sent.as_bytes()).unwrap();
 			let kept = serde_json::to_value(&parsed).unwrap().to_string();
 			for field in ["readyMs", "durationMs"] {
 				let written = String::from("\"") + field + "\":" + &ms + ",";
@@ -573,7 +578,7 @@ mod tests {
 		let whole = outcome().to_string();
 		let pointed = whole.replace("412", "412.0");
 		assert_eq!(parse_event("e1", whole.as_bytes()).unwrap(), parse_event("e1", pointed.as_bytes()).unwrap());
-		for off in ["-0.5", "86400000.5"] {
+		for off in ["-0.5", "-0.4", "86400000.4", "86400000.5"] {
 			assert_eq!(parse_event("e1", whole.replace("412", off).as_bytes()).unwrap_err()[0].0, "readyMs", "{off}");
 		}
 	}
@@ -600,6 +605,9 @@ mod tests {
 			event[SAID] = json!(1);
 			assert_eq!(told(&event), [("body", "has a field its family does not")]);
 		}
+		let mut nested = outcome();
+		nested["went"] = json!({ "worked": SAID });
+		assert_eq!(told(&nested), [("went", "is not the kind of value it holds")]);
 		let mut bare = outcome();
 		bare.as_object_mut().unwrap().remove("went");
 		assert_eq!(told(&bare), [("went", "is missing")]);

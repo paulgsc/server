@@ -625,7 +625,7 @@ mod tests {
 		let whole = outcome("e1", "2026-11-03T09:00:00.000Z", "jobs.pass", "kept", "worked", Some(300));
 		put(&pool, A, &whole).await.unwrap();
 		assert_eq!(held().await.unwrap()[0], whole.to_string());
-		for (id, ready) in [("e2", 299.4), ("e3", 5_231.399_999_999_907)] {
+		for (id, ready) in [("e2", 300.6), ("e3", 5_231.399_999_999_907)] {
 			let mut sent = outcome(id, "2026-11-03T09:00:00.000Z", "jobs.pass", "kept", "worked", None);
 			sent["readyMs"] = json!(ready);
 			sent["durationMs"] = json!(ready);
@@ -636,7 +636,7 @@ mod tests {
 			assert!(matches!(put(&pool, A, &sent).await, Err(EventError::Rewritten)), "another time is another event");
 		}
 		let read = summary(&mut pool.acquire().await.unwrap(), A, "2026-11-01T00:00:00.000Z").await.unwrap();
-		assert_eq!(read.outcomes[0].ready_ms, Some(Timing { median: 300, max: 5_231, of: 3 }));
+		assert_eq!(read.outcomes[0].ready_ms, Some(Timing { median: 301, max: 5_231, of: 3 }));
 	}
 
 	#[tokio::test]
