@@ -28,7 +28,12 @@
 //! fails until the Dockerfile says the same.
 
 /// This build's contract epoch. See the module doc for when it moves.
-pub const CONTRACT_EPOCH: u32 = 56;
+///
+/// 57 came with no route change: `PUT /app-events/:id` takes a time with a
+/// fraction of a millisecond, which it refused. A phone sends again what home
+/// refused only once this number moves (paulgsc/some-ui
+/// `apps/www/src/lib/home-link/sent.ts`, RFA1).
+pub const CONTRACT_EPOCH: u32 = 57;
 
 /// The lowest epoch this build still serves. Raised when a client-breaking
 /// route change lands; at most [`CONTRACT_EPOCH`].

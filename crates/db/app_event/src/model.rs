@@ -10,7 +10,8 @@
 //! engagement event's extras are left out when absent, as the phone sends.
 
 use chrono::{DateTime, SecondsFormat, Utc};
-use serde::{Deserialize, Serialize};
+use serde::{de::DeserializeOwned, Deserialize, Serialize, Serializer};
+use serde_json::{Map, Value};
 
 /// `(field, why)`: one reason a write was refused.
 pub type Problem = (&'static str, &'static str);
@@ -26,6 +27,40 @@ const MAX_ID_CHARS: usize = 64;
 /// The longest time an outcome may say a step took: a day. A take is capped
 /// at minutes; anything longer is a clock that jumped, not a take.
 pub const MAX_MS: u32 = 86_400_000;
+
+/// How long a step took, in milliseconds, as the phone's clock gave it.
+///
+/// `performance.now()` gives fractions (`5231.4`), so one is kept and
+/// answered as sent: the phone lets an event go only once home's answer is
+/// what it sent. A whole number is written as one (`412`, never `412.0`), as
+/// a build that read only whole numbers wrote and reads it.
+#[derive(Debug, Clone, Copy, PartialEq, Deserialize)]
+#[serde(transparent)]
+pub struct Ms(f64);
+
+impl Ms {
+	/// Not below 0, nor over [`MAX_MS`]. JSON has no `NaN` and no infinity.
+	fn is_a_time(self) -> bool {
+		(0.0..=f64::from(MAX_MS)).contains(&self.0)
+	}
+
+	/// To the nearest whole millisecond, for a figure that adds up many.
+	#[must_use]
+	#[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)] // 0 to a day, checked before it is kept
+	pub const fn rounded(self) -> u32 {
+		self.0.round() as u32
+	}
+}
+
+impl Serialize for Ms {
+	fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+		if self.is_a_time() && self.0.fract() == 0.0 {
+			serializer.serialize_u32(self.rounded())
+		} else {
+			serializer.serialize_f64(self.0)
+		}
+	}
+}
 
 /// How an ending reads, as the phone's own table for its process says: it
 /// worked, it failed, or the person stopped it (a take too short to keep, a
@@ -71,10 +106,10 @@ pub struct Outcome {
 	pub went: Went,
 	/// From the ask to the microphone (or recognizer) being ready.
 	#[serde(default)]
-	pub ready_ms: Option<u32>,
+	pub ready_ms: Option<Ms>,
 	/// How long it ran once ready: a take's length.
 	#[serde(default)]
-	pub duration_ms: Option<u32>,
+	pub duration_ms: Option<Ms>,
 	/// The loudest measured level, 0 to 1, for a take.
 	#[serde(default)]
 	pub peak: Option<f64>,
@@ -293,8 +328,8 @@ fn outcome_problems(outcome: &Outcome, problems: &mut Vec<Problem>) {
 		}
 	}
 	for (field, value) in [("readyMs", outcome.ready_ms), ("durationMs", outcome.duration_ms)] {
-		if value.is_some_and(|ms| ms > MAX_MS) {
-			problems.push((field, "must be at most a day in milliseconds, or none"));
+		if value.is_some_and(|ms| !ms.is_a_time()) {
+			problems.push((field, "must be a time in milliseconds from 0 to a day, or none"));
 		}
 	}
 	if outcome.peak.is_some_and(|peak| !(0.0..=1.0).contains(&peak)) {
@@ -374,6 +409,62 @@ fn engagement_problems(event: &Engagement, problems: &mut Vec<Problem>) {
 	}
 }
 
+/// Every field an outcome has, and every one an engagement event may, as
+/// the phone writes them: what a refusal may name.
+const OUTCOME_FIELDS: &[&str] = &["id", "at", "build", "process", "screen", "ending", "went", "readyMs", "durationMs", "peak"];
+const ENGAGEMENT_FIELDS: &[&str] = &[
+	"id",
+	"at",
+	"build",
+	"kind",
+	"pipeline",
+	"affordance",
+	"surface",
+	"offeredAt",
+	"ending",
+	"startedAt",
+	"place",
+	"answer",
+	"next",
+	"entry",
+	"route",
+	"launch",
+	"offer",
+];
+
+/// What a body that is no event, for no one field's fault, is told.
+const OFF_SHAPE: Problem = ("body", "is not the shape an app event has");
+
+/// Why `body`, which does not read as an event, is refused.
+///
+/// It names the field at fault by home's own name for it. Never a value,
+/// and never a field home doesn't list: either could be the owner's words.
+fn off_shape(body: &[u8]) -> Problem {
+	let Ok(Value::Object(mut event)) = serde_json::from_slice(body) else {
+		return OFF_SHAPE;
+	};
+	match event.remove("family").as_ref().and_then(Value::as_str) {
+		Some("outcome") => stopped_at::<Outcome>(event, OUTCOME_FIELDS),
+		Some("engagement") => stopped_at::<Engagement>(event, ENGAGEMENT_FIELDS),
+		_ => ("family", "is not one home knows"),
+	}
+}
+
+/// Where `event` stops reading as a `T`, whose fields are `fields`.
+fn stopped_at<T: DeserializeOwned>(event: Map<String, Value>, fields: &[&'static str]) -> Problem {
+	if event.keys().any(|key| !fields.contains(&key.as_str())) {
+		return ("body", "has a field its family does not");
+	}
+	let Err(err) = serde_path_to_error::deserialize::<_, T>(Value::Object(event)) else {
+		// A key written twice: a map holds only one of them.
+		return OFF_SHAPE;
+	};
+	let (at, why) = (err.path().to_string(), err.inner().to_string());
+	let missing = |field: &&&str| why.starts_with(&(String::from("missing field `") + field + "`"));
+	let kind = fields.iter().find(|field| at == **field).map(|field| (*field, "is not the kind of value it holds"));
+	kind.or_else(|| fields.iter().find(missing).map(|field| (*field, "is missing"))).unwrap_or(OFF_SHAPE)
+}
+
 /// The event in `body`, checked.
 ///
 /// It must be the one `id` names, and hold every rule above.
@@ -386,7 +477,7 @@ pub fn parse_event(id: &str, body: &[u8]) -> Result<Event, Vec<Problem>> {
 	}
 	// Straight from the bytes, so a key written twice is refused rather than
 	// read as its last copy.
-	let event: Event = serde_json::from_slice(body).map_err(|_| vec![("body", "is not the shape an app event has")])?;
+	let event: Event = serde_json::from_slice(body).map_err(|_| vec![off_shape(body)])?;
 	let mut problems = Vec::new();
 	if !is_id(id) {
 		problems.push(("id", "must be the phone's id: 1 to 64 letters, digits, `-` or `_`"));
@@ -458,6 +549,62 @@ mod tests {
 		);
 	}
 
+	/// The phone times a take by `performance.now()`, whose fractions home
+	/// refused (paulgsc/some-ui#2381). The phone lets an event go only once
+	/// home's answer is what it sent, digit for digit.
+	#[test]
+	fn a_fraction_of_a_millisecond_reads_and_writes_back_as_it_came() {
+		// Without `float_roundtrip`, about one long fraction in nine reads
+		// back a different last digit.
+		let mut times: Vec<String> = ["0", "412", "0.1", "5231.4", "86400000", "5231.399999999907", "123456.79999999981"]
+			.map(String::from)
+			.to_vec();
+		times.extend((1..500).map(|n| f64::from(n).mul_add(173.3, 1.0 / f64::from(n)).to_string()));
+		for ms in times {
+			let sent = outcome().to_string().replace("5231", "412").replace("412", &ms);
+			let parsed = parse_event("e1", sent.as_bytes()).unwrap_or_else(|problems| panic!("{ms}: {problems:?}"));
+			let kept = serde_json::to_value(&parsed).unwrap().to_string();
+			for field in ["readyMs", "durationMs"] {
+				let written = String::from("\"") + field + "\":" + &ms + ",";
+				assert!(kept.contains(&written), "{ms}: {kept}");
+			}
+			assert_eq!(serde_json::from_str::<super::Event>(&kept).unwrap(), parsed, "{ms}");
+		}
+		let whole = outcome().to_string();
+		let pointed = whole.replace("412", "412.0");
+		assert_eq!(parse_event("e1", whole.as_bytes()).unwrap(), parse_event("e1", pointed.as_bytes()).unwrap());
+		for off in ["-0.5", "86400000.5"] {
+			assert_eq!(parse_event("e1", whole.replace("412", off).as_bytes()).unwrap_err()[0].0, "readyMs", "{off}");
+		}
+	}
+
+	/// A refusal says which field was at fault, and nothing that was sent.
+	#[test]
+	fn an_event_that_does_not_read_is_told_which_field_and_never_what_it_held() {
+		const SAID: &str = "the quick brown fox";
+		let told = |event: &Value| {
+			let problems = parse_event(event["id"].as_str().unwrap_or("e1"), event.to_string().as_bytes()).unwrap_err();
+			assert!(problems.iter().all(|(field, why)| !field.contains("fox") && !why.contains("fox")), "{problems:?}");
+			problems
+		};
+		for (mut event, fields) in [(outcome(), super::OUTCOME_FIELDS), (engagement("offered"), super::ENGAGEMENT_FIELDS)] {
+			for field in fields {
+				let was = event[*field].take();
+				event[*field] = json!({ SAID: SAID });
+				assert_eq!(told(&event), [(*field, "is not the kind of value it holds")]);
+				event[*field] = was;
+				if event[*field].is_null() {
+					event.as_object_mut().unwrap().remove(*field);
+				}
+			}
+			event[SAID] = json!(1);
+			assert_eq!(told(&event), [("body", "has a field its family does not")]);
+		}
+		let mut bare = outcome();
+		bare.as_object_mut().unwrap().remove("went");
+		assert_eq!(told(&bare), [("went", "is missing")]);
+	}
+
 	#[test]
 	fn every_rule_names_its_field() {
 		let mut wrong = outcome();
@@ -483,10 +630,10 @@ mod tests {
 		assert_eq!(fields("e1", &said), ["body"]);
 		let mut other = outcome();
 		other["family"] = json!("diary");
-		assert_eq!(fields("e1", &other), ["body"]);
+		assert_eq!(fields("e1", &other), ["family"]);
 		let mut negative = outcome();
 		negative["readyMs"] = json!(-1);
-		assert_eq!(fields("e1", &negative), ["body"]);
+		assert_eq!(fields("e1", &negative), ["readyMs"]);
 		assert_eq!(fields("e1", &json!("outcome")), ["body"]);
 		let twice = outcome().to_string().replacen("\"went\":\"worked\"", "\"went\":\"worked\",\"went\":\"failed\"", 1);
 		assert!(parse_event("e1", twice.as_bytes()).is_err(), "a key written twice is refused");
@@ -577,7 +724,7 @@ mod tests {
 		for (key, value) in [("route", json!("notification")), ("launch", json!("hot")), ("launch", json!(7))] {
 			let mut off = engagement("entered");
 			off[key] = value;
-			assert_eq!(fields("g1", &off), ["body"], "{key} is one of its closed names");
+			assert_eq!(fields("g1", &off), [key], "{key} is one of its closed names");
 		}
 	}
 
@@ -626,14 +773,18 @@ mod tests {
 		wrong["answer"] = json!("it was too long and I gave up");
 		wrong["build"] = json!("a b");
 		assert_eq!(fields("g1", &wrong), ["affordance", "answer", "build", "pipeline"]);
-		for (key, value) in [("surface", json!("ios")), ("kind", json!("came-back")), ("words", json!("hello"))] {
+		for (key, value, named) in [
+			("surface", json!("ios"), "surface"),
+			("kind", json!("came-back"), "kind"),
+			("words", json!("hello"), "body"),
+		] {
 			let mut off = engagement("offered");
 			off[key] = value;
-			assert_eq!(fields("g1", &off), ["body"], "{key}");
+			assert_eq!(fields("g1", &off), [named], "{key}");
 		}
 		let mut free = engagement("passed-over");
 		free["ending"] = json!("i-was-too-tired-today");
-		assert_eq!(fields("g1", &free), ["body"], "an ending is one of the five");
+		assert_eq!(fields("g1", &free), ["ending"], "an ending is one of the five");
 	}
 
 	#[test]
