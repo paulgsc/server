@@ -88,8 +88,7 @@ async fn every_read_of_an_owners_essay_is_its_accounts_alone() {
 
 		let listed = videos::list(&pool, Feed::CardsEssay, subject, &made).await.unwrap();
 		assert_eq!(listed.iter().map(|each| each.key.as_str()).collect::<Vec<_>>(), keys(own), "the list: {subject}");
-		let titles: Vec<_> = listed.iter().filter_map(|each| each.title.as_deref()).collect();
-		assert_eq!(titles.contains(&TITLE), own, "the title: {subject}");
+		assert_eq!(listed.iter().any(|each| each.title.as_deref() == Some(TITLE)), own, "the title: {subject}");
 
 		let video = videos::video_file(&pool, Feed::CardsEssay, subject, &made, OWN, None).await.unwrap();
 		assert_eq!(video.is_some(), own, "the video: {subject}");

@@ -101,7 +101,7 @@ use cards_essay_repo::{Essay, Kept, Reader};
 use chrono::{DateTime, NaiveDate, SecondsFormat, Utc};
 use serde_json::Value;
 use sqlx::SqlitePool;
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::path::{Path, PathBuf};
 
 /// Where the essays are: `paulgsc/testing`'s `cards/` folder on `main`,
@@ -834,18 +834,7 @@ async fn export(db: &SqlitePool, given: &Given, clock: &(dyn Fn() -> DateTime<Ut
 			cards_essay_repo::body(&mut conn, Reader::Home, &essay.key).await?
 		};
 		let Some(body) = body else { continue };
-		// The view reads an owner's own by the same rule in SQL; the worker is
-		// given only what both read as this essay.
-		if essay.owner.is_some() && !is_essay(&body, &essay.key) {
-			// Nothing can replace it, so it is said once on the board and not a
-			// failure of every pass.
-			pass.refused += 1;
-			if say_refused_as(&given.status, &essay.key, String::from("reason=unreadable\n"), String::from(UNREADABLE))
-				.await
-				.is_err()
-			{
-				pass.failures.push("export");
-			}
+		if essay.owner.is_some() && refused_unread(given, &essay.key, &body, pass).await {
 			continue;
 		}
 		let subject = given.plays_for(essay.owner.as_deref());
@@ -999,6 +988,26 @@ async fn refused_for_its_key(db: &SqlitePool, given: &Given, key: &str, pass: &m
 /// has to learn.
 const KEY_TAKEN: &str = "home refused this essay before the render: a conversation episode in the cards-essay feed holds its key (a green-lit conversation of the same name on the same day), and the feed names an episode by its key alone: write the essay again under another slug or day\n";
 
+/// Whether an owner's own essay, `key`, does not read as one here, said as
+/// every refusal is.
+///
+/// The view reads it by the same rule in SQL, and the worker is given only
+/// what both read. Nothing can replace it, so it is said once on the board and
+/// is not a failure of every pass.
+async fn refused_unread(given: &Given, key: &str, body: &[u8], pass: &mut Pass) -> bool {
+	if is_essay(body, key) {
+		return false;
+	}
+	pass.refused += 1;
+	if say_refused_as(&given.status, key, String::from("reason=unreadable\n"), String::from(UNREADABLE))
+		.await
+		.is_err()
+	{
+		pass.failures.push("export");
+	}
+	true
+}
+
 /// The words of an owner's essay that does not read as its key's.
 const UNREADABLE: &str = "home refused this essay before the render: it does not read as the essay its name says: write it again under another slug or day\n";
 
@@ -1044,6 +1053,7 @@ async fn clear_refused(status: &Path, key: &str) {
 mod tests {
 	use super::*;
 	use sqlx::sqlite::SqlitePoolOptions;
+	use std::collections::HashMap;
 	use std::sync::Mutex;
 
 	/// Answers each URL from a table, and records every request.
@@ -1490,13 +1500,8 @@ mod tests {
 		assert_eq!((done.exported, done.failures.len()), (1, 0), "a private essay does not make a missing index a failure");
 		assert_eq!(std::fs::read(dir.path().join(String::from(WEEK) + ".json")).unwrap(), spoken_essay("2027-01-18", &["why"]));
 		assert!(dir.path().join(String::from(WEEK) + ".takes").join("why.ogg").exists());
-		let keys: Vec<String> = crate::cards_essays::held(&pool, Reader::Account("them"))
-			.await
-			.unwrap()
-			.into_iter()
-			.map(|essay| essay.key)
-			.collect();
-		assert!(keys.is_empty(), "no other account's board lists it");
+		let theirs = crate::cards_essays::held(&pool, Reader::Account("them")).await.unwrap();
+		assert!(theirs.is_empty(), "no other account's board lists it");
 	}
 
 	/// Once its account is gone, everything the worker was given and made of

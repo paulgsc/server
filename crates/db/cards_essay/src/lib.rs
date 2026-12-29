@@ -602,6 +602,7 @@ mod tests {
 	async fn a_private_essay_is_its_accounts_alone_and_leaves_whole_with_it() {
 		const FILE: &str = "cards-essay-quickfire-2027-w02-2027-01-18.json";
 		const KEY: &str = "quickfire-2027-w02-20270118160000000-2027-01-18";
+		const THEIRS: &str = "quickfire-2027-w02-20270118161500123-2027-01-18";
 		let pool = pool().await;
 		let mut conn = pool.acquire().await.unwrap();
 		for subject in ["a", "b"] {
@@ -628,7 +629,6 @@ mod tests {
 		}
 
 		// The same file reaches another account: another essay, theirs alone.
-		const THEIRS: &str = "quickfire-2027-w02-20270118161500123-2027-01-18";
 		file_at(&mut conn, "b", FILE, week.as_bytes(), "2027-01-18T16:15:00.123Z").await;
 		for (reader, mine, theirs) in [(Reader::Home, true, true), (Reader::Account("a"), true, false), (Reader::Account("b"), false, true)] {
 			assert_eq!(holds(&mut conn, reader, KEY).await.unwrap(), mine, "{reader:?}");
@@ -648,8 +648,7 @@ mod tests {
 		assert_eq!((mine[0].note.as_str(), mine[0].youtube_id.as_deref(), mine[0].size), ("note-1", Some("dQw4w9WgXcQ"), 5));
 		assert!(withdrawn(&mut conn, "b").await.unwrap().is_empty());
 		for table in ["cards_essay_own_link", "cards_essay_own_deletion"] {
-			let (rewrite, delete) = (["UPDATE ", table, " SET essay_key = 'x'"].concat(), ["DELETE FROM ", table].concat());
-			for statement in [rewrite, delete] {
+			for statement in [["UPDATE ", table, " SET essay_key = 'x'"].concat(), ["DELETE FROM ", table].concat()] {
 				assert!(sqlx::query(sqlx::AssertSqlSafe(statement.clone())).execute(&mut *conn).await.is_err(), "{statement}");
 			}
 		}
