@@ -43,7 +43,7 @@ use crate::mailbox::pass::{storage, Failure, Outcome, MAILBOX_BODY_CEILING};
 pub const QUICKFIRE: &str = "quickfire";
 
 /// How many of the newest sets a pass looks at: every topic's of 17 weeks,
-/// the open one and 16 closed.
+/// the open one and up to 16 closed.
 ///
 /// More than the other weekly indexes, since the routine works out what to
 /// ask again from every closed set's picks, and reads them only here. It can
@@ -132,16 +132,19 @@ pub(in crate::mailbox) async fn put_quickfire_index<T: MailboxTransport>(
 	if last.holds(subject, Some(&marker), |_| true) {
 		return Ok(());
 	}
-	if dropped > 0 {
-		// Said each time such an index is put, never on a pass that puts none.
-		tracing::warn!(dropped, "the Quickfire index was over the mailbox's ceiling; its oldest sets were left out");
-	}
 	let computed = Computed {
 		subject: subject.to_owned(),
 		as_of: Some(marker),
 		valid: None,
 	};
-	put_index(mailbox, &index_name(QUICKFIRE, &stamp), body, (last, computed), outcome).await
+	let before = outcome.indexed.len();
+	put_index(mailbox, &index_name(QUICKFIRE, &stamp), body, (last, computed), outcome).await?;
+	// Said once the mailbox has taken such an index, so never on a pass that
+	// puts none.
+	if dropped > 0 && outcome.indexed.iter().skip(before).any(|answer| *answer == "added") {
+		tracing::warn!(dropped, "the Quickfire index was over the mailbox's ceiling; its oldest sets were left out");
+	}
+	Ok(())
 }
 
 #[cfg(test)]
