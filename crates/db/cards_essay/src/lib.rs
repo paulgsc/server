@@ -226,8 +226,9 @@ pub async fn holds_live(conn: &mut SqliteConnection, key: &str) -> Result<bool, 
 /// Its cut list's top-level `title` when that is a string, extracted by
 /// `SQLite` so no body crosses into the server (`SQLite` still parses each one,
 /// so a call is O(essays held), as the feed's list already is); `None` for
-/// an essay whose cut list has none (or one that is not text, or not UTF-8,
-/// which `SQLite` lets through: one such never fails the others' list).
+/// an essay whose cut list has none (or one that is not text). Bytes that
+/// are not UTF-8, which `SQLite` lets through, read as `\u{fffd}`, so one such
+/// title never fails the others' list.
 ///
 /// # Errors
 /// A storage failure.
@@ -244,11 +245,8 @@ pub async fn titles(conn: &mut SqliteConnection, reader: Reader<'_>) -> Result<V
 	)
 	.fetch_all(&mut *conn)
 	.await?;
-	let text = |title: Vec<u8>| match String::from_utf8(title) {
-		Ok(title) => Some(title),
-		Err(_not_text) => None,
-	};
-	Ok(rows.into_iter().map(|row| (row.key, row.title.and_then(text))).collect())
+	let text = |title: Vec<u8>| String::from_utf8_lossy(&title).into_owned();
+	Ok(rows.into_iter().map(|row| (row.key, row.title.map(text))).collect())
 }
 
 /// What [`record_link`] did.
@@ -754,9 +752,9 @@ mod tests {
 		assert_eq!(private, None);
 	}
 
-	/// A title that is no UTF-8 is none, and fails no list it is in.
+	/// A title that is not all UTF-8 is read as far as it is, and fails no list.
 	#[tokio::test]
-	async fn a_title_that_does_not_decode_is_none_and_fails_no_other() {
+	async fn a_title_that_does_not_decode_fails_no_other() {
 		let pool = pool().await;
 		let mut conn = pool.acquire().await.unwrap();
 		account(&mut conn, "a").await;
@@ -768,7 +766,9 @@ mod tests {
 		file(&mut conn, "a", &item_name("week-2027-01-18"), cut_list("My week", "2027-01-18").as_bytes()).await;
 		let mut titles: Vec<_> = titles(&mut conn, Reader::Account("a")).await.unwrap().into_iter().map(|(_, title)| title).collect();
 		titles.sort();
-		assert_eq!(titles, [None, None, Some(String::from("My week"))]);
+		assert_eq!(titles.len(), 3);
+		assert_eq!(titles[0].as_deref(), Some("My week"));
+		assert!(titles[1..].iter().flatten().all(|title| title.starts_with('\u{fffd}')), "{titles:?}");
 	}
 
 	/// Letting an owner's own go names them, in their own table.

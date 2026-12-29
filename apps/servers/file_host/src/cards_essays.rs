@@ -198,11 +198,11 @@ impl Recheck {
 	pub async fn refusal(&self, db: &SqlitePool, key: &str) -> Result<Rechecked, sqlx::Error> {
 		let given = given(db, self.configured.as_deref(), self.fetching, &self.deletion).await?;
 		let mut conn = db.acquire().await?;
-		let Some(found) = cards_essay_repo::find(&mut conn, Reader::Home, key).await? else {
+		let Some(cards_essay_repo::Found { owner, body }) = cards_essay_repo::find(&mut conn, Reader::Home, key).await? else {
 			return Ok(Rechecked::Clear);
 		};
-		let essay = serde_json::from_slice::<serde_json::Value>(&found.body).unwrap_or(serde_json::Value::Null);
-		match crate::essay_media::for_essay(&mut conn, &given.sources(found.owner.as_deref()), &essay).await {
+		let essay = serde_json::from_slice::<serde_json::Value>(&body).unwrap_or(serde_json::Value::Null);
+		match crate::essay_media::for_essay(&mut conn, &given.sources(owner.as_deref()), &essay).await {
 			Ok(crate::essay_media::Given::Refused(refusal)) => Ok(Rechecked::Refused(refusal)),
 			Ok(_) => Ok(Rechecked::Clear),
 			Err(crate::essay_media::Failed::Unreadable) => Ok(Rechecked::Unreadable),

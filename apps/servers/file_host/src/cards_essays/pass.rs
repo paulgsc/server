@@ -660,7 +660,10 @@ async fn deleted_of(db: &SqlitePool, subject: &str, takes: &[String]) -> Result<
 /// Whether home still holds every item the essay `body` names, of every kind.
 async fn still_held(db: &SqlitePool, sources: &essay_media::Sources, body: &[u8]) -> Result<bool, sqlx::Error> {
 	let mut conn = db.acquire().await?;
-	let essay = serde_json::from_slice::<Value>(body).unwrap_or(Value::Null);
+	// One that does not parse names nothing, so nothing of it can have gone.
+	let Ok(essay) = serde_json::from_slice::<Value>(body) else {
+		return Ok(true);
+	};
 	for kind in essay_media::Kind::ALL {
 		if !essay_media::still_held(&mut conn, sources, kind, &essay).await? {
 			return Ok(false);
@@ -857,32 +860,17 @@ async fn export(db: &SqlitePool, given: &Given, clock: &(dyn Fn() -> DateTime<Ut
 			continue;
 		}
 		let subject = given.plays_for(essay.owner.as_deref());
-		// Never given, or taken back before, and now a take it plays was
-		// deleted: withdrawn for good, as one given would be by the tidy,
-		// which removes what of it is left on the drive (a render taken back
-		// mid-way, counted in its receipt's size). Asked before its media
-		// are read, so another take that does not read back never holds it.
-		let wanted = spoken_takes(&body);
-		if let Some(subject) = subject.filter(|_| !wanted.is_empty()) {
-			if let Some(note) = deleted_of(db, subject, &wanted).await? {
-				let now = clock().to_rfc3339_opts(SecondsFormat::Millis, true);
-				// What a render taken back mid-way left, which the tidy removes.
-				let size = i64::try_from(crate::call_weeks::render::bytes_under(&given.renders.join(&essay.key)).await).unwrap_or(i64::MAX);
-				let mut tx = db.begin_with("BEGIN IMMEDIATE").await?;
-				let withdrew = unless_gone(cards_essay_repo::withdraw(&mut tx, &essay.key, subject, &note, size, &now).await)?;
-				tx.commit().await?;
-				pass.withdrawn += usize::from(withdrew);
-				clear_refused(&given.status, &essay.key).await;
-				continue;
-			}
+		if withdrawn_ungiven(db, given, &essay.key, (subject, &spoken_takes(&body)), clock, pass).await? {
+			continue;
 		}
 		if refused_for_its_key(db, given, &essay.key, pass).await? {
 			continue;
 		}
 		let named = {
-			let cut_list = serde_json::from_slice::<Value>(&body).unwrap_or(Value::Null);
+			let sources = given.sources(essay.owner.as_deref());
+			let essay = serde_json::from_slice::<Value>(&body).unwrap_or(Value::Null);
 			let mut conn = db.acquire().await?;
-			essay_media::for_essay(&mut conn, &given.sources(essay.owner.as_deref()), &cut_list).await
+			essay_media::for_essay(&mut conn, &sources, &essay).await
 		};
 		let media = match named {
 			Ok(essay_media::Given::Ready(media)) => media,
@@ -1006,6 +994,38 @@ async fn refused_for_its_key(db: &SqlitePool, given: &Given, key: &str, pass: &m
 /// its reason named in its `.refused`, never a word the board's closed set
 /// has to learn.
 const KEY_TAKEN: &str = "home refused this essay before the render: a conversation episode in the cards-essay feed holds its key (a green-lit conversation of the same name on the same day), and the feed names an episode by its key alone: write the essay again under another slug or day\n";
+
+/// Withdraws the essay `key`, never given or taken back before, when a take of
+/// `takes` was deleted by `subject`, who said them; whether one was.
+///
+/// For good, as one given would be by the tidy, which removes what of it is
+/// left on the drive (a render taken back mid-way, counted in its receipt's
+/// size). Asked before its media are read, so another take that does not read
+/// back never holds it.
+async fn withdrawn_ungiven(
+	db: &SqlitePool,
+	given: &Given,
+	key: &str,
+	(subject, takes): (Option<&str>, &[String]),
+	clock: &(dyn Fn() -> DateTime<Utc> + Sync),
+	pass: &mut Pass,
+) -> Result<bool, sqlx::Error> {
+	let Some(subject) = subject.filter(|_| !takes.is_empty()) else {
+		return Ok(false);
+	};
+	let Some(note) = deleted_of(db, subject, takes).await? else {
+		return Ok(false);
+	};
+	let now = clock().to_rfc3339_opts(SecondsFormat::Millis, true);
+	// Bytes past what a receipt counts are its most: a clamp, not a failure.
+	let size = 0_i64.saturating_add_unsigned(crate::call_weeks::render::bytes_under(&given.renders.join(key)).await);
+	let mut tx = db.begin_with("BEGIN IMMEDIATE").await?;
+	let withdrew = unless_gone(cards_essay_repo::withdraw(&mut tx, key, subject, &note, size, &now).await)?;
+	tx.commit().await?;
+	pass.withdrawn += usize::from(withdrew);
+	clear_refused(&given.status, key).await;
+	Ok(true)
+}
 
 /// Whether an owner's own essay, `key`, does not read as one here, said as
 /// every refusal is.
@@ -1781,9 +1801,8 @@ mod tests {
 
 	/// `cards_essay_own`, which every reader goes through, and [`is_essay`],
 	/// which the export asks again, are one rule but for JSON the two parse
-	/// differently (a lone surrogate, a key twice),
-	/// with room in an owner's key for when home received it. The mailbox counts
-	/// what either does not read.
+	/// differently (a lone surrogate, a key twice), with room in an owner's key
+	/// for when home received it. The mailbox counts what either does not read.
 	#[tokio::test]
 	async fn the_view_and_the_pass_read_the_same_files_as_essays() {
 		let pool = pool().await;
