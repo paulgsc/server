@@ -25,7 +25,7 @@ use crate::auth::AuthContext;
 use crate::handlers::session_notes as handlers;
 use crate::routes::cors::allowlisted_cors_with_credentials;
 use crate::routes::table::{Module, RouteTable};
-use crate::Config;
+use crate::{write_order, Config};
 use axum::{
 	extract::FromRef,
 	http::{
@@ -45,9 +45,13 @@ where
 	let table = RouteTable::new()
 		.get("/session-notes/:kind", handlers::get_notes)
 		.put("/session-notes/:kind/:key", handlers::put_note);
-	Module::versioned("session_notes", table).with_cors(cors)
+	Module::versioned("session_notes", table).with_cors(cors).numbered()
 }
 
 fn cors(config: &Config) -> CorsLayer {
-	allowlisted_cors_with_credentials(config, vec![Method::GET, Method::PUT, Method::OPTIONS], vec![CONTENT_TYPE, ACCEPT, AUTHORIZATION])
+	allowlisted_cors_with_credentials(
+		config,
+		vec![Method::GET, Method::PUT, Method::OPTIONS],
+		vec![CONTENT_TYPE, ACCEPT, AUTHORIZATION, write_order::HEADER],
+	)
 }

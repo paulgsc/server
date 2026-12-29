@@ -7,6 +7,11 @@
 //! naming each field and why, and writes nothing, so the phone can say which
 //! entry home refused and keep it.
 //!
+//! **A phone's late write.** A numbered write that arrives after a newer one
+//! is a `412`, and a number that isn't one a `422` (`crate::write_order`). So
+//! each handler here that writes does all of it in one `BEGIN IMMEDIATE`
+//! transaction.
+//!
 //! **The deletion hold.** Each handler takes a [`SubjectId`] first and keeps
 //! it until it returns, so a write holds off `DELETE /auth/account` as every
 //! other subject-scoped write does (docs/identity.md, invariant 9).

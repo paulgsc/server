@@ -1479,6 +1479,14 @@ because a misspelt activity answered `204` would hide a client bug. A refused
 body is a `422` on `body`. A body over the server's global request limit is
 refused before any of this, with a `413`.
 
+**Order.** A paired phone may number its writes (`X-Write-Order`), so that one
+that arrives late is a `412` with code `late_write`, not the latest: `file_host`'s
+`write_order` says how. A number that isn't one is a `422` naming
+`x-write-order`. Every handler of a numbered module (aph, ideas, korean, session
+notes and the shelf) does all of its writing in one `BEGIN IMMEDIATE`
+transaction and keeps the subject it was given until it returns; a statement
+outside one can run after its request was given up on.
+
 ### Subject stats
 
 | Method | Path | Purpose |

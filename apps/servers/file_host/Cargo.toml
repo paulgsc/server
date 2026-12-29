@@ -66,6 +66,10 @@ name = "dump-moved-messages"
 path = "src/bin/dump_moved_messages.rs"
 
 [[bin]]
+name = "dump-phone-names"
+path = "src/bin/dump_phone_names.rs"
+
+[[bin]]
 name = "dump-leetype-snapshot"
 path = "src/bin/dump_leetype_snapshot.rs"
 

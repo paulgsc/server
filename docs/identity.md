@@ -801,8 +801,10 @@ nowhere is marked as such and belongs to review.
     or archived and why, postings read, why the owner fits one taken, how
     applying went, outcomes, postings found by hand (and, when the owner
     gives them, where each is and the day its page says it went up, or that
-    the page shows none), and what the owner answered of an outcome that
-    waits on them), when the phone recorded it and when it reached home. An answer (`answered`, call C1955) names an
+    the page shows none), what the owner answered of an outcome that
+    waits on them, and each file shared with the routine and which days'
+    picks it said were left untouched), when the phone recorded it and when it
+    reached home. An answer (`answered`, call C1955) names an
     outcome, or a reply waiting on the owner from mail, the record holds, of
     its own subject, by id
     (`jobs_repo::put_event` refuses `outcomeId` otherwise), and says `done`,
@@ -908,6 +910,7 @@ nowhere is marked as such and belongs to review.
     `a_reply_waiting_from_mail_is_the_mail_writers_and_can_be_answered`,
     `an_answer_says_why_with_a_no_go_and_how_ready_only_with_a_go`,
     `an_answer_names_an_outcome_the_record_holds`,
+    `a_shares_untouched_days_are_kept_as_sent`,
     `handlers::jobs`'s `refusals_name_their_fields_and_records_stay_apart`
     and `the_phone_reads_what_home_recorded_from_mail_and_cannot_write_it`,
     and `mailbox::pass`'s
@@ -3739,6 +3742,28 @@ the way `CLAUDE.md`'s "Drift is loud" asks.
     `every_delete_leaves_a_receipt_and_only_for_what_went` and
     `a_session_whose_receipt_cannot_be_written_stays`, and `lifecycle.rs`'s
     `a_session_has_one_production_delete_which_leaves_its_receipt`.
+
+46. **The number a phone gives a write is a count, held in memory, never
+    logged and never stored.** A paired phone may number its writes in the
+    order it sends them (`X-Write-Order`, paulgsc/some-ui#4431), so that one
+    that arrives late does not replace a newer one. Home keeps the highest per
+    phone and route module in `write_order`, and nowhere else. It can
+    say how much that phone has written and how often its app was opened (the
+    app starts each opening's numbers higher), and holds no time and no
+    content. The phone is its session, by the digest of its token, and has no
+    entry until that session is found live, where the subject is decided
+    (invariants 4 and 5): nothing it says of itself
+    picks which number it is held to, and a browser's number is not read. A
+    `late_write` refusal tells that phone its own highest and nobody else's;
+    the refusal's log line leaves it out, and so does the `Debug` of the
+    subject that carries the phone's turn. An entry of a session that ended is
+    matched by no request again and goes when room is needed or home restarts.
+    *Enforced by* `write_order`'s `a_number_is_a_paired_phones_and_a_whole_number`,
+    `the_number_is_in_no_debug` and `it_holds_so_many_and_never_lets_one_in_use_go`.
+    *Not enforced:* that nothing else reads the header, which
+    `git grep -n -i -e x-write-order -e write_order::HEADER -- '*.rs'` shows
+    today: `write_order` itself, the five modules' CORS lists, and the comment on
+    `routes::table::Module::numbered`.
 
 ## What is still exposed
 

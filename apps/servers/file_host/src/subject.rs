@@ -16,6 +16,7 @@ use crate::{
 		cookie::{Carrier, SessionToken},
 		AuthContext,
 	},
+	write_order::Its,
 	FileHostError,
 };
 use axum::extract::{FromRef, FromRequestParts};
@@ -375,6 +376,9 @@ pub struct SubjectId {
 #[derive(Debug, Clone)]
 struct Hold {
 	_guard: Arc<OwnedRwLockReadGuard<()>>,
+	/// Its phone's turn to write, when the write is numbered
+	/// (`crate::write_order`): the phone's next waits until this one is done.
+	_turn: Option<Arc<Its>>,
 }
 
 impl SubjectId {
@@ -453,13 +457,16 @@ where
 		auth.check_origin(&parts.method, &parts.headers)?;
 		// Taken before the session is looked up: once a deletion has
 		// committed, a request that gets a hold afterwards finds no session.
-		let hold = Hold {
-			_guard: Arc::new(auth.hold_against_deletion().await),
-		};
+		let guard = Arc::new(auth.hold_against_deletion().await);
 		let subject = auth.session_subject(&parts.headers).await?.ok_or(FileHostError::Unauthorized)?;
 		if let Some(asked) = parts.extensions.get::<Asked>() {
 			asked.fill(&subject);
 		}
+		// After the session: a number is a live phone's or nobody's.
+		let hold = Hold {
+			_guard: guard,
+			_turn: auth.write_order().turn(parts).await?.map(Arc::new),
+		};
 		Ok(Self { id: subject, _hold: hold })
 	}
 }

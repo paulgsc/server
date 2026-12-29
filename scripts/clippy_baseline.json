@@ -251,11 +251,6 @@
       "fn build": {
         "pub async fn build(config: Arc<Config>, pool: SqlitePool, cancel_token: CancellationToken) -> anyhow::Result<Self> {": 1
       }
-    },
-    "clippy::too_long_first_doc_paragraph": {
-      "mod websocket": {
-        "/// Base path all versioned HTTP routers are nested under in `main.rs`. /// `/health` is the deliberate exception: it stays unversioned so load /// balancers and orchestrators don't need to track API version bumps.": 1
-      }
     }
   },
   "apps/servers/file_host/src/main.rs": {

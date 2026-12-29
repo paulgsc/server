@@ -41,7 +41,7 @@ pub(crate) mod owner;
 pub(crate) mod pairing;
 pub(crate) mod passkey;
 
-use crate::{Config, FileHostError};
+use crate::{write_order::WriteOrder, Config, FileHostError};
 use auth_repo::{Accounts, Admission, AuthRepository, SessionRow};
 use axum::http::{HeaderMap, Method};
 use ceremony::CeremonyStore;
@@ -77,6 +77,7 @@ struct Inner {
 	settings: Settings,
 	signups: SignupCap,
 	deletion: DeletionLock,
+	write_order: WriteOrder,
 }
 
 /// Orders account deletion against everything that writes subject-scoped
@@ -258,6 +259,7 @@ impl AuthContext {
 				signups: SignupCap::new(settings.new_accounts_per_day),
 				settings,
 				deletion: DeletionLock::default(),
+				write_order: WriteOrder::default(),
 			}),
 		}
 	}
@@ -341,6 +343,11 @@ impl AuthContext {
 	#[must_use]
 	pub fn deletion_lock(&self) -> DeletionLock {
 		self.inner.deletion.clone()
+	}
+
+	/// Each paired phone's highest write number (`crate::write_order`).
+	pub(crate) fn write_order(&self) -> &WriteOrder {
+		&self.inner.write_order
 	}
 
 	/// Held by a request acting for a subject, for as long as it runs. See

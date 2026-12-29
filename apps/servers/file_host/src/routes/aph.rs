@@ -20,7 +20,7 @@ use crate::auth::AuthContext;
 use crate::handlers::aph as handlers;
 use crate::routes::cors::allowlisted_cors_with_credentials;
 use crate::routes::table::{Module, RouteTable};
-use crate::Config;
+use crate::{write_order, Config};
 use axum::{
 	extract::FromRef,
 	http::{
@@ -42,9 +42,13 @@ where
 		.put("/aph/entries/:id", handlers::put_entry)
 		.put("/aph/settings", handlers::put_settings);
 
-	Module::versioned("aph", table).with_cors(cors)
+	Module::versioned("aph", table).with_cors(cors).numbered()
 }
 
 fn cors(config: &Config) -> CorsLayer {
-	allowlisted_cors_with_credentials(config, vec![Method::GET, Method::PUT, Method::OPTIONS], vec![CONTENT_TYPE, ACCEPT, AUTHORIZATION])
+	allowlisted_cors_with_credentials(
+		config,
+		vec![Method::GET, Method::PUT, Method::OPTIONS],
+		vec![CONTENT_TYPE, ACCEPT, AUTHORIZATION, write_order::HEADER],
+	)
 }

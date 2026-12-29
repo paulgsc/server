@@ -26,7 +26,7 @@ use crate::auth::AuthContext;
 use crate::handlers::shelf as handlers;
 use crate::routes::cors::allowlisted_cors_with_credentials;
 use crate::routes::table::{Module, RouteTable};
-use crate::Config;
+use crate::{write_order, Config};
 use axum::{
 	extract::FromRef,
 	http::{
@@ -49,9 +49,13 @@ where
 		.put("/shelf/:activity/:key", handlers::put_item)
 		.delete("/shelf/:activity/:key", handlers::delete_item);
 
-	Module::versioned("shelf", table).with_cors(cors)
+	Module::versioned("shelf", table).with_cors(cors).numbered()
 }
 
 fn cors(config: &Config) -> CorsLayer {
-	allowlisted_cors_with_credentials(config, vec![Method::GET, Method::PUT, Method::DELETE, Method::OPTIONS], vec![CONTENT_TYPE, ACCEPT])
+	allowlisted_cors_with_credentials(
+		config,
+		vec![Method::GET, Method::PUT, Method::DELETE, Method::OPTIONS],
+		vec![CONTENT_TYPE, ACCEPT, write_order::HEADER],
+	)
 }

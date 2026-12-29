@@ -10,6 +10,11 @@
 //! different bundle under a held `sentAt`, and a new revision of an idea set
 //! aside, are each a `409`. Every refusal writes nothing.
 //!
+//! **A phone's late write.** A numbered write that arrives after a newer one
+//! is a `412`, and a number that isn't one a `422` (`crate::write_order`). So
+//! each handler here that writes does all of it in one `BEGIN IMMEDIATE`
+//! transaction.
+//!
 //! **The deletion hold.** Each handler takes a [`SubjectId`] first and keeps
 //! it until it returns, so a write holds off `DELETE /auth/account` as every
 //! other subject-scoped write does (docs/identity.md, invariant 9).

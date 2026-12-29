@@ -12,6 +12,11 @@
 //! hide it. A body over the ceiling, not UTF-8, or not a JSON object or array
 //! is a `422` on `body`. A new key on a full shelf is a `409`.
 //!
+//! **A phone's late write.** A numbered write that arrives after a newer one
+//! is a `412`, and a number that isn't one a `422` (`crate::write_order`). So
+//! each handler here that writes does all of it in one `BEGIN IMMEDIATE`
+//! transaction.
+//!
 //! **The deletion hold.** Each handler takes a [`SubjectId`] as its first
 //! argument and keeps it until it returns, so a write holds off
 //! `DELETE /auth/account` exactly as every other subject-scoped write does
@@ -132,9 +137,15 @@ pub(crate) async fn keep(db: &SqlitePool, subject: &str, activity: &str, key: &s
 }
 
 /// Remove `key` from this subject's shelf, if it is there.
+///
+/// In a transaction, though it is one statement: a request cut off while it
+/// waits for the write lock then deletes nothing, where the statement alone
+/// would still run, after what the phone wrote next (`crate::write_order`).
 pub(crate) async fn remove(db: &SqlitePool, subject: &str, activity: &str, key: &str) -> Result<(), FileHostError> {
 	let activity = write_target(activity, key).map_err(FileHostError::unprocessable_entity)?;
-	learner_shelf_repo::delete(&mut *db.acquire().await?, subject, activity, key).await?;
+	let mut tx = db.begin_with("BEGIN IMMEDIATE").await?;
+	learner_shelf_repo::delete(&mut tx, subject, activity, key).await?;
+	tx.commit().await?;
 	Ok(())
 }
 

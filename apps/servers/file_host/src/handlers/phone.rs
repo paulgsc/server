@@ -10,7 +10,9 @@
 //!
 //! **A name home doesn't list is left out, not refused:** a phone newer than
 //! home is when its report matters most. `leftOut` counts them, so the report
-//! never reads as whole when it isn't.
+//! never reads as whole when it isn't. So that a phone's new name is listed
+//! before a phone sends it, paulgsc/some-ui tests what it can send against a copy
+//! of [`names`].
 
 use crate::{
 	auth::{cookie::SessionToken, now, AuthContext},
@@ -110,6 +112,30 @@ const FAILURES: [&str; 4] = ["rejected", "unavailable", "unknown", "unreachable"
 /// or `voiceNotes:<of>` for each thing a voice note is said for.
 fn is_kind(name: &str) -> bool {
 	KINDS.contains(&name) || name.strip_prefix("voiceNotes:").is_some_and(|of| voice_repo::Of::named(of).is_some())
+}
+
+/// Every name home lists, by the part of a report it is for.
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Names {
+	/// What `waiting`, `refused` and `uncounted` may name ([`is_kind`]).
+	kinds: Vec<String>,
+	not_kept: [&'static str; NOT_KEPT.len()],
+	off: [&'static str; PERMISSIONS.len()],
+	failures: [&'static str; FAILURES.len()],
+}
+
+/// What `dump-phone-names` writes, for paulgsc/some-ui's test that home lists
+/// every name a phone can send (paulgsc/server#1777).
+#[must_use]
+pub fn names() -> Names {
+	let said_for = voice_repo::Of::ALL.into_iter().map(|of| String::from("voiceNotes:") + of.as_str());
+	Names {
+		kinds: KINDS.into_iter().map(String::from).chain(said_for).collect(),
+		not_kept: NOT_KEPT,
+		off: PERMISSIONS,
+		failures: FAILURES,
+	}
 }
 
 /// A field that may be `null` (the phone could not tell) but never missing.
@@ -272,7 +298,7 @@ pub(crate) async fn put_running(_paired: Paired, State(auth): State<AuthContext>
 
 #[cfg(test)]
 mod tests {
-	use super::{parse, BODY_CEILING, KINDS};
+	use super::{names, parse, BODY_CEILING, KINDS};
 	use crate::auth::{
 		cookie::{Carrier, SessionToken},
 		now, AuthContext,
@@ -435,10 +461,40 @@ mod tests {
 				"off": [], "failures": { "unknown": 1 }, "leftOut": 8
 			})
 		);
+	}
+
+	/// paulgsc/server#1777: every name the dump gives is one home keeps, in
+	/// each part of a report it is for, so some-ui's copy never vouches for one
+	/// home would leave out.
+	#[test]
+	fn every_name_the_dump_gives_is_kept() {
+		let names = serde_json::to_value(names()).unwrap();
+		let counted = |list: &str| -> Value {
+			let names = names[list].as_array().unwrap().iter();
+			names.map(|name| (name.as_str().unwrap().to_owned(), json!(1))).collect::<serde_json::Map<_, _>>().into()
+		};
+		let sorted = |list: &str| -> Value {
+			let mut names: Vec<&str> = names[list].as_array().unwrap().iter().map(|name| name.as_str().unwrap()).collect();
+			names.sort_unstable();
+			json!(names)
+		};
+		let kinds = names["kinds"].as_array().unwrap();
+		assert_eq!(kinds.len(), KINDS.len() + voice_repo::Of::ALL.len(), "every kind, and every thing a voice note is said for");
+		assert!(KINDS.iter().all(|kind| kinds.contains(&json!(kind))) && kinds.contains(&json!("voiceNotes:studio")));
 		let mut every = report();
-		every["waiting"] = KINDS.iter().map(|kind| ((*kind).to_owned(), json!(1))).collect::<serde_json::Map<_, _>>().into();
+		for (field, value) in [
+			("waiting", counted("kinds")),
+			("refused", counted("kinds")),
+			("uncounted", sorted("kinds")),
+			("off", sorted("off")),
+			("failures", counted("failures")),
+		] {
+			every[field] = value;
+		}
+		every["room"]["notKept"] = sorted("notKept");
 		let kept = serde_json::to_value(parse(every.to_string().as_bytes()).unwrap()).unwrap();
-		assert_eq!((&kept["waiting"], &kept["leftOut"]), (&every["waiting"], &Value::Null));
+		every.as_object_mut().unwrap().remove("schema");
+		assert_eq!(kept, every);
 	}
 
 	/// Nothing but the report's own fields is kept: a word, an id or a title
