@@ -801,8 +801,10 @@ nowhere is marked as such and belongs to review.
     or archived and why, postings read, why the owner fits one taken, how
     applying went, outcomes, postings found by hand (and, when the owner
     gives them, where each is and the day its page says it went up, or that
-    the page shows none), and what the owner answered of an outcome that
-    waits on them), when the phone recorded it and when it reached home. An answer (`answered`, call C1955) names an
+    the page shows none), what the owner answered of an outcome that
+    waits on them, and each file shared with the routine and which days'
+    picks it said were left untouched), when the phone recorded it and when it
+    reached home. An answer (`answered`, call C1955) names an
     outcome, or a reply waiting on the owner from mail, the record holds, of
     its own subject, by id
     (`jobs_repo::put_event` refuses `outcomeId` otherwise), and says `done`,
@@ -908,6 +910,7 @@ nowhere is marked as such and belongs to review.
     `a_reply_waiting_from_mail_is_the_mail_writers_and_can_be_answered`,
     `an_answer_says_why_with_a_no_go_and_how_ready_only_with_a_go`,
     `an_answer_names_an_outcome_the_record_holds`,
+    `a_shares_untouched_days_are_kept_as_sent`,
     `handlers::jobs`'s `refusals_name_their_fields_and_records_stay_apart`
     and `the_phone_reads_what_home_recorded_from_mail_and_cannot_write_it`,
     and `mailbox::pass`'s
