@@ -57,6 +57,8 @@
 
 pub mod names;
 pub mod pass;
+#[cfg(test)]
+mod private_tests;
 pub mod supersede;
 
 use crate::call_weeks::render::{tally, Held, Renders};

@@ -101,12 +101,13 @@ pub async fn offered(conn: &mut SqliteConnection, subject: &str) -> Result<Vec<O
 }
 
 /// Takes the essay `key` of `day` from an account's mailbox, unless home
-/// already holds one of its key: its body stays there, and is read there.
+/// already holds one of its key, a public one included: its body stays
+/// there, and is read there.
 ///
 /// # Errors
 /// A storage failure, or a key the table's checks refuse.
 pub async fn keep_private(conn: &mut SqliteConnection, key: &str, day: &str, taken_at: &str) -> Result<Kept, sqlx::Error> {
-	keep(conn, &Essay { key, day, body: b"", taken_at }).await
+	insert(conn, (key, day), Cut::InMailbox, taken_at).await
 }
 
 /// Lowercase hex SHA-256 of `bytes`.
@@ -114,27 +115,66 @@ fn sha256_hex(bytes: &[u8]) -> String {
 	hex::encode(Sha256::digest(bytes))
 }
 
-/// Stores `essay` unless home already holds one of its key.
+/// Where an essay's cut list is: the two kinds of row `cards_essay` holds.
+///
+/// Written here and read by the view `cards_essay_held`, which are the only
+/// two places that know an owner's own is kept as an empty body.
+#[derive(Debug, Clone, Copy)]
+enum Cut<'a> {
+	/// A public essay's, in the row.
+	Public(&'a [u8]),
+	/// An owner's own, in their `mailbox_item`.
+	InMailbox,
+}
+
+impl<'a> Cut<'a> {
+	/// The row's body, or an error for a public essay with none, which would
+	/// read as an owner's own.
+	fn stored(self) -> Result<&'a [u8], sqlx::Error> {
+		match self {
+			Self::Public([]) => Err(sqlx::Error::Protocol(String::from("a public cards essay arrived empty"))),
+			Self::Public(body) => Ok(body),
+			Self::InMailbox => Ok(&[]),
+		}
+	}
+}
+
+/// Stores the public `essay` unless home already holds one of its key, an
+/// owner's own included: neither ever replaces the other.
 ///
 /// # Errors
-/// A storage failure, or an essay the table's checks refuse (a key that is
-/// not `<slug>-<YYYY-MM-DD>` of its day).
+/// A storage failure, an empty body, or an essay the table's checks refuse (a
+/// key that is not `<slug>-<YYYY-MM-DD>` of its day).
 pub async fn keep(conn: &mut SqliteConnection, essay: &Essay<'_>) -> Result<Kept, sqlx::Error> {
-	let sha256 = sha256_hex(essay.body);
-	let size = i64::try_from(essay.body.len()).unwrap_or(i64::MAX);
+	insert(conn, (essay.key, essay.day), Cut::Public(essay.body), essay.taken_at).await
+}
+
+async fn insert(conn: &mut SqliteConnection, (key, day): (&str, &str), cut: Cut<'_>, taken_at: &str) -> Result<Kept, sqlx::Error> {
+	let body = cut.stored()?;
+	let sha256 = sha256_hex(body);
+	let size = i64::try_from(body.len()).unwrap_or(i64::MAX);
 	let done = sqlx::query!(
 		"INSERT INTO cards_essay (essay_key, day, sha256, size, body, taken_at) VALUES (?, ?, ?, ?, ?, ?)
 		 ON CONFLICT (essay_key) DO NOTHING",
-		essay.key,
-		essay.day,
+		key,
+		day,
 		sha256,
 		size,
-		essay.body,
-		essay.taken_at,
+		body,
+		taken_at,
 	)
 	.execute(&mut *conn)
 	.await?;
 	Ok(if done.rows_affected() == 1 { Kept::Added } else { Kept::Held })
+}
+
+/// Every key an essay has been kept under, whoever may read it: none is
+/// taken again.
+///
+/// # Errors
+/// A storage failure.
+pub async fn keys(conn: &mut SqliteConnection) -> Result<Vec<String>, sqlx::Error> {
+	sqlx::query_scalar!(r#"SELECT essay_key AS "key!: String" FROM cards_essay"#).fetch_all(&mut *conn).await
 }
 
 /// Every essay `reader` may read, oldest day first (then by key): the order
@@ -193,7 +233,7 @@ pub async fn holds(conn: &mut SqliteConnection, reader: Reader<'_>, key: &str) -
 pub async fn ownerless(conn: &mut SqliteConnection) -> Result<Vec<String>, sqlx::Error> {
 	sqlx::query_scalar!(
 		r#"SELECT essay_key AS "key!: String" FROM cards_essay
-		   WHERE size = 0 AND essay_key NOT IN (SELECT essay_key FROM cards_essay_held WHERE subject_id IS NOT NULL) ORDER BY essay_key"#
+		   WHERE essay_key NOT IN (SELECT essay_key FROM cards_essay_held) ORDER BY essay_key"#
 	)
 	.fetch_all(&mut *conn)
 	.await
@@ -535,6 +575,48 @@ mod tests {
 		let left: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM mailbox_item").fetch_one(&mut *conn).await.unwrap();
 		assert_eq!(left, 0);
 		assert_eq!(links(&mut conn).await.unwrap().len(), 1);
+	}
+
+	/// Whichever is taken first keeps its key: a public essay never replaces
+	/// an owner's own or makes it public, even once its account is gone, nor
+	/// the reverse. A public essay with no body is refused, never read as an
+	/// owner's.
+	#[tokio::test]
+	async fn a_public_essay_and_an_owners_never_take_each_others_key() {
+		let pool = pool().await;
+		let mut conn = pool.acquire().await.unwrap();
+		sqlx::query("INSERT INTO account (subject_id, user_handle) VALUES ('a', 'a')")
+			.execute(&mut *conn)
+			.await
+			.unwrap();
+		for (seq, key) in [(1, "mine-2027-01-18"), (2, "ours-2027-01-18")] {
+			sqlx::query(
+				"INSERT INTO mailbox_item (subject_id, folder, name, seq, sha256, size, body, pulled_at)
+				 VALUES ('a', 'brief', 'cards-essay-' || ?1 || '.json', ?2, 's', 4, CAST('mine' AS BLOB), 'now')",
+			)
+			.bind(key)
+			.bind(seq)
+			.execute(&mut *conn)
+			.await
+			.unwrap();
+		}
+		keep_private(&mut conn, "mine-2027-01-18", "2027-01-18", "now").await.unwrap();
+		assert_eq!(keep(&mut conn, &essay("mine-2027-01-18", b"public", "now")).await.unwrap(), Kept::Held);
+		assert_eq!(body(&mut conn, Reader::Account("a"), "mine-2027-01-18").await.unwrap().as_deref(), Some(&b"mine"[..]));
+		assert_eq!(body(&mut conn, Reader::Account("b"), "mine-2027-01-18").await.unwrap(), None);
+
+		keep(&mut conn, &essay("ours-2027-01-18", b"public", "now")).await.unwrap();
+		assert!(offered(&mut conn, "a").await.unwrap().is_empty(), "a key home holds is not offered");
+		assert_eq!(keep_private(&mut conn, "ours-2027-01-18", "2027-01-18", "now").await.unwrap(), Kept::Held);
+		assert_eq!(body(&mut conn, Reader::Account("a"), "ours-2027-01-18").await.unwrap().as_deref(), Some(&b"public"[..]));
+
+		sqlx::query("DELETE FROM account").execute(&mut *conn).await.unwrap();
+		assert_eq!(keep(&mut conn, &essay("mine-2027-01-18", b"public", "now")).await.unwrap(), Kept::Held);
+		assert_eq!(body(&mut conn, Reader::Home, "mine-2027-01-18").await.unwrap(), None);
+		assert_eq!(keys(&mut conn).await.unwrap().len(), 2);
+
+		assert!(keep(&mut conn, &essay("empty-2027-01-18", b"", "now")).await.is_err());
+		assert!(!holds(&mut conn, Reader::Home, "empty-2027-01-18").await.unwrap());
 	}
 
 	#[tokio::test]

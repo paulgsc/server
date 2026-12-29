@@ -574,9 +574,9 @@ async fn take_mailbox(db: &SqlitePool, subject: Option<&str>, clock: &(dyn Fn() 
 async fn take_new<F: Fetch>(db: &SqlitePool, fetch: &F, clock: &(dyn Fn() -> DateTime<Utc> + Sync), pass: &mut Pass) -> Result<(), sqlx::Error> {
 	let (held, public) = {
 		let mut conn = db.acquire().await?;
-		let held = cards_essay_repo::held(&mut conn, Reader::Home).await?;
-		let public = held.iter().any(|essay| !essay.private);
-		(held.into_iter().map(|essay| essay.key).collect::<HashSet<String>>(), public)
+		let public = cards_essay_repo::held(&mut conn, Reader::Home).await?.iter().any(|essay| !essay.private);
+		// Every key kept, one whose account is gone too: never asked for again.
+		(cards_essay_repo::keys(&mut conn).await?.into_iter().collect::<HashSet<String>>(), public)
 	};
 	let body = match fetch.get_at_most(&(String::from(SOURCE) + "index.json"), MAX_BODY).await {
 		Ok(Answer { status: 200, body }) => body,
@@ -1089,7 +1089,7 @@ mod tests {
 			"an entry is its key alone"
 		);
 		assert_eq!(
-			cards_essay_repo::held(&mut pool.acquire().await.unwrap()).await.unwrap().len(),
+			cards_essay_repo::held(&mut pool.acquire().await.unwrap(), Reader::Home).await.unwrap().len(),
 			1,
 			"the good essay was taken beside the bad entries"
 		);
