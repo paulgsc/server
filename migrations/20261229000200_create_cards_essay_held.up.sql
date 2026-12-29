@@ -22,6 +22,8 @@
 -- holds the same file, not one of an account made again after this one is
 -- gone. Home pulls one mailbox at a time, so no two accounts receive a file
 -- in the same millisecond.
+-- some-ui reads a Quickfire essay by this shape (`QUICKFIRE_KEY`), so it is a
+-- contract: `quickfire-<year>-w<week>-<17 digits>-<day>`.
 --
 -- CROSS JOIN keeps the accounts outside, so each costs one range of
 -- `mailbox_item`'s key and never a scan of the mailbox.
