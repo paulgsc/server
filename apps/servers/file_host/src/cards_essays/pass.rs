@@ -1540,7 +1540,7 @@ mod tests {
 	}
 
 	/// Once its account is gone, everything the worker was given and made of
-	/// the owner's essay goes within a minute, its video too, and it is never
+	/// the owner's essay goes at the next tidy, its video too, and it is never
 	/// given again; a public essay stays.
 	#[tokio::test]
 	async fn an_essay_from_the_mailbox_leaves_the_drive_with_its_account() {

@@ -3,7 +3,8 @@
 # loop: the weekly call's (paulgsc/some-ui#2635, ST36), a template's preview (SFEED12,
 # paulgsc/some-ui#2757), a Rust Rounds essay's (RR16, paulgsc/some-ui#2691),
 # a clip's walk (paulgsc/some-ui#2670's clips, C125), a cards essay's
-# (CARDS7, #854, paulgsc/some-ui#2979, C327), a week of mock interview's
+# (CARDS7, #854, paulgsc/some-ui#2979, C327: a public one, or an owner's own
+# from their mailbox, paulgsc/some-ui#4472), a week of mock interview's
 # essay (IW6, paulgsc/some-ui#2937, #899) and a week's engagement report
 # (ENG12, paulgsc/some-ui#2700, #821), and a conversation essay's podcast
 # and video (PDG2 d2, paulgsc/some-ui#3599).

@@ -230,7 +230,7 @@ above the button that deletes (invariant 22):
 | Rust Rounds' essay videos: their links and what was let go (their files on the drive go too: invariant 23) | `rust_essay_video_link`, `rust_essay_video_deletion` |
 | A week of mock interview's essay videos: the same, for its essay (IW6; invariant 23) | `interview_essay_video_link`, `interview_essay_video_deletion` |
 | Cards essays withdrawn because a take their spoken cards played was deleted: which, and that take's id (a public essay and its link are no one's and stay; invariant 23) | `cards_essay_video_deletion` |
-| Cards essays of the owner's own: each `YouTube` link recorded for one, and which went and why (the essay itself goes with `mailbox_item`, its files on the drive within a minute; invariant 23) | `cards_essay_own_link`, `cards_essay_own_deletion` |
+| Cards essays of the owner's own: each `YouTube` link recorded for one, and which went and why (the essay itself goes with `mailbox_item`, its files on the drive by the tidy after; invariant 23) | `cards_essay_own_link`, `cards_essay_own_deletion` |
 | How each recording ended | `app_event` |
 | Each week's engagement report, as written for its video, and that video's links and what was let go (its files on the drive go too: invariant 34) | `report_week`, `report_video_link`, `report_video_deletion` |
 | Sign-in | `account`, `passkey`, `auth_session` |
@@ -626,6 +626,8 @@ nowhere is marked as such and belongs to review.
      `cards_essay_own`, which has only accounts that exist, so none is written
      for a deleted one
      (`an_account_gone_before_its_essays_receipt_leaves_none_and_ends_no_pass`).
+     A public essay's receipt, and a Rust Rounds or mock interview essay's, has
+     neither the lock nor that check yet (paulgsc/server#1815).
    - the conversation renders' pass (`conversation_renders::pass`, PDG2 d2),
      which takes the lock around keeping each step it gave
      (`conversation_render`) and each version it withdrew
@@ -1779,11 +1781,18 @@ nowhere is marked as such and belongs to review.
     says whose each is (`cards_essay_repo::Reader`). Its key has when home
     received it, so it is never another essay's: not a public one's of the
     same name, nor another account's that holds the same file. What a render
-    makes after its account is gone is no one's, and goes. Its `YouTube` link is in `cards_essay_own_link` and its receipt
-    in `cards_essay_own_deletion`, and both leave with the account as every
-    other feed's of the owner's do. Once its account is gone no one holds it,
-    and the next minute's tidy removes its input, takes, video, work, refusal
-    and thumbnail's ask. One from `paulgsc/testing` stays public, and no one's. *Enforced by*
+    makes after its account is gone is no one's, and goes. Its `YouTube` link
+    is in `cards_essay_own_link` and its receipt in `cards_essay_own_deletion`,
+    and both leave with the account as every other feed's of the owner's do.
+    Once its account is gone no one holds it, and the tidy removes its input,
+    takes, video, work, refusal and thumbnail's ask. That runs each minute,
+    but waits for a pass under way, and stops no recorder: what a render under
+    way still writes goes at the first tidy after it. `/metrics`, which asks
+    for no session, counts these essays among the cards essays waiting and
+    failed, as it already counts Rust Rounds' and mock interview's, and says
+    since when the oldest waits to the end of that hour; never a key, a title
+    or whose (`an_owners_essay_waiting_is_a_count_and_an_hour`). One from
+    `paulgsc/testing` stays public, and no one's. *Enforced by*
     `cards_essays::pass`' `no_copy_of_a_take_outlives_its_video_or_its_note`,
     `an_essay_in_the_mailbox_is_taken_while_the_public_index_fails_and_waits_for_its_take`,
     `an_essay_from_the_mailbox_leaves_the_drive_with_its_account`,
