@@ -2749,8 +2749,9 @@ nowhere is marked as such and belongs to review.
     `a_quickfire_key_is_only_ever_archived_and_costs_an_idle_pass_nothing`,
     `a_key_held_back_or_missing_is_passed_over_and_asked_for_once`,
     `a_key_put_after_its_set_is_archived_once_it_is_old_enough`,
-    `no_route_reads_the_archive_or_a_quickfire_key` and
-    `the_quickfire_index_puts_each_closed_sets_picks_and_takes`, and the
+    `no_route_reads_the_archive_or_a_quickfire_key`,
+    `the_quickfire_index_puts_each_closed_sets_picks_and_takes` and
+    `the_quickfire_index_reaches_seventeen_weeks_and_says_what_a_full_one_leaves_out`, and the
     account-deletion test (invariant 12). *Not enforced:* that a set's own
     words (a question, who it is `by`) give no answer away; the routine
     writes them.
