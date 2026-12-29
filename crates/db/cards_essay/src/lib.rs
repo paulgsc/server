@@ -666,6 +666,62 @@ mod tests {
 		assert!(!holds(&mut conn, Reader::Home, "empty-2027-01-18").await.unwrap());
 	}
 
+	/// The file is all there is of an owner's essay, so nothing but their
+	/// account's deletion takes it; another brief of theirs has no such rule.
+	#[tokio::test]
+	async fn an_owners_essay_goes_only_with_their_account() {
+		let pool = pool().await;
+		let mut conn = pool.acquire().await.unwrap();
+		account(&mut conn, "a").await;
+		file(&mut conn, "a", &item_name("week-2027-01-18"), cut_list("w", "2027-01-18").as_bytes()).await;
+		file(&mut conn, "a", "digest-2027-01-18.json", b"{}").await;
+		assert!(sqlx::query("DELETE FROM mailbox_item").execute(&mut *conn).await.is_err());
+		sqlx::query("DELETE FROM mailbox_item WHERE name LIKE 'digest-%'").execute(&mut *conn).await.unwrap();
+		assert!(holds(&mut conn, Reader::Account("a"), "week-2027-01-18").await.unwrap());
+		sqlx::query("DELETE FROM account").execute(&mut *conn).await.unwrap();
+		let left: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM mailbox_item").fetch_one(&mut *conn).await.unwrap();
+		assert_eq!(left, 0);
+	}
+
+	/// An image from before owners' essays, run on this schema: its own
+	/// queries, word for word, list no private essay, give none to the
+	/// worker, take and list a public one, and take none under a private key.
+	#[tokio::test]
+	async fn an_older_home_on_this_schema_lists_no_private_essay_and_takes_public_ones() {
+		const TAKE: &str = "INSERT INTO cards_essay (essay_key, day, sha256, size, body, taken_at) VALUES (?, ?, ?, ?, ?, ?)
+		 ON CONFLICT (essay_key) DO NOTHING";
+		let pool = pool().await;
+		let mut conn = pool.acquire().await.unwrap();
+		account(&mut conn, "a").await;
+		file(&mut conn, "a", &item_name("week-2027-01-18"), cut_list("w", "2027-01-18").as_bytes()).await;
+		for (key, added) in [("zfs-2027-01-18", 1), ("week-2027-01-18", 0)] {
+			let body = cut_list("public", "2027-01-18");
+			let done = sqlx::query(TAKE)
+				.bind(key)
+				.bind("2027-01-18")
+				.bind(sha256_hex(body.as_bytes()))
+				.bind(i64::try_from(body.len()).unwrap())
+				.bind(body.as_bytes())
+				.bind("t")
+				.execute(&mut *conn)
+				.await
+				.unwrap();
+			assert_eq!(done.rows_affected(), added, "{key}");
+		}
+		let listed: Vec<(String, String, String)> =
+			sqlx::query_as(r#"SELECT essay_key AS "key!", day AS "day!", taken_at AS "taken_at!" FROM cards_essay ORDER BY day, essay_key"#)
+				.fetch_all(&mut *conn)
+				.await
+				.unwrap();
+		assert_eq!(listed.iter().map(|(key, ..)| key.as_str()).collect::<Vec<_>>(), ["zfs-2027-01-18"]);
+		let private: Option<Vec<u8>> = sqlx::query_scalar("SELECT body FROM cards_essay WHERE essay_key = ?")
+			.bind("week-2027-01-18")
+			.fetch_optional(&mut *conn)
+			.await
+			.unwrap();
+		assert_eq!(private, None);
+	}
+
 	/// Letting an owner's own go names them, in their own table.
 	#[tokio::test]
 	async fn an_owners_essay_is_superseded_in_their_own_receipts() {

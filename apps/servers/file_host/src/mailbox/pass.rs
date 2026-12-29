@@ -4913,6 +4913,29 @@ mod tests {
 		assert!(archive_pass(&pool, &vault).await.archived.is_empty(), "nothing old is left");
 	}
 
+	/// The mailbox drops an owner's essay after its ninety days, and home, whose
+	/// copy is the essay, still holds it for its owner alone.
+	#[tokio::test]
+	async fn an_owners_essay_outlives_the_mailboxs_copy_of_it() {
+		const KEY: &str = "quickfire-2026-w27-2026-07-01";
+		let (pool, vault) = (pool().await, Vault::default());
+		let body = serde_json::json!({ "schema": "some-ui.cut-list/2", "stamp": { "date": "2026-07-01" }, "shots": [] }).to_string();
+		vault.add("brief", 1, "cards-essay-quickfire-2026-w27-2026-07-01.json", &body, OLD);
+		// Pulled by one pass and archived by it or the next.
+		let mut archived = archive_pass(&pool, &vault).await.archived;
+		archived.extend(archive_pass(&pool, &vault).await.archived);
+		assert_eq!(archived, ["archived"]);
+		assert!(vault.names().is_empty(), "the mailbox has dropped it");
+		let mut conn = pool.acquire().await.unwrap();
+		for (reader, holds) in [
+			(cards_essay_repo::Reader::Account(OWNER), true),
+			(cards_essay_repo::Reader::Home, true),
+			(cards_essay_repo::Reader::Account("them"), false),
+		] {
+			assert_eq!(cards_essay_repo::holds(&mut conn, reader, KEY).await.unwrap(), holds, "{reader:?}");
+		}
+	}
+
 	#[tokio::test]
 	async fn a_file_home_cannot_store_stays_live() {
 		let (held, vault) = (pool().await, Vault::default());

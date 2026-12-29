@@ -67,3 +67,16 @@ WHEN EXISTS (SELECT 1 FROM cards_essay_own WHERE item_name = 'cards-essay-' || N
 BEGIN
     SELECT RAISE(IGNORE);
 END;
+
+-- The file is all there is of an owner's own essay, so it goes only with its
+-- account: nothing that ever lets a `mailbox_item` go for another reason may
+-- take an essay with it unsaid. The mailbox dropping its own copy after its
+-- days (`mailbox_archive`) never touches home's.
+CREATE TRIGGER cards_essay_own_is_kept
+BEFORE DELETE ON mailbox_item
+WHEN OLD.folder = 'brief'
+ AND OLD.name GLOB 'cards-essay-*'
+ AND EXISTS (SELECT 1 FROM account WHERE subject_id = OLD.subject_id)
+BEGIN
+    SELECT RAISE(ABORT, 'mailbox_item: an account''s own cards essay goes only with its account');
+END;
