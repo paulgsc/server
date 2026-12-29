@@ -737,7 +737,11 @@ mod tests {
 	async fn only_a_paired_phone_asks_home_to_produce_an_asset() {
 		let state = state().await;
 		let (phone, browser) = (session(&state, Carrier::Bearer).await, session(&state, Carrier::Cookie).await);
-		let key = cards_essay_repo::held(&mut state.pool.acquire().await.unwrap()).await.unwrap()[0].key.clone();
+		let key = cards_essay_repo::held(&mut state.pool.acquire().await.unwrap(), cards_essay_repo::Reader::Home)
+			.await
+			.unwrap()[0]
+			.key
+			.clone();
 		let dir = state.dir.path().to_path_buf();
 		let app = module().into_table_router().with_state(state);
 		let produce = |key: &str| ["/feeds/cards-essay/videos/", key, "/produce"].concat();

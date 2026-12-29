@@ -12,7 +12,7 @@
 # - a week no longer held loses its waiting work and is not tried again;
 # - `cache warning:` lines reach <week>.cache.log, a failed attempt's too;
 # - the recorder is handed the render policy's caps, its job's own length
-#   (`max_minutes`: 30 for a Rust Rounds essay, 15 for every other job,
+#   (`max_minutes`: 60 for an essay, a cards one too, 15 for every other job,
 #   #927), the pinned stage and home's Kokoro speaker; a video it refuses as
 #   too long, past MAX_VIDEO_MB or past the frame (#975) fails its attempt,
 #   and is held, not tried again on RETRY_AFTER's clock, until what it was
@@ -1812,6 +1812,10 @@ check "a cards essay a restart left is resumed" test -e "$ROOT/renders/cards-ess
 # so a cap changed without the ledger moving fails here.
 HANDED=(--dist /opt/stage --voices kokoro --speaker http://kokoro:8880 --brand /brand
   --max-video-minutes 15 --max-video-mb 500 --cache-mb 2048)
+# Whether `args` (one to a line) gives `flag` exactly `value`.
+gives() {
+  grep -A1 -xF -- "$2" "$1" | sed -n 2p | grep -qxF -- "$3"
+}
 # Whether `args` (one to a line) has each of HANDED's flags followed by its value.
 handed() {
   local i
@@ -1829,15 +1833,11 @@ echo '{}' > "$ROOT/cards-essays/zfs-2026-11-02.json"
 run_job cards-essay > "$SCRATCH/pass.out" 2>&1
 check "the call's recorder is handed the policy's caps, the pinned stage and home's speaker" handed "$FAKE/args-call"
 check "and a preview's recorder the same" handed "$FAKE/args-preview"
-check "and a cards essay's recorder the same (CARDS7)" handed "$FAKE/args-cards"
+check "a cards essay's recorder is handed 60 minutes (some-ui#4472)" gives "$FAKE/args-cards" --max-video-minutes 60
 
-# Each job's own length cap (#927, C780): an essay, Rust Rounds or mock
-# interview, may run ESSAY_MAX_VIDEO_MINUTES, 60; every other job keeps
+# Each job's own length cap (#927, C780): an essay, Rust Rounds, mock
+# interview or cards, may run ESSAY_MAX_VIDEO_MINUTES, 60; every other job keeps
 # MAX_VIDEO_MINUTES, 15. Read from what the recorders were given.
-# Whether `args` (one to a line) gives `flag` exactly `value`.
-gives() {
-  grep -A1 -xF -- "$2" "$1" | sed -n 2p | grep -qxF -- "$3"
-}
 fresh caps
 mkdir -p "$ROOT/essays/2026-w46/takes" "$ROOT/interview-essays/2026-w47/takes"
 echo '{}' > "$ROOT/essays/2026-w46/essay.json"

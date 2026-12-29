@@ -655,7 +655,7 @@ async fn recheck(db: &SqlitePool, again: &Again, key: &str, current: Step) -> Re
 			if let Some(blocking) = blocking.as_mut().filter(|_| refusal.kind == crate::essay_media::Kind::Takes) {
 				let body = {
 					let mut conn = db.acquire().await?;
-					cards_essay_repo::body(&mut conn, key).await?
+					cards_essay_repo::body(&mut conn, cards_essay_repo::Reader::Home, key).await?
 				};
 				if let Some(essay) = body.and_then(|body| serde_json::from_slice::<serde_json::Value>(&body).ok()) {
 					blocking.item_names = crate::cards_essays::names::take_names(&essay, &blocking.items);

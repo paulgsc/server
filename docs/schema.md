@@ -127,7 +127,7 @@ link and a let-go receipt are still written for an episode rendered before (`fee
    | `rust_round_run.source_seq`, `rust_round_drop.source_seq` | `rust_round_source` | A run or drop names its program. A program is never deleted (`rust_round_source_is_kept`). |
    | `call_week_revision`, `call_video_link`, `call_video_deletion`, `call_part_link`, `call_part_deletion` (`week_from`) | `call_week` | Each names the week it is about. A kept week is never deleted. |
    | `call_video_deletion(week_from, youtube_id)`, `call_part_deletion(week_from, part, youtube_id)` | `call_video_link`, `call_part_link` | A receipt names the link it let go. A link is never deleted. |
-   | `cards_essay_link.essay_key`, `cards_essay_video_deletion.essay_key` | `cards_essay` | Each names its essay. A kept essay is never deleted. |
+   | `cards_essay_link.essay_key`, `cards_essay_video_deletion.essay_key` | `cards_essay` | Each names its essay. A kept essay is never deleted: an owner's own (paulgsc/some-ui#4472) keeps its key and day there with an empty body, and its body in `mailbox_item`, which leaves with the account. |
    | `pd_video_link(season, team, week)`, `pd_video_deletion(season, team, week, youtube_id)` | `pd_fill`, `pd_video_link` | A link names its fill, a receipt its link. Neither is ever deleted. |
 
 6. **Implied references are kept by deletion order, not by the database.** Nothing checks these.

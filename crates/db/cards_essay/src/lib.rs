@@ -7,6 +7,13 @@
 //! `20261114000100_create_cards_essay.up.sql`'s,
 //! `20261115000200_create_cards_essay_link.up.sql`'s and
 //! `20261121000200_create_cards_essay_video_deletion.up.sql`'s.
+//!
+//! **An essay is public or its owner's** (paulgsc/some-ui#4472). One from the
+//! mailbox is its owner's: [`keep_private`] keeps its key and day here, its
+//! body stays in `mailbox_item`, and every read of an essay is through the
+//! view `cards_essay_held`, which says whose each is
+//! (`20261229000200_create_cards_essay_held.up.sql`). A [`Reader`] says who
+//! is asking.
 
 use sha2::{Digest, Sha256};
 use sqlx::SqliteConnection;
@@ -22,6 +29,26 @@ pub struct Essay<'a> {
 	pub body: &'a [u8],
 	/// ISO-8601 UTC, when home took it.
 	pub taken_at: &'a str,
+}
+
+/// Who reads the essays.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Reader<'a> {
+	/// Home's own work (the pass, the tidy, the metrics): every essay that is
+	/// public or one account's.
+	Home,
+	/// An account: the public essays and its own.
+	Account(&'a str),
+}
+
+impl<'a> Reader<'a> {
+	/// The account asking, or `None` for home, as the queries take it.
+	const fn account(self) -> Option<&'a str> {
+		match self {
+			Self::Home => None,
+			Self::Account(subject) => Some(subject),
+		}
+	}
 }
 
 /// What [`keep`] did.
@@ -40,6 +67,46 @@ pub struct HeldEssay {
 	pub day: String,
 	/// ISO-8601 UTC, as [`Essay::taken_at`] stored it.
 	pub taken_at: String,
+	/// It is one account's, from its mailbox, and not public.
+	pub private: bool,
+}
+
+/// An essay in an account's mailbox home has not taken yet.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Offered {
+	/// What its name gives, `cards-essay-<key>.json`: the caller's to check.
+	pub key: String,
+	pub body: Vec<u8>,
+}
+
+/// The essays in `subject`'s mailbox (`brief/cards-essay-<key>.json`) whose
+/// key home holds no essay of, by name.
+///
+/// The range of those names, one a week, each probed by `cards_essay`'s key.
+///
+/// # Errors
+/// A storage failure.
+pub async fn offered(conn: &mut SqliteConnection, subject: &str) -> Result<Vec<Offered>, sqlx::Error> {
+	sqlx::query_as!(
+		Offered,
+		r#"SELECT substr(name, 13, length(name) - 17) AS "key!: String", body AS "body!: Vec<u8>"
+		   FROM mailbox_item
+		   WHERE subject_id = ? AND folder = 'brief' AND name > 'cards-essay-' AND name < 'cards-essay.' AND name GLOB 'cards-essay-?*.json'
+		     AND NOT EXISTS (SELECT 1 FROM cards_essay WHERE essay_key = substr(name, 13, length(name) - 17))
+		   ORDER BY name"#,
+		subject
+	)
+	.fetch_all(&mut *conn)
+	.await
+}
+
+/// Takes the essay `key` of `day` from an account's mailbox, unless home
+/// already holds one of its key: its body stays there, and is read there.
+///
+/// # Errors
+/// A storage failure, or a key the table's checks refuse.
+pub async fn keep_private(conn: &mut SqliteConnection, key: &str, day: &str, taken_at: &str) -> Result<Kept, sqlx::Error> {
+	keep(conn, &Essay { key, day, body: b"", taken_at }).await
 }
 
 /// Lowercase hex SHA-256 of `bytes`.
@@ -70,41 +137,66 @@ pub async fn keep(conn: &mut SqliteConnection, essay: &Essay<'_>) -> Result<Kept
 	Ok(if done.rows_affected() == 1 { Kept::Added } else { Kept::Held })
 }
 
-/// Every essay home holds, oldest day first (then by key): the order the
-/// render worker takes them in.
+/// Every essay `reader` may read, oldest day first (then by key): the order
+/// the render worker takes them in.
 ///
 /// # Errors
 /// A storage failure.
-pub async fn held(conn: &mut SqliteConnection) -> Result<Vec<HeldEssay>, sqlx::Error> {
+pub async fn held(conn: &mut SqliteConnection, reader: Reader<'_>) -> Result<Vec<HeldEssay>, sqlx::Error> {
+	let account = reader.account();
 	sqlx::query_as!(
 		HeldEssay,
-		r#"SELECT essay_key AS "key!", day AS "day!", taken_at AS "taken_at!" FROM cards_essay ORDER BY day, essay_key"#
+		r#"SELECT essay_key AS "key!: String", day AS "day!: String", taken_at AS "taken_at!: String", subject_id IS NOT NULL AS "private!: bool"
+		   FROM cards_essay_held WHERE subject_id IS NULL OR ?1 IS NULL OR subject_id = ?1 ORDER BY day, essay_key"#,
+		account
 	)
 	.fetch_all(&mut *conn)
 	.await
 }
 
-/// The bytes home holds for the essay `key`, or `None`.
+/// The essay `key`'s cut list, or `None` when `reader` may read none.
 ///
 /// # Errors
 /// A storage failure.
-pub async fn body(conn: &mut SqliteConnection, key: &str) -> Result<Option<Vec<u8>>, sqlx::Error> {
-	sqlx::query_scalar!("SELECT body FROM cards_essay WHERE essay_key = ?", key)
-		.fetch_optional(&mut *conn)
-		.await
+pub async fn body(conn: &mut SqliteConnection, reader: Reader<'_>, key: &str) -> Result<Option<Vec<u8>>, sqlx::Error> {
+	let account = reader.account();
+	sqlx::query_scalar!(
+		r#"SELECT body AS "body!: Vec<u8>" FROM cards_essay_held WHERE essay_key = ?1 AND (subject_id IS NULL OR ?2 IS NULL OR subject_id = ?2)"#,
+		key,
+		account
+	)
+	.fetch_optional(&mut *conn)
+	.await
 }
 
-/// Whether home holds an essay of `key`.
+/// Whether `reader` may read an essay of `key`.
 ///
 /// # Errors
 /// A storage failure.
-pub async fn holds(conn: &mut SqliteConnection, key: &str) -> Result<bool, sqlx::Error> {
-	Ok(
-		sqlx::query_scalar!(r#"SELECT 1 AS "one!: i64" FROM cards_essay WHERE essay_key = ?"#, key)
-			.fetch_optional(&mut *conn)
-			.await?
-			.is_some(),
+pub async fn holds(conn: &mut SqliteConnection, reader: Reader<'_>, key: &str) -> Result<bool, sqlx::Error> {
+	let account = reader.account();
+	sqlx::query_scalar!(
+		r#"SELECT EXISTS (SELECT 1 FROM cards_essay_held WHERE essay_key = ?1 AND (subject_id IS NULL OR ?2 IS NULL OR subject_id = ?2)) AS "held!: bool""#,
+		key,
+		account
 	)
+	.fetch_one(&mut *conn)
+	.await
+}
+
+/// Every essay that is no one's to read, by key: one taken from a mailbox
+/// whose account is gone, or that more than one account holds. Its files on
+/// the drive go (`cards_essays::pass::tidy`).
+///
+/// # Errors
+/// A storage failure.
+pub async fn ownerless(conn: &mut SqliteConnection) -> Result<Vec<String>, sqlx::Error> {
+	sqlx::query_scalar!(
+		r#"SELECT essay_key AS "key!: String" FROM cards_essay
+		   WHERE size = 0 AND essay_key NOT IN (SELECT essay_key FROM cards_essay_held WHERE subject_id IS NOT NULL) ORDER BY essay_key"#
+	)
+	.fetch_all(&mut *conn)
+	.await
 }
 
 /// Whether an essay holds `key` and its video is not gone (withdrawn,
@@ -126,7 +218,7 @@ pub async fn holds_live(conn: &mut SqliteConnection, key: &str) -> Result<bool, 
 	)
 }
 
-/// Each essay's title, by key.
+/// The title of each essay `reader` may read, by key.
 ///
 /// Its cut list's top-level `title` when that is a string, extracted by
 /// `SQLite` so no body crosses into the server (`SQLite` still parses each one,
@@ -135,14 +227,16 @@ pub async fn holds_live(conn: &mut SqliteConnection, key: &str) -> Result<bool, 
 ///
 /// # Errors
 /// A storage failure.
-pub async fn titles(conn: &mut SqliteConnection) -> Result<Vec<(String, Option<String>)>, sqlx::Error> {
+pub async fn titles(conn: &mut SqliteConnection, reader: Reader<'_>) -> Result<Vec<(String, Option<String>)>, sqlx::Error> {
+	let account = reader.account();
 	let rows = sqlx::query!(
-		r#"SELECT essay_key AS "key!",
+		r#"SELECT essay_key AS "key!: String",
 		          CASE WHEN json_valid(CAST(body AS TEXT))
 		               THEN CASE WHEN json_type(CAST(body AS TEXT), '$.title') = 'text'
 		                         THEN json_extract(CAST(body AS TEXT), '$.title') END
 		          END AS "title?: String"
-		   FROM cards_essay"#
+		   FROM cards_essay_held WHERE subject_id IS NULL OR ?1 IS NULL OR subject_id = ?1"#,
+		account
 	)
 	.fetch_all(&mut *conn)
 	.await?;
@@ -176,7 +270,7 @@ pub struct Link {
 /// # Errors
 /// A storage failure, or an id the table's checks refuse.
 pub async fn record_link(conn: &mut SqliteConnection, key: &str, youtube_id: &str, now: &str) -> Result<Linked, sqlx::Error> {
-	if !holds(conn, key).await? {
+	if !holds(conn, Reader::Home, key).await? {
 		return Ok(Linked::NoEssay);
 	}
 	let done = sqlx::query!(
@@ -376,12 +470,71 @@ mod tests {
 			Kept::Held,
 			"an edit is not taken"
 		);
-		assert_eq!(body(&mut conn, "rust-scratchpad-2026-11-14").await.unwrap().as_deref(), Some(&first[..]));
+		assert_eq!(body(&mut conn, Reader::Home, "rust-scratchpad-2026-11-14").await.unwrap().as_deref(), Some(&first[..]));
 		assert_eq!(keep(&mut conn, &essay("zfs-2026-11-02", edited, later)).await.unwrap(), Kept::Added);
 		assert_eq!(keep(&mut conn, &essay("nixos-upgrade-2026-11-14", edited, later)).await.unwrap(), Kept::Added);
 
-		let keys: Vec<String> = held(&mut conn).await.unwrap().into_iter().map(|held| held.key).collect();
+		let keys: Vec<String> = held(&mut conn, Reader::Home).await.unwrap().into_iter().map(|held| held.key).collect();
 		assert_eq!(keys, ["zfs-2026-11-02", "nixos-upgrade-2026-11-14", "rust-scratchpad-2026-11-14"], "by day, not by name");
+	}
+
+	/// An essay from a mailbox is read by its account and home alone, by none
+	/// once two accounts hold it, and by no one once its account is gone,
+	/// when its body is gone too; its row, link and key name no one and stay.
+	#[tokio::test]
+	async fn a_private_essay_is_its_accounts_alone_and_its_body_leaves_with_it() {
+		const KEY: &str = "quickfire-2027-w02-2027-01-18";
+		let pool = pool().await;
+		let mut conn = pool.acquire().await.unwrap();
+		let offer = |subject: &'static str| {
+			sqlx::query(
+				"INSERT INTO mailbox_item (subject_id, folder, name, seq, sha256, size, body, pulled_at)
+				 VALUES (?1, 'brief', 'cards-essay-quickfire-2027-w02-2027-01-18.json', 1, 's', 20, CAST('{\"title\":\"My week\"}' AS BLOB), 'now')",
+			)
+			.bind(subject)
+		};
+		for subject in ["a", "b"] {
+			sqlx::query("INSERT INTO account (subject_id, user_handle) VALUES (?1, ?1)")
+				.bind(subject)
+				.execute(&mut *conn)
+				.await
+				.unwrap();
+		}
+		offer("a").execute(&mut *conn).await.unwrap();
+		assert_eq!(offered(&mut conn, "a").await.unwrap()[0].key, KEY);
+		assert!(offered(&mut conn, "b").await.unwrap().is_empty());
+		assert_eq!(keep_private(&mut conn, KEY, "2027-01-18", "now").await.unwrap(), Kept::Added);
+		assert!(offered(&mut conn, "a").await.unwrap().is_empty(), "taken once");
+		let copies: i64 = sqlx::query_scalar("SELECT SUM(size) FROM cards_essay").fetch_one(&mut *conn).await.unwrap();
+		assert_eq!(copies, 0, "no second copy of its body");
+
+		for (reader, reads) in [(Reader::Home, true), (Reader::Account("a"), true), (Reader::Account("b"), false)] {
+			assert_eq!(holds(&mut conn, reader, KEY).await.unwrap(), reads, "{reader:?}");
+			assert_eq!(body(&mut conn, reader, KEY).await.unwrap().is_some(), reads, "{reader:?}");
+			assert_eq!(
+				held(&mut conn, reader).await.unwrap().iter().filter(|essay| essay.private).count(),
+				usize::from(reads),
+				"{reader:?}"
+			);
+			assert_eq!(titles(&mut conn, reader).await.unwrap().len(), usize::from(reads), "{reader:?}");
+		}
+		assert!(ownerless(&mut conn).await.unwrap().is_empty());
+		record_link(&mut conn, KEY, "dQw4w9WgXcQ", "now").await.unwrap();
+
+		offer("b").execute(&mut *conn).await.unwrap();
+		for reader in [Reader::Home, Reader::Account("a"), Reader::Account("b")] {
+			assert!(!holds(&mut conn, reader, KEY).await.unwrap(), "two hold it: {reader:?}");
+		}
+		assert_eq!(ownerless(&mut conn).await.unwrap(), [KEY]);
+		sqlx::query("DELETE FROM account WHERE subject_id = 'b'").execute(&mut *conn).await.unwrap();
+		assert!(holds(&mut conn, Reader::Account("a"), KEY).await.unwrap());
+
+		sqlx::query("DELETE FROM account").execute(&mut *conn).await.unwrap();
+		assert_eq!(body(&mut conn, Reader::Home, KEY).await.unwrap(), None);
+		assert_eq!(ownerless(&mut conn).await.unwrap(), [KEY]);
+		let left: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM mailbox_item").fetch_one(&mut *conn).await.unwrap();
+		assert_eq!(left, 0);
+		assert_eq!(links(&mut conn).await.unwrap().len(), 1);
 	}
 
 	#[tokio::test]
@@ -395,9 +548,9 @@ mod tests {
 		keep(&mut conn, &essay("zfs-2026-11-02", br#"{"schema":"some-ui.cut-list/2"}"#, at)).await.unwrap();
 		keep(&mut conn, &essay("btrfs-2026-11-03", br#"{"title":7}"#, at)).await.unwrap();
 		keep(&mut conn, &essay("ext4-2026-11-04", b"not json", at)).await.unwrap();
-		assert!(holds(&mut conn, "zfs-2026-11-02").await.unwrap());
-		assert!(!holds(&mut conn, "zfs-2026-11-03").await.unwrap());
-		let mut titles = titles(&mut conn).await.unwrap();
+		assert!(holds(&mut conn, Reader::Home, "zfs-2026-11-02").await.unwrap());
+		assert!(!holds(&mut conn, Reader::Home, "zfs-2026-11-03").await.unwrap());
+		let mut titles = titles(&mut conn, Reader::Home).await.unwrap();
 		titles.sort();
 		assert_eq!(
 			titles,
@@ -534,7 +687,7 @@ mod tests {
 		assert!(update.is_err(), "UPDATE is refused");
 		let delete = sqlx::query("DELETE FROM cards_essay").execute(&mut *conn).await;
 		assert!(delete.is_err(), "DELETE is refused");
-		assert_eq!(held(&mut conn).await.unwrap().len(), 1);
+		assert_eq!(held(&mut conn, Reader::Home).await.unwrap().len(), 1);
 	}
 
 	#[tokio::test]

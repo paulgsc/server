@@ -534,7 +534,7 @@ pub async fn seen_of(db: &SqlitePool, folders: &Folders, subject: &str, shelf: S
 		}
 		Shelf::CardsEssay => {
 			let Some((renders, status)) = &folders.cards_essays else { return Ok(None) };
-			let held = crate::cards_essays::held(db).await?;
+			let held = crate::cards_essays::held(db, cards_essay_repo::Reader::Account(subject)).await?;
 			let mut seen = seen(shelf, &held, &[], renders, status).await;
 			name_failures(db, &mut seen).await?;
 			(seen, renders, status)
@@ -1411,7 +1411,7 @@ async fn name_failures(db: &SqlitePool, seen: &mut FeedSeen) -> Result<(), sqlx:
 	for key in keys {
 		let body = {
 			let mut conn = db.acquire().await?;
-			cards_essay_repo::body(&mut conn, &key).await?
+			cards_essay_repo::body(&mut conn, cards_essay_repo::Reader::Home, &key).await?
 		};
 		let Some(essay) = body.and_then(|body| serde_json::from_slice::<serde_json::Value>(&body).ok()) else {
 			continue;

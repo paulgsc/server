@@ -141,13 +141,16 @@ pub(crate) async fn of(conn: &mut SqliteConnection, subject: &str, sources: &Sou
 		}
 	}
 	if sources.cards_subject.as_deref() == Some(subject) {
+		let reader = cards_essay_repo::Reader::Account(subject);
 		let gone = cards_essay_repo::gone(conn).await?;
-		let titles: HashMap<String, Option<String>> = cards_essay_repo::titles(conn).await?.into_iter().collect();
-		for essay in cards_essay_repo::held(conn).await? {
+		let titles: HashMap<String, Option<String>> = cards_essay_repo::titles(conn, reader).await?.into_iter().collect();
+		for essay in cards_essay_repo::held(conn, reader).await? {
 			if gone.contains(&essay.key) {
 				continue;
 			}
-			let Some(body) = cards_essay_repo::body(conn, &essay.key).await? else { continue };
+			let Some(body) = cards_essay_repo::body(conn, reader, &essay.key).await? else {
+				continue;
+			};
 			let title = titles.get(&essay.key).cloned().flatten().unwrap_or_else(|| essay.key.clone());
 			for take in crate::cards_essays::pass::spoken_takes(&body) {
 				add(

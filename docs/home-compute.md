@@ -579,7 +579,8 @@ way; CI runs it on every PR.
   work folder is put in place without drawing it again. A description is the
   render's own chapters and is made only with its video.
 - **Each job's length cap is its own** (`max_minutes`): an essay, Rust
-  Rounds or mock interview, may run 60 minutes (C780: the owner's 30 of
+  Rounds, mock interview or cards (Quickfire's, some-ui#4472, which some-ui
+  itself holds to 20), may run 60 minutes (C780: the owner's 30 of
   2026-11-17, #927, raised on 2026-11-19 when interview takes went to 3
   minutes, under the owner's ruling that a length cap is a suggestion to
   move with the story); every other job, an engagement report too, 15. The

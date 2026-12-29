@@ -4,7 +4,8 @@
 //!
 //! **A paired phone's only.** Every handler takes [`Paired`], so a request
 //! without a session is `401` and a browser's session `403`. A key that is
-//! not an essay's, an essay with no video yet, or one gone for good
+//! not an essay's, an essay with no video yet, another account's own
+//! (paulgsc/some-ui#4472), or one gone for good
 //! (`cards_essay_repo::gone`: withdrawn because a take it plays was deleted,
 //! paulgsc/server#1055, or superseded by a later essay of its slug, #1285)
 //! is `404`: a render under way when it was withdrawn may write a video the
@@ -19,25 +20,29 @@ use axum::{
 	http::{header::CONTENT_DISPOSITION, HeaderValue},
 	response::{IntoResponse, Response},
 };
+use cards_essay_repo::Reader;
 use sqlx::SqlitePool;
 use std::path::PathBuf;
 use tower::ServiceExt;
 use tower_http::services::ServeFile;
 use tracing::{instrument, warn};
 
-/// The essay `key`'s video under `renders`, once the worker has made it and
-/// unless it was withdrawn: a plain file, never a link, at
+/// The essay `key`'s video under `renders`, once the worker has made it,
+/// unless it was withdrawn, and only when `subject` may read the essay: a plain file, never a link, at
 /// `<renders>/<key>/cards.mp4`. A key that is not an essay's is never joined
 /// to a path.
-async fn video_file(db: &SqlitePool, renders: &std::path::Path, key: &str) -> Result<PathBuf, FileHostError> {
+async fn video_file(db: &SqlitePool, subject: &str, renders: &std::path::Path, key: &str) -> Result<PathBuf, FileHostError> {
 	if !is_key(key) {
 		return Err(FileHostError::NotFound);
 	}
-	let gone = {
+	let (held, gone) = {
 		let mut conn = db.acquire().await?;
-		cards_essay_repo::gone(&mut conn).await?
+		(
+			cards_essay_repo::holds(&mut conn, Reader::Account(subject), key).await?,
+			cards_essay_repo::gone(&mut conn).await?,
+		)
 	};
-	if gone.iter().any(|gone| gone == key) {
+	if !held || gone.iter().any(|gone| gone == key) {
 		return Err(FileHostError::NotFound);
 	}
 	let file = renders.join(key).join(VIDEO);
@@ -62,8 +67,8 @@ async fn video_file(db: &SqlitePool, renders: &std::path::Path, key: &str) -> Re
 /// drive or the database refuses.
 #[axum::debug_handler(state = crate::AppState)]
 #[instrument(name = "cards_essays_video", skip_all, fields(otel.kind = "server"))]
-pub(crate) async fn get_video(_paired: Paired, State(db): State<SqlitePool>, Path(key): Path<String>, request: Request) -> Result<Response, FileHostError> {
-	let file = video_file(&db, std::path::Path::new(RENDERS_FOLDER), &key).await?;
+pub(crate) async fn get_video(paired: Paired, State(db): State<SqlitePool>, Path(key): Path<String>, request: Request) -> Result<Response, FileHostError> {
+	let file = video_file(&db, paired.subject.as_str(), std::path::Path::new(RENDERS_FOLDER), &key).await?;
 	let served = match ServeFile::new(file).oneshot(request).await {
 		Ok(served) => served,
 		Err(never) => match never {},
@@ -171,36 +176,55 @@ mod tests {
 		let dir = tempfile::tempdir().unwrap();
 		let renders = dir.path();
 		let not_found = |result: Result<std::path::PathBuf, FileHostError>| matches!(result, Err(FileHostError::NotFound));
-		assert!(not_found(video_file(&db, renders, "nixos-upgrade-2026-11-14").await), "not made yet");
+		let mut conn = db.acquire().await.unwrap();
+		for (key, day) in [("nixos-upgrade-2026-11-14", "2026-11-14"), ("zfs-2026-11-02", "2026-11-02")] {
+			let essay = cards_essay_repo::Essay {
+				key,
+				day,
+				body: b"{}",
+				taken_at: "t",
+			};
+			cards_essay_repo::keep(&mut conn, &essay).await.unwrap();
+		}
+		drop(conn);
+		assert!(not_found(video_file(&db, "me", renders, "nixos-upgrade-2026-11-14").await), "not made yet");
 		std::fs::create_dir_all(renders.join("nixos-upgrade-2026-11-14")).unwrap();
 		std::fs::write(renders.join("nixos-upgrade-2026-11-14").join("cards.mp4"), b"mp4").unwrap();
 		assert_eq!(
-			video_file(&db, renders, "nixos-upgrade-2026-11-14").await.unwrap(),
+			video_file(&db, "me", renders, "nixos-upgrade-2026-11-14").await.unwrap(),
 			renders.join("nixos-upgrade-2026-11-14").join("cards.mp4")
 		);
 		std::fs::create_dir_all(renders.join("zfs-2026-11-02")).unwrap();
 		std::os::unix::fs::symlink(renders.join("nixos-upgrade-2026-11-14").join("cards.mp4"), renders.join("zfs-2026-11-02").join("cards.mp4")).unwrap();
-		assert!(not_found(video_file(&db, renders, "zfs-2026-11-02").await), "a link is never followed");
+		assert!(not_found(video_file(&db, "me", renders, "zfs-2026-11-02").await), "a link is never followed");
 		std::fs::create_dir_all(renders.join("..").join("x-2026-11-14")).ok();
-		assert!(not_found(video_file(&db, renders, "../x-2026-11-14").await), "not a key, never joined");
+		assert!(not_found(video_file(&db, "me", renders, "../x-2026-11-14").await), "not a key, never joined");
 
 		let mut conn = db.acquire().await.unwrap();
 		sqlx::query("INSERT INTO account (subject_id, user_handle) VALUES ('me', x'6d65')")
 			.execute(&mut *conn)
 			.await
 			.unwrap();
-		let essay = cards_essay_repo::Essay {
-			key: "nixos-upgrade-2026-11-14",
-			day: "2026-11-14",
-			body: b"{}",
-			taken_at: "t",
-		};
-		cards_essay_repo::keep(&mut conn, &essay).await.unwrap();
 		cards_essay_repo::withdraw(&mut conn, "nixos-upgrade-2026-11-14", "me", "take-1", 3, "t").await.unwrap();
 		drop(conn);
 		assert!(
-			not_found(video_file(&db, renders, "nixos-upgrade-2026-11-14").await),
+			not_found(video_file(&db, "me", renders, "nixos-upgrade-2026-11-14").await),
 			"withdrawn: never served, though its video is still on the drive"
 		);
+
+		// The owner's own essay, from their mailbox: theirs alone to play.
+		let own = "quickfire-2027-w02-2027-01-18";
+		std::fs::create_dir_all(renders.join(own)).unwrap();
+		std::fs::write(renders.join(own).join("cards.mp4"), b"mp4").unwrap();
+		sqlx::query(
+			"INSERT INTO mailbox_item (subject_id, folder, name, seq, sha256, size, body, pulled_at)
+			 VALUES ('me', 'brief', 'cards-essay-quickfire-2027-w02-2027-01-18.json', 1, 's', 2, x'7b7d', 'now')",
+		)
+		.execute(&db)
+		.await
+		.unwrap();
+		cards_essay_repo::keep_private(&mut db.acquire().await.unwrap(), own, "2027-01-18", "now").await.unwrap();
+		assert!(video_file(&db, "me", renders, own).await.is_ok());
+		assert!(not_found(video_file(&db, "them", renders, own).await), "another account's phone");
 	}
 }

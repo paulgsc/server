@@ -187,7 +187,7 @@ set -uo pipefail
 
 # Policy (paulgsc/some-ui#2635, the owner's caps). The recorder refuses a
 # video longer than its job's minutes (`max_minutes`: MAX_VIDEO_MINUTES, or
-# ESSAY_MAX_VIDEO_MINUTES for an essay, Rust Rounds or interview; from its words, before
+# ESSAY_MAX_VIDEO_MINUTES for an essay, Rust Rounds, interview or cards; from its words, before
 # anything is said) or larger than MAX_VIDEO_MB (removed once made), a
 # failed attempt that names the cap; it stops keeping an episode's steps
 # past CACHE_MB, with a `cache warning:` line. Each job's waiting work
@@ -201,6 +201,9 @@ MAX_VIDEO_MINUTES=15
 # interview takes went from 2 to 3 minutes (some-ui#3289): a full interview
 # week is 10 takes, up to 30 minutes of takes plus its own scenes, about 45.
 # So both essays share one cap, 60 minutes (some-ui C780, which moves C500).
+# A cards essay shares it since Quickfire's, one a week for every language and
+# up to 20 minutes (some-ui#4472): some-ui holds each series to its own length
+# (20 for Quickfire, 12 for the others).
 # A 60-minute essay fits the other caps: a synthetic minute of busy, moving
 # text, encoded as the recorder encodes (2026-11-17), is about 4.7 MB
 # finished (CRF 18, AAC 160k: about 280 MB for 60 minutes, under
@@ -344,7 +347,7 @@ COMMON=()
 # The longest video `job` may make, in minutes.
 max_minutes() {
   case $1 in
-    rust-essay | interview-essay | conversation) echo "$ESSAY_MAX_VIDEO_MINUTES" ;;
+    rust-essay | interview-essay | cards-essay | conversation) echo "$ESSAY_MAX_VIDEO_MINUTES" ;;
     *) echo "$MAX_VIDEO_MINUTES" ;;
   esac
 }

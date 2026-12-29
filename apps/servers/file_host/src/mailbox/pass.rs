@@ -1608,6 +1608,10 @@ async fn keep(db: &SqlitePool, deletion: &DeletionLock, subject: &str, item: Ite
 	// one the phone could never be shown is heard of here (RR40).
 	let names_answer = in_brief && item.name.starts_with(drama_prompt_repo::ANSWER_PREFIX);
 	let answer_reads = names_answer && drama_prompt_repo::read_answer(item.name, item.body).is_some();
+	// A cards essay of the owner's own (paulgsc/some-ui#4472): one that does
+	// not read as its name's is never taken (`cards_essays::pass`).
+	let essay_key = in_brief.then(|| item.name.strip_prefix("cards-essay-")?.strip_suffix(".json")).flatten();
+	let essay_unread = essay_key.is_some_and(|key| !crate::cards_essays::pass::is_essay(item.body, key));
 	// Named as one of those, and not reading as it: kept as a plain brief,
 	// counted once, when it is first kept (#1175).
 	let unread = [
@@ -1616,6 +1620,7 @@ async fn keep(db: &SqlitePool, deletion: &DeletionLock, subject: &str, item: Ite
 		(names_interview && !interview_reads, "a mock interview's week"),
 		(names_picked && picked.is_none(), "a pickup's answer"),
 		(names_answer && !answer_reads, "the answer to a Rust Rounds ask"),
+		(essay_unread, "a cards essay"),
 	]
 	.into_iter()
 	.find_map(|(unread, what)| unread.then_some(what));

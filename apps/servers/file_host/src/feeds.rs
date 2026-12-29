@@ -283,7 +283,7 @@ impl Feed {
 				// anyone's, is refused (`cards_essays::pass`, `key-taken`) and
 				// never made, and the feed names an episode by key alone: the
 				// conversation's is listed to its subject, the essay to none.
-				let mut held: Vec<HeldEpisode> = cards_essay_repo::held(conn)
+				let mut held: Vec<HeldEpisode> = cards_essay_repo::held(conn, cards_essay_repo::Reader::Account(subject))
 					.await?
 					.into_iter()
 					.rev()
@@ -322,7 +322,9 @@ impl Feed {
 			Self::RustEssay => essays_held(conn, crate::rust_essays::Kind::RustRounds, subject).await?.iter().any(|week| week == key),
 			Self::InterviewEssay => essays_held(conn, crate::rust_essays::Kind::Interview, subject).await?.iter().any(|week| week == key),
 			Self::CardsEssay => {
-				(crate::cards_essays::pass::is_key(key) && cards_essay_repo::holds(conn, key).await? && !cards_essay_repo::gone(conn).await?.iter().any(|gone| gone == key))
+				(crate::cards_essays::pass::is_key(key)
+					&& cards_essay_repo::holds(conn, cards_essay_repo::Reader::Account(subject), key).await?
+					&& !cards_essay_repo::gone(conn).await?.iter().any(|gone| gone == key))
 					|| conversation::find(conn, subject, self.as_str(), key).await?.is_some()
 			}
 			Self::Report => app_event_repo::report::holds(conn, subject, key).await?,
