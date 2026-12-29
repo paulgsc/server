@@ -9,32 +9,81 @@
 //! replaces; the pass's `retire` lets each go for good while it has no
 //! video, with a `superseded` receipt (`cards_essay_repo::supersede`), and
 //! `cards_essay_repo::gone` then keeps it off every list.
+//!
+//! A later essay replaces only its own owner's (paulgsc/some-ui#4472): a public
+//! one a public one, and an account's own that account's.
 
 use super::pass::day_of;
+use cards_essay_repo::HeldEssay;
 use std::collections::{HashMap, HashSet};
 
-/// The keys of `keys` a later essay of the same slug replaces: the same
-/// `<slug>`, a later `<YYYY-MM-DD>`. A string that is no key is never one.
+/// An essay not gone, by what tells which it replaces.
+#[derive(Debug)]
+pub struct Live<'a> {
+	pub owner: Option<&'a str>,
+	pub key: &'a str,
+	slug: String,
+	day: &'a str,
+}
+
+impl<'a> Live<'a> {
+	/// `essay`, by the name its file has (an owner's own key has when it was
+	/// received); `None` for a key that is none.
+	pub fn of(essay: &'a HeldEssay) -> Option<Self> {
+		let named = cards_essay_repo::file_key(&essay.key).unwrap_or_else(|| essay.key.clone());
+		let day = day_of(&essay.key)?;
+		Some(Self {
+			owner: essay.owner.as_deref(),
+			key: &essay.key,
+			slug: named.strip_suffix(day)?.to_owned(),
+			day,
+		})
+	}
+
+	/// The essays it is one of: its owner's, of its slug.
+	pub fn family(&self) -> (Option<&str>, &str) {
+		(self.owner, &self.slug)
+	}
+}
+
+/// Each of `live` a later essay of its family replaces: a later
+/// `<YYYY-MM-DD>`, of one that is not in `unread`, which will never be given
+/// and so replaces none.
 #[must_use]
-pub fn superseded<'a>(keys: impl IntoIterator<Item = &'a str> + Clone) -> HashSet<String> {
-	let slug_of = |key: &'a str| day_of(key).map(|day| (&key[..key.len() - day.len() - 1], day));
-	let mut newest: HashMap<&str, &str> = HashMap::new();
-	for (slug, day) in keys.clone().into_iter().filter_map(slug_of) {
-		let held = newest.entry(slug).or_insert(day);
-		if day > *held {
-			*held = day;
+pub fn superseded<'l, 'a>(live: &'l [Live<'a>], unread: &HashSet<&str>) -> Vec<&'l Live<'a>> {
+	let mut newest: HashMap<(Option<&str>, &str), &str> = HashMap::new();
+	for essay in live.iter().filter(|essay| !unread.contains(essay.key)) {
+		let held = newest.entry(essay.family()).or_insert(essay.day);
+		if essay.day > *held {
+			*held = essay.day;
 		}
 	}
-	keys
-		.into_iter()
-		.filter(|key| slug_of(key).is_some_and(|(slug, day)| newest.get(slug).is_some_and(|newest| *newest > day)))
-		.map(str::to_owned)
-		.collect()
+	live.iter().filter(|essay| newest.get(&essay.family()).is_some_and(|newest| *newest > essay.day)).collect()
 }
 
 #[cfg(test)]
 mod tests {
-	use super::superseded;
+	use super::{superseded, Live};
+	use cards_essay_repo::HeldEssay;
+	use std::collections::HashSet;
+
+	/// What of `keys`, each with its owner, is replaced, `unread` never given.
+	fn replaced(keys: &[(&str, Option<&str>)], unread: &[&str]) -> Vec<String> {
+		let held: Vec<HeldEssay> = keys
+			.iter()
+			.map(|(key, owner)| HeldEssay {
+				key: (*key).to_owned(),
+				day: String::new(),
+				taken_at: String::new(),
+				owner: owner.map(str::to_owned),
+			})
+			.collect();
+		let live: Vec<_> = held.iter().filter_map(Live::of).collect();
+		let unread: HashSet<&str> = unread.iter().copied().collect();
+		let mut replaced: Vec<_> = superseded(&live, &unread).into_iter().map(|essay| essay.key.to_owned()).collect();
+		replaced.sort();
+		replaced
+	}
 
 	#[test]
 	fn a_later_day_of_a_slug_replaces_the_earlier_and_nothing_else() {
@@ -44,10 +93,28 @@ mod tests {
 			"merge-queue-2026-11-25",
 			"rebase-2026-11-01",
 			"not a key",
+		]
+		.map(|key| (key, None));
+		assert_eq!(replaced(&keys, &[]), ["merge-queue-2026-11-23", "merge-queue-2026-11-25"]);
+		let prefix = [("merge-2026-11-23", None), ("merge-queue-2026-11-29", None)];
+		assert!(replaced(&prefix, &[]).is_empty(), "a slug is all of it, not a prefix");
+	}
+
+	/// An owner's own are told by the slug their files have, and replace only
+	/// their owner's; one that will not be given replaces none and is replaced.
+	#[test]
+	fn an_owners_essay_replaces_only_theirs_and_only_when_it_will_be_given() {
+		const FIRST: &str = "week-20270111160000000-2027-01-11";
+		const BAD: &str = "week-20270118160000000-2027-01-18";
+		const GOOD: &str = "week-20270125160000000-2027-01-25";
+		let mine = [
+			(FIRST, Some("a")),
+			(BAD, Some("a")),
+			("week-2027-01-04", None),
+			("week-20270104160000000-2027-01-04", Some("b")),
 		];
-		let mut replaced: Vec<_> = superseded(keys).into_iter().collect();
-		replaced.sort();
-		assert_eq!(replaced, ["merge-queue-2026-11-23", "merge-queue-2026-11-25"]);
-		assert!(superseded(["merge-2026-11-23", "merge-queue-2026-11-29"]).is_empty(), "a slug is all of it, not a prefix");
+		assert_eq!(replaced(&mine, &[]), [FIRST]);
+		assert!(replaced(&mine, &[BAD]).is_empty());
+		assert_eq!(replaced(&[(FIRST, Some("a")), (BAD, Some("a")), (GOOD, Some("a"))], &[BAD]), [FIRST, BAD]);
 	}
 }

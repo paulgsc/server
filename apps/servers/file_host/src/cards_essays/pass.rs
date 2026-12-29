@@ -94,6 +94,7 @@
 //!   that goes within a minute, as each minute's tidy removes whatever of a
 //!   gone essay it finds. The take's own receipt stays in My data.
 
+use super::supersede::{superseded, Live};
 use crate::call_weeks::render::entries;
 use crate::essay_media;
 use crate::game_feed::pass::{fetch_capped, Answer, Fetch, NoAnswer};
@@ -742,7 +743,8 @@ async fn take_new<F: Fetch>(db: &SqlitePool, fetch: &F, clock: &(dyn Fn() -> Dat
 /// let go, and neither is one whose folders can't be read (`try_exists`
 /// failing reads as "maybe", never as "none"); a later pass looks again.
 ///
-/// Cost: two indexed reads a pass, and a `stat` or two per essay a later
+/// Cost: two indexed reads a pass, one of each owner's own essay whose slug
+/// has one a later replaces, and a `stat` or two per essay a later
 /// one replaces that is not gone yet; each let go costs a walk of its
 /// renders folder and one write, once.
 async fn retire(db: &SqlitePool, given: &Given, clock: &(dyn Fn() -> DateTime<Utc> + Sync), pass: &mut Pass) -> Result<(), sqlx::Error> {
@@ -751,22 +753,29 @@ async fn retire(db: &SqlitePool, given: &Given, clock: &(dyn Fn() -> DateTime<Ut
 		(cards_essay_repo::held(&mut conn, Reader::Home).await?, cards_essay_repo::gone(&mut conn).await?)
 	};
 	let gone: HashSet<&str> = gone.iter().map(String::as_str).collect();
-	let mut live: Vec<_> = held.iter().filter(|essay| !gone.contains(essay.key.as_str())).collect();
-	if replaced_among(&live).is_empty() {
+	let live: Vec<Live<'_>> = held.iter().filter(|essay| !gone.contains(essay.key.as_str())).filter_map(Live::of).collect();
+	let pending: HashSet<_> = superseded(&live, &HashSet::new()).into_iter().map(Live::family).collect();
+	if pending.is_empty() {
 		return Ok(());
 	}
-	// One an owner's essay replaces goes for good, so only for one that will be
-	// given (`export`): the view may read what [`is_essay`] does not.
+	// What a later essay replaces goes for good, so only one that will be given
+	// (`export`) replaces any: the view may read an owner's own that
+	// [`is_essay`] does not. One that will not be is still replaced itself.
 	let mut unread = HashSet::new();
-	for essay in live.iter().filter(|essay| essay.owner.is_some()) {
+	for essay in &live {
+		if essay.owner.is_none() || !pending.contains(&essay.family()) {
+			continue;
+		}
 		let mut conn = db.acquire().await?;
-		let body = cards_essay_repo::body(&mut conn, Reader::Home, &essay.key).await?;
-		if !body.is_some_and(|body| is_essay(&body, &essay.key)) {
-			unread.insert(essay.key.as_str());
+		let body = cards_essay_repo::body(&mut conn, Reader::Home, essay.key).await?;
+		if !body.is_some_and(|body| is_essay(&body, essay.key)) {
+			unread.insert(essay.key);
 		}
 	}
-	live.retain(|essay| !unread.contains(essay.key.as_str()));
-	let mut replaced = replaced_among(&live);
+	let mut replaced: Vec<String> = superseded(&live, &unread).into_iter().map(|essay| essay.key.to_owned()).collect();
+	if replaced.is_empty() {
+		return Ok(());
+	}
 	replaced.sort();
 	let linked: HashSet<String> = {
 		let mut conn = db.acquire().await?;
@@ -794,23 +803,6 @@ async fn retire(db: &SqlitePool, given: &Given, clock: &(dyn Fn() -> DateTime<Ut
 		clear_refused(&given.status, &key).await;
 	}
 	Ok(())
-}
-
-/// The keys of `live` a later essay of the same slug and owner replaces
-/// (`super::supersede`), the slug being its file's: an owner's own key has when
-/// it was received.
-fn replaced_among(live: &[&cards_essay_repo::HeldEssay]) -> Vec<String> {
-	let mut owners: BTreeMap<Option<&str>, BTreeMap<String, &str>> = BTreeMap::new();
-	for essay in live {
-		let named = cards_essay_repo::file_key(&essay.key).unwrap_or_else(|| essay.key.clone());
-		owners.entry(essay.owner.as_deref()).or_default().insert(named, &essay.key);
-	}
-	let mut replaced = Vec::new();
-	for keys in owners.values() {
-		let older = super::supersede::superseded(keys.keys().map(String::as_str));
-		replaced.extend(keys.iter().filter(|(named, _)| older.contains(*named)).map(|(_, key)| (*key).to_owned()));
-	}
-	replaced
 }
 
 /// Whether an essay is surely unmade: no render under way (`work`) and no
@@ -1797,6 +1789,13 @@ mod tests {
 		mailed(&pool, 4, "cards-essay-one-2027-01-25.json", lone).await;
 		let done = run_once(&pool, &fake, &mine, &clock).await.unwrap();
 		assert_eq!((done.superseded, done.refused), (0, 1));
+		// Written again as it says, the good one lets go both, its refusal too.
+		mailed(&pool, 5, "cards-essay-one-2027-02-01.json", &essay("2027-02-01")).await;
+		assert_eq!(run_once(&pool, &fake, &mine, &clock).await.unwrap().superseded, 2);
+		assert!(!mine.status.join("one-20270118160000000-2027-01-25.refused").exists());
+		let gone = cards_essay_repo::gone(&mut pool.acquire().await.unwrap()).await.unwrap();
+		assert_eq!(gone.len(), 3);
+		assert!(!gone.contains(&String::from("one-2027-01-11")), "the public one stays");
 	}
 
 	/// `cards_essay_own`, which every reader goes through, and [`is_essay`],
