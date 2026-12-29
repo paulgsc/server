@@ -6,7 +6,7 @@
 -- for the whole of it: neither cause goes step by step.
 --
 --   subject_id  -- whose essay.
---   essay_key   -- the essay (`quickfire-2027-w02-2027-01-18`).
+--   essay_key   -- the essay (`cards_essay_own`'s key).
 --   cause       -- `take-deleted`: a take it plays was deleted from My data or
 --                  let go, so it went, its video made or not; `superseded`: a
 --                  later essay of theirs, of the same slug, replaced it before

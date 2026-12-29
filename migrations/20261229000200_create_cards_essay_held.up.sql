@@ -6,7 +6,7 @@
 -- what they picked and said in a week of Quickfire. It has no row there: it is
 -- its owner's `mailbox_item`, and leaves with their account as that does. A
 -- binary from before this migration reads `cards_essay` alone, so it never
--- shows one.
+-- lists one.
 
 -- Each account's own essays: the files in its `brief` so named that read as
 -- the essay their name says, a cut list stamped on the key's day
@@ -14,11 +14,22 @@
 -- worker is given one). Any other stays a plain file, and the mailbox pass
 -- counted it when it came.
 --
+-- `essay_key` is not the file's own key but that with when home received it
+-- before the day: `quickfire-2027-w02-20270118160000123-2027-01-18` for
+-- `cards-essay-quickfire-2027-w02-2027-01-18.json`. The drive, the render lane
+-- and every route name an essay by its key alone, so each account's must be
+-- one no other essay ever has: not a public one's, not another account's that
+-- holds the same file, not one of an account made again after this one is
+-- gone. Home pulls one mailbox at a time, so no two accounts receive a file
+-- in the same millisecond.
+--
 -- CROSS JOIN keeps the accounts outside, so each costs one range of
 -- `mailbox_item`'s key and never a scan of the mailbox.
 CREATE VIEW cards_essay_own AS
 SELECT
-    substr(item.name, 13, length(item.name) - 17) AS essay_key,
+    substr(item.name, 13, length(item.name) - 27)
+        || replace(replace(replace(replace(replace(item.pulled_at, '-', ''), 'T', ''), ':', ''), '.', ''), 'Z', '')
+        || substr(item.name, -16, 11) AS essay_key,
     substr(item.name, -15, 10) AS day,
     item.pulled_at AS taken_at,
     item.body AS body,
@@ -33,7 +44,8 @@ WHERE item.subject_id = account.subject_id
   AND item.name GLOB 'cards-essay-[a-z0-9]*-[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9].json'
   AND substr(item.name, 13, length(item.name) - 17) NOT GLOB '*[^a-z0-9-]*'
   AND item.name NOT GLOB '*--*'
-  AND length(item.name) <= 145
+  AND length(item.name) <= 127
+  AND item.pulled_at GLOB '[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]T[0-9][0-9]:[0-9][0-9]:[0-9][0-9].[0-9][0-9][0-9]Z'
   AND date(substr(item.name, -15, 10)) = substr(item.name, -15, 10)
   AND CASE WHEN json_valid(CAST(item.body AS TEXT)) THEN
         json_type(CAST(item.body AS TEXT), '$.schema') = 'text'
@@ -43,31 +55,12 @@ WHERE item.subject_id = account.subject_id
 
 -- Every essay home holds, with whose it is (`subject_id` NULL for a public
 -- one): the one rule every reader goes through (`cards_essay_repo`).
--- The drive keys an essay's files by its key alone, so a key is one essay's:
--- the one that came first. A public essay's key is never an owner's, and of
--- two accounts that hold one, it is the one's whose file home had first (home's
--- mailbox can be pointed at another account).
 CREATE VIEW cards_essay_held AS
-SELECT essay_key, day, taken_at, body, NULL AS subject_id, NULL AS item_name
+SELECT essay_key, day, taken_at, body, NULL AS subject_id
 FROM cards_essay
 UNION ALL
-SELECT own.essay_key, own.day, own.taken_at, own.body, own.subject_id, own.item_name
-FROM cards_essay_own AS own
-WHERE NOT EXISTS (SELECT 1 FROM cards_essay AS public WHERE public.essay_key = own.essay_key)
-  AND NOT EXISTS (
-    SELECT 1 FROM cards_essay_own AS other
-    WHERE other.item_name = own.item_name AND (other.taken_at, other.subject_id) < (own.taken_at, own.subject_id)
-  );
-
--- The other half of "first": no public essay is kept under a key an account's
--- own holds, by any binary. The insert is passed over, as one of a key already
--- kept is, and its writer sees that no row was added.
-CREATE TRIGGER cards_essay_key_is_free
-BEFORE INSERT ON cards_essay
-WHEN EXISTS (SELECT 1 FROM cards_essay_own WHERE item_name = 'cards-essay-' || NEW.essay_key || '.json')
-BEGIN
-    SELECT RAISE(IGNORE);
-END;
+SELECT essay_key, day, taken_at, body, subject_id
+FROM cards_essay_own;
 
 -- The file is all there is of an owner's own essay, so it goes only with its
 -- account: nothing that ever lets a `mailbox_item` go for another reason may

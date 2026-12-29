@@ -1767,20 +1767,19 @@ nowhere is marked as such and belongs to review.
     their account may list it, play it, link it or see it on Studio › Renders.
     It is their `mailbox_item` and nothing else: `cards_essay` has no row of
     it. Every read of an essay goes through the view `cards_essay_held`, which
-    says whose each is (`cards_essay_repo::Reader`); of two accounts that hold
-    one, it is the first's. Its files on the drive are marked with a digest of
-    whose they are, so an account that comes to hold a gone one's key is never
-    given what was made of the other's takes. Its `YouTube` link is in `cards_essay_own_link` and its receipt
+    says whose each is (`cards_essay_repo::Reader`). Its key has when home
+    received it, so it is never another essay's: not a public one's of the
+    same name, nor another account's that holds the same file. What a render
+    makes after its account is gone is no one's, and goes. Its `YouTube` link is in `cards_essay_own_link` and its receipt
     in `cards_essay_own_deletion`, and both leave with the account as every
     other feed's of the owner's do. Once its account is gone no one holds it,
     and the next minute's tidy removes its input, takes, video, work, refusal
-    and thumbnail's ask. A key is the first essay's to come under it, public or
-    not. One from `paulgsc/testing` stays public, and no one's. *Enforced by*
+    and thumbnail's ask. One from `paulgsc/testing` stays public, and no one's. *Enforced by*
     `cards_essays::pass`' `no_copy_of_a_take_outlives_its_video_or_its_note`,
     `an_essay_in_the_mailbox_is_taken_while_the_public_index_fails_and_waits_for_its_take`,
     `an_essay_from_the_mailbox_leaves_the_drive_with_its_account`,
     `every_read_of_an_owners_essay_is_its_accounts_alone`,
-    `an_essay_is_never_given_over_what_a_gone_account_left_under_its_key`,
+    `what_was_said_of_an_owners_essay_goes_with_their_account_and_reaches_no_later_one`,
     `every_kind_of_unheard_or_gone_take_is_said_and_a_wait_is_no_refusal`,
     `a_spoken_card_is_given_its_takes_once_each_is_heard`,
     `a_take_deleted_before_during_or_after_the_render_withdraws_its_essay_for_good`,

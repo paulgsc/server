@@ -1611,7 +1611,7 @@ async fn keep(db: &SqlitePool, deletion: &DeletionLock, subject: &str, item: Ite
 	// A cards essay of the owner's own (paulgsc/some-ui#4472): one that does
 	// not read as its name's is never taken (`cards_essays::pass`).
 	let essay_key = in_brief.then(|| item.name.strip_prefix("cards-essay-")?.strip_suffix(".json")).flatten();
-	let essay_unread = essay_key.is_some_and(|key| !crate::cards_essays::pass::is_essay(item.body, key));
+	let essay_unread = essay_key.is_some_and(|key| !crate::cards_essays::pass::is_own_essay(item.body, key));
 	// Named as one of those, and not reading as it: kept as a plain brief,
 	// counted once, when it is first kept (#1175).
 	let unread = [
@@ -1648,10 +1648,6 @@ async fn keep(db: &SqlitePool, deletion: &DeletionLock, subject: &str, item: Ite
 		None => true,
 	};
 	let unread = unread.or_else(|| (!follows).then_some("a revision that follows its week as it stood (C2565)"));
-	let unread = match essay_key.filter(|_| unread.is_none()) {
-		Some(key) if cards_essay_repo::is_taken(&mut tx, key).await? => Some("a cards essay under a key home does not hold"),
-		_ => unread,
-	};
 	let change = mailbox_repo::keep_item(&mut tx, subject, item, now).await?;
 	if let (Change::Added, Some((at, sha256))) = (change, &listed) {
 		let listed = voice_repo::on_drive::Listed { at, name: item.name, sha256 };
@@ -4917,7 +4913,6 @@ mod tests {
 	/// copy is the essay, still holds it for its owner alone.
 	#[tokio::test]
 	async fn an_owners_essay_outlives_the_mailboxs_copy_of_it() {
-		const KEY: &str = "quickfire-2026-w27-2026-07-01";
 		let (pool, vault) = (pool().await, Vault::default());
 		let body = serde_json::json!({ "schema": "some-ui.cut-list/2", "stamp": { "date": "2026-07-01" }, "shots": [] }).to_string();
 		vault.add("brief", 1, "cards-essay-quickfire-2026-w27-2026-07-01.json", &body, OLD);
@@ -4927,12 +4922,14 @@ mod tests {
 		assert_eq!(archived, ["archived"]);
 		assert!(vault.names().is_empty(), "the mailbox has dropped it");
 		let mut conn = pool.acquire().await.unwrap();
+		let essays = cards_essay_repo::held(&mut conn, cards_essay_repo::Reader::Home).await.unwrap();
+		assert_eq!(essays.len(), 1);
 		for (reader, holds) in [
 			(cards_essay_repo::Reader::Account(OWNER), true),
 			(cards_essay_repo::Reader::Home, true),
 			(cards_essay_repo::Reader::Account("them"), false),
 		] {
-			assert_eq!(cards_essay_repo::holds(&mut conn, reader, KEY).await.unwrap(), holds, "{reader:?}");
+			assert_eq!(cards_essay_repo::holds(&mut conn, reader, &essays[0].key).await.unwrap(), holds, "{reader:?}");
 		}
 	}
 
@@ -6381,7 +6378,7 @@ mod tests {
 	}
 	/// A cards essay of the owner's (paulgsc/some-ui#4472) that will never be
 	/// made is a failure the owner hears of, once: one whose stamp is another
-	/// day's, and one whose key a public essay holds. A good one is none.
+	/// day's. A good one is none, a public essay of its name or not.
 	#[tokio::test]
 	async fn an_owners_essay_that_will_not_be_taken_is_counted_once_when_kept() {
 		let (captured, _guard) = crate::privacy::capture();
@@ -6402,7 +6399,7 @@ mod tests {
 		fake.add(12, "cards-essay-misdated-2027-01-18.json", &stamped("2027-01-19"));
 		assert_eq!(pass_at(&pool, &fake, "2027-01-18T17:00:00.000Z").await.unwrap().kept, 3);
 		pass_at(&pool, &fake, "2027-01-18T17:15:00.000Z").await.unwrap();
-		assert_eq!(failures(&snapshotter), [(String::from("read_body"), 2)]);
+		assert_eq!(failures(&snapshotter), [(String::from("read_body"), 1)]);
 		let lines = captured.lines();
 		assert!(lines.iter().any(|line| line.contains("a cards essay")), "{lines:#?}");
 		assert!(!lines.iter().any(|line| line.contains("My-week-in-types")), "{lines:#?}");

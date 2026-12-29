@@ -6,7 +6,7 @@
 -- recorded for its video, as a Rust Rounds or mock interview essay's is.
 --
 --   subject_id  -- whose essay, and whose link.
---   essay_key   -- the essay (`quickfire-2027-w02-2027-01-18`).
+--   essay_key   -- the essay (`cards_essay_own`'s key).
 --   youtube_id  -- the video's 11-character id.
 --   recorded_at -- ISO-8601 UTC, when home recorded it.
 --

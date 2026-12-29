@@ -11,7 +11,7 @@ use call_week_repo::video::Recorded;
 use sqlx::{sqlite::SqlitePoolOptions, SqlitePool};
 use std::path::Path;
 
-const OWN: &str = "quickfire-2027-w02-2027-01-18";
+const OWN: &str = "quickfire-2027-w02-20270118160000000-2027-01-18";
 const PUBLIC: &str = "zfs-2026-11-02";
 const TITLE: &str = "My-week-in-types";
 const PICKED: &str = "I-picked-useMemo";
@@ -160,9 +160,17 @@ async fn an_owners_essay_rendering_now_is_on_no_other_accounts_board() {
 	let (pool, dir) = (homes_two_essays().await, tempfile::tempdir().unwrap());
 	let folders = again(dir.path()).folders;
 	for (subject, own) in [("me", true), ("them", false), ("no-such-account", false)] {
-		for (key, shown) in [(OWN, own), (PUBLIC, true), ("quickfire-2027-w01-2027-01-11", false)] {
+		for (key, shown) in [(OWN, own), (PUBLIC, true), ("quickfire-2027-w01-20270111160000000-2027-01-11", false)] {
 			for (kind, prefix) in [("cards-essay", ""), ("asset", "thumbnail-cards-essay-")] {
-				let state = ["id=1\nkind=", kind, "\nkey=", prefix, key, "\nstate=rendering\nsince=1800299000\nstate_since=1800299000\nyields=0\n"].concat();
+				let state = [
+					"id=1\nkind=",
+					kind,
+					"\nkey=",
+					prefix,
+					key,
+					"\nstate=rendering\nsince=1800299000\nstate_since=1800299000\nyields=0\n",
+				]
+				.concat();
 				write(&folders.lane.join("job.state"), &state);
 				let now = renders::read(&pool, &folders, subject, NOW).await.unwrap().now;
 				assert_eq!(now.is_some(), shown, "{kind} {key}: {subject}");
