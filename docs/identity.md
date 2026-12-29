@@ -2723,8 +2723,8 @@ nowhere is marked as such and belongs to review.
     choice's letter, when, and when it reached home), before or after the
     set's `due`; the latest stands. It is the subject's, read only by them
     (`GET /quickfire-sets/:id/record`, with the ids of the `quickfire` notes
-    said for each card), append-only, and deleted only with the account. A
-    closed set's record reaches the subject's own mailbox as
+    said for each card, but those set aside), append-only, and deleted only
+    with the account. Each closed set's record, of the 20 newest sets, reaches the subject's own mailbox as
     `index-quickfire-*` (`mailbox::index::quickfire`) under the same terms
     as `index-rust-*`. Not yet counted by `GET /subjects/me/kept` (#844).
     *Enforced by* `rust_round_repo::quickfire`'s

@@ -784,9 +784,18 @@ async fn read_one<T: MailboxTransport>(
 	// A Quickfire set is kept only if it reads as one under its own name, as
 	// home would serve what else it says, an answer included, to the phone
 	// (paulgsc/some-ui#4472).
-	if folder == Folder::Brief && item.name.starts_with(quickfire::MAILBOX_PREFIX) && !quickfire::read(&body).is_ok_and(|set| quickfire::mailbox_name(&set.id) == item.name) {
-		outcome.refused.push("not_a_set");
-		return Ok(true);
+	if folder == Folder::Brief && item.name.starts_with(quickfire::MAILBOX_PREFIX) {
+		let problems = match quickfire::read(&body) {
+			Ok(set) if quickfire::mailbox_name(&set.id) == item.name => Vec::new(),
+			Ok(_) => vec![(String::from("id"), "is not the one its name says")],
+			Err(problems) => problems,
+		};
+		if !problems.is_empty() {
+			// Home's own words for each field, never the set's.
+			tracing::warn!(?problems, "a Quickfire set was refused");
+			outcome.refused.push("not_a_set");
+			return Ok(true);
+		}
 	}
 	let kept = ItemIn {
 		folder: folder.as_str(),
@@ -6727,6 +6736,18 @@ mod tests {
 		let again = puts(&fake);
 		assert_eq!(again.len(), 2, "a late pick is put");
 		assert_eq!(again[1]["sets"][0]["cards"][0]["pick"]["choice"], serde_json::json!("B"));
+
+		sqlx::query(
+			"INSERT INTO voice_note (subject_id, note_id, of_kind, of_ref, recorded_at, content_type, size, sha256, stored_at)
+			 VALUES (?1, 'more', 'quickfire', '2027-w02-react:q1', '2027-01-18T10:20:00.000Z', 'audio/webm', 1, 's', 'now')",
+		)
+		.bind(OWNER)
+		.execute(&pool)
+		.await
+		.unwrap();
+		pass_at(&pool, &fake, "2027-01-18T10:30:00.000Z").await.unwrap();
+		let takes = &puts(&fake)[2]["sets"][0]["cards"][0]["takes"];
+		assert_eq!(takes[1]["take"], serde_json::json!("more"), "and so is a late take");
 	}
 
 	/// IW4 (paulgsc/some-ui#2935): an interview week is put as Rust Rounds'

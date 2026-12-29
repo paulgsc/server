@@ -16,6 +16,9 @@
 //! ([`read`]): unlike the other weeks, which home keeps with what it does not
 //! read, an extra field here could be an answer, and home would serve it to
 //! the phone before the owner picks. So every object of it is read whole.
+//! The refusal logs each field and why, in home's own words. The routine puts
+//! the set again under its name; one the mailbox already holds under that
+//! name has to be replaced there, since a set has no revisions.
 //!
 //! **Nothing here says whether a pick was right**, since nothing here knows.
 //!
@@ -332,8 +335,9 @@ struct Chosen {
 	choice: String,
 }
 
-/// Read `body` as the choice picked on `set`'s `card` at `at`, with home's
-/// clock at `now`, or say every problem found. What it says is of the set and
+/// Read `body` as the choice picked on `set`'s `card` at `at`.
+///
+/// With home's clock at `now`, or say every problem found. What it says is of the set and
 /// the clock alone: home does not know which choice is right.
 ///
 /// # Errors
@@ -342,8 +346,9 @@ struct Chosen {
 /// home does not take; a choice the card does not offer; an `at` that is not
 /// an RFC 3339 instant or is ahead of `now`.
 pub fn read_pick(body: &[u8], set: &Set, (card, at): (&str, &str), now: &str) -> Result<Pick, Vec<Problem>> {
-	let value = json_object(body, PICK_CEILING, "is larger than a pick may be")?;
-	let Chosen { choice } = serde_json::from_value(value).map_err(|_| vec![(String::from("body"), "must be a pick: choice, and nothing else")])?;
+	json_object(body, PICK_CEILING, "is larger than a pick may be")?;
+	// From the bytes, so a `choice` given twice is refused.
+	let Chosen { choice } = serde_json::from_slice(body).map_err(|_| vec![(String::from("body"), "must be a pick: choice, and nothing else")])?;
 	let mut problems: Vec<Problem> = Vec::new();
 	match set.cards.iter().find(|each| each.id == card) {
 		None => problems.push((String::from("card"), "is not one the set has")),
@@ -430,6 +435,7 @@ mod tests {
 	static MIGRATOR: sqlx::migrate::Migrator = sqlx::migrate!("../../../migrations");
 
 	const NOW: &str = "2027-01-12T18:00:00.000Z";
+	const SET: &str = "2027-w02-react";
 
 	/// The spec's own example, with a second knowledge card and a decision.
 	fn body() -> Value {
@@ -506,10 +512,10 @@ mod tests {
 		assert_eq!(refused(|set| set["cards"][0]["level"] = json!("often")), ["body"]);
 		let mut thirteen = body();
 		let card = thirteen["cards"][0].clone();
-		thirteen["cards"] = (1..=13)
+		thirteen["cards"] = (0..13)
 			.map(|n| {
 				let mut card = card.clone();
-				card["id"] = json!(format!("q{n}"));
+				card["id"] = json!(super::card_id(n));
 				card
 			})
 			.collect();
@@ -567,6 +573,7 @@ mod tests {
 		assert_eq!(fields(r#"{"choice":"A"}"#, "q3", at), ["card"], "a decision");
 		assert_eq!(fields(r#"{"choice":"A"}"#, "q1", "2027-01-13T10:00:00Z"), ["at"], "ahead of home's clock");
 		assert_eq!(fields(r#"{"choice":"A","right":true}"#, "q1", at), ["body"]);
+		assert_eq!(fields(r#"{"choice":"A","choice":"B"}"#, "q1", at), ["body"], "a choice given twice");
 		assert_eq!(fields(r#"["A"]"#, "q1", at), ["body"]);
 	}
 
@@ -582,7 +589,6 @@ mod tests {
 			choice: choice.to_owned(),
 			at: at.to_owned(),
 		};
-		const SET: &str = "2027-w02-react";
 		// 19:00 and 18:00 UTC: as text, the later one sorts first.
 		let (late, early) = (pick("B", "2027-01-12T11:00:00-08:00"), pick("A", "2027-01-12T18:00:00Z"));
 		assert_eq!(put_pick(&mut conn, "a", SET, &late, NOW).await.unwrap(), Change::Added);

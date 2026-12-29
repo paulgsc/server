@@ -22,7 +22,8 @@
 //! **Bounded per pass:** one read of the newest [`NEWEST_SETS`] sets off the
 //! key's range, and per closed set its picks and its takes, each a keyed
 //! range. It writes nothing. A body over the mailbox's ceiling drops its
-//! oldest sets until it fits.
+//! oldest sets until it fits. So a pick or a take that comes after a
+//! set has left the newest is in its record and not here.
 //!
 //! **What it carries:** the subject's own sets, and nothing beyond them
 //! (docs/identity.md invariant 28); nothing of a record reaches a log line.
@@ -73,13 +74,14 @@ fn as_of(sets: &[SetRecord]) -> Option<String> {
 /// is left.
 fn quickfire_index(mut sets: Vec<SetRecord>) -> Result<Vec<u8>, serde_json::Error> {
 	loop {
-		let body = serde_json::to_string(&QuickfireIndex {
+		let index = QuickfireIndex {
 			schema: INDEX_SCHEMA,
 			routine: QUICKFIRE,
 			as_of: as_of(&sets),
 			sets: &sets,
-		})?
-		.into_bytes();
+		};
+		let mut body = Vec::new();
+		serde_json::to_writer(&mut body, &index)?;
 		if body.len() <= MAILBOX_BODY_CEILING || sets.len() <= 1 {
 			return Ok(body);
 		}
@@ -128,4 +130,50 @@ pub(in crate::mailbox) async fn put_quickfire_index<T: MailboxTransport>(
 		valid: None,
 	};
 	put_index(mailbox, &index_name(QUICKFIRE, &stamp), body, (last, computed), outcome).await
+}
+
+#[cfg(test)]
+mod tests {
+	use super::quickfire_index;
+	use crate::handlers::quickfire_sets::{CardRecord, SetRecord};
+	use crate::mailbox::pass::MAILBOX_BODY_CEILING;
+	use rust_round_repo::quickfire::{Kind, StoredPick};
+	use serde_json::{json, Value};
+
+	fn set(id: &str, received_at: &str, choice: String) -> SetRecord {
+		SetRecord {
+			set: id.to_owned(),
+			opens: String::from("2027-01-11T00:00:00-08:00"),
+			due: String::from("2027-01-17T23:59:00-08:00"),
+			closed: true,
+			cards: vec![CardRecord {
+				card: String::from("q1"),
+				kind: Kind::Knowledge,
+				pick: None,
+				picks: vec![StoredPick {
+					card: String::from("q1"),
+					choice,
+					at: String::from("2027-01-12T18:00:00Z"),
+					received_at: received_at.to_owned(),
+				}],
+				takes: Vec::new(),
+			}],
+		}
+	}
+
+	#[test]
+	fn as_of_is_when_home_took_a_late_pick() {
+		let sets = vec![set("2027-w02-react", "2027-01-19T00:00:00.000Z", String::from("A"))];
+		let index: Value = serde_json::from_slice(&quickfire_index(sets).unwrap()).unwrap();
+		assert_eq!(index["asOf"], json!("2027-01-19T00:00:00.000Z"));
+	}
+
+	#[test]
+	fn a_body_over_the_ceiling_drops_its_oldest_sets_until_it_fits() {
+		let big = || "A".repeat(MAILBOX_BODY_CEILING / 2);
+		let sets = vec![set("2027-w02-react", "2027-01-12T18:00:00Z", big()), set("2027-w01-react", "2027-01-05T18:00:00Z", big())];
+		let index: Value = serde_json::from_slice(&quickfire_index(sets).unwrap()).unwrap();
+		let kept: Vec<&Value> = index["sets"].as_array().unwrap().iter().map(|set| &set["set"]).collect();
+		assert_eq!(kept, ["2027-w02-react"], "the newest set is kept");
+	}
 }

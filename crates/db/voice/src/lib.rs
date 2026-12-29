@@ -1053,23 +1053,25 @@ pub struct WeekTakes {
 	pub reflections: Vec<Reflection>,
 }
 
-/// A note said under a week or a set, as [`said_under`] reads it.
-struct SaidUnder {
-	note_id: String,
-	of_ref: String,
-	recorded_at: String,
-}
-
-/// Every note `subject` holds said for `of` whose `ref` starts with `first`
-/// and a `:`, in no order: one range of `voice_note_by_ref`, filtered on the
-/// subject, as `interview`'s week read is.
-async fn said_under(conn: &mut SqliteConnection, subject: &str, of: Of, first: &str) -> Result<Vec<SaidUnder>, sqlx::Error> {
-	let of = of.as_str();
-	// Every ref under it, and no other: `:` sorts just before `;`.
-	let from = String::from(first) + ":";
-	let to = String::from(first) + ";";
-	sqlx::query_as!(
-		SaidUnder,
+/// Every friction take (RR33), focus take (RR34) and reflection (RR40)
+/// `subject` holds said in `week`.
+///
+/// Each is an [`Of::RustRound`] note whose `ref` is one ([`RustRef`]), listed
+/// in the order they were recorded (as instants, then by id for a tie).
+///
+/// A note deleted from My data is no longer held, so it is not listed. It
+/// reads the notes, never a send: a take said after the week's deadline
+/// is listed as any other. One range of `voice_note_by_ref`, filtered on
+/// the subject, as `interview`'s week read is.
+///
+/// # Errors
+/// Any `sqlx` failure.
+pub async fn week_takes(conn: &mut SqliteConnection, subject: &str, week: &str) -> Result<WeekTakes, sqlx::Error> {
+	let of = Of::RustRound.as_str();
+	// Every ref of the week, and no other: `:` sorts just before `;`.
+	let from = String::from(week) + ":";
+	let to = String::from(week) + ";";
+	let notes = sqlx::query!(
 		r#"SELECT note_id AS "note_id!", of_ref AS "of_ref!", recorded_at AS "recorded_at!"
 		   FROM voice_note
 		   WHERE of_kind = ?1 AND of_ref >= ?2 AND of_ref < ?3 AND subject_id = ?4"#,
@@ -1079,24 +1081,9 @@ async fn said_under(conn: &mut SqliteConnection, subject: &str, of: Of, first: &
 		subject
 	)
 	.fetch_all(&mut *conn)
-	.await
-}
-
-/// Every friction take (RR33), focus take (RR34) and reflection (RR40)
-/// `subject` holds said in `week`.
-///
-/// Each is an [`Of::RustRound`] note whose `ref` is one ([`RustRef`]), listed
-/// in the order they were recorded (as instants, then by id for a tie).
-///
-/// A note deleted from My data is no longer held, so it is not listed. It
-/// reads the notes, never a send: a take said after the week's deadline
-/// is listed as any other.
-///
-/// # Errors
-/// Any `sqlx` failure.
-pub async fn week_takes(conn: &mut SqliteConnection, subject: &str, week: &str) -> Result<WeekTakes, sqlx::Error> {
+	.await?;
 	let mut takes = WeekTakes::default();
-	for note in said_under(conn, subject, Of::RustRound, week).await? {
+	for note in notes {
 		let (take, recorded_at) = (note.note_id, note.recorded_at);
 		match RustRef::parse(&note.of_ref) {
 			Some(RustRef::Friction { ticket, step, .. }) => takes.friction.push(Friction {

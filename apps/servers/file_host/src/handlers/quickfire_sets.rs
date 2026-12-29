@@ -8,7 +8,7 @@
 //! set and home's clock say.
 //!
 //! **A set's record** is every card with every pick made on it, the one that
-//! stands, and the voice notes said for it, whether or not the set has
+//! stands, and the voice notes said for it and not set aside, whether or not the set has
 //! closed. Nothing becomes final: a pick after `due` is kept, and the record
 //! and the mailbox's index (`mailbox::index::quickfire`) say so.
 //!
@@ -189,9 +189,10 @@ pub(crate) async fn put_pick(
 	Path((id, card, at)): Path<(String, String, String)>,
 	body: Bytes,
 ) -> Result<Response, FileHostError> {
-	let now = now();
 	let subject = paired.subject.as_str();
 	let mut tx = db.begin_with("BEGIN IMMEDIATE").await?;
+	// Read once the write lock is held, so `receivedAt` is when it was kept.
+	let now = now();
 	let (set, _) = held_set(&mut tx, subject, &id).await?;
 	let pick = quickfire::read_pick(&body, &set, (&card, &at), &now).map_err(FileHostError::unprocessable_entity)?;
 	let change = quickfire::put_pick(&mut tx, subject, &set.id, &pick, &now)
@@ -443,6 +444,8 @@ pub(crate) mod tests {
 		for path in ["/quickfire-sets/2026-w02-react", "/quickfire-sets/2026-w02-react/record"] {
 			assert_eq!(call(&app, Method::GET, path, Some(&theirs), None, b"").await.0, StatusCode::NOT_FOUND, "{path}");
 		}
+		let pick = "/quickfire-sets/2026-w02-react/picks/q1/2026-01-06T10:00:00Z";
+		assert_eq!(call(&app, Method::PUT, pick, Some(&theirs), None, br#"{"choice":"A"}"#).await.0, StatusCode::NOT_FOUND);
 		assert_eq!(call(&app, Method::GET, "/quickfire-sets/2026-w02", Some(&phone), None, b"").await.0, StatusCode::NOT_FOUND);
 	}
 
@@ -457,6 +460,7 @@ pub(crate) mod tests {
 			"INSERT INTO voice_note (subject_id, note_id, of_kind, of_ref, recorded_at, content_type, size, sha256, stored_at)
 			 VALUES (?1, 'late', 'quickfire', '2026-w02-react:q1', '2026-01-06T12:00:00.000Z', 'audio/webm', 1, 's', 'now'),
 			        (?1, 'early', 'quickfire', '2026-w02-react:q1', '2026-01-06T11:00:00.000Z', 'audio/webm', 1, 's', 'now'),
+			        (?1, 'aside', 'quickfire', '2026-w02-react:q1', '2026-01-06T11:30:00.000Z', 'audio/webm', 1, 's', 'now'),
 			        (?1, 'other', 'quickfire', '2026-w02-rust:q1', '2026-01-06T11:00:00.000Z', 'audio/webm', 1, 's', 'now'),
 			        (?2, 'theirs', 'quickfire', '2026-w02-react:q1', '2026-01-06T11:00:00.000Z', 'audio/webm', 1, 's', 'now')",
 		)
@@ -465,6 +469,11 @@ pub(crate) mod tests {
 		.execute(&state.pool)
 		.await
 		.unwrap();
+		sqlx::query("INSERT INTO voice_note_set_aside (subject_id, note_id, set_aside_at, stored_at) VALUES (?1, 'aside', 'then', 'now')")
+			.bind(A)
+			.execute(&state.pool)
+			.await
+			.unwrap();
 		let app = module().into_table_router().with_state(state);
 		let put = |card: &str, at: &str, body: &str| {
 			let path = ["/quickfire-sets/2026-w02-react/picks/", card, "/", at].concat();

@@ -127,8 +127,8 @@ pub struct Verdict {
 /// its source has one.
 ///
 /// One arm per kind, and no wildcard, so a new kind says its language before
-/// it compiles. A Rust Rounds answer, an interview take and a shop's hunch (the
-/// owner says in English what they want to say in Korean, paulgsc/server#1261)
+/// it compiles. A Rust Rounds answer, an interview take, a shop's hunch (the
+/// owner says in English what they want to say in Korean, paulgsc/server#1261),
 /// a day said for Clock (paulgsc/some-ui#3712) and a Quickfire reason
 /// (paulgsc/some-ui#4472) are English, and so is a Studio take of a script's scene (`<project>:<shot>:<take>`) or of a
 /// spoken card's part (`spoken:<card>.<part>`): each is read or said for an
