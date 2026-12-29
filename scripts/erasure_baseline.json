@@ -459,8 +459,7 @@
   "apps/servers/file_host/src/cards_essays/pass.rs": {
     "clippy::disallowed_methods": {
       "fn export": {
-        "let essay = serde_json::from_slice::<Value>(&body).unwrap_or(Value::Null);": 1,
-        "let size = i64::try_from(crate::call_weeks::render::bytes_under(&given.renders.join(&essay.key)).await).unwrap_or(i64::MAX);": 1
+        "let essay = serde_json::from_slice::<Value>(&body).unwrap_or(Value::Null);": 1
       },
       "fn fetched": {
         "fetch_capped(fetch, url, MAX_BODY).await.map_err(|kind| pass.failures.push(kind)).ok()": 1
@@ -470,9 +469,6 @@
       },
       "fn spoken_takes": {
         "essay_media::named(essay_media::Kind::Takes, &serde_json::from_slice(body).unwrap_or(Value::Null))": 1
-      },
-      "fn still_held": {
-        "let essay = serde_json::from_slice::<Value>(&body).unwrap_or(Value::Null);": 1
       },
       "fn tidy": {
         "let size = i64::try_from(crate::call_weeks::render::bytes_under(&render).await).unwrap_or(i64::MAX);": 1
