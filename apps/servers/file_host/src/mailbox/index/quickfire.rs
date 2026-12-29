@@ -22,7 +22,7 @@
 //! **Bounded per pass:** one read of the newest [`NEWEST_SETS`] sets off the
 //! key's range, and per closed set its picks and its takes, each a keyed
 //! range. It writes nothing. A body over the mailbox's ceiling drops its
-//! oldest sets until it fits. So a pick or a take that comes after a
+//! oldest sets until it fits, and the log says how many. So a pick or a take that comes after a
 //! set has left the newest is in its record and not here, and one
 //! made after the mailbox has archived the set's key can't be marked.
 //!
@@ -42,10 +42,16 @@ use crate::mailbox::pass::{storage, Failure, Outcome, MAILBOX_BODY_CEILING};
 /// The routine this index is for, as its name and `routine` say.
 pub const QUICKFIRE: &str = "quickfire";
 
-/// How many of the newest sets a pass looks at: every topic's of as many
-/// weeks as the other weekly indexes ([`super::rust::NEWEST_WEEKS`]).
+/// How many of the newest sets a pass looks at: every topic's of 17 weeks,
+/// the open one and 16 closed.
+///
+/// More than the other weekly indexes, since the routine works out what to
+/// ask again from every closed set's picks, and reads them only here. It can
+/// mark only a set whose key is still in the mailbox, which home archives
+/// after `MAILBOX_ARCHIVE_DAYS` (90 by default), so its memory is about 12 to
+/// 13 weeks and not these 16.
 #[allow(clippy::cast_possible_wrap)] // five topics
-pub const NEWEST_SETS: i64 = super::rust::NEWEST_WEEKS * TOPICS.len() as i64;
+pub const NEWEST_SETS: i64 = 17 * TOPICS.len() as i64;
 
 #[derive(Serialize)]
 struct QuickfireIndex<'a> {
@@ -71,8 +77,9 @@ fn as_of(sets: &[SetRecord]) -> Result<Option<String>, chrono::ParseError> {
 
 /// The index's bytes for `sets` (newest first): every set while they fit
 /// under the mailbox's ceiling, else without the oldest until they do or one
-/// is left.
-fn quickfire_index(mut sets: Vec<SetRecord>) -> Result<Vec<u8>, sqlx::Error> {
+/// is left; and how many it left out.
+fn quickfire_index(mut sets: Vec<SetRecord>) -> Result<(Vec<u8>, usize), sqlx::Error> {
+	let mut dropped = 0;
 	loop {
 		let index = QuickfireIndex {
 			schema: INDEX_SCHEMA,
@@ -83,9 +90,10 @@ fn quickfire_index(mut sets: Vec<SetRecord>) -> Result<Vec<u8>, sqlx::Error> {
 		let mut body = Vec::new();
 		serde_json::to_writer(&mut body, &index).map_err(|err| sqlx::Error::Encode(Box::new(err)))?;
 		if body.len() <= MAILBOX_BODY_CEILING || sets.len() <= 1 {
-			return Ok(body);
+			return Ok((body, dropped));
 		}
 		sets.pop();
+		dropped += 1;
 	}
 }
 
@@ -119,10 +127,14 @@ pub(in crate::mailbox) async fn put_quickfire_index<T: MailboxTransport>(
 		last.nothing_to_count();
 		return Ok(());
 	}
-	let body = quickfire_index(sets).map_err(Failure::Storage)?;
+	let (body, dropped) = quickfire_index(sets).map_err(Failure::Storage)?;
 	let marker = hex::encode(Sha256::digest(&body));
 	if last.holds(subject, Some(&marker), |_| true) {
 		return Ok(());
+	}
+	if dropped > 0 {
+		// Said each time such an index is put, never on a pass that puts none.
+		tracing::warn!(dropped, "the Quickfire index was over the mailbox's ceiling; its oldest sets were left out");
 	}
 	let computed = Computed {
 		subject: subject.to_owned(),
@@ -164,7 +176,7 @@ mod tests {
 	#[test]
 	fn as_of_is_when_home_took_a_late_pick() {
 		let sets = vec![set("2027-w02-react", "2027-01-19T00:00:00.000Z", String::from("A"))];
-		let index: Value = serde_json::from_slice(&quickfire_index(sets).unwrap()).unwrap();
+		let index: Value = serde_json::from_slice(&quickfire_index(sets).unwrap().0).unwrap();
 		assert_eq!(index["asOf"], json!("2027-01-19T00:00:00.000Z"));
 	}
 
@@ -172,7 +184,9 @@ mod tests {
 	fn a_body_over_the_ceiling_drops_its_oldest_sets_until_it_fits() {
 		let big = || "A".repeat(MAILBOX_BODY_CEILING / 2);
 		let sets = vec![set("2027-w02-react", "2027-01-12T18:00:00Z", big()), set("2027-w01-react", "2027-01-05T18:00:00Z", big())];
-		let index: Value = serde_json::from_slice(&quickfire_index(sets).unwrap()).unwrap();
+		let (body, dropped) = quickfire_index(sets).unwrap();
+		assert_eq!(dropped, 1);
+		let index: Value = serde_json::from_slice(&body).unwrap();
 		let kept: Vec<&Value> = index["sets"].as_array().unwrap().iter().map(|set| &set["set"]).collect();
 		assert_eq!(kept, ["2027-w02-react"], "the newest set is kept");
 	}

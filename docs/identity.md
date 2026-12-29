@@ -1488,7 +1488,7 @@ nowhere is marked as such and belongs to review.
     folder is listed only while a set home has held for the wait has a key
     not archived (`mailbox_repo::quickfire_keys_due`), and not again until a
     walk could find more than the last did
-    (`mailbox::index::KeysWalked`, in memory). The others' words are
+    (`mailbox::pass::KeysWalked`, in memory). The others' words are
     `written_reflection`'s, `drama_prompt`'s and `episode_note`'s in any case
     (invariants 29, 31 and 38). Storing one makes it due no more, so a
     listing would never find it again: the poller records the mailbox's
@@ -2734,7 +2734,8 @@ nowhere is marked as such and belongs to review.
     set's `due`; the latest stands. It is the subject's, read only by them
     (`GET /quickfire-sets/:id/record`, with the ids of the `quickfire` notes
     said for each card, but those set aside), append-only, and deleted only
-    with the account. Each closed set's record, of the 20 newest sets, reaches the subject's own mailbox as
+    with the account. The record of each closed set among the 85 newest (17 weeks of all five
+    topics) reaches the subject's own mailbox as
     `index-quickfire-*` (`mailbox::index::quickfire`) under the same terms
     as `index-rust-*`. Not yet counted by `GET /subjects/me/kept` (#844).
     *Enforced by* `rust_round_repo::quickfire`'s

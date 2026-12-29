@@ -110,7 +110,6 @@
 //! Last, a take whose pickup left the mailbox a day ago with no answer goes
 //! back to `cooking` ([`put_back`], paulgsc/server#1706).
 
-use super::index::KeysWalked;
 use crate::auth::DeletionLock;
 use crate::failure::{self, Failure as Counted, Step};
 use chrono::{DateTime, SecondsFormat, Utc};
@@ -1269,6 +1268,28 @@ async fn answer_asks<T: MailboxTransport>(db: &SqlitePool, archiving: &Archiving
 		}
 	}
 	Ok(())
+}
+
+/// What a whole walk of `quickfire-key` left, so an idle pass does not list
+/// the folder again for keys the mailbox lacks or holds back.
+#[derive(Debug, Default)]
+pub struct KeysWalked {
+	/// Whose keys.
+	pub subject: String,
+	/// The names still due (`mailbox_repo::quickfire_keys_due`).
+	pub left: Vec<String>,
+	/// When the first key too young to take went live: a key can come after
+	/// its set, and so be due before it is old enough.
+	pub young: Option<String>,
+}
+
+impl KeysWalked {
+	/// Whether walking the folder for `subject`'s `due` keys could find one
+	/// the last walk did not, with files live since `cutoff` old enough.
+	#[must_use]
+	pub fn worth_walking(&self, subject: &str, due: &[String], cutoff: &str) -> bool {
+		!due.is_empty() && (self.subject != subject || self.left != due || self.young.as_deref().is_some_and(|since| since <= cutoff))
+	}
 }
 
 /// Archives the files live in the mailbox for their folder's [`days_live`], oldest
@@ -6793,6 +6814,12 @@ mod tests {
 		pass_at(&pool, &fake, "2027-01-18T10:30:00.000Z").await.unwrap();
 		let takes = &puts(&fake)[2]["sets"][0]["cards"][0]["takes"];
 		assert_eq!(takes[1]["take"], serde_json::json!("more"), "and so is a late take");
+
+		sqlx::query("DELETE FROM voice_note WHERE note_id = 'why'").execute(&pool).await.unwrap();
+		pass_at(&pool, &fake, "2027-01-18T10:45:00.000Z").await.unwrap();
+		let takes = &puts(&fake)[3]["sets"][0]["cards"][0]["takes"];
+		assert_eq!(takes.as_array().unwrap().len(), 1, "a take deleted from My data is listed no more: {takes}");
+		assert_eq!(takes[0]["take"], serde_json::json!("more"));
 	}
 
 	/// A set (`2026-w20-react`) home kept in `brief` at `kept_at`, and its key,
