@@ -6822,6 +6822,73 @@ mod tests {
 		assert_eq!(takes[0]["take"], serde_json::json!("more"));
 	}
 
+	/// The index reaches back seventeen weeks of every topic and no further,
+	/// and one that would be over the mailbox's ceiling leaves out its oldest
+	/// sets and says so once, with the pass that puts it.
+	#[tokio::test]
+	async fn the_quickfire_index_reaches_seventeen_weeks_and_says_what_a_full_one_leaves_out() {
+		let (captured, _guard) = crate::privacy::capture();
+		let (pool, fake) = (pool().await, Fake::default());
+		let sets = |fake: &Fake| -> Vec<String> {
+			let body = {
+				let puts = fake.indexes.lock().unwrap();
+				puts.iter().rfind(|(name, _)| name.starts_with("index-quickfire-")).unwrap().1.clone()
+			};
+			assert!(body.len() <= super::MAILBOX_BODY_CEILING);
+			let index: serde_json::Value = serde_json::from_str(&body).unwrap();
+			index["sets"].as_array().unwrap().iter().map(|set| set["set"].as_str().unwrap().to_owned()).collect()
+		};
+		let told = || captured.lines().iter().filter(|line| line.contains("its oldest sets were left out")).count();
+		let mut conn = pool.acquire().await.unwrap();
+		for week in 2..20 {
+			for (topic, seq) in rust_round_repo::quickfire::TOPICS.iter().zip(week * 10..) {
+				let id = [if week < 10 { "2027-w0" } else { "2027-w" }, &week.to_string(), "-", topic].concat();
+				let mut body = crate::handlers::quickfire_sets::tests::set_body(&id);
+				if *topic == "decisions" {
+					// Its cards are decisions alone.
+					body["cards"].as_array_mut().unwrap().remove(0);
+					body["cards"][0]["id"] = serde_json::json!("q1");
+				}
+				let body = body.to_string();
+				let item = super::ItemIn {
+					folder: "brief",
+					name: &rust_round_repo::quickfire::mailbox_name(&id),
+					seq,
+					sha256: &sha(&body),
+					body: body.as_bytes(),
+				};
+				mailbox_repo::keep_item(&mut conn, OWNER, item, "2027-01-11T17:00:00.000Z").await.unwrap();
+			}
+		}
+		drop(conn);
+		pass_at(&pool, &fake, "2027-06-01T17:00:00.000Z").await.unwrap();
+		let whole = sets(&fake);
+		assert_eq!(whole.len(), 85, "eighteen weeks are held, and all are closed");
+		assert!(!whole.iter().any(|set| set.starts_with("2027-w02")), "the eighteenth back is not there");
+		assert_eq!(whole.iter().filter(|set| set.starts_with("2027-w03")).count(), 5);
+		assert_eq!(told(), 0);
+
+		// Late picks on two sets, each under the ceiling and the two over it: the
+		// index stops short of the older one.
+		sqlx::query(
+			"WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 7000)
+			 INSERT INTO quickfire_pick (subject_id, set_id, card, choice, at, received_at)
+			 SELECT ?1, week.column1, 'q1', 'A', strftime('%Y-%m-%dT%H:%M:%S.000Z', '2027-05-20', '+' || i || ' seconds'), '2027-05-30T00:00:00.000Z'
+			 FROM n CROSS JOIN (VALUES ('2027-w19-react'), ('2027-w10-react')) AS week",
+		)
+		.bind(OWNER)
+		.execute(&pool)
+		.await
+		.unwrap();
+		pass_at(&pool, &fake, "2027-06-01T18:00:00.000Z").await.unwrap();
+		let cut = sets(&fake);
+		let older = whole.iter().position(|set| set == "2027-w10-react").unwrap();
+		assert_eq!(cut, whole[..older], "the newest stay, as many as fit");
+		assert_eq!(told(), 1);
+		pass_at(&pool, &fake, "2027-06-01T19:00:00.000Z").await.unwrap();
+		assert_eq!(told(), 1, "nothing moved, so nothing is put or said");
+	}
+
 	/// A set (`2026-w20-react`) home kept in `brief` at `kept_at`, and its key,
 	/// live in the mailbox since then unless `keyless`.
 	async fn set_with_key(pool: &SqlitePool, vault: &Vault, seq: i64, id: &str, kept_at: &str, keyless: bool) {

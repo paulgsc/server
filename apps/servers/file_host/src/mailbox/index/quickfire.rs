@@ -22,7 +22,7 @@
 //! **Bounded per pass:** one read of the newest [`NEWEST_SETS`] sets off the
 //! key's range, and per closed set its picks and its takes, each a keyed
 //! range. It writes nothing. A body over the mailbox's ceiling drops its
-//! oldest sets until it fits, and once the mailbox has taken it the log says
+//! oldest sets until it fits, and the pass whose index the mailbox takes logs
 //! how many. So a pick or a take that comes after a set has left the newest is
 //! in its record and not here, and one made after the mailbox has archived the
 //! set's key can't be marked.
@@ -200,8 +200,8 @@ mod tests {
 		assert_eq!(kept, ["2027-w02-react"], "the newest set is kept");
 	}
 
-	/// Sets left out are said once, with the put that left them out: not when
-	/// none were, and not while the mailbox has not taken the index.
+	/// Sets left out are said with the put that left them out: not when none
+	/// were, and not while the mailbox has not taken the index.
 	#[test]
 	fn sets_left_out_are_said_only_of_an_index_the_mailbox_took() {
 		for (dropped, answers, said) in [
