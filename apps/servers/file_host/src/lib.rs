@@ -67,8 +67,10 @@ pub(crate) mod transcribe;
 pub(crate) mod unanswered;
 pub mod utils;
 pub mod websocket;
+pub(crate) mod write_order;
 
 /// Base path all versioned HTTP routers are nested under in `main.rs`.
+///
 /// `/health` is the deliberate exception: it stays unversioned so load
 /// balancers and orchestrators don't need to track API version bumps.
 pub const API_V1_BASE_PATH: &str = "/api/v1";

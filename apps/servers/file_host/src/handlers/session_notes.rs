@@ -7,6 +7,11 @@
 //! why, and a changed note at its last revision is a `409`. Neither writes
 //! anything, so the phone keeps what home did not take.
 //!
+//! **A phone's late write.** A numbered write that arrives after a newer one
+//! is a `412`, and a number that isn't one a `422` (`crate::write_order`). So
+//! each handler here that writes does all of it in one `BEGIN IMMEDIATE`
+//! transaction.
+//!
 //! **The deletion hold.** Each handler takes a [`Paired`] first and keeps its
 //! subject until it returns, so a write holds off `DELETE /auth/account`
 //! (docs/identity.md, invariant 9).
@@ -300,7 +305,7 @@ mod tests {
 	/// The files that name the table, the crate or these modules, and how
 	/// often: the crate as often as it likes, each other exactly so. A new
 	/// reader names one of them once more, wherever it is.
-	const NAMED: [(&str, Option<usize>); 11] = [
+	const NAMED: [(&str, Option<usize>); 12] = [
 		("crates/db/session_note/src/lib.rs", None),
 		("crates/db/session_note/src/tests.rs", None),
 		// These handlers, their tests left out, and their routes.
@@ -316,6 +321,9 @@ mod tests {
 		("apps/servers/file_host/src/storage.rs", Some(1)),
 		("apps/servers/file_host/src/subject.rs", Some(1)),
 		("apps/servers/file_host/src/handlers/auth.rs", Some(1)),
+		// A test's own notes, put and read back through these routes: that one
+		// arriving late never stands (`crate::write_order`).
+		("apps/servers/file_host/src/write_order/tests.rs", Some(3)),
 	];
 	const THIS: &str = "apps/servers/file_host/src/handlers/session_notes.rs";
 

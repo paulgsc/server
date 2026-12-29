@@ -96,6 +96,12 @@ pub enum FileHostError {
 		details: HashMap<Cow<'static, str>, Vec<Cow<'static, str>>>,
 	},
 
+	// A phone's numbered write that is no newer than one home has already
+	// taken in from it (`crate::write_order`). The phone sends what its record
+	// holds now, under a number above `highest`.
+	#[error("a newer write of this phone's was taken in before this one")]
+	LateWrite(crate::write_order::Highest),
+
 	// ---- transparent from-conversions ----
 	#[error("serialization error: {0}")]
 	NonSerializableData(#[from] serde_json::Error),
@@ -224,6 +230,9 @@ struct ErrorBody {
 #[derive(serde::Serialize)]
 struct ErrorEnvelope {
 	error: ErrorBody,
+	/// Beside a `late_write`: the highest number home has from that phone.
+	#[serde(skip_serializing_if = "Option::is_none")]
+	highest: Option<u64>,
 }
 
 impl FileHostError {
@@ -234,6 +243,7 @@ impl FileHostError {
 			Self::Forbidden | Self::SignupClosed | Self::InvalidData | Self::InvalidEncodedDate(_) => StatusCode::FORBIDDEN,
 			Self::NotFound => StatusCode::NOT_FOUND,
 			Self::Conflict(_) | Self::ConflictNaming { .. } | Self::DeletedForGood => StatusCode::CONFLICT,
+			Self::LateWrite(_) => StatusCode::PRECONDITION_FAILED,
 			Self::InvalidMimeType(_) | Self::MaxRecordLimitExceeded | Self::IntegerConversionError(_) | Self::UnexpectedSinglePair => StatusCode::BAD_REQUEST,
 			Self::ServiceOverloaded | Self::Busy(_) | Self::FeatureNotConfigured(_) => StatusCode::SERVICE_UNAVAILABLE,
 			Self::Cache(e) => match e {
@@ -266,6 +276,7 @@ impl FileHostError {
 			Self::UnprocessableEntity { .. } => "unprocessable_entity",
 			Self::MaxRecordLimitExceeded => "max_record_limit_exceeded",
 			Self::Conflict(_) | Self::ConflictNaming { .. } => "conflict",
+			Self::LateWrite(_) => "late_write",
 			Self::NonSerializableData(_) => "serialization_error",
 			Self::IntegerConversionError(_) => "integer_conversion_error",
 			Self::ResponseBuildError(_) => "response_build_error",
@@ -303,6 +314,7 @@ impl FileHostError {
 			Self::IntegerConversionError(_) => "integer out of range",
 			Self::UnexpectedSinglePair => "expected exactly one key-value pair",
 			Self::Conflict(reason) | Self::ConflictNaming { reason, .. } => reason,
+			Self::LateWrite(_) => "a newer write of this phone's was taken in before this one",
 			Self::ServiceOverloaded => "service temporarily overloaded",
 			Self::Busy(_) => "home is busy; ask again after Retry-After",
 			Self::FeatureNotConfigured(_) => "feature not configured on this deployment",
@@ -373,8 +385,10 @@ impl IntoResponse for FileHostError {
 		let message = this.message();
 		let is_unauthorized = matches!(&this, Self::Unauthorized);
 		let is_busy = matches!(&this, Self::Busy(_));
-		// Only `UnprocessableEntity` and `ConflictNaming` carry details; every
-		// other variant's answer is its `code` and `message` alone.
+		let highest = if let Self::LateWrite(highest) = &this { Some(highest.0) } else { None };
+		// Only `UnprocessableEntity` and `ConflictNaming` carry details, and
+		// `LateWrite` its number; every other variant's answer is its `code`
+		// and `message` alone.
 		let details = if let Self::UnprocessableEntity { errors } | Self::ConflictNaming { details: errors, .. } = this {
 			Some(errors)
 		} else {
@@ -385,6 +399,7 @@ impl IntoResponse for FileHostError {
 			status,
 			Json(ErrorEnvelope {
 				error: ErrorBody { code, message, details },
+				highest,
 			}),
 		)
 			.into_response();

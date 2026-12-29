@@ -32,7 +32,7 @@ use crate::auth::AuthContext;
 use crate::handlers::ideas as handlers;
 use crate::routes::cors::allowlisted_cors_with_credentials;
 use crate::routes::table::{Module, RouteTable};
-use crate::Config;
+use crate::{write_order, Config};
 use axum::{
 	extract::FromRef,
 	http::{
@@ -61,13 +61,13 @@ where
 		.put("/idea-lists/keywords/:name", handlers::put_keyword)
 		.delete("/idea-lists/keywords/:name", handlers::delete_keyword);
 
-	Module::versioned("ideas", table).with_cors(cors)
+	Module::versioned("ideas", table).with_cors(cors).numbered()
 }
 
 fn cors(config: &Config) -> CorsLayer {
 	allowlisted_cors_with_credentials(
 		config,
 		vec![Method::GET, Method::PUT, Method::DELETE, Method::OPTIONS],
-		vec![CONTENT_TYPE, ACCEPT, AUTHORIZATION],
+		vec![CONTENT_TYPE, ACCEPT, AUTHORIZATION, write_order::HEADER],
 	)
 }
