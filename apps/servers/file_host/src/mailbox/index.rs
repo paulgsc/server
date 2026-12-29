@@ -899,7 +899,7 @@ pub struct LastIndexes {
 	pub outcomes_recorded: AtomicBool,
 	/// What the last whole walk of the Quickfire keys' folder left
 	/// (`pass::archive_old`, paulgsc/some-ui#4472).
-	pub keys_walked: Mutex<KeysWalked>,
+	pub keys_walked: tokio::sync::Mutex<KeysWalked>,
 }
 
 /// What a whole walk of `quickfire-key` left, so an idle pass does not list

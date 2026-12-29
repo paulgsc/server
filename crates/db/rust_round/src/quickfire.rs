@@ -194,10 +194,13 @@ impl Card {
 	}
 }
 
-/// Monday 00:00 and Sunday 23:59 of the ISO week `week`, the owner's time.
+/// Monday 00:00 and Sunday 23:59 of the ISO week `week` ([`is_week_id`]), the owner's time.
 fn week_window(week: &str) -> Option<(DateTime<Tz>, DateTime<Tz>)> {
 	let (year, number) = week.split_once("-w")?;
-	let monday = NaiveDate::from_isoywd_opt(year.parse().ok()?, number.parse().ok()?, Weekday::Mon)?;
+	// Digits alone, as `is_week_id` holds them: four and two, so no sum overflows.
+	let year = year.bytes().fold(0_i32, |n, digit| n * 10 + i32::from(digit - b'0'));
+	let number = number.bytes().fold(0_u32, |n, digit| n * 10 + u32::from(digit - b'0'));
+	let monday = NaiveDate::from_isoywd_opt(year, number, Weekday::Mon)?;
 	let sunday = monday.checked_add_days(Days::new(6))?;
 	let at = |day: NaiveDate, time: NaiveTime| Los_Angeles.from_local_datetime(&day.and_time(time)).single();
 	Some((at(monday, NaiveTime::MIN)?, at(sunday, NaiveTime::from_hms_opt(23, 59, 0)?)?))
@@ -256,7 +259,11 @@ pub fn read(body: &[u8]) -> Result<Set, Vec<Problem>> {
 	// Read from the bytes, which refuses an unknown field and one given
 	// twice, then held to what was read: a list serde takes for an object, or
 	// a `null` it takes for a field left out, is not what the format writes.
-	let set: Written = serde_json::from_slice(body).map_err(|_| shape())?;
+	// serde's own words can quote the body, so they are not passed on.
+	let set: Written = match serde_json::from_slice(body) {
+		Ok(set) => set,
+		Err(_quotes_the_body) => return Err(shape()),
+	};
 	let whole = serde_json::from_slice::<Value>(body).is_ok_and(|value| serde_json::to_value(&set).is_ok_and(|read| read == value));
 	if !whole {
 		return Err(shape());
@@ -351,7 +358,10 @@ struct Chosen {
 pub fn read_pick(body: &[u8], set: &Set, (card, at): (&str, &str), now: &str) -> Result<Pick, Vec<Problem>> {
 	json_object(body, PICK_CEILING, "is larger than a pick may be")?;
 	// From the bytes, so a `choice` given twice is refused.
-	let Chosen { choice } = serde_json::from_slice(body).map_err(|_| vec![(String::from("body"), "must be a pick: choice, and nothing else")])?;
+	let choice = match serde_json::from_slice(body) {
+		Ok(Chosen { choice }) => choice,
+		Err(_quotes_the_body) => return Err(vec![(String::from("body"), "must be a pick: choice, and nothing else")]),
+	};
 	let mut problems: Vec<Problem> = Vec::new();
 	match set.cards.iter().find(|each| each.id == card) {
 		None => problems.push((String::from("card"), "is not one the set has")),

@@ -123,7 +123,6 @@ use sha2::{Digest, Sha256};
 use sqlx::SqlitePool;
 use std::fmt;
 use std::sync::atomic::Ordering;
-use std::sync::{Mutex, PoisonError};
 
 /// The most files one pass takes from a folder. More waiting are taken by
 /// the next pass.
@@ -1281,7 +1280,7 @@ async fn archive_old<T: MailboxTransport>(
 	archiving: &Archiving<'_, T>,
 	subject: &str,
 	deletion: &DeletionLock,
-	keys_walked: &Mutex<KeysWalked>,
+	keys_walked: &tokio::sync::Mutex<KeysWalked>,
 	now: &(impl Fn() -> String + Sync),
 	outcome: &mut Outcome,
 ) -> Result<(), Failure> {
@@ -1319,9 +1318,11 @@ async fn archive_old<T: MailboxTransport>(
 			let mut conn = db.acquire().await.map_err(Failure::Storage)?;
 			let due = match folder {
 				Folder::Picked => mailbox_repo::picked_due(&mut conn, subject, &cutoff).await,
-				Folder::QuickfireKey => mailbox_repo::quickfire_keys_due(&mut conn, subject, &cutoff)
-					.await
-					.map(|due| walked(keys_walked).worth_walking(subject, &due, &cutoff)),
+				Folder::QuickfireKey => {
+					let walked = keys_walked.lock().await;
+					let due = mailbox_repo::quickfire_keys_due(&mut conn, subject, &cutoff).await;
+					due.map(|due| walked.worth_walking(subject, &due, &cutoff))
+				}
 				_ => mailbox_repo::filed_due(&mut conn, subject, folder.as_str(), &cutoff).await,
 			};
 			if !due.map_err(storage)? {
@@ -1331,7 +1332,7 @@ async fn archive_old<T: MailboxTransport>(
 		// Forgotten as the walk starts, so one that breaks off is made again,
 		// whatever an earlier one left.
 		if matches!(folder, Folder::QuickfireKey) {
-			*walked(keys_walked) = KeysWalked::default();
+			*keys_walked.lock().await = KeysWalked::default();
 		}
 		// Paged, so files that stay live at the head (each counted below)
 		// never hold back the old ones behind them.
@@ -1368,7 +1369,7 @@ async fn archive_old<T: MailboxTransport>(
 		if let (Some(young), Folder::QuickfireKey) = (ended, folder) {
 			let mut conn = db.acquire().await.map_err(Failure::Storage)?;
 			let left = mailbox_repo::quickfire_keys_due(&mut conn, subject, &cutoff).await.map_err(storage)?;
-			*walked(keys_walked) = KeysWalked {
+			*keys_walked.lock().await = KeysWalked {
 				subject: subject.to_owned(),
 				left,
 				young,
@@ -1376,11 +1377,6 @@ async fn archive_old<T: MailboxTransport>(
 		}
 	}
 	Ok(())
-}
-
-/// What `quickfire-key`'s last whole walk left.
-fn walked(keys: &Mutex<KeysWalked>) -> std::sync::MutexGuard<'_, KeysWalked> {
-	keys.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 /// Archives one old file: what came of it, or `None` when the subject has no

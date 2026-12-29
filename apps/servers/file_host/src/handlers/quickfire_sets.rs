@@ -17,7 +17,7 @@
 //! under its subject, and no body, choice or path reaches a log line
 //! (docs/identity.md invariants 6, 9 and 28).
 
-use crate::handlers::rust_rounds::{mailbox_failure, now, tagged, unreadable, WeekEntry};
+use crate::handlers::rust_rounds::{mailbox_failure, now, tagged, WeekEntry};
 use crate::handlers::rust_week_record::{change_word, refused};
 use crate::subject::Paired;
 use crate::FileHostError;
@@ -102,13 +102,20 @@ pub(crate) struct TakeSaid {
 /// mailbox pass keeps no other, so this is one a build from before Quickfire
 /// kept as a plain file: a good one it kept reads here like any.
 pub(crate) fn reads_as_named(id: &str, body: &[u8]) -> Option<Set> {
-	let set = quickfire::read(body).ok().filter(|set| set.id == id);
-	if set.is_none() {
-		// Not an error: nothing can replace the file, so it would say so on
-		// every read of it, and each `error!` counts against the alert.
-		tracing::warn!(kind = "unreadable", "a file held under a Quickfire set's name is not that set; left out");
+	// Not an error: nothing can replace the file, so it would say so on every
+	// read of it, and each `error!` counts against the alert. The problems are
+	// home's own words for each field, never the set's.
+	match quickfire::read(body) {
+		Ok(set) if set.id == id => Some(set),
+		Ok(_) => {
+			tracing::warn!(kind = "misnamed", "a file held under a Quickfire set's name is another set; left out");
+			None
+		}
+		Err(problems) => {
+			tracing::warn!(kind = "unreadable", ?problems, "a file held under a Quickfire set's name is no set; left out");
+			None
+		}
 	}
-	set
 }
 
 /// The set `id` under `subject`, with its file, or a `404`.
@@ -163,12 +170,11 @@ pub(crate) async fn list_sets(paired: Paired, State(db): State<SqlitePool>) -> R
 pub(crate) async fn get_set(paired: Paired, State(db): State<SqlitePool>, headers: HeaderMap, Path(id): Path<String>) -> Result<Response, FileHostError> {
 	let mut conn = db.acquire().await?;
 	let (set, held) = held_set(&mut conn, paired.subject.as_str(), &id).await?;
-	let text = String::from_utf8(held.body).map_err(|_| unreadable())?;
 	let held = HeldSet {
 		id: set.id,
 		sha256: held.sha256,
 		received_at: held.pulled_at,
-		set: RawValue::from_string(text).map_err(|_| unreadable())?,
+		set: serde_json::from_slice(&held.body)?,
 	};
 	// Disallowed for tracing; this is the response body itself, hashed for
 	// its tag.
@@ -350,7 +356,8 @@ pub(crate) mod tests {
 		let status = response.status();
 		let etag = response.headers().get(ETAG).map(|value| value.to_str().unwrap().to_owned());
 		let bytes = axum::body::to_bytes(response.into_body(), usize::MAX).await.unwrap();
-		(status, etag, serde_json::from_slice(&bytes).unwrap_or(Value::Null))
+		let body = if bytes.is_empty() { Value::Null } else { serde_json::from_slice(&bytes).unwrap() };
+		(status, etag, body)
 	}
 
 	/// The set `id`: a knowledge card of four choices, then a decision, its

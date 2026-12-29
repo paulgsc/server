@@ -58,31 +58,30 @@ struct QuickfireIndex<'a> {
 
 /// The latest of each set's `due` and of when home took its picks, as UTC to
 /// the millisecond.
-fn as_of(sets: &[SetRecord]) -> Option<String> {
-	sets
-		.iter()
-		.flat_map(|set| {
-			let picks = set.cards.iter().flat_map(|card| &card.picks);
-			std::iter::once(set.due.as_str()).chain(picks.map(|pick| pick.received_at.as_str()))
-		})
-		.filter_map(|at| chrono::DateTime::parse_from_rfc3339(at).ok())
-		.max()
-		.map(|at| at.with_timezone(&chrono::Utc).to_rfc3339_opts(chrono::SecondsFormat::Millis, true))
+fn as_of(sets: &[SetRecord]) -> Result<Option<String>, chrono::ParseError> {
+	let mut latest = None;
+	for set in sets {
+		let picks = set.cards.iter().flat_map(|card| &card.picks);
+		for at in std::iter::once(set.due.as_str()).chain(picks.map(|pick| pick.received_at.as_str())) {
+			latest = latest.max(Some(chrono::DateTime::parse_from_rfc3339(at)?));
+		}
+	}
+	Ok(latest.map(|at| at.with_timezone(&chrono::Utc).to_rfc3339_opts(chrono::SecondsFormat::Millis, true)))
 }
 
 /// The index's bytes for `sets` (newest first): every set while they fit
 /// under the mailbox's ceiling, else without the oldest until they do or one
 /// is left.
-fn quickfire_index(mut sets: Vec<SetRecord>) -> Result<Vec<u8>, serde_json::Error> {
+fn quickfire_index(mut sets: Vec<SetRecord>) -> Result<Vec<u8>, sqlx::Error> {
 	loop {
 		let index = QuickfireIndex {
 			schema: INDEX_SCHEMA,
 			routine: QUICKFIRE,
-			as_of: as_of(&sets),
+			as_of: as_of(&sets).map_err(|err| sqlx::Error::Decode(Box::new(err)))?,
 			sets: &sets,
 		};
 		let mut body = Vec::new();
-		serde_json::to_writer(&mut body, &index)?;
+		serde_json::to_writer(&mut body, &index).map_err(|err| sqlx::Error::Encode(Box::new(err)))?;
 		if body.len() <= MAILBOX_BODY_CEILING || sets.len() <= 1 {
 			return Ok(body);
 		}
@@ -120,7 +119,7 @@ pub(in crate::mailbox) async fn put_quickfire_index<T: MailboxTransport>(
 		last.nothing_to_count();
 		return Ok(());
 	}
-	let body = quickfire_index(sets).map_err(|err| Failure::Storage(sqlx::Error::Encode(Box::new(err))))?;
+	let body = quickfire_index(sets).map_err(Failure::Storage)?;
 	let marker = hex::encode(Sha256::digest(&body));
 	if last.holds(subject, Some(&marker), |_| true) {
 		return Ok(());
