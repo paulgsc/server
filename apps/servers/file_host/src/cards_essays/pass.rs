@@ -2522,7 +2522,8 @@ mod tests {
 	/// tidy: an owner's own goes, since no list shows it and the later one
 	/// takes its place. A public one's is kept, until a take it plays is
 	/// deleted (docs/identity.md, rule (c)); one that plays no deleted take
-	/// stays for good. Each on its own drive, days after as well.
+	/// stays for good. The later ones
+	/// are not touched.
 	#[tokio::test]
 	async fn no_superseded_essays_video_outlives_a_deleted_take_and_an_owners_goes_at_once() {
 		let (pool, dir) = (pool().await, tempfile::tempdir().unwrap());
@@ -2563,6 +2564,9 @@ mod tests {
 		stand(&mine, own, Stage::Made);
 		tidy(&pool, &mine, NOW).await.unwrap();
 		assert_eq!((made(own), made(kept)), (false, true));
+		for key in ["week-20270118160000000-2027-01-18", later[0], later[1]] {
+			assert!(mine.essays.join(String::from(key) + ".json").exists(), "{key} is still the worker's to make");
+		}
 	}
 
 	/// Superseding lets go of what was never made: a video a superseded public

@@ -494,7 +494,8 @@ pub async fn withdrawn_keys(conn: &mut SqliteConnection) -> Result<Vec<String>, 
 }
 
 /// The essays superseded by a later essay of their slug, by key: the tidy
-/// keeps a video one of them has after all (`cards_essays::pass::tidy`).
+/// keeps a video a public one of them has after all, while no take it plays
+/// is deleted (`cards_essays::pass::tidy`).
 ///
 /// # Errors
 /// A storage failure.
