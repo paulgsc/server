@@ -3963,7 +3963,7 @@ the way `CLAUDE.md`'s "Drift is loud" asks.
     and archived like every file of its folder and read by nothing at home. It
     rings as every file of `run` does, one for each 25 messages, which hints at
     how much mail came. It is not counted among the files kept, and neither is
-    reading it, since its size goes up with each message
+    reading it or putting it back, since its size goes up with each message
     (`mailbox_kit::Request::tells_of_mail`). *Enforced by* `mail_watch`'s
     `the_gauges_are_whole_and_count_no_message` (every gauge and label there is,
     the same for one message as for twenty) and
