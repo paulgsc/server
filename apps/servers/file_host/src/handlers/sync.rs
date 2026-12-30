@@ -69,7 +69,9 @@ impl Collection for Jobs {
 			Ok((change, event)) => Ok(Outcome::Written(change.as_str(), serde_json::value::to_raw_value(&event)?)),
 			Err(JobsError::Invalid(problems)) => Ok(Outcome::Refused(problems)),
 			Err(JobsError::Rewritten) => Ok(Outcome::Conflict(REWRITTEN)),
-			Err(JobsError::Unreadable) => Err(FileHostError::OperationError("a stored Jobs event does not read back".to_owned())),
+			// Home can't tell whether it is this one: that item's conflict, and
+			// the rest of the batch goes on.
+			Err(JobsError::Unreadable) => Ok(Outcome::Conflict(jobs_repo::UNREADABLE)),
 			Err(JobsError::Storage(err)) => Err(FileHostError::Sqlite(err)),
 		}
 	}
@@ -385,6 +387,25 @@ mod tests {
 		let (status, b_wrote) = call(&app, Method::POST, "/sync/jobs/batch", &b, &json!({ "items": [] }).to_string()).await;
 		assert_eq!((status, b_wrote), (StatusCode::OK, json!({ "results": [] })));
 		assert_eq!(call(&app, Method::POST, "/sync/mood/batch", &a, &batch.to_string()).await.0, StatusCode::NOT_FOUND);
+	}
+
+	/// An id home holds an event under that it can't read, after a rollback,
+	/// is that item's conflict: the rest of the batch is kept.
+	#[tokio::test]
+	async fn an_id_home_cannot_read_fails_only_its_own_item() {
+		let state = state().await;
+		let a = phone(&state, A).await;
+		sqlx::query("INSERT INTO jobs_event (subject_id, event_id, at, body, written_at) VALUES (?1, 'e2', 'then', '{\"type\":\"of-a-new-kind\"}', 'then')")
+			.bind(A)
+			.execute(&state.pool)
+			.await
+			.unwrap();
+		let app = app(state);
+		let items: Vec<Value> = ["e1", "e2", "e3"].iter().map(|id| json!({ "id": id, "body": event(id) })).collect();
+		let (status, written) = call(&app, Method::POST, "/sync/jobs/batch", &a, &json!({ "items": items }).to_string()).await;
+		assert_eq!(status, StatusCode::OK, "{written}");
+		let statuses: Vec<i64> = written["results"].as_array().unwrap().iter().map(|r| r["status"].as_i64().unwrap()).collect();
+		assert_eq!(statuses, [200, 409, 200]);
 	}
 
 	#[tokio::test]

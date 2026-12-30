@@ -213,12 +213,19 @@ says what holds it, or **Planned** with its issue where nothing does yet.
    stays held (nothing rewrites `mailbox_item`), so it is counted once, as
    `read_body`, when it is kept, and so is a mock interview's week (#1178),
    since neither is then owed an essay, and the once-per-process sweep that meets it
-   again counts nothing. So is a run record of a routine home does not know
-   (`mailbox_repo::Routine`), which no one is served. The bound there: weeks kept before #1198 were never
-   counted, since process memory cannot tell the first boot after a deploy
+   again counts nothing. A run record of a routine home does not know
+   (`mailbox_repo::Routine`), which no one is served, is counted once the
+   same way. The bound there: weeks kept before #1198 were never counted, since process memory cannot tell the first boot after a deploy
    from any other restart, and a record of it would be a new store
-   (the coordinator's call on #1201, 2026-11-24). The owner's choice on #1201 (2026-11-24): a gauge, not a
-   counted-once table. The deploy's gauge sweep (`metrics::deploy`) holds
+   (the coordinator's call on #1201, 2026-11-24). One such condition is an
+   exception, counted again by each process: events of the owner's Jobs
+   record that another build wrote and this one can't read, as after a
+   rollback (`jobs_record_unread`, one count however many there are). Only a
+   build that reads them fixes it, and each boot of one that doesn't is worth
+   telling. So that alert clearing never means it is fixed: `unread` in
+   `GET /jobs` names those events until home can read them. A Report week
+   lost to such an event (`week_unread`) is counted once more by a restart
+   before the next week ends. The owner's choice on #1201 (2026-11-24): a gauge, not a counted-once table. The deploy's gauge sweep (`metrics::deploy`) holds
    home's deploy record or marker open while it can't be read
    (`home-deploy`'s `read_state`/`read_marker`, #1208), and logs it when it
    turns unreadable, not on every tick. Held by `failure`'s, the mailbox

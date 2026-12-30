@@ -897,6 +897,9 @@ pub struct LastIndexes {
 	/// (`pass::record_waiting_outcomes`, paulgsc/some-ui#3789): once per
 	/// process, `ITEMS_PER_PASS` a pass until none is left to record.
 	pub outcomes_recorded: AtomicBool,
+	/// Whether this process has said that the Jobs record holds events it
+	/// can't read (`pass::say_unread`): once, as no event it takes is one.
+	pub unread_said: AtomicBool,
 	/// What the last whole walk of the Quickfire keys' folder left
 	/// (`pass::archive_old`, paulgsc/some-ui#4472).
 	pub keys_walked: tokio::sync::Mutex<super::pass::KeysWalked>,

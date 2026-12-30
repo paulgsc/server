@@ -42,7 +42,7 @@ use axum::{
 	Json,
 };
 use chrono::{NaiveDate, SecondsFormat, Utc};
-use jobs_repo::{Event, JobsError, Record, REWRITTEN};
+use jobs_repo::{Event, JobsError, Record, REWRITTEN, UNREADABLE};
 use serde::{Deserialize, Serialize};
 use serde_json::{value::RawValue, Value};
 use sha2::{Digest as _, Sha256};
@@ -68,7 +68,7 @@ fn refusal(err: JobsError) -> FileHostError {
 	match err {
 		JobsError::Invalid(problems) => FileHostError::unprocessable_entity(problems),
 		JobsError::Rewritten => FileHostError::Conflict(REWRITTEN),
-		JobsError::Unreadable => FileHostError::OperationError("a stored Jobs event does not read back".to_owned()),
+		JobsError::Unreadable => FileHostError::Conflict(UNREADABLE),
 		JobsError::Storage(err) => FileHostError::Sqlite(err),
 	}
 }
@@ -85,7 +85,8 @@ pub(crate) struct RecordQuery {
 
 /// `GET /jobs`, or `GET /jobs?source=mail` for what home recorded from the
 /// owner's mail alone (applications, outcomes and replies waiting on them),
-/// in the same shape.
+/// in the same shape. An event this build of home can't read is left out,
+/// and `unread` names it by its id: with any, the record is not whole.
 ///
 /// # Errors
 /// 400 for any other query, 401 without a session, and 500 for a storage
@@ -99,7 +100,7 @@ pub(crate) async fn get_record(subject: SubjectId, State(db): State<SqlitePool>,
 		None => jobs_repo::record(&mut conn, subject.as_str()).await,
 	}
 	.map(Json)
-	.map_err(refusal)
+	.map_err(FileHostError::Sqlite)
 }
 
 /// `PUT /jobs/events/:id`, the request body being the event itself.
@@ -108,7 +109,8 @@ pub(crate) async fn get_record(subject: SubjectId, State(db): State<SqlitePool>,
 ///
 /// # Errors
 /// 401 without a session, 403 from an untrusted origin, 422 naming each
-/// refused field, 409 for a different event under a held id, and 500 for a
+/// refused field, 409 for a different event under a held id, or one this
+/// build can't read, and 500 for a
 /// storage failure.
 #[axum::debug_handler(state = crate::AppState)]
 #[instrument(name = "jobs_event_put", skip_all, fields(otel.kind = "server"))]
@@ -697,14 +699,14 @@ mod tests {
 
 		assert_eq!(
 			call(&app, Method::GET, "/jobs", Some(&phone), &Value::Null).await,
-			(StatusCode::OK, json!({ "events": [] }))
+			(StatusCode::OK, json!({ "events": [], "unread": [] }))
 		);
 		assert_eq!(
 			call(&app, Method::PUT, "/jobs/events/e1", Some(&phone), &passed("e1")).await,
 			(StatusCode::OK, json!({ "change": "added", "event": passed("e1") }))
 		);
 		assert_eq!(call(&app, Method::PUT, "/jobs/events/e1", Some(&phone), &passed("e1")).await.1["change"], "unchanged");
-		let record = json!({ "events": [passed("e1")] });
+		let record = json!({ "events": [passed("e1")], "unread": [] });
 		assert_eq!(call(&app, Method::GET, "/jobs", Some(&phone), &Value::Null).await, (StatusCode::OK, record.clone()));
 		assert_eq!(call(&app, Method::GET, "/jobs", Some(&browser), &Value::Null).await, (StatusCode::OK, record));
 	}
@@ -734,11 +736,54 @@ mod tests {
 		assert_eq!(call(&app, Method::PUT, "/jobs/events/e1", Some(&phone), &passed("e1")).await.0, StatusCode::OK);
 		assert_eq!(
 			call(&app, Method::GET, "/jobs?source=mail", Some(&phone), &Value::Null).await,
-			(StatusCode::OK, json!({ "events": [mail] }))
+			(StatusCode::OK, json!({ "events": [mail], "unread": [] }))
 		);
 		assert_eq!(call(&app, Method::GET, "/jobs", Some(&phone), &Value::Null).await.1["events"].as_array().unwrap().len(), 2);
 		assert_eq!(call(&app, Method::GET, "/jobs?source=phone", Some(&phone), &Value::Null).await.0, StatusCode::BAD_REQUEST);
 		assert_eq!(call(&app, Method::GET, "/jobs?after=1", Some(&phone), &Value::Null).await.0, StatusCode::BAD_REQUEST);
+	}
+
+	/// After a rollback, the record answers with what this build reads and
+	/// names the rest, and a write under a named id is a 409, never a 500 the
+	/// phone would send again for good, alone or in a batch with others.
+	#[tokio::test]
+	async fn an_event_this_build_cannot_read_is_named_and_stops_no_write() {
+		let state = state().await;
+		let phone = session(&state, A, Carrier::Bearer).await;
+		sqlx::query("INSERT INTO jobs_event (subject_id, event_id, at, body, written_at) VALUES (?1, 'n1', '2026-12-01T10:00:00.000Z', ?2, 'then')")
+			.bind(A)
+			.bind(r#"{"id":"n1","at":"2026-12-01T10:00:00.000Z","type":"of-a-new-kind","source":"mail"}"#)
+			.execute(&state.pool)
+			.await
+			.unwrap();
+		let app = app(state);
+		assert_eq!(call(&app, Method::PUT, "/jobs/events/e1", Some(&phone), &passed("e1")).await.0, StatusCode::OK);
+		assert_eq!(
+			call(&app, Method::GET, "/jobs", Some(&phone), &Value::Null).await,
+			(StatusCode::OK, json!({ "events": [passed("e1")], "unread": ["n1"] }))
+		);
+		assert_eq!(
+			call(&app, Method::GET, "/jobs?source=mail", Some(&phone), &Value::Null).await.1,
+			json!({ "events": [], "unread": ["n1"] })
+		);
+		assert_eq!(call(&app, Method::PUT, "/jobs/events/n1", Some(&phone), &passed("n1")).await.0, StatusCode::CONFLICT);
+	}
+
+	/// A record that can't be read at all is an error, never an empty one the
+	/// phone would take as home's.
+	#[tokio::test]
+	async fn a_storage_failure_is_no_empty_record() {
+		let state = state().await;
+		let phone = session(&state, A, Carrier::Bearer).await;
+		sqlx::query("ALTER TABLE jobs_event RENAME TO gone").execute(&state.pool).await.unwrap();
+		let app = app(state);
+		for path in ["/jobs", "/jobs?source=mail"] {
+			assert_eq!(
+				call(&app, Method::GET, path, Some(&phone), &Value::Null).await.0,
+				StatusCode::INTERNAL_SERVER_ERROR,
+				"{path}"
+			);
+		}
 	}
 
 	/// A write that breaks a rule is a 422 naming each field, a different
@@ -773,12 +818,12 @@ mod tests {
 
 		assert_eq!(
 			call(&app, Method::GET, "/jobs", Some(&b), &Value::Null).await.1,
-			json!({ "events": [] }),
+			json!({ "events": [], "unread": [] }),
 			"B reads none of A's"
 		);
 		assert_eq!(
 			call(&app, Method::GET, "/jobs", Some(&a), &Value::Null).await.1,
-			json!({ "events": [passed("e1")] }),
+			json!({ "events": [passed("e1")], "unread": [] }),
 			"nothing refused was written"
 		);
 	}
@@ -812,7 +857,7 @@ mod tests {
 
 		assert_eq!(
 			call(&app, Method::GET, "/jobs", Some(&a), &Value::Null).await.1,
-			json!({ "events": [undated] }),
+			json!({ "events": [undated], "unread": [] }),
 			"kept as sent, null and all; nothing refused was written"
 		);
 	}

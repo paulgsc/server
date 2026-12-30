@@ -16,6 +16,13 @@
 //!   notes themselves stay on the phone and in the owner's Drive.
 //! - **Per subject, and only per subject.** Every query takes the subject and
 //!   filters on it; nothing reads across subjects.
+//! - **An event this build can't read is said, never dropped.** A rollback
+//!   leaves home holding events a newer build wrote, of a kind or with a
+//!   field this one doesn't know. Reading the record leaves each out and
+//!   names it ([`Record::unread`], [`Window::unread`]), so one never hides
+//!   the rest. Its row is untouched, and a build that reads it serves it. A
+//!   reader that would act on an event's absence (that no answer names a
+//!   reply) asks [`Unread::names`] first, and holds back.
 //! - **One background writer, for what mail said alone.** The callers are
 //!   `file_host`'s `handlers::jobs` (`PUT /api/v1/jobs/events/:id`) and
 //!   `handlers::sync` (`POST /api/v1/sync/jobs/batch`, each event as that
@@ -65,7 +72,8 @@ pub enum JobsError {
 	Invalid(Vec<Problem>),
 	/// The id already holds a different event, which is never replaced.
 	Rewritten,
-	/// A stored body this crate wrote does not read back.
+	/// The id holds an event this build can't read, so whether it is this one
+	/// can't be told: nothing is written.
 	Unreadable,
 	Storage(sqlx::Error),
 }
@@ -81,7 +89,7 @@ impl std::fmt::Display for JobsError {
 				Ok(())
 			}
 			Self::Rewritten => f.write_str(REWRITTEN),
-			Self::Unreadable => f.write_str("a stored Jobs event does not read back"),
+			Self::Unreadable => f.write_str(UNREADABLE),
 			Self::Storage(err) => write!(f, "database error: {err}"),
 		}
 	}
@@ -98,16 +106,57 @@ impl From<sqlx::Error> for JobsError {
 /// What [`JobsError::Rewritten`] says.
 pub const REWRITTEN: &str = "this event id already holds a different event: the Jobs record is append-only";
 
+/// What [`JobsError::Unreadable`] says.
+pub const UNREADABLE: &str = "home holds an event under this id that it can't read now: it is kept as it is";
+
 /// The record as it stands.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Record {
 	/// In the order the phone recorded them: by `at`, then the order they
 	/// reached home, which is the phone's log order (its outbox sends in order).
 	pub events: Vec<Event>,
+	/// The ids of those home holds that this build can't read, in the same
+	/// order: with any, `events` is not the whole record. By id, so a phone
+	/// can tell one it already has from one it lacks.
+	pub unread: Vec<String>,
 }
 
-fn read_body(body: &str) -> Result<Event, JobsError> {
-	serde_json::from_str(body).map_err(|_| JobsError::Unreadable)
+impl Record {
+	/// `rows` as the record, each an event's id and its body.
+	fn read(rows: impl Iterator<Item = (String, String)>) -> Self {
+		let (mut events, mut unread) = (Vec::new(), Vec::new());
+		for (id, body) in rows {
+			match read_body(&body) {
+				Some(event) => events.push(event),
+				None => unread.push(id),
+			}
+		}
+		Self { events, unread }
+	}
+}
+
+/// An event home holds that this build can't read.
+///
+/// No `Debug`, so its body reaches no log.
+pub struct Unread(String);
+
+impl Unread {
+	/// Whether it names the event `id` anywhere: it may answer, take back or
+	/// settle it, which this build can't tell.
+	#[must_use]
+	pub fn names(&self, id: &str) -> bool {
+		// An id is letters, digits, `-` and `_` (`is_event_id`): JSON writes
+		// it as it is, between quotes.
+		self.0.contains(&(String::from("\"") + id + "\""))
+	}
+}
+
+/// `body` as an event, or `None` for one this build can't read.
+fn read_body(body: &str) -> Option<Event> {
+	let Ok(event) = serde_json::from_str(body) else {
+		return None;
+	};
+	Some(event)
 }
 
 /// Who writes an event: what it may say of where it came from.
@@ -155,7 +204,8 @@ impl Writer {
 /// event, held already, is `unchanged` from either), or `outcomeId` for an
 /// answer to an outcome, or a reply waiting on the owner, the record does
 /// not hold,
-/// [`JobsError::Rewritten`] when `id` already holds a different event, and
+/// [`JobsError::Rewritten`] when `id` already holds a different event,
+/// [`JobsError::Unreadable`] when it holds one this build can't read, and
 /// [`JobsError::Storage`] for any `sqlx` failure. A refusal is decided before
 /// anything is written, so a caller that goes on after one (a batch,
 /// `file_host`'s `handlers::sync`) keeps nothing of it.
@@ -165,7 +215,7 @@ pub async fn put_event(conn: &mut SqliteConnection, writer: Writer, subject: &st
 		.fetch_optional(&mut *conn)
 		.await?;
 	if let Some(standing) = standing {
-		return if read_body(&standing)? == event {
+		return if read_body(&standing).ok_or(JobsError::Unreadable)? == event {
 			Ok((Change::Unchanged, event))
 		} else {
 			Err(JobsError::Rewritten)
@@ -199,20 +249,19 @@ pub async fn put_event(conn: &mut SqliteConnection, writer: Writer, subject: &st
 	Ok((Change::Added, event))
 }
 
-/// `subject`'s record as it stands.
+/// `subject`'s record as it stands, and which of its events this build
+/// can't read.
 ///
 /// Unbounded on purpose: it is one person's log, a few dozen events a day at
 /// most, and the phone reads it whole to rebuild its own.
 ///
 /// # Errors
-/// [`JobsError::Unreadable`] for a stored body that does not read back, and
-/// [`JobsError::Storage`] for any `sqlx` failure.
-pub async fn record(conn: &mut SqliteConnection, subject: &str) -> Result<Record, JobsError> {
-	let bodies = sqlx::query_scalar!("SELECT body FROM jobs_event WHERE subject_id = ?1 ORDER BY at, rowid", subject)
+/// Any `sqlx` failure.
+pub async fn record(conn: &mut SqliteConnection, subject: &str) -> Result<Record, sqlx::Error> {
+	let rows = sqlx::query!("SELECT event_id, body FROM jobs_event WHERE subject_id = ?1 ORDER BY at, rowid", subject)
 		.fetch_all(&mut *conn)
 		.await?;
-	let events = bodies.iter().map(|body| read_body(body)).collect::<Result<Vec<Event>, JobsError>>()?;
-	Ok(Record { events })
+	Ok(Record::read(rows.into_iter().map(|row| (row.event_id, row.body))))
 }
 
 /// `subject`'s events from mail, in the order [`record`] serves them.
@@ -225,17 +274,15 @@ pub async fn record(conn: &mut SqliteConnection, subject: &str) -> Result<Record
 /// paulgsc/some-ui#3789).
 ///
 /// # Errors
-/// [`JobsError::Unreadable`] for a stored body that does not read back, and
-/// [`JobsError::Storage`] for any `sqlx` failure.
-pub async fn from_mail(conn: &mut SqliteConnection, subject: &str) -> Result<Record, JobsError> {
-	let bodies = sqlx::query_scalar!(
-		"SELECT body FROM jobs_event WHERE subject_id = ?1 AND json_extract(body, '$.source') = 'mail' ORDER BY at, rowid",
+/// Any `sqlx` failure.
+pub async fn from_mail(conn: &mut SqliteConnection, subject: &str) -> Result<Record, sqlx::Error> {
+	let rows = sqlx::query!(
+		"SELECT event_id, body FROM jobs_event WHERE subject_id = ?1 AND json_extract(body, '$.source') = 'mail' ORDER BY at, rowid",
 		subject
 	)
 	.fetch_all(&mut *conn)
 	.await?;
-	let events = bodies.iter().map(|body| read_body(body)).collect::<Result<Vec<Event>, JobsError>>()?;
-	Ok(Record { events })
+	Ok(Record::read(rows.into_iter().map(|row| (row.event_id, row.body))))
 }
 
 /// An event as home took it in: its id, when home wrote it, and the event.
@@ -247,6 +294,13 @@ pub struct Taken {
 	pub event: Event,
 }
 
+/// What [`since`] read.
+pub struct Window {
+	pub taken: Vec<Taken>,
+	/// Those of the window this build can't read.
+	pub unread: Vec<Unread>,
+}
+
 /// `subject`'s events whose `at` is `from` or later, as `at` is stored
 /// ([`instant`]), in the order [`record`] serves them, each with when home
 /// took it in.
@@ -256,9 +310,8 @@ pub struct Taken {
 /// the owner and the answers to them.
 ///
 /// # Errors
-/// [`JobsError::Unreadable`] for a stored body that does not read back, and
-/// [`JobsError::Storage`] for any `sqlx` failure.
-pub async fn since(conn: &mut SqliteConnection, subject: &str, from: &str) -> Result<Vec<Taken>, JobsError> {
+/// Any `sqlx` failure.
+pub async fn since(conn: &mut SqliteConnection, subject: &str, from: &str) -> Result<Window, sqlx::Error> {
 	let rows = sqlx::query!(
 		"SELECT event_id, written_at, body FROM jobs_event WHERE subject_id = ?1 AND at >= ?2 ORDER BY at, rowid",
 		subject,
@@ -266,21 +319,40 @@ pub async fn since(conn: &mut SqliteConnection, subject: &str, from: &str) -> Re
 	)
 	.fetch_all(&mut *conn)
 	.await?;
-	rows
-		.into_iter()
-		.map(|row| {
-			Ok(Taken {
+	let mut window = Window {
+		taken: Vec::with_capacity(rows.len()),
+		unread: Vec::new(),
+	};
+	for row in rows {
+		match read_body(&row.body) {
+			Some(event) => window.taken.push(Taken {
 				id: row.event_id,
 				written_at: row.written_at,
-				event: read_body(&row.body)?,
-			})
-		})
-		.collect()
+				event,
+			}),
+			None => window.unread.push(Unread(row.body)),
+		}
+	}
+	Ok(window)
 }
 
-/// The friction (1 to 5) of every `debrief` `subject` said between `from`
-/// (included) and `to` (excluded), as `at` is stored, lowest first; a
-/// debrief whose friction went unsaid is not one.
+/// What [`debrief_frictions`] read.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Frictions {
+	/// Each friction said, 1 to 5, lowest first.
+	pub said: Vec<i64>,
+	/// How many debriefs of the window this build can't read: above 0, `said`
+	/// is not all of them.
+	pub unread: usize,
+}
+
+/// The friction (1 to 5) of every `debrief` `subject` said in a window.
+///
+/// Between `from` (included) and `to` (excluded), as `at` is stored; a
+/// debrief whose friction went unsaid is not one, and one this build can't
+/// read is counted apart, never guessed at. A debrief a newer build stored
+/// under another `type` is not seen here at all: whoever adds one says how a
+/// build rolled back past it reads the window.
 ///
 /// The one figure of the record the walkthrough's friction measures read
 /// (paulgsc/some-ui WALK5, the owner's C861: "Applying's median debrief
@@ -289,19 +361,24 @@ pub async fn since(conn: &mut SqliteConnection, subject: &str, from: &str) -> Re
 ///
 /// # Errors
 /// Any `sqlx` failure.
-pub async fn debrief_frictions(conn: &mut SqliteConnection, subject: &str, from: &str, to: &str) -> Result<Vec<i64>, sqlx::Error> {
-	sqlx::query_scalar!(
-		r#"SELECT friction AS "friction!: i64"
-		FROM (SELECT json_extract(body, '$.friction') AS friction FROM jobs_event
-			WHERE subject_id = ?1 AND at >= ?2 AND at < ?3 AND json_extract(body, '$.type') = 'debrief')
-		WHERE friction IS NOT NULL
-		ORDER BY friction"#,
+pub async fn debrief_frictions(conn: &mut SqliteConnection, subject: &str, from: &str, to: &str) -> Result<Frictions, sqlx::Error> {
+	let bodies = sqlx::query_scalar!(
+		"SELECT body FROM jobs_event WHERE subject_id = ?1 AND at >= ?2 AND at < ?3 AND json_extract(body, '$.type') = 'debrief'",
 		subject,
 		from,
 		to
 	)
 	.fetch_all(&mut *conn)
-	.await
+	.await?;
+	let mut frictions = Frictions { said: Vec::new(), unread: 0 };
+	for body in &bodies {
+		match read_body(body) {
+			Some(Event::Debrief { friction, .. }) => frictions.said.extend(friction),
+			_ => frictions.unread += 1,
+		}
+	}
+	frictions.said.sort_unstable();
+	Ok(frictions)
 }
 
 /// Whether `subject`'s record holds an event under `id`.
@@ -360,7 +437,7 @@ pub async fn applied_to(conn: &mut SqliteConnection, subject: &str, fingerprint:
 
 #[cfg(test)]
 mod tests {
-	use super::{put_event, record, Change, JobsError, Writer};
+	use super::{debrief_frictions, from_mail, put_event, record, since, Change, Frictions, JobsError, Writer};
 	use serde_json::{json, Value};
 	use sqlx::{sqlite::SqlitePoolOptions, SqlitePool};
 
@@ -374,6 +451,96 @@ mod tests {
 		let pool = SqlitePoolOptions::new().max_connections(1).connect("sqlite::memory:").await.unwrap();
 		MIGRATOR.run(&pool).await.unwrap();
 		pool
+	}
+
+	/// `body` as a newer build of home would have stored it.
+	async fn from_a_newer_build(pool: &SqlitePool, id: &str, body: &Value) {
+		sqlx::query("INSERT INTO jobs_event (subject_id, event_id, at, body, written_at) VALUES (?1, ?2, ?3, ?4, ?5)")
+			.bind(A)
+			.bind(id)
+			.bind(body["at"].as_str())
+			.bind(body.to_string())
+			.bind(NOW)
+			.execute(pool)
+			.await
+			.unwrap();
+	}
+
+	/// Home rolled back past the build that wrote an event of a new kind, a
+	/// known kind with a new field and one with a new value: each is left out
+	/// and named by its id, the rest is served, and every row stays as it was.
+	#[tokio::test]
+	async fn a_rolled_back_home_serves_what_it_reads_and_names_the_rest() {
+		let pool = pool().await;
+		let mut conn = pool.acquire().await.unwrap();
+		for (id, at) in [("e1", "2026-12-01T10:00:00.000Z"), ("e2", "2026-12-05T10:00:00.000Z")] {
+			put_event(&mut conn, Writer::Phone, A, id, taken(id, at).to_string().as_bytes(), NOW).await.unwrap();
+		}
+		drop(conn);
+		let mut fielded = taken("n1", "2026-12-02T10:00:00.000Z");
+		fielded["mood"] = json!("new");
+		let kind = json!({ "id": "n2", "at": "2026-12-03T10:00:00.000Z", "type": "of-a-new-kind", "outcomeId": "mail-1", "source": "mail" });
+		// What it means for the event it names is not known: any key counts.
+		let named = json!({ "id": "n4", "at": "2026-12-04T11:00:00.000Z", "type": "of-another-kind", "instead": ["mail-3"] });
+		let value = json!({ "id": "n3", "at": "2026-12-04T10:00:00.000Z", "type": "answered", "outcomeId": "mail-2", "answer": "in-a-new-way" });
+		for (id, body) in [("n1", &fielded), ("n2", &kind), ("n3", &value), ("n4", &named)] {
+			from_a_newer_build(&pool, id, body).await;
+		}
+		let rows = || sqlx::query_as::<_, (String, String)>("SELECT event_id, body FROM jobs_event ORDER BY rowid").fetch_all(&pool);
+		let before = rows().await.unwrap();
+
+		let mut conn = pool.acquire().await.unwrap();
+		let whole = record(&mut conn, A).await.unwrap();
+		assert_eq!(whole.events.iter().map(super::Event::id).collect::<Vec<_>>(), ["e1", "e2"]);
+		assert_eq!(serde_json::to_value(&whole).unwrap()["unread"], json!(["n1", "n2", "n3", "n4"]), "and names the rest");
+		let mail = from_mail(&mut conn, A).await.unwrap();
+		assert_eq!((mail.events.len(), mail.unread), (0, vec![String::from("n2")]), "of those from mail, the one");
+		assert!(record(&mut conn, B).await.unwrap().unread.is_empty(), "another's record is whole");
+
+		let window = since(&mut conn, A, "2026-12-03T00:00:00.000Z").await.unwrap();
+		assert_eq!((window.taken.len(), window.unread.len()), (1, 3));
+		for (id, named) in [("mail-1", true), ("mail-2", true), ("mail-", false), ("ail-1", false), ("mail-3", true), ("mail-4", false)] {
+			assert_eq!(window.unread.iter().any(|unread| unread.names(id)), named, "{id}");
+		}
+
+		// What it holds is never written over, whatever is sent under its id.
+		let over = put_event(&mut conn, Writer::Phone, A, "n1", taken("n1", "2026-12-02T10:00:00.000Z").to_string().as_bytes(), NOW).await;
+		assert!(matches!(over, Err(JobsError::Unreadable)), "{over:?}");
+		drop(conn);
+		assert_eq!(rows().await.unwrap(), before);
+	}
+
+	/// A debrief this build can't read is counted apart from the frictions
+	/// said, whatever its friction holds: a word would have failed the read,
+	/// and a number would have been taken as said.
+	#[tokio::test]
+	async fn a_debrief_this_build_cannot_read_is_never_a_friction() {
+		let pool = pool().await;
+		let debrief = |id: &str, friction: Value| {
+			json!({
+				"id": id, "at": "2026-12-02T10:00:00.000Z", "type": "debrief", "day": "2026-12-01", "pickId": "blu-7f2a",
+				"fingerprint": "a|b|c", "minutes": 5, "friction": friction, "chips": [], "what": "", "voice": [], "result": "submitted"
+			})
+		};
+		let mut conn = pool.acquire().await.unwrap();
+		for (id, friction) in [("d1", json!(4)), ("d2", json!(2)), ("d3", Value::Null)] {
+			put_event(&mut conn, Writer::Phone, A, id, debrief(id, friction).to_string().as_bytes(), NOW).await.unwrap();
+		}
+		drop(conn);
+		let mut fielded = debrief("n1", json!(1));
+		fielded["mood"] = json!("new");
+		for (id, body) in [("n1", fielded), ("n2", debrief("n2", json!("high"))), ("n3", debrief("n3", json!(2.5)))] {
+			from_a_newer_build(&pool, id, &body).await;
+		}
+		let read = |from: &'static str, to: &'static str| {
+			let pool = pool.clone();
+			async move { debrief_frictions(&mut pool.acquire().await.unwrap(), A, from, to).await.unwrap() }
+		};
+		assert_eq!(
+			read("2026-12-01T00:00:00.000Z", "2026-12-03T00:00:00.000Z").await,
+			Frictions { said: vec![2, 4], unread: 3 }
+		);
+		assert_eq!(read("2026-12-03T00:00:00.000Z", "2026-12-04T00:00:00.000Z").await, Frictions { said: vec![], unread: 0 });
 	}
 
 	fn taken(id: &str, at: &str) -> Value {

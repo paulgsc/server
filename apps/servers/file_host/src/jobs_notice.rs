@@ -32,7 +32,10 @@
 //! mail was sent more than [`REPLIES_READ_DAYS`] before home took it in is
 //! never read, so never told; and one waiting when its last reply phone
 //! withdraws, or is forgotten, is not read again, so neither told nor counted
-//! lost.
+//! lost. A reply that an event this build can't read names (after a rollback)
+//! may have been answered by it, so it is held untold while its window is open
+//! and then `expired`, counted as any other, though the owner may have
+//! answered it.
 //!
 //! **When.** After each mailbox pass ([`crate::mailbox`]), [`run_once`]
 //! looks at the jobs routine's run records home holds
@@ -435,10 +438,7 @@ async fn replies<T: FcmTransport>(
 	// again until its window closes.
 	let from = (now - Duration::days(REPLIES_READ_DAYS) - Duration::hours(WINDOW_HOURS)).to_rfc3339_opts(SecondsFormat::Millis, true);
 	let mut conn = db.acquire().await?;
-	let taken = jobs_repo::since(&mut conn, subject, &from).await.map_err(|err| match err {
-		jobs_repo::JobsError::Storage(err) => err,
-		other => sqlx::Error::Protocol(other.to_string()),
-	})?;
+	let jobs_repo::Window { taken, unread } = jobs_repo::since(&mut conn, subject, &from).await?;
 	drop(conn);
 	// What the owner already answered, or took back, waits on them no more.
 	let closed: HashSet<&str> = taken
@@ -464,6 +464,13 @@ async fn replies<T: FcmTransport>(
 		// a set-aside one gets its probe.
 		let asked = devices.iter().any(|phone| asked_for_reply(phone, at));
 		let closed_window = now - at >= Duration::hours(WINDOW_HOURS);
+		// An event this build can't read (after a rollback) names it, and may
+		// be the owner's answer: not told while its window is open, so a
+		// build that reads the event may decide. Past it, it is lost as any
+		// other untold is, and counted.
+		if !closed_window && unread.iter().any(|unread| unread.names(&taken.id)) {
+			continue;
+		}
 		if !asked || (closed_window && !devices.iter().any(|phone| owed(phone, Kind::Reply, at))) {
 			record(db, deletion, subject, Kind::Reply, &taken.id, Said::Skipped, 0, stamp).await?;
 		} else if closed_window {
@@ -1479,6 +1486,34 @@ mod tests {
 		event(&pool, "e2", &answered, TAKEN).await;
 		assert_eq!(pass(&pool, &sender(&fake), now()).await, Outcome::default());
 		assert!(fake.took().is_empty());
+	}
+
+	/// After a rollback, an event this build can't read may be the owner's
+	/// answer to a reply: that one is not told, and stays open while its
+	/// window is, so a build that reads the answer decides. Past it, it is
+	/// counted once as lost. A reply nothing unread names is told.
+	#[tokio::test]
+	async fn a_reply_an_unread_event_names_waits_untold_and_is_counted_once_lost() {
+		let pool = pool().await;
+		let fake = Fake::default();
+		replies_phone(&pool, "phone-1", "2026-10-25T06:00:00.000Z").await;
+		outcome(&pool, "mail-1", "interview", TAKEN).await;
+		outcome(&pool, "mail-2", "offer", TAKEN).await;
+		let newer = serde_json::json!({ "id": "e1", "at": "2026-10-26T15:01:00.000Z", "type": "answered", "outcomeId": "mail-1", "answer": "in-a-new-way" });
+		sqlx::query("INSERT INTO jobs_event (subject_id, event_id, at, body, written_at) VALUES (?1, 'e1', '2026-10-26T15:01:00.000Z', ?2, ?3)")
+			.bind(A)
+			.bind(newer.to_string())
+			.bind(TAKEN)
+			.execute(&pool)
+			.await
+			.unwrap();
+		let told = (String::from("mail-2"), String::from("reply"), 1);
+		assert_eq!(pass(&pool, &sender(&fake), now()).await, Outcome { noticed: 1, ..Outcome::default() });
+		assert_eq!(replies_sent(&pool).await, std::slice::from_ref(&told));
+		assert_eq!(pass(&pool, &sender(&fake), now() + Duration::hours(13)).await, Outcome { expired: 1, ..Outcome::default() });
+		assert_eq!(replies_sent(&pool).await, [(String::from("mail-1"), String::from("expired"), 0), told]);
+		assert_eq!(pass(&pool, &sender(&fake), now() + Duration::hours(14)).await, Outcome::default(), "counted once");
+		assert_eq!(fake.took().len(), 1, "and never told");
 	}
 
 	/// No backlog: a reply home took in before the phone asked for replies is

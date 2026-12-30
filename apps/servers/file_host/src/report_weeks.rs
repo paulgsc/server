@@ -25,7 +25,10 @@
 //! its end (`measured: false`) is not written: the report needs this week
 //! measured, and an unmeasured week is "no data", never a report of zeros.
 //! It is asked again each pass while it is within the lookback, so records
-//! sent home late can still make it.
+//! sent home late can still make it. So is one whose friction window holds a
+//! debrief this build can't read ([`Asked::Unread`], after a rollback). The
+//! wait itself is told only as `jobs_record_unread` is (`mailbox::pass`);
+//! past the lookback the week is counted lost.
 //!
 //! **Whose.** The owner's account (`auth::owner`). With no account, every
 //! week on the drive goes, its video, work and the worker's logs of it too
@@ -57,7 +60,7 @@
 //! the week itself stays in `report_week`.
 //!
 //! Cost: every [`INTERVAL`], one read of the weeks held and, for each of the
-//! [`LOOKBACK`] weeks home does not hold, its weekly read (four range reads
+//! [`LOOKBACK`] weeks and the one before them home does not hold, its weekly read (four range reads
 //! of `app_event_by_family` and one grouped read, then the friction
 //! measures: one read joined against 28 day edges, one range read of the
 //! window's `left`s with an indexed lookup each, at most `WINDOW_READ`, and
@@ -69,6 +72,7 @@
 use crate::auth::owner::Owner;
 use crate::auth::DeletionLock;
 use crate::call_weeks::render::{entries, tally, Held, Renders};
+use crate::failure::{Failure, Step};
 use crate::AppState;
 use app_event_repo::report::{self, Kept};
 use app_event_repo::{IsoWeek, ZONE};
@@ -110,7 +114,8 @@ pub(crate) const GRACE: Duration = Duration::from_secs(24 * 3600);
 ///
 /// A week home missed (down, or failing) for up to this many weeks is still
 /// written once it is back (C573). Bounded, so a pass is at most this many
-/// weekly reads, and a week older than this is never asked.
+/// weekly reads and one more, of the week just past them, which is never kept
+/// and only looked at for whether it was lost ([`Pass::lost`]).
 pub(crate) const LOOKBACK: i64 = 4;
 
 const _: () = assert!(TICK.as_secs() <= INTERVAL.as_secs());
@@ -136,6 +141,7 @@ pub(crate) fn start(state: &AppState) {
 		let mut ticker = tokio::time::interval(TICK);
 		ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
 		let mut last: Option<tokio::time::Instant> = None;
+		let mut told_lost = None;
 		loop {
 			tokio::select! {
 				() = cancel.cancelled() => {
@@ -162,17 +168,26 @@ pub(crate) fn start(state: &AppState) {
 						continue;
 					}
 					last = Some(tokio::time::Instant::now());
-					crate::metrics::report_weeks::record_pass_started();
-					let result = match owner {
-						Ok(owner) => run_once(&db, &deletion, &owner, &folders, Utc::now()).await,
-						Err(err) => Err(err),
-					};
-					crate::metrics::report_weeks::record_pass(&result);
-					log_pass(&result);
+					run_and_say(&db, &deletion, owner, &folders, &mut told_lost, Utc::now()).await;
 				}
 			}
 		}
 	});
+}
+
+/// One pass ([`run_once`]) and all it says: its gauges, the week it found
+/// lost ([`count_lost`]) and its log line.
+async fn run_and_say(db: &SqlitePool, deletion: &DeletionLock, owner: Result<Owner, sqlx::Error>, folders: &Folders, told_lost: &mut Option<String>, now: DateTime<Utc>) {
+	crate::metrics::report_weeks::record_pass_started();
+	let result = match owner {
+		Ok(owner) => run_once(db, deletion, &owner, folders, now).await,
+		Err(err) => Err(err),
+	};
+	crate::metrics::report_weeks::record_pass(&result);
+	if let Ok(pass) = &result {
+		count_lost(pass, told_lost);
+	}
+	log_pass(&result);
 }
 
 /// Where the worker reads and writes: the server's folders, a temporary one
@@ -214,6 +229,11 @@ pub enum Asked {
 	Unmeasured,
 	/// Its end is less than [`GRACE`] ago: not asked yet.
 	Waiting,
+	/// Its friction window holds a debrief this build can't read (after a
+	/// rollback). A week is kept once, so a wrong figure would stand for good:
+	/// nothing written, and asked again next pass while it is within
+	/// [`LOOKBACK`], then counted lost ([`Pass::lost`]).
+	Unread,
 	/// No owner (no account, or several): nothing asked.
 	NoOwner,
 }
@@ -233,6 +253,10 @@ pub struct Pass {
 	pub exported: usize,
 	/// Weeks that could not be written to the drive; tried again next pass.
 	pub failed: usize,
+	/// The week that has just left [`LOOKBACK`] with no report and a debrief
+	/// home can't read in its window ([`Asked::Unread`]), which alone would
+	/// have kept it from having one, whether or not home was also down.
+	pub lost: Option<String>,
 }
 
 /// The last ISO week, on the owner's clock, that had ended [`GRACE`] before
@@ -261,6 +285,7 @@ pub(crate) async fn run_once(db: &SqlitePool, deletion: &DeletionLock, owner: &O
 			held: 0,
 			exported: 0,
 			failed: 0,
+			lost: None,
 		});
 	};
 	let stamp = now.to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
@@ -271,6 +296,7 @@ pub(crate) async fn run_once(db: &SqlitePool, deletion: &DeletionLock, owner: &O
 		asked = ask(db, deletion, subject, week.back(back), &stamp).await?;
 		written += usize::from(asked == Asked::Written);
 	}
+	let lost = lost(db, subject, week.back(LOOKBACK), &stamp).await?;
 	let (held, exported, failed) = export(db, subject, folders).await?;
 	Ok(Pass {
 		week: week.label(),
@@ -279,7 +305,32 @@ pub(crate) async fn run_once(db: &SqlitePool, deletion: &DeletionLock, owner: &O
 		held,
 		exported,
 		failed,
+		lost,
 	})
+}
+
+/// `week`'s label, if it is no longer asked, was measured, has no report and
+/// has a debrief home still can't read in its window. It is never kept now, whatever home reads.
+async fn lost(db: &SqlitePool, subject: &str, week: IsoWeek, now: &str) -> Result<Option<String>, sqlx::Error> {
+	let mut conn = db.acquire().await?;
+	if report::holds(&mut conn, subject, &week.label()).await? {
+		return Ok(None);
+	}
+	let weekly = app_event_repo::weekly(&mut conn, subject, week, now).await.map_err(storage)?;
+	let measured = weekly.weeks.first().is_some_and(|this| this.measured);
+	Ok((measured && weekly.friction.debrief.unread > 0).then(|| week.label()))
+}
+
+/// Counts a week lost ([`Pass::lost`]) once: `told` is the last one this
+/// process counted. A restart before the next week ends counts it once more.
+fn count_lost(pass: &Pass, told: &mut Option<String>) {
+	if pass.lost.is_some() && pass.lost != *told {
+		Failure::alone(
+			Step::ReportWeeksUnread,
+			&"a week has no report: its 28 days hold a debrief this build can't read, and it is no longer asked",
+		);
+		told.clone_from(&pass.lost);
+	}
 }
 
 /// Keeps `week` for `subject` if it is whole, measured and not held yet.
@@ -301,6 +352,9 @@ async fn ask(db: &SqlitePool, deletion: &DeletionLock, subject: &str, week: IsoW
 	}
 	if !this.measured {
 		return Ok(Asked::Unmeasured);
+	}
+	if weekly.friction.debrief.unread > 0 {
+		return Ok(Asked::Unread);
 	}
 	let mut body = Vec::new();
 	serde_json::to_writer(&mut body, &weekly).map_err(|_| sqlx::Error::Protocol(String::from("the weekly read does not serialise")))?;
@@ -689,6 +743,62 @@ mod tests {
 		assert_eq!((done.week.as_str(), done.asked, done.held), ("2026-W46", Asked::Written, 1));
 		let body: Value = serde_json::from_slice(&std::fs::read(file_of(&folders.reports, "2026-W46")).unwrap()).unwrap();
 		assert_eq!(body["weeks"][0]["affordances"][0]["taken"], 1, "W47's record is not in W46");
+	}
+
+	/// A debrief a newer build wrote stops no pass and is in no week kept: the
+	/// weeks whose window holds it wait and the rest are kept. Past the
+	/// lookback one is lost and the pass counts it, once; a week with a report,
+	/// or with nothing measured, is never called lost.
+	#[tokio::test]
+	async fn a_week_with_a_debrief_home_cannot_read_waits_and_stops_no_other() {
+		let (pool, dir) = (pool().await, tempfile::tempdir().unwrap());
+		let folders = folders(dir.path());
+		let lock = DeletionLock::default();
+		taken(&pool, "e1", "2026-10-13T09:00:00.000Z").await;
+		// In W46 (from 2026-11-09), so in the 28 days of no week before it.
+		sqlx::query("INSERT INTO jobs_event (subject_id, event_id, at, body, written_at) VALUES (?1, 'd1', '2026-11-10T09:00:00.000Z', ?2, 'now')")
+			.bind(ME)
+			.bind(r#"{"id":"d1","at":"2026-11-10T09:00:00.000Z","type":"debrief","friction":"high"}"#)
+			.execute(&pool)
+			.await
+			.unwrap();
+		let done = run_once(&pool, &lock, &me(), &folders, at("2026-11-17T09:00:00.000Z")).await.unwrap();
+		assert_eq!((done.asked, done.written, done.held, done.exported), (Asked::Unread, 3, 3, 3));
+		assert_eq!(done.lost, None, "still asked");
+
+		// Four weeks on, W46 is no longer asked: it is lost, counted once.
+		let recorder = metrics_util::debugging::DebuggingRecorder::new();
+		let snapshotter = recorder.snapshotter();
+		let _recorder = metrics::set_default_local_recorder(&recorder);
+		let mut told = None;
+		for _ in 0..2 {
+			run_and_say(&pool, &lock, Ok(me()), &folders, &mut told, at("2026-12-15T09:00:00.000Z")).await;
+			assert_eq!(told.as_deref(), Some("2026-W46"));
+		}
+		let counted: Vec<u64> = snapshotter
+			.snapshot()
+			.into_vec()
+			.into_iter()
+			.filter(|(key, ..)| key.key().labels().any(|label| label.value() == "week_unread"))
+			.map(|(_, _, _, value)| match value {
+				metrics_util::debugging::DebugValue::Counter(count) => count,
+				other => panic!("{other:?}"),
+			})
+			.collect();
+		assert_eq!(counted, [1]);
+
+		// A week with its report is not lost, whatever its window holds now.
+		let week = IsoWeek::parse("2026-W46").unwrap();
+		assert_eq!(lost(&pool, ME, week, "2026-12-15T09:00:00.000Z").await.unwrap().as_deref(), Some("2026-W46"));
+		let mut conn = pool.acquire().await.unwrap();
+		report::keep(&mut conn, ME, week, "{}", "now").await.unwrap();
+		drop(conn);
+		assert_eq!(lost(&pool, ME, week, "2026-12-15T09:00:00.000Z").await.unwrap(), None);
+		// Nor is one with no engagement record before its end.
+		sqlx::query("DELETE FROM app_event").execute(&pool).await.unwrap();
+		taken(&pool, "e9", "2026-12-14T09:00:00.000Z").await;
+		let week = IsoWeek::parse("2026-W47").unwrap();
+		assert_eq!(lost(&pool, ME, week, "2026-12-22T09:00:00.000Z").await.unwrap(), None);
 	}
 
 	#[tokio::test]
