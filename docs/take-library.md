@@ -133,7 +133,9 @@ writes them. docs/identity.md invariant 35 is what it keeps.
 - **A search is a scan,** the cosine of the query's vector with each of the
   subject's take vectors, best first (takes as near as each other newest
   first). A take is found when its vector points the query's way at all (a
-  cosine above zero), and `matched` counts those. One owner's library is
+  cosine above zero), and `matched` counts those. `unread` is no part of a
+  search: it counts every note home holds of a kind this build doesn't know,
+  as after a rollback, whatever a read asks. One owner's library is
   thousands of takes at 1 KiB each, so a scan reads a few MB, the same order
   as the words search reads now; no approximate index is needed until the
   library is a hundred times that.

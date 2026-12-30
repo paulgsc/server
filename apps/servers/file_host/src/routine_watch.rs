@@ -18,16 +18,19 @@ use chrono_tz::Tz;
 use mailbox_repo::Routine;
 use sqlx::SqlitePool;
 
-/// One routine's daily start, in its own zone.
+/// One routine's daily starts, in its own zone.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Schedule {
 	pub routine: Routine,
-	pub at: NaiveTime,
+	/// Each time of the day it starts, one or more, none twice.
+	pub at: Vec<NaiveTime>,
 	pub zone: Tz,
 }
 
-/// Parse `ROUTINE_SCHEDULE`: `<routine> <HH:MM> <IANA zone>`, separated by
-/// `;`, each routine at most once. Empty means no routine is expected.
+/// Parse `ROUTINE_SCHEDULE`: `<routine> <HH:MM>[,<HH:MM>…] <IANA zone>`,
+/// separated by `;`, each routine and each of its times at most once. Empty
+/// means no routine is expected. A routine's times are over two hours apart
+/// ([`APART`]).
 ///
 /// # Errors
 /// The first entry that does not parse, by its text: a schedule that is
@@ -37,10 +40,10 @@ pub(crate) fn parse_schedules(text: &str) -> Result<Vec<Schedule>, String> {
 	for entry in text.split(';').map(str::trim).filter(|entry| !entry.is_empty()) {
 		let parts: Vec<&str> = entry.split_whitespace().collect();
 		let [routine, at, zone] = parts.as_slice() else {
-			return Err(String::from("\"") + entry + "\" is not \"<routine> <HH:MM> <zone>\"");
+			return Err(String::from("\"") + entry + "\" is not \"<routine> <HH:MM>[,<HH:MM>] <zone>\"");
 		};
 		let routine = Routine::named(routine).ok_or_else(|| String::from("\"") + routine + "\" is not " + &Routine::ALL.map(Routine::name).join(" or "))?;
-		let at = NaiveTime::parse_from_str(at, "%H:%M").map_err(|_| String::from("\"") + at + "\" is not HH:MM")?;
+		let at = times(at)?;
 		let zone = zone.parse::<Tz>().map_err(|_| String::from("\"") + zone + "\" is not a time zone")?;
 		if schedules.iter().any(|schedule| schedule.routine == routine) {
 			return Err(String::from(routine.name()) + " is scheduled twice");
@@ -50,28 +53,60 @@ pub(crate) fn parse_schedules(text: &str) -> Result<Vec<Schedule>, String> {
 	Ok(schedules)
 }
 
+/// The least two of a routine's times may be apart by the clock, round
+/// midnight too: over two hours.
+///
+/// `RoutineRunOverdue` counts a run for a time up to an hour after it
+/// started, so one run would count for two times no further apart than that,
+/// and the second's never coming would go untold. The other hour is what
+/// clocks going forward take from the two, or by which a run may start late.
+const APART: Duration = Duration::minutes(121);
+
+/// The times of the day in `text`, `<HH:MM>[,<HH:MM>…]`.
+fn times(text: &str) -> Result<Vec<NaiveTime>, String> {
+	let mut times: Vec<NaiveTime> = Vec::new();
+	for at in text.split(',') {
+		let Ok(time) = NaiveTime::parse_from_str(at, "%H:%M") else {
+			return Err(String::from("\"") + at + "\" is not HH:MM");
+		};
+		if times.contains(&time) {
+			return Err(String::from("\"") + at + "\" is said twice");
+		}
+		// `-` between two times is signed; the other way round is the rest of a day.
+		let near = |other: &NaiveTime| {
+			let gap = (time - *other).abs();
+			gap.min(Duration::days(1) - gap) < APART
+		};
+		if times.iter().any(near) {
+			return Err(String::from("\"") + at + "\" is not over two hours from its routine's other times");
+		}
+		times.push(time);
+	}
+	Ok(times)
+}
+
 /// The latest scheduled start at or before `now`, by the routine's zone.
 ///
-/// Today's, or else yesterday's. On a day the clock skips the time, the run
+/// Today's latest that has come, or else yesterday's latest. On a day the clock skips the time, the run
 /// is due at the first instant after the gap; on a day it repeats it, at the
 /// first of the two.
 #[must_use]
 pub(crate) fn last_due(schedule: &Schedule, now: DateTime<Utc>) -> DateTime<Utc> {
 	let today = now.with_timezone(&schedule.zone).date_naive();
-	due_on(schedule, today)
-		.filter(|due| *due <= now)
-		.or_else(|| due_on(schedule, today - Duration::days(1)))
+	let latest_on = |day: NaiveDate| schedule.at.iter().filter_map(|at| due_on(schedule.zone, day, *at)).filter(|due| *due <= now).max();
+	latest_on(today)
+		.or_else(|| latest_on(today - Duration::days(1)))
 		// No zone skips the same three hours two days running. Were one to,
 		// a day back reads as due, so the run is expected, not excused.
 		.unwrap_or(now - Duration::days(1))
 }
 
-fn due_on(schedule: &Schedule, day: NaiveDate) -> Option<DateTime<Utc>> {
-	let local = day.and_time(schedule.at);
-	match schedule.zone.from_local_datetime(&local) {
+fn due_on(zone: Tz, day: NaiveDate, at: NaiveTime) -> Option<DateTime<Utc>> {
+	let local = day.and_time(at);
+	match zone.from_local_datetime(&local) {
 		LocalResult::Single(at) | LocalResult::Ambiguous(at, _) => Some(at.with_timezone(&Utc)),
 		LocalResult::None => (1..=180)
-			.find_map(|minutes| schedule.zone.from_local_datetime(&(local + Duration::minutes(minutes))).earliest())
+			.find_map(|minutes| zone.from_local_datetime(&(local + Duration::minutes(minutes))).earliest())
 			.map(|at| at.with_timezone(&Utc)),
 	}
 }
@@ -192,21 +227,33 @@ mod tests {
 	fn the_default_schedule_parses() {
 		let schedules = parse_schedules(crate::config::DEFAULT_ROUTINE_SCHEDULE).unwrap();
 		assert_eq!(schedules.iter().map(|s| s.routine).collect::<Vec<_>>(), [Routine::Jobs, Routine::Reflections]);
-		assert_eq!(schedules[1].at, NaiveTime::from_hms_opt(9, 0, 0).unwrap());
+		assert_eq!(schedules[1].at, [NaiveTime::from_hms_opt(9, 0, 0).unwrap()]);
 	}
 
 	#[test]
 	fn a_bad_entry_is_refused_by_its_text() {
 		for (text, said) in [
-			("jobs 07:52", "is not \"<routine> <HH:MM> <zone>\""),
+			("jobs 07:52", "is not \"<routine> <HH:MM>[,<HH:MM>] <zone>\""),
 			("chores 07:52 UTC", "\"chores\" is not jobs or reflections"),
 			("jobs 7.52 UTC", "\"7.52\" is not HH:MM"),
+			("jobs 07:52,1pm UTC", "\"1pm\" is not HH:MM"),
+			("jobs 07:52, UTC", "\"\" is not HH:MM"),
+			("jobs 07:52,13:00,07:52 UTC", "\"07:52\" is said twice"),
+			("jobs 07:52, 13:00 UTC", "is not \"<routine>"),
+			("jobs 07:52,09:52 UTC", "\"09:52\" is not over two hours"),
+			("jobs 13:00,07:52,12:01 UTC", "\"12:01\" is not over two hours"),
+			("jobs 23:30,01:30 UTC", "\"01:30\" is not over two hours"),
 			("jobs 07:52 Mars/Olympus", "\"Mars/Olympus\" is not a time zone"),
 			("jobs 07:52 UTC; jobs 08:00 UTC", "jobs is scheduled twice"),
 		] {
 			assert!(parse_schedules(text).unwrap_err().contains(said), "{text}");
 		}
 		assert_eq!(parse_schedules(" ; ").unwrap(), []);
+		assert_eq!(
+			parse_schedules("jobs 07:52,09:53 UTC; reflections 23:30,01:31 UTC").unwrap().len(),
+			2,
+			"over two hours apart"
+		);
 	}
 
 	#[test]
@@ -217,11 +264,55 @@ mod tests {
 		assert_eq!(last_due(&jobs(), utc("2026-12-01T16:00:00Z")), utc("2026-12-01T15:52:00Z"));
 	}
 
+	/// A routine with several times a day is due at the latest that has come,
+	/// in whatever order they are written; before the day's first, at
+	/// yesterday's last.
+	#[test]
+	fn a_routine_with_several_times_a_day_is_due_at_each() {
+		for text in ["jobs 07:30,13:00,19:15 America/Los_Angeles", "jobs 19:15,07:30,13:00 America/Los_Angeles"] {
+			let thrice = parse_schedules(text).unwrap().remove(0);
+			for (now, due) in [
+				("2026-12-01T15:29:59Z", "2026-12-01T03:15:00Z"),
+				("2026-12-01T15:30:00Z", "2026-12-01T15:30:00Z"),
+				("2026-12-01T20:59:00Z", "2026-12-01T15:30:00Z"),
+				("2026-12-01T21:00:00Z", "2026-12-01T21:00:00Z"),
+				("2026-12-02T03:14:00Z", "2026-12-01T21:00:00Z"),
+				("2026-12-02T07:00:00Z", "2026-12-02T03:15:00Z"),
+			] {
+				assert_eq!(last_due(&thrice, utc(now)), utc(due), "{text} at {now}");
+			}
+		}
+	}
+
+	/// Today is the zone's day, not UTC's: in Seoul, nine hours ahead, 08:00
+	/// is 23:00Z of the day before.
+	#[test]
+	fn a_zone_ahead_of_utc_is_read_by_its_own_day() {
+		let seoul = parse_schedules("jobs 08:00,20:00 Asia/Seoul").unwrap().remove(0);
+		for (now, due) in [
+			("2026-12-01T22:59:00Z", "2026-12-01T11:00:00Z"),
+			("2026-12-01T23:00:00Z", "2026-12-01T23:00:00Z"),
+			("2026-12-02T10:59:00Z", "2026-12-01T23:00:00Z"),
+		] {
+			assert_eq!(last_due(&seoul, utc(now)), utc(due), "{now}");
+		}
+	}
+
 	#[test]
 	fn a_start_the_clock_skips_is_due_just_after_the_gap() {
 		let at_two = parse_schedules("jobs 02:30 America/Los_Angeles").unwrap().remove(0);
 		// 2027-03-14: 02:00 Pacific jumps to 03:00, 10:00Z.
 		assert_eq!(last_due(&at_two, utc("2027-03-14T12:00:00Z")), utc("2027-03-14T10:00:00Z"));
+	}
+
+	/// The closest two times may be are still over an hour apart on the day clocks
+	/// go forward, so the first's run never counts for the second.
+	#[test]
+	fn the_closest_times_are_over_an_hour_apart_as_clocks_go_forward() {
+		let close = parse_schedules("jobs 01:59,04:00 America/Los_Angeles").unwrap().remove(0);
+		let (first, second) = (last_due(&close, utc("2027-03-14T10:00:00Z")), last_due(&close, utc("2027-03-14T11:00:00Z")));
+		assert_eq!((first, second), (utc("2027-03-14T09:59:00Z"), utc("2027-03-14T11:00:00Z")));
+		assert!(second - first > chrono::Duration::hours(1));
 	}
 
 	#[test]

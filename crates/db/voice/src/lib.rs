@@ -916,6 +916,20 @@ pub async fn held_by_kind(conn: &mut SqliteConnection, subject: &str) -> Result<
 	Ok(held.into_iter().map(|kind| (kind.of_kind, kind.held)).collect())
 }
 
+/// How many of `subject`'s notes home holds are of kinds this build doesn't
+/// know, as after a rollback past the build that added one.
+///
+/// Such a note is kept as it is, recording and all: My data and the take
+/// library leave it out, nothing here deletes it, and a build that knows its
+/// kind serves it again.
+///
+/// # Errors
+/// Any `sqlx` failure.
+pub async fn unread(conn: &mut SqliteConnection, subject: &str) -> Result<u64, sqlx::Error> {
+	let held = held_by_kind(conn, subject).await?;
+	Ok(held.iter().filter(|(kind, _)| Of::named(kind).is_none()).map(|(_, held)| held).sum())
+}
+
 /// Whether `subject` holds note `note_id` now: false once it left with the
 /// account or was deleted for good from My data ([`delete`]). Read it in the
 /// transaction that acts on the answer.
@@ -1140,7 +1154,8 @@ pub async fn put_note(conn: &mut SqliteConnection, subject: &str, note: &Note, b
 	.fetch_optional(&mut *conn)
 	.await?;
 	if let Some(standing) = standing {
-		let of = Of::named(&standing.of_kind).ok_or(VoiceError::Unreadable)?;
+		// A kind this build doesn't know is not `note`'s, which it does.
+		let of = Of::named(&standing.of_kind).ok_or(VoiceError::Rewritten)?;
 		let bite = if of == Of::Game {
 			let mut held = held_bite(conn, subject, &note.id).await?;
 			// The offset is no part of a bite's identity (`SaidBite::offset`):

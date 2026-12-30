@@ -6822,6 +6822,16 @@ mod tests {
 			auth.pair_phone(OWNER, &phone, i64::MAX - 2, 0).await.unwrap();
 		}
 		heard(&pool, "n1", "ggml-small-q5_1.bin", "하나").await;
+		// Held since before a rollback: of a kind the mailbox may not take, so
+		// named by nothing below, as a phone's count of one is not.
+		sqlx::query(
+			"INSERT INTO voice_note (subject_id, note_id, of_kind, of_ref, recorded_at, content_type, size, sha256, stored_at)
+			 VALUES (?1, 'newer', 'of-a-new-kind', 'x', '2026-12-23T10:00:00.000Z', 'audio/webm', 1, 's', 'now')",
+		)
+		.bind(OWNER)
+		.execute(&pool)
+		.await
+		.unwrap();
 		let put = |fake: &Fake| -> Vec<serde_json::Value> {
 			let puts = fake.indexes.lock().unwrap();
 			puts
@@ -6845,7 +6855,7 @@ mod tests {
 			})
 			.to_string()
 		};
-		let waiting = serde_json::json!({ "voiceNotes:studio": 2, "voiceNotes:scene": 1, "jobs": 5 });
+		let waiting = serde_json::json!({ "voiceNotes:studio": 2, "voiceNotes:scene": 1, "voiceNotes:of-a-new-kind": 3, "jobs": 5 });
 		assert!(auth.tell_running(b"p2", &report(waiting.clone(), serde_json::json!([])), "2026-12-24").await.unwrap());
 		assert_eq!(pass_at(&pool, &fake, "2026-12-24T10:15:00.000Z").await.unwrap().indexed, ["added"]);
 		let recordings = serde_json::json!({
