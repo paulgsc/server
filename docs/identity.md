@@ -1914,7 +1914,15 @@ nowhere is marked as such and belongs to review.
     `the_week_becoming_final_lets_go_of_its_middle_takes_recordings`, and
     `rust_essays`' `the_essay_pass_making_a_week_final_lets_go_of_its_middle_takes`.
     Every other kind is the work and is kept, and so
-    is a note home heard or has not judged yet. My data offers exactly the
+    is a note home heard or has not judged yet. A note of a kind this build
+    doesn't know, which home may hold after a rollback, is never deleted and
+    never loses its recording, heard or not, since what would go can't be
+    judged; My data and the take library leave it out and say how many there
+    are (`unread`), and a build that knows its kind serves it again.
+    *Enforced by* `voice_repo::delete`'s
+    `a_note_of_a_kind_home_does_not_know_is_never_deleted`, `voice_repo::kept`'s
+    `notes_of_a_kind_home_does_not_know_are_counted_apart_and_hide_none` and
+    `handlers::voice`'s `a_note_of_a_kind_this_home_cannot_read_is_said_and_kept`. My data offers exactly the
     notes this route deletes: `GET /voice-notes/kept`'s `deletable` and the
     delete read one rule (`voice_repo::delete::allows`; the owner,
     2026-11-17, paulgsc/server#919). Deleting a note home could

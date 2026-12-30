@@ -484,6 +484,9 @@ pub(crate) struct Kept {
 	/// What home keeps of each kind, in `voice_repo::Of`'s order; a kind it
 	/// holds none of is not listed.
 	pub kinds: Vec<KindKept>,
+	/// How many notes home holds of kinds this build doesn't know, as after a
+	/// rollback: kept as they are, and in none of `kinds`.
+	pub unread: i64,
 	/// What reached home week by week, oldest first.
 	pub weeks: Vec<WeekKept>,
 	/// With `of`, that kind's newest notes, at most
@@ -550,7 +553,12 @@ pub(crate) async fn get_kept(
 		}
 	}
 	tx.commit().await?;
-	Ok(Json(Kept { kinds, weeks, notes }))
+	Ok(Json(Kept {
+		kinds: kinds.known,
+		unread: kinds.unread,
+		weeks,
+		notes,
+	}))
 }
 
 /// `GET /voice-notes/takes[?kind=&from=&to=&about=&q=&sort=&after=]`
@@ -840,6 +848,8 @@ pub(crate) struct NoteDeleted {
 const SWITCHED_OFF: &str = "this kind of voice note can't be deleted until the owner switches it on";
 /// What a delete of a note kept for good answers with.
 const KEPT_FOR_GOOD: &str = "this voice note is kept for good";
+/// What a delete of a note of a kind this build doesn't know answers with.
+const KEPT_UNREAD: &str = "this voice note is of a kind this home can't read, so it is kept";
 
 /// `DELETE /voice-notes/:id`: deletes the caller's note `id` for good.
 ///
@@ -863,7 +873,7 @@ const KEPT_FOR_GOOD: &str = "this voice note is kept for good";
 /// 401 without a session, 403 for a browser's session or an untrusted
 /// origin, 404 for a note the caller's subject neither holds nor deleted
 /// (another subject's included), 409 for a note home keeps (its kind
-/// switched off, or kept for good), and 500 for a storage failure.
+/// switched off, kept for good, or one this build doesn't know), and 500 for a storage failure.
 #[axum::debug_handler(state = crate::AppState)]
 #[instrument(name = "voice_note_delete", skip_all, fields(otel.kind = "server"))]
 pub(crate) async fn delete_note(paired: Paired, State(db): State<SqlitePool>, Path(id): Path<String>) -> Result<Json<NoteDeleted>, FileHostError> {
@@ -876,6 +886,7 @@ pub(crate) async fn delete_note(paired: Paired, State(db): State<SqlitePool>, Pa
 		Deleted::Gone(receipt) => Ok(Json(NoteDeleted { receipt })),
 		Deleted::Kept(deletion::Kept::SwitchedOff) => Err(FileHostError::Conflict(SWITCHED_OFF)),
 		Deleted::Kept(deletion::Kept::ForGood) => Err(FileHostError::Conflict(KEPT_FOR_GOOD)),
+		Deleted::Kept(deletion::Kept::Unread) => Err(FileHostError::Conflict(KEPT_UNREAD)),
 		Deleted::NotHeld => Err(FileHostError::NotFound),
 	}
 }
@@ -2572,7 +2583,7 @@ mod tests {
 						"about": { "key": "studio:ep04", "form": "scene", "project": "ep04", "shot": "s1", "take": "1" },
 						"hearAgain": { "open": false, "hearing": false, "askedAt": null, "nextAt": null }, "usedBy": [] }
 				],
-				"total": 2, "matched": null, "by": "newest", "next": null
+				"total": 2, "unread": 0, "matched": null, "by": "newest", "next": null
 			}),
 			"the reflection is no take"
 		);
@@ -2824,6 +2835,50 @@ mod tests {
 		assert_eq!(get(&app, "/voice-notes/deleted", Some(&browser)).await.0, StatusCode::FORBIDDEN, "a paired phone's only");
 		let (status, theirs) = get(&app, "/voice-notes/deleted", Some(&other)).await;
 		assert_eq!((status, theirs["total"].clone()), (StatusCode::OK, json!(1)), "B's own, not A's");
+	}
+
+	/// After a rollback home may hold a note of a kind this build doesn't
+	/// know: My data and Takes answer the rest and say how many they can't
+	/// read, a note sent under its id and a delete of it are each refused, and
+	/// its recording stays.
+	#[tokio::test]
+	async fn a_note_of_a_kind_this_home_cannot_read_is_said_and_kept() {
+		let state = state().await;
+		let pool = state.pool.clone();
+		let phone = session(&state, A, Carrier::Bearer).await;
+		let other = session(&state, B, Carrier::Bearer).await;
+		let app = app(state);
+		let (status, answer) = put(&app, NOTE, Some(&phone), "audio/webm;codecs=opus", TAKE).await;
+		assert_eq!(status, StatusCode::OK, "{answer}");
+		for reads in [
+			"INSERT INTO voice_note (subject_id, note_id, of_kind, of_ref, recorded_at, content_type, size, sha256, stored_at)
+			 VALUES (?1, 'newer', 'of-a-new-kind', 'x', '2026-10-25T03:10:00.000Z', 'audio/webm', 4, 's', '2026-10-25T03:11:00.000Z')",
+			"INSERT INTO voice_note_audio (subject_id, note_id, body) VALUES (?1, 'newer', x'01020304')",
+		] {
+			sqlx::query(reads).bind(A).execute(&pool).await.unwrap();
+		}
+
+		let (status, kept) = get(&app, "/voice-notes/kept", Some(&phone)).await;
+		assert_eq!((status, &kept["unread"]), (StatusCode::OK, &json!(1)), "{kept}");
+		assert_eq!(kept["kinds"].as_array().map(Vec::len), Some(1), "{kept}");
+		for (read, listed) in [("/voice-notes/takes", 0), ("/voice-notes/takes?kind=all", 1)] {
+			let (status, library) = get(&app, read, Some(&phone)).await;
+			assert_eq!((status, &library["unread"], &library["total"]), (StatusCode::OK, &json!(1), &json!(listed)), "{library}");
+		}
+		for read in ["/voice-notes/kept", "/voice-notes/takes?kind=all"] {
+			assert_eq!(get(&app, read, Some(&other)).await.1["unread"], 0, "A's alone");
+		}
+
+		let again = NOTE.replacen("n1", "newer", 1);
+		let (status, answer) = put(&app, &again, Some(&phone), "audio/webm;codecs=opus", TAKE).await;
+		assert_eq!(status, StatusCode::CONFLICT, "{answer}");
+		let (status, answer) = remove(&app, "/voice-notes/newer", &phone).await;
+		assert_eq!(status, StatusCode::CONFLICT, "{answer}");
+		let held: Vec<u8> = sqlx::query_scalar("SELECT body FROM voice_note_audio WHERE note_id = 'newer'")
+			.fetch_one(&pool)
+			.await
+			.unwrap();
+		assert_eq!(held, [1, 2, 3, 4]);
 	}
 
 	/// The kept read answers the caller's own notes, by kind and week, and a

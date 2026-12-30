@@ -424,6 +424,10 @@ pub struct Library {
 	pub takes: Vec<Take>,
 	/// How many takes the read's kinds, dates and `about` hold.
 	pub total: usize,
+	/// How many of the subject's notes are of kinds this build doesn't know
+	/// ([`crate::unread`]), whatever the read asks: none is among `takes` or
+	/// in `total`.
+	pub unread: u64,
 	/// With a search, how many takes it found, which may be more than it
 	/// lists; null without one.
 	pub matched: Option<usize>,
@@ -698,7 +702,15 @@ async fn chosen(conn: &mut SqliteConnection, subject: &str, ask: &Ask) -> Result
 	let rest = listed.len().saturating_sub(start);
 	let takes: Vec<Take> = listed.into_iter().skip(start).take(NEWEST).collect();
 	let next = (rest > NEWEST).then(|| takes.last().map(Cursor::of)).flatten();
-	Ok(Some(Library { takes, total, matched, by, next }))
+	let unread = crate::unread(conn, subject).await?;
+	Ok(Some(Library {
+		takes,
+		total,
+		unread,
+		matched,
+		by,
+		next,
+	}))
 }
 
 /// A take's station, when its newest move put it there and that move's
