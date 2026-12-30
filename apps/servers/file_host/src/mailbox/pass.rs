@@ -126,9 +126,14 @@ use sqlx::SqlitePool;
 use std::fmt;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-/// The most files one pass takes from a folder. More waiting are taken by
-/// the next pass.
+/// The most files one pass takes from a folder, but for `outcome`
+/// ([`MAIL_PER_PASS`]). More waiting are taken by the next pass.
 pub const ITEMS_PER_PASS: u32 = 20;
+
+/// The most one pass takes of what the mail check read (`outcome`): all that
+/// it lists. A check's replies wait to share one pass (`bell::Cause::Mail`),
+/// so one left for the next would wait twice, past MI4's 20 minutes.
+const MAIL_PER_PASS: u32 = ITEMS_PER_PASS * PAGES_PER_PASS;
 
 /// The folders archiving walks for files old enough to go home ([`days_live`]).
 ///
@@ -399,7 +404,7 @@ pub const MAILBOX_BODY_CEILING: usize = 1_048_576;
 /// a new digest behind them. The bound: home's cursor moves only when it
 /// keeps a new file, so more than 200 files put back at once ahead of a new
 /// digest hold it back until they are archived again.
-const PAGES_PER_PASS: usize = 10;
+const PAGES_PER_PASS: u32 = 10;
 
 /// How long after the mailbox refused a file home hands it again, up to
 /// [`mailbox_repo::REFUSED_TRIES`] answers (paulgsc/some-ui#3508).
@@ -410,6 +415,10 @@ const REFUSED_AGAIN_AFTER: std::time::Duration = std::time::Duration::from_secs(
 pub struct Outcome {
 	/// Files kept this pass.
 	pub kept: usize,
+	/// Of `kept`, what the mail check read (`outcome`): counted in no metric
+	/// and no log line, since a check may read a few replies, each a rejection, and
+	/// their number is shown nowhere unasked (the owner's C1896).
+	pub kept_of_mail: usize,
 	/// Files refused this pass, each by why: `mismatch`, `bad_name`,
 	/// `not_json` or `rewritten` for a file read, `not_an_outcome` for an
 	/// outcome read in mail that is not one ([`keep_mail_read`]), and
@@ -443,10 +452,18 @@ pub struct Outcome {
 	/// The subject has no account: the pass stopped and wrote nothing more.
 	pub no_account: bool,
 	/// A phase that moves files between home and the mailbox (reading,
-	/// filing, handing over) stopped at [`ITEMS_PER_PASS`] with work left, so
+	/// filing, handing over) stopped at [`ITEMS_PER_PASS`], or its own most, with work left, so
 	/// the next pass should not wait the held bell's hour (MBP2). Archiving
 	/// is not counted: its files are a month old and wait for the backstop.
 	pub more: bool,
+}
+
+impl Outcome {
+	/// The files kept that a metric or a log line may count.
+	#[must_use]
+	pub const fn kept_to_say(&self) -> usize {
+		self.kept - self.kept_of_mail
+	}
 }
 
 /// Why a pass ended early, and what it had done by then.
@@ -614,7 +631,7 @@ pub async fn run_once<T: MailboxTransport>(
 	}
 	if inbound.is_ok() && !outcome.no_account {
 		// What this pass refused and no newer keep passed is what is open
-		// (#1201). A folder that stopped at `ITEMS_PER_PASS` saw only its
+		// (#1201). A folder that stopped at its most saw only its
 		// first files, and the next pass sees the rest.
 		failure::open(Step::MailboxReadIncoming, outcome.open_incoming);
 	}
@@ -755,6 +772,7 @@ async fn read_folder<T: MailboxTransport>(
 ) -> Result<(), Failure> {
 	let mut after = cursor(db, subject, folder).await.map_err(Failure::Storage)?;
 	let mut fetched = 0;
+	let most = if folder == Folder::Outcome { MAIL_PER_PASS } else { ITEMS_PER_PASS };
 	// The files refused in this folder this pass, by `seq` and why, newer
 	// than every file kept so far: `outcome.open_incoming` counts them
 	// (#1201). A file kept after one moves the cursor past it, so it is never
@@ -768,7 +786,7 @@ async fn read_folder<T: MailboxTransport>(
 			if held_sha256(db, subject, folder.as_str(), &item.name).await?.as_deref() == Some(item.sha256.to_ascii_lowercase().as_str()) {
 				continue;
 			}
-			if fetched == ITEMS_PER_PASS {
+			if fetched == most {
 				outcome.more = true;
 				return Ok(());
 			}
@@ -874,7 +892,10 @@ async fn read_one<T: MailboxTransport>(
 		keep(db, deletion, subject, kept, &now()).await
 	};
 	match kept {
-		Ok(Change::Added) => outcome.kept += 1,
+		Ok(Change::Added) => {
+			outcome.kept += 1;
+			outcome.kept_of_mail += usize::from(folder == Folder::Outcome);
+		}
 		Ok(Change::Unchanged) => {}
 		Ok(Change::NoAccount) => {
 			outcome.no_account = true;
@@ -927,8 +948,9 @@ async fn queue_held_weeks(db: &SqlitePool, subject: &str, deletion: &DeletionLoc
 /// later process, and holds back those behind it: latent, as `keep_mail_read`
 /// keeps only what [`mail_outcome`] takes (paulgsc/server#1414).
 ///
-/// Each one still waiting is said in an info line, as a count: never a
-/// failure, and never the posting, the company or the outcome.
+/// An info line says whether any was recorded and whether any still waits,
+/// yes or no: never how many (the owner's C1896), never a failure, and never
+/// the posting, the company or the outcome.
 async fn record_waiting_outcomes(db: &SqlitePool, subject: &str, deletion: &DeletionLock, now: &(impl Fn() -> String + Sync)) -> Result<bool, Failure> {
 	let at = now();
 	let _hold = deletion.hold().await;
@@ -939,9 +961,9 @@ async fn record_waiting_outcomes(db: &SqlitePool, subject: &str, deletion: &Dele
 	tx.commit().await.map_err(Failure::Storage)?;
 	if recorded > 0 || unrecorded > 0 {
 		tracing::info!(
-			recorded,
-			unrecorded,
-			"outcomes read in mail recorded once their application reached home, and those still waiting on one"
+			recorded = recorded > 0,
+			waiting = unrecorded > 0,
+			"whether outcomes read in mail were recorded once their application reached home, and whether any still waits on one"
 		);
 	}
 	// Done when the batch was not full, or recorded nothing: a full batch of
@@ -2087,8 +2109,9 @@ fn is_sent(text: &str) -> bool {
 /// `taken` or `applied` event with its fingerprint, `jobs_repo::applied_to`;
 /// never matched to another) is a normal state, not a failure: the phone may
 /// not have sent the pick taken home yet, or the routine not read the
-/// confirmation yet. It is kept and not recorded, and says so in an info
-/// line. An application recorded here records, in the same transaction, the
+/// confirmation yet. It is kept and not recorded, and no line says so, since
+/// a line for each would count them: the first pass of each process says
+/// whether any waits. An application recorded here records, in the same transaction, the
 /// outcomes held and waiting on its posting (the oldest [`ITEMS_PER_PASS`]
 /// of them), so the order the two were read in never matters;
 /// [`record_waiting_outcomes`] records the rest, and those whose pick taken
@@ -2132,11 +2155,7 @@ async fn keep_mail_read(db: &SqlitePool, deletion: &DeletionLock, subject: &str,
 					return Ok(Recorded::Unrecorded(change, HELD_OTHERWISE));
 				}
 				tx.commit().await?;
-				// The folder alone: never the posting, the company or the outcome.
-				tracing::info!(
-					folder = "outcome",
-					"kept an outcome read in mail whose application has not reached home; recorded once it has"
-				);
+				// Said nowhere: a line for each would count them.
 				return Ok(Recorded::Kept(change));
 			}
 			(outcome, false)
@@ -2156,19 +2175,13 @@ async fn keep_mail_read(db: &SqlitePool, deletion: &DeletionLock, subject: &str,
 	}
 	// An outcome waits on its application, never the other way: only an
 	// application can let held outcomes be recorded.
-	let recorded = if application {
+	if application {
 		let waiting = mailbox_repo::waiting_outcomes(&mut tx, subject, Some(&event.fingerprint), i64::from(ITEMS_PER_PASS)).await?;
-		record_held_outcomes(&mut tx, subject, &waiting, now).await?
-	} else {
-		0
-	};
+		record_held_outcomes(&mut tx, subject, &waiting, now).await?;
+	}
 	tx.commit().await?;
 	if shadowed {
 		Counted::alone(Step::MailboxReadBody, &format_args!("outcome: {SHADOWED}"));
-	}
-	if recorded > 0 {
-		// A count alone: never the posting, the company or the outcome.
-		tracing::info!(recorded, "outcomes read in mail recorded once the application read in mail reached home");
 	}
 	Ok(Recorded::Kept(change))
 }
@@ -4211,6 +4224,91 @@ mod tests {
 			.unwrap()
 	}
 
+	/// The owner's C1896: how many replies the mail check read, each of which
+	/// may be a rejection, shows in no count and no log line, though the
+	/// mailbox rings for each. That any still waits on its application does,
+	/// yes or no: a third of them wait until it arrives in mail, and a third
+	/// until it is home and a later process sweeps them.
+	#[tokio::test]
+	async fn one_reply_read_in_mail_or_many_leave_the_same_counts_and_lines() {
+		use crate::mailbox::bell::Cause;
+		use metrics_util::debugging::{DebugValue, DebuggingRecorder};
+		let mut said = Vec::new();
+		for replies in [1, 4] {
+			let recorder = DebuggingRecorder::new();
+			let snapshotter = recorder.snapshotter();
+			let _recorder = metrics::set_default_local_recorder(&recorder);
+			let (captured, _guard) = crate::privacy::capture();
+			let (pool, fake) = (pool().await, Fake::default());
+			taken(&pool, "e-1", APPLIED).await;
+			crate::metrics::mailbox::record_bell_started();
+			let told = |cause: Cause, passed: Result<Outcome, super::PassError>| {
+				crate::metrics::mailbox::record_pass_cause(cause);
+				crate::metrics::mailbox::record_pass(passed.as_ref().unwrap(), &[]);
+				crate::mailbox::log_pass(&passed, cause);
+			};
+			fake.add_run(1, "run-jobs-20261208T145207Z.json", r#"{"schema":"some-ui.routine-run/1"}"#);
+			crate::metrics::mailbox::record_ring("run");
+			told(Cause::Ring, pass_at(&pool, &fake, "2026-12-08T15:00:00.000Z").await);
+			let elsewhere = "acme|sw-0002|remote";
+			for reply in 1..=replies {
+				for (n, fingerprint) in [(0, APPLIED), (1, elsewhere), (2, INDEED)] {
+					let (name, body) = mail_outcome(&(String::from("mail-") + &(3 * reply + n).to_string()), fingerprint, "rejected");
+					fake.add_outcome(3 * reply + n, &name, &body);
+					crate::metrics::mailbox::record_ring("outcome");
+				}
+			}
+			told(Cause::Timer, pass_at(&pool, &fake, "2026-12-08T15:15:00.000Z").await);
+			let (name, body) = mail_application("mail-1", INDEED);
+			fake.add_outcome(50, &name, &body);
+			crate::metrics::mailbox::record_ring("outcome");
+			told(Cause::Timer, pass_at(&pool, &fake, "2026-12-08T15:30:00.000Z").await);
+			let (deletion, later) = (DeletionLock::default(), || String::from("2026-12-08T16:00:00.000Z"));
+			let swept = || super::record_waiting_outcomes(&pool, OWNER, &deletion, &later);
+			assert!(swept().await.unwrap(), "each waits on its application");
+			taken(&pool, "e-2", elsewhere).await;
+			assert!(swept().await.unwrap(), "and is recorded once that is home");
+			assert_eq!(i64::try_from(outcomes(&pool).await.len()).unwrap(), 3 * replies);
+			let counts = snapshotter.snapshot().into_vec().into_iter().filter_map(|(key, _, _, value)| match value {
+				DebugValue::Counter(count) => Some((key.key().to_string(), count)),
+				_ => None,
+			});
+			let mut counts: Vec<(String, u64)> = counts.collect();
+			counts.sort();
+			said.push((counts, captured.lines()));
+		}
+		let [(one, one_lines), (many, many_lines)] = said.as_slice() else { panic!() };
+		assert_eq!(one, many);
+		let run_ring = String::from("Key(mailbox_bell_rings_total, [folder = run])");
+		assert!(one.contains(&(run_ring, 1)), "another folder's ring: {one:?}");
+		assert_eq!(one_lines, many_lines);
+		assert!(one.contains(&(String::from("Key(mailbox_poll_items_kept_total)"), 1)), "the digest's alone: {one:?}");
+		for lines in [one_lines, many_lines] {
+			let swept: Vec<&str> = lines
+				.iter()
+				.map(String::as_str)
+				.filter(|line| line.starts_with("recorded=") || line.starts_with("waiting="))
+				.collect();
+			assert_eq!(swept, ["recorded=false", "waiting=true", "recorded=true", "waiting=false"]);
+		}
+	}
+
+	/// A check that read many replies has them all taken by the one pass they
+	/// share: none waits for a second, past MI4's 20 minutes.
+	#[tokio::test]
+	async fn one_pass_takes_every_reply_a_check_read() {
+		let (pool, fake) = (pool().await, Fake::default());
+		taken(&pool, "e-1", APPLIED).await;
+		let replies = i64::from(ITEMS_PER_PASS) * 2 + 5;
+		for seq in 1..=replies {
+			let (name, body) = mail_outcome(&(String::from("mail-") + &seq.to_string()), APPLIED, "rejected");
+			fake.add_outcome(seq, &name, &body);
+		}
+		let outcome = pass_at(&pool, &fake, "2026-12-08T15:15:00.000Z").await.unwrap();
+		assert!(!outcome.more);
+		assert_eq!(i64::try_from(outcomes(&pool).await.len()).unwrap(), replies);
+	}
+
 	/// paulgsc/some-ui#3789: an outcome the Jobs routine read in the owner's
 	/// mail is kept and recorded as the Jobs record's `outcome` event, under
 	/// its own id, which says it came from mail. Read again, or put again
@@ -4304,9 +4402,7 @@ mod tests {
 			fake.add_outcome(n + 1, &name, &body);
 		}
 		let outcome = pass_at(&pool, &fake, "2026-12-08T15:00:00.000Z").await.unwrap();
-		assert_eq!(outcome.kept, 20);
-		let outcome = pass_at(&pool, &fake, "2026-12-08T15:15:00.000Z").await.unwrap();
-		assert_eq!(outcome.kept, 1);
+		assert_eq!(outcome.kept, 21);
 		assert!(outcomes(&pool).await.is_empty());
 		taken(&pool, "e-1", APPLIED).await;
 		let restarted = Fake::default();

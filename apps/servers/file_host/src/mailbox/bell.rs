@@ -15,7 +15,8 @@
 //! - The mailbox sends `{"ring":"<folder>"}` and nothing else of a file: no
 //!   name, bytes or hash. Home ignores fields it doesn't know, and any other
 //!   text. A ring for any folder starts a pass, which lists what's new the
-//!   same way the timer's pass does.
+//!   same way the timer's pass does; one for `outcome` waits for the timer's
+//!   ([`Cause::Mail`]).
 //! - Home sends `ping` every [`Timings::ping`], and the bell answers `pong`
 //!   without waking (`setWebSocketAutoResponse`). Hearing nothing for
 //!   [`Timings::silence`] means the connection is dead.
@@ -33,7 +34,7 @@
 //! The token is a `mailbox_kit::Token`, which never prints, and failures are
 //! logged by kind: no token, URL or frame body reaches a log line.
 
-use mailbox_kit::Token;
+use mailbox_kit::{Folder, Token};
 use serde::Deserialize;
 use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use std::sync::Arc;
@@ -63,11 +64,28 @@ pub enum Cause {
 	Local = 2,
 	/// The backstop timer, `mailbox::INTERVAL`.
 	Timer = 3,
+	/// The mailbox rang for `outcome`: the mail check left a reply it read.
+	/// It never runs a pass of its own (`mailbox::run_passes`): every reply
+	/// left within `mailbox::UNHELD` of the first shares one, the timer's. A
+	/// check may read a few replies, each a rejection, so with a pass for each
+	/// whatever goes up with a pass, home's requests among it, would say how
+	/// many (the owner's C1896).
+	Mail = 4,
 }
 
 impl Cause {
-	/// Every cause, in the order the loop prefers them.
+	/// Every cause a pass is counted under, in the order the loop prefers
+	/// them: [`Self::Mail`] is none.
 	pub const ALL: [Self; 4] = [Self::Ring, Self::Connect, Self::Local, Self::Timer];
+
+	/// The cause of a ring that named `folder`.
+	fn of_ring(folder: &str) -> Self {
+		if folder == Folder::Outcome.as_str() {
+			Self::Mail
+		} else {
+			Self::Ring
+		}
+	}
 
 	/// The `cause` label and the log word.
 	#[must_use]
@@ -77,6 +95,7 @@ impl Cause {
 			Self::Connect => "connect",
 			Self::Local => "local",
 			Self::Timer => "timer",
+			Self::Mail => "mail",
 		}
 	}
 
@@ -107,6 +126,11 @@ impl Wake {
 		}
 	}
 
+	/// Whether a reply read in mail has rung since the causes were last taken.
+	pub fn mail_waits(&self) -> bool {
+		Causes(self.pending.load(Ordering::SeqCst)).has(Cause::Mail)
+	}
+
 	/// Whether home holds the bell.
 	pub fn held(&self) -> bool {
 		self.held.load(Ordering::SeqCst)
@@ -125,7 +149,7 @@ impl Wake {
 	}
 
 	/// Wait until a cause is raised, then take every cause raised so far and
-	/// return the one the pass is counted under.
+	/// return the first of them.
 	///
 	/// Cancel-safe: the causes stay pending until a call returns them.
 	pub async fn wait(&self) -> Cause {
@@ -141,7 +165,7 @@ impl Wake {
 	pub async fn wait_causes(&self) -> Causes {
 		loop {
 			let causes = self.take_causes();
-			if causes.first().is_some() {
+			if causes != Causes::default() {
 				return causes;
 			}
 			self.notify.notified().await;
@@ -167,10 +191,10 @@ pub struct Causes(u8);
 
 impl Causes {
 	/// The cause a pass for these is counted under: the first in
-	/// [`Cause::ALL`]'s order.
+	/// [`Cause::ALL`]'s order, or [`Cause::Mail`] with none of them.
 	#[must_use]
 	pub fn first(self) -> Option<Cause> {
-		Cause::ALL.into_iter().find(|cause| self.has(*cause))
+		Cause::ALL.into_iter().chain([Cause::Mail]).find(|cause| self.has(*cause))
 	}
 
 	/// Whether `cause` is among them.
@@ -179,11 +203,12 @@ impl Causes {
 		self.0 & cause.bit() != 0
 	}
 
-	/// Whether they are a (re)connect and nothing else: a catch-up, which
-	/// waits its turn (`mailbox::run_passes`), unlike a ring or a file filed.
+	/// Whether each waits its turn (`mailbox::run_passes`): a (re)connect's
+	/// catch-up and what the mail check read, unlike any other ring or a file
+	/// filed.
 	#[must_use]
-	pub const fn only_connect(self) -> bool {
-		self.0 == Cause::Connect.bit()
+	pub const fn can_wait(self) -> bool {
+		self.0 & !(Cause::Connect.bit() | Cause::Mail.bit()) == 0
 	}
 }
 
@@ -300,7 +325,7 @@ struct Ring {
 }
 
 /// Hold the bell until `cancel`, raising [`Cause::Connect`] on each connect
-/// and [`Cause::Ring`] on each ring.
+/// and [`Cause::Ring`] or [`Cause::Mail`] on each ring.
 pub async fn hold(bell: Arc<Bell>, wake: Arc<Wake>, cancel: CancellationToken) {
 	crate::metrics::mailbox::record_bell_started();
 	let timings = bell.timings;
@@ -431,7 +456,7 @@ async fn connect_once(bell: &Bell, wake: &Wake, cancel: &CancellationToken) -> E
 					heard = Instant::now();
 					if let Ok(ring) = serde_json::from_str::<Ring>(&text) {
 						crate::metrics::mailbox::record_ring(&ring.ring);
-						wake.raise(Cause::Ring);
+						wake.raise(Cause::of_ring(&ring.ring));
 					}
 				}
 				Some(Ok(Message::Close(_))) | None => return Ended::Dropped("closed", since.elapsed()),
@@ -575,7 +600,7 @@ mod tests {
 			if n == 0 {
 				(vec![r#"{"ring":"brief","extra":1}"#, "hello"], true)
 			} else {
-				(vec![], false)
+				(vec![r#"{"ring":"outcome"}"#], false)
 			}
 		})
 		.await;
@@ -599,7 +624,13 @@ mod tests {
 		}
 		// The drop is followed by a reconnect, and the reconnect by a pass.
 		let Some(Seen::Connected(_)) = saw.recv().await else { panic!("no reconnect") };
-		assert_eq!(next_cause(&wake).await, Cause::Connect);
+		// It rings for a reply read in mail, which is no other ring.
+		let mut woken = Causes::default();
+		while !woken.has(Cause::Mail) {
+			let causes = tokio::time::timeout(Duration::from_secs(5), wake.wait_causes()).await.unwrap();
+			woken = Causes(woken.0 | causes.0);
+		}
+		assert!(woken.has(Cause::Connect) && !woken.has(Cause::Ring), "{woken:?}");
 		// The held connection is pinged, and answered, so it stays held.
 		let Some(Seen::Text(ping)) = saw.recv().await else { panic!("no ping") };
 		assert_eq!(ping, "ping");
@@ -840,6 +871,101 @@ mod tests {
 		};
 		tokio::join!(run, flap);
 		assert!(passes.get() <= 5, "{} passes in an hour of flapping", passes.get());
+	}
+
+	/// The owner's C1896: replies the mail check read share one pass, the
+	/// timer's, 15 minutes after the first of them, however many there are; a
+	/// ring for anything else runs one at once and takes them with it.
+	#[tokio::test(start_paused = true)]
+	async fn replies_read_in_mail_share_one_pass_however_many() {
+		for replies in [1, 9] {
+			let wake = Wake::default();
+			wake.set_held(true);
+			let cancel = CancellationToken::new();
+			let start = tokio::time::Instant::now();
+			let passes = std::cell::RefCell::new(Vec::new());
+			let run = super::super::run_passes(
+				&wake,
+				super::super::INTERVAL,
+				super::super::UNHELD,
+				&cancel,
+				|cause| {
+					passes.borrow_mut().push((start.elapsed().as_secs() / 60, cause));
+					async { true }
+				},
+				|| async {},
+			);
+			let minute = |m: u64| start + Duration::from_secs(m * 60);
+			let check = |at: u64| {
+				let wake = &wake;
+				async move {
+					tokio::time::sleep_until(minute(at)).await;
+					for _ in 0..replies {
+						wake.raise(Cause::Mail);
+						tokio::time::sleep(Duration::from_secs(60)).await;
+					}
+				}
+			};
+			let script = async {
+				// 20 minutes on, so its 15 have passed since the last pass too.
+				check(20).await;
+				// Then a ring for the check's record, while replies wait.
+				check(50).await;
+				tokio::time::sleep_until(minute(60)).await;
+				wake.raise(Cause::Ring);
+				tokio::time::sleep_until(minute(119)).await;
+				cancel.cancel();
+			};
+			tokio::join!(run, script);
+			assert_eq!(passes.into_inner(), [(0, Cause::Timer), (35, Cause::Timer), (60, Cause::Ring)], "{replies} replies");
+		}
+	}
+
+	/// A reply shares whatever pass comes first: a reconnect's catch-up, 15
+	/// minutes after the last pass, isn't put off by one, nor run early.
+	/// One that lands while a pass runs waits from that pass's start, so a
+	/// slow pass adds nothing to its 15 minutes.
+	#[tokio::test(start_paused = true)]
+	async fn a_reply_read_in_mail_never_puts_a_pass_off() {
+		// How long the first pass takes, what is raised when, and when the
+		// second pass starts, all in seconds.
+		for (first_takes, raised, second) in [
+			(0, vec![(300, Cause::Connect), (360, Cause::Mail)], 900),
+			(0, vec![(300, Cause::Mail), (300, Cause::Connect)], 900),
+			(330, vec![(10, Cause::Mail)], 900),
+			(0, vec![(10, Cause::Mail)], 910),
+		] {
+			let wake = Wake::default();
+			wake.set_held(true);
+			let cancel = CancellationToken::new();
+			let start = tokio::time::Instant::now();
+			let passes = std::cell::RefCell::new(Vec::new());
+			let run = super::super::run_passes(
+				&wake,
+				super::super::INTERVAL,
+				super::super::UNHELD,
+				&cancel,
+				|_| {
+					let takes = if passes.borrow().is_empty() { first_takes } else { 0 };
+					passes.borrow_mut().push(start.elapsed().as_secs());
+					async move {
+						tokio::time::sleep(Duration::from_secs(takes)).await;
+						true
+					}
+				},
+				|| async {},
+			);
+			let script = async {
+				for (at, cause) in &raised {
+					tokio::time::sleep_until(start + Duration::from_secs(*at)).await;
+					wake.raise(*cause);
+				}
+				tokio::time::sleep_until(start + Duration::from_secs(3000)).await;
+				cancel.cancel();
+			};
+			tokio::join!(run, script);
+			assert_eq!(passes.into_inner(), [0, second], "{raised:?}");
+		}
 	}
 
 	/// #500's "done when": with a bell that drops, the reconnect runs a

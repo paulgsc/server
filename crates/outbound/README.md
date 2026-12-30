@@ -2,7 +2,8 @@
 
 The one way home reaches outside (paulgsc/some-ui#3330). Every HTTP client in
 `file_host` and its crates is built by `outbound::client(Caller::…)`, and every
-request it sends is recorded once:
+request it sends is recorded once, but for the few told to be only when they
+fail (`Request::count_failures_only`):
 
 - `outbound_requests_total{caller, host, outcome}`;
 - `outbound_request_duration_seconds{caller, host}`;

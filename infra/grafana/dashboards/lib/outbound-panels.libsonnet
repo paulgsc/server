@@ -18,6 +18,9 @@
 // orchestrator...), which make requests this crate never sees. A container
 // on the host's network has no interface of its own and draws nothing here.
 
+// What is left out of every series on purpose: home's reads of what the mail
+// check left, and its puts of an index, unless they fail (the owner's C1896;
+// mailbox_kit's `tells_of_mail`). REQUESTS, 24H says so on the page.
 local ds = { type: 'prometheus', uid: 'prometheus' };
 
 local stat(title, description, expr, unit, steps) = {
@@ -80,7 +83,7 @@ local perMinute(by) = '60 * sum by (' + by + ') (rate(outbound_requests_total[5m
 
   requestsToday: stat(
     'REQUESTS, 24H',
-    'Requests sent in the last 24 hours, every caller together.',
+    'Requests sent in the last 24 hours, every caller together. Reading what the mail check left, and putting an index, are left out unless they fail, on purpose.',
     'sum(increase(outbound_requests_total[24h]))',
     'none',
     [{ color: 'green', value: null }],
