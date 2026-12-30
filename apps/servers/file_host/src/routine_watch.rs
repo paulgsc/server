@@ -15,35 +15,8 @@
 
 use chrono::{DateTime, Duration, LocalResult, NaiveDate, NaiveTime, TimeZone, Utc};
 use chrono_tz::Tz;
+use mailbox_repo::Routine;
 use sqlx::SqlitePool;
-
-/// The routines home holds run records for, by the name their records carry
-/// (`run-<name>-<startedAt>.json`, `"routine": "<name>"`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Routine {
-	/// paulgsc/some-ui `packages/job-desk/ROUTINE.md`.
-	Jobs,
-	/// paulgsc/some-ui `packages/ui/topik/ROUTINE.md`.
-	Reflections,
-}
-
-impl Routine {
-	#[must_use]
-	pub const fn name(self) -> &'static str {
-		match self {
-			Self::Jobs => "jobs",
-			Self::Reflections => "reflections",
-		}
-	}
-
-	fn parse(name: &str) -> Option<Self> {
-		match name {
-			"jobs" => Some(Self::Jobs),
-			"reflections" => Some(Self::Reflections),
-			_ => None,
-		}
-	}
-}
 
 /// One routine's daily start, in its own zone.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -66,7 +39,7 @@ pub(crate) fn parse_schedules(text: &str) -> Result<Vec<Schedule>, String> {
 		let [routine, at, zone] = parts.as_slice() else {
 			return Err(String::from("\"") + entry + "\" is not \"<routine> <HH:MM> <zone>\"");
 		};
-		let routine = Routine::parse(routine).ok_or_else(|| String::from("\"") + routine + "\" is not jobs or reflections")?;
+		let routine = Routine::named(routine).ok_or_else(|| String::from("\"") + routine + "\" is not " + &Routine::ALL.map(Routine::name).join(" or "))?;
 		let at = NaiveTime::parse_from_str(at, "%H:%M").map_err(|_| String::from("\"") + at + "\" is not HH:MM")?;
 		let zone = zone.parse::<Tz>().map_err(|_| String::from("\"") + zone + "\" is not a time zone")?;
 		if schedules.iter().any(|schedule| schedule.routine == routine) {
@@ -117,10 +90,7 @@ const RECORDS_READ: i64 = 5;
 /// Any storage failure.
 pub(crate) async fn last_started(db: &SqlitePool, subject: &str, routine: Routine, now: DateTime<Utc>) -> Result<Option<DateTime<Utc>>, mailbox_repo::MailboxError> {
 	let mut conn = db.acquire().await.map_err(mailbox_repo::MailboxError::Storage)?;
-	let records = match routine {
-		Routine::Jobs => mailbox_repo::jobs_runs(&mut conn, subject, RECORDS_READ).await,
-		Routine::Reflections => mailbox_repo::routine_runs(&mut conn, subject, RECORDS_READ).await,
-	}?;
+	let records = mailbox_repo::runs(&mut conn, subject, routine, RECORDS_READ).await?;
 	Ok(records.iter().filter_map(|record| started_at(&record.body)).filter(|started| *started <= now).max())
 }
 
@@ -192,6 +162,22 @@ mod tests {
 		run(&pool, 6, "jobs", r#"{"startedAt":"2027-10-28T14:52:07Z"}"#).await;
 		assert_eq!(last_started(&pool, A, Routine::Jobs, now).await.unwrap(), Some(utc("2026-10-28T14:52:07Z")));
 		assert_eq!(last_started(&pool, A, Routine::Reflections, now).await.unwrap(), Some(utc("2026-10-28T16:00:03Z")));
+	}
+
+	/// A run of a routine home does not know is no routine's: it neither
+	/// stands in for a run that never started nor takes a place among the
+	/// records read.
+	#[tokio::test]
+	async fn an_unknown_routines_runs_hide_no_missed_run() {
+		let pool = pool().await;
+		let now = utc("2026-10-28T18:00:00Z");
+		run(&pool, 1, "jobs", r#"{"startedAt":"2026-10-26T14:52:07Z"}"#).await;
+		run(&pool, 2, "reflections", r#"{"startedAt":"2026-10-26T16:00:03Z"}"#).await;
+		for seq in 3..20 {
+			run(&pool, seq, "chores", r#"{"startedAt":"2026-10-28T17:00:00Z"}"#).await;
+		}
+		assert_eq!(last_started(&pool, A, Routine::Jobs, now).await.unwrap(), Some(utc("2026-10-26T14:52:07Z")));
+		assert_eq!(last_started(&pool, A, Routine::Reflections, now).await.unwrap(), Some(utc("2026-10-26T16:00:03Z")));
 	}
 
 	fn utc(at: &str) -> DateTime<Utc> {

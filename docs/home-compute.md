@@ -213,7 +213,8 @@ says what holds it, or **Planned** with its issue where nothing does yet.
    stays held (nothing rewrites `mailbox_item`), so it is counted once, as
    `read_body`, when it is kept, and so is a mock interview's week (#1178),
    since neither is then owed an essay, and the once-per-process sweep that meets it
-   again counts nothing. The bound there: weeks kept before #1198 were never
+   again counts nothing. So is a run record of a routine home does not know
+   (`mailbox_repo::Routine`), which no one is served. The bound there: weeks kept before #1198 were never
    counted, since process memory cannot tell the first boot after a deploy
    from any other restart, and a record of it would be a new store
    (the coordinator's call on #1201, 2026-11-24). The owner's choice on #1201 (2026-11-24): a gauge, not a

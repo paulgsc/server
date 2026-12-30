@@ -53,8 +53,8 @@ pub(crate) const RUNS_PER_ANSWER: i64 = 31;
 pub(crate) struct RoutineFiles {
 	/// Newest first.
 	pub files: Vec<HeldFile>,
-	/// What each of the routine's runs found and added, newest first. The
-	/// jobs routine's are served by `GET /jobs/runs`, not here.
+	/// What each of the routine's runs found and added, newest first. No
+	/// other routine's: the jobs routine's are served by `GET /jobs/runs`.
 	pub runs: Vec<HeldFile>,
 	/// Which of `files` a phone of the caller's has opened, each
 	/// `<folder>/<name>`, as every phone told `PUT /routine/opened`.
@@ -96,7 +96,7 @@ pub(crate) async fn get_files(subject: SubjectId, State(db): State<SqlitePool>) 
 	// twenty between the reads.
 	let mut conn = db.begin().await?;
 	let files = mailbox_repo::routine_files(&mut conn, subject.as_str(), FILES_PER_ANSWER).await?;
-	let runs = mailbox_repo::routine_runs(&mut conn, subject.as_str(), RUNS_PER_ANSWER).await?;
+	let runs = mailbox_repo::runs(&mut conn, subject.as_str(), mailbox_repo::Routine::Reflections, RUNS_PER_ANSWER).await?;
 	// What any phone opened of the lessons since the oldest one listed came,
 	// less any the answer does not list.
 	let mut opened = match mailbox_repo::oldest_listed(&mut conn, subject.as_str(), FILES_PER_ANSWER).await? {
@@ -507,7 +507,8 @@ mod tests {
 	}
 
 	async fn hold(state: &TestState, subject: &str, folder: &str, seq: i64, file: &Value) {
-		let name = String::from(folder) + "-" + &seq.to_string() + ".json";
+		let of = if folder == mailbox_repo::RUN { "run-reflections" } else { folder };
+		let name = String::from(of) + "-" + &seq.to_string() + ".json";
 		sqlx::query("INSERT INTO mailbox_item (subject_id, folder, name, seq, sha256, size, body, pulled_at) VALUES (?1, ?2, ?3, ?4, 's', 0, ?5, 'now')")
 			.bind(subject)
 			.bind(folder)
@@ -568,8 +569,8 @@ mod tests {
 					{ "folder": "scene", "name": "scene-3.json", "file": scene },
 				],
 				"runs": [
-					{ "folder": "run", "name": "run-6.json", "file": run },
-					{ "folder": "run", "name": "run-4.json", "file": run },
+					{ "folder": "run", "name": "run-reflections-6.json", "file": run },
+					{ "folder": "run", "name": "run-reflections-4.json", "file": run },
 				],
 				"opened": [],
 				"asked": null,
@@ -627,25 +628,30 @@ mod tests {
 		assert_eq!(answer["files"].as_array().unwrap().len(), 1, "runs take no file's place");
 	}
 
-	/// The jobs routine's records are served by `GET /jobs/runs`, so a month of its
-	/// mornings never crowds the reflections routine's runs out of these.
+	/// The jobs routine's records are served by `GET /jobs/runs`, and those of a
+	/// routine home does not know by nothing, so a month of either never crowds the
+	/// reflections routine's runs out of these.
 	#[tokio::test]
-	async fn runs_leave_out_the_jobs_routines() {
+	async fn runs_leave_out_every_other_routines() {
 		let state = state().await;
 		let phone = session(&state, A).await;
 		hold(&state, A, "run", 1, &json!({ "routine": "reflections" })).await;
-		for seq in 2..=40 {
+		for seq in 2..=80 {
+			let routine = if seq % 2 == 0 { "jobs" } else { "chores" };
 			sqlx::query("INSERT INTO mailbox_item (subject_id, folder, name, seq, sha256, size, body, pulled_at) VALUES (?1, 'run', ?2, ?3, 's', 0, ?4, 'now')")
 				.bind(A)
-				.bind(String::from("run-jobs-") + &seq.to_string() + ".json")
+				.bind(String::from("run-") + routine + "-" + &seq.to_string() + ".json")
 				.bind(seq)
-				.bind(json!({ "routine": "jobs" }).to_string().into_bytes())
+				.bind(json!({ "routine": routine }).to_string().into_bytes())
 				.execute(&state.pool)
 				.await
 				.unwrap();
 		}
 		let (_, answer) = get(state, Some(&phone)).await;
-		assert_eq!(answer["runs"], json!([{ "folder": "run", "name": "run-1.json", "file": { "routine": "reflections" } }]));
+		assert_eq!(
+			answer["runs"],
+			json!([{ "folder": "run", "name": "run-reflections-1.json", "file": { "routine": "reflections" } }])
+		);
 	}
 
 	/// The files say which any of the caller's phones opened, and the newest scene ask by its
