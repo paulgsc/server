@@ -30,17 +30,20 @@
 //!   which records what the owner's Jobs routine read in their mail, each
 //!   with `"source": "mail"`: an application, as an `applied` event, what
 //!   came of one, as an `outcome` event, a reply that waits on the owner
-//!   but matches no application, as a `mail-waiting` event, and how a next
-//!   step the owner left owed settled, as a `step-settled` event
+//!   but matches no application, as a `mail-waiting` event, how a next
+//!   step the owner left owed settled, as a `step-settled` event, and what a
+//!   message says of an appointment, as a `step-booking` event
 //!   (docs/identity.md invariant 16, paulgsc/some-ui#3789). A `git grep -n put_event -- '*.rs'` shows no
 //!   other writer.
 
+mod ask;
 pub mod brief;
 mod model;
 
+pub use ask::{Appointment, Mode, When};
 pub use model::{
-	fingerprint, instant, parse_event, Answer, Board, DebriefResult, DeclineReason, Event, Evidence, Family, Friction, Outcome, PassReason, PostedOn, Problem, Readiness, Scout,
-	Settled, ShareKind, Source, Track, Waiting, EVENT_BODY_CEILING,
+	fingerprint, instant, parse_event, Answer, Board, DebriefResult, DeclineReason, Event, Evidence, Family, Friction, Outcome, PassReason, PostedOn, Problem, Readiness, Says,
+	Scout, Settled, ShareKind, Source, Track, Waiting, EVENT_BODY_CEILING,
 };
 use serde::Serialize;
 use sqlx::SqliteConnection;
@@ -167,8 +170,9 @@ pub enum Writer {
 	Phone,
 	/// `file_host`'s mailbox poller: an application (`applied`), an
 	/// `outcome`, a reply that waits on the owner and matches no application
-	/// (`mail-waiting`), or how a next step the owner left owed settled
-	/// (`step-settled`), each read in their mail by their Jobs routine,
+	/// (`mail-waiting`), how a next step the owner left owed settled
+	/// (`step-settled`), or what a message says of an appointment
+	/// (`step-booking`), each read in their mail by their Jobs routine,
 	/// saying so, and nothing else (docs/identity.md invariant 16).
 	Mail,
 }
@@ -179,7 +183,7 @@ impl Writer {
 		match self {
 			Self::Phone => !matches!(
 				event,
-				Event::Outcome { source: Some(_), .. } | Event::Applied { .. } | Event::MailWaiting { .. } | Event::StepSettled { .. }
+				Event::Outcome { source: Some(_), .. } | Event::Applied { .. } | Event::MailWaiting { .. } | Event::StepSettled { .. } | Event::StepBooking { .. }
 			),
 			Self::Mail => matches!(
 				event,
@@ -187,6 +191,7 @@ impl Writer {
 					| Event::Applied { source: Source::Mail, .. }
 					| Event::MailWaiting { source: Source::Mail, .. }
 					| Event::StepSettled { source: Source::Mail, .. }
+					| Event::StepBooking { source: Source::Mail, .. }
 			),
 		}
 	}
@@ -267,8 +272,8 @@ pub async fn record(conn: &mut SqliteConnection, subject: &str) -> Result<Record
 /// `subject`'s events from mail, in the order [`record`] serves them.
 ///
 /// Those with `"source": "mail"` (the applications, the outcomes, the
-/// replies waiting on the owner and the steps settled the Jobs routine read
-/// in mail), which `file_host`'s mailbox poller alone
+/// replies waiting on the owner, the steps settled and the bookings the Jobs
+/// routine read in mail), which `file_host`'s mailbox poller alone
 /// writes: the part of the record the phone did not write, so a phone that
 /// holds the rest reads only these (`GET /jobs?source=mail`,
 /// paulgsc/some-ui#3789).
@@ -775,6 +780,47 @@ mod tests {
 			Change::Unchanged,
 			"the phone sending back what home recorded writes nothing"
 		);
+	}
+
+	/// paulgsc/some-ui#4550: what mail says of an appointment is the mail
+	/// writer's alone: the phone may send back what home recorded, never a
+	/// new one.
+	#[tokio::test]
+	async fn a_booking_is_the_mail_writers_alone() {
+		let pool = pool().await;
+		let id = "booking-mail-5-18f2";
+		let body = json!({ "id": id, "at": "2026-12-29T23:40:00Z", "type": "step-booking", "outcomeId": "mail-5", "says": "cancelled", "source": "mail" }).to_string();
+		let mut conn = pool.acquire().await.unwrap();
+		let phone = put_event(&mut conn, Writer::Phone, A, id, body.as_bytes(), NOW).await;
+		assert!(matches!(phone, Err(JobsError::Invalid(problems)) if problems.iter().any(|(field, _)| *field == "source")));
+		assert_eq!(put_event(&mut conn, Writer::Mail, A, id, body.as_bytes(), NOW).await.unwrap().0, Change::Added);
+		assert_eq!(put_event(&mut conn, Writer::Phone, A, id, body.as_bytes(), NOW).await.unwrap().0, Change::Unchanged);
+	}
+
+	/// paulgsc/some-ui#4550: home keeps every `later` and every other answer
+	/// of one ask, whichever comes first, and serves them all: which stands is
+	/// for whoever shows one to say.
+	#[tokio::test]
+	async fn a_later_is_kept_beside_any_other_answer_in_either_order() {
+		let ask = json!({
+			"id": "mail-3", "at": "2026-12-08T14:00:00Z", "type": "mail-waiting", "company": "Acme",
+			"event": "interview", "on": "2026-12-08", "note": "An interview asked for by email", "source": "mail"
+		});
+		let later = json!({ "id": "a1", "at": "2026-12-09T10:00:00.000Z", "type": "answered", "outcomeId": "mail-3", "answer": "later" });
+		let done = json!({ "id": "a2", "at": "2026-12-09T09:00:00.000Z", "type": "answered", "outcomeId": "mail-3", "answer": "done" });
+		let again = json!({ "id": "a3", "at": "2026-12-10T09:00:00.000Z", "type": "answered", "outcomeId": "mail-3", "answer": "later" });
+		for order in [[&later, &done, &again], [&again, &done, &later]] {
+			let pool = pool().await;
+			let mut conn = pool.acquire().await.unwrap();
+			put_event(&mut conn, Writer::Mail, A, "mail-3", ask.to_string().as_bytes(), NOW).await.unwrap();
+			drop(conn);
+			for answer in order {
+				assert_eq!(put(&pool, A, answer).await.unwrap(), Change::Added);
+			}
+			let held = record(&mut pool.acquire().await.unwrap(), A).await.unwrap();
+			let ids: Vec<&str> = held.events.iter().map(super::Event::id).collect();
+			assert_eq!(ids, ["mail-3", "a2", "a1", "a3"]);
+		}
 	}
 
 	/// A scout's posted day left out and `null` are different events: each

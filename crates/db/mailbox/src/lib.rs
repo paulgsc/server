@@ -1494,6 +1494,12 @@ pub const WAITING_SCHEMA: &str = "some-ui.job-waiting/1";
 /// it is kept, and never waits: never an outcome.
 pub const STEP_SCHEMA: &str = "some-ui.job-step/1";
 
+/// The schema of what one message says of an appointment an ask led to.
+///
+/// Put to the same folder by the mail pass (paulgsc/some-ui#4550), one a
+/// message, recorded as it is kept, and never waits: never an outcome.
+pub const BOOKING_SCHEMA: &str = "some-ui.job-booking/1";
+
 /// The oldest `limit` held outcomes the mailbox poller can record now, of
 /// every posting, or of the one `fingerprint` names.
 ///
@@ -1545,7 +1551,7 @@ pub async fn waiting_outcomes(conn: &mut SqliteConnection, subject: &str, finger
 ///
 /// Those it holds in `outcome` that the Jobs record holds no event under the
 /// id of, whether waiting on their application or on a pass to record them.
-/// An application, a waiting reply or a step settled is never one: each is
+/// An application, a waiting reply, a step settled or a booking is never one: each is
 /// recorded as it is kept, or kept and never recorded.
 ///
 /// # Errors
@@ -1560,6 +1566,8 @@ pub async fn outcomes_unrecorded(conn: &mut SqliteConnection, subject: &str) -> 
 		       THEN json_extract(CAST(mailbox_item.body AS TEXT), '$.schema') END) IS NOT ?3
 		     AND (CASE WHEN json_valid(CAST(mailbox_item.body AS TEXT))
 		       THEN json_extract(CAST(mailbox_item.body AS TEXT), '$.schema') END) IS NOT ?4
+		     AND (CASE WHEN json_valid(CAST(mailbox_item.body AS TEXT))
+		       THEN json_extract(CAST(mailbox_item.body AS TEXT), '$.schema') END) IS NOT ?5
 		     AND NOT EXISTS (SELECT 1 FROM jobs_event
 		       WHERE jobs_event.subject_id = ?1
 		         AND jobs_event.event_id = CASE WHEN json_valid(CAST(mailbox_item.body AS TEXT))
@@ -1567,7 +1575,8 @@ pub async fn outcomes_unrecorded(conn: &mut SqliteConnection, subject: &str) -> 
 		subject,
 		APPLICATION_SCHEMA,
 		WAITING_SCHEMA,
-		STEP_SCHEMA
+		STEP_SCHEMA,
+		BOOKING_SCHEMA
 	)
 	.fetch_one(&mut *conn)
 	.await?;

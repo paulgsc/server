@@ -65,8 +65,11 @@
 //! owner that match no application (`some-ui.job-waiting/1`), recorded as
 //! `mail-waiting` events as they are kept, and how each next step the owner
 //! left owed past its day settled (`some-ui.job-step/1`, JOBMAIL-ACT),
-//! recorded as `step-settled` events as they are kept, one per step. One
-//! message is one event: a
+//! recorded as `step-settled` events as they are kept, one per step, and what
+//! each message says of an appointment an ask led to
+//! (`some-ui.job-booking/1`, paulgsc/some-ui#4550), recorded as `step-booking`
+//! events as they are kept, one per message. One message is one event but for
+//! those: a
 //! second file of it is kept and never recorded, counted once, but for an
 //! application whose message's outcome still waits under its id, which is
 //! recorded, that outcome then never recorded and counted once.
@@ -255,6 +258,10 @@ pub const WAITING_SCHEMA: &str = mailbox_repo::WAITING_SCHEMA;
 /// owed past its day, in the same `outcome` folder, is (paulgsc/some-ui#3789,
 /// JOBMAIL-ACT, `@some-ui/job-desk` `step.ts`).
 pub const STEP_SCHEMA: &str = mailbox_repo::STEP_SCHEMA;
+
+/// What a message says of an appointment an ask led to is put as, in the
+/// `outcome` folder (paulgsc/some-ui#4550).
+pub const BOOKING_SCHEMA: &str = mailbox_repo::BOOKING_SCHEMA;
 
 /// The one note an application read in mail carries (`@some-ui/job-desk`).
 const APPLIED_NOTE: &str = "Applied, by email";
@@ -1805,6 +1812,24 @@ struct MailStep {
 	evidence: Option<jobs_repo::Evidence>,
 }
 
+/// What one message says of an appointment an ask led to,
+/// `some-ui.job-booking/1` (paulgsc/some-ui `packages/job-desk`
+/// `booking.ts`): the Jobs record's `step-booking` event, under its id
+/// (`booking-<outcomeId>-<message>`, one a message), `at` the instant the
+/// message was sent, as the file has it.
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct MailBooking {
+	schema: String,
+	id: String,
+	outcome_id: String,
+	sent: String,
+	says: jobs_repo::Says,
+	/// Left out of a cancellation, never `null`.
+	#[serde(default, deserialize_with = "present")]
+	appointment: Option<jobs_repo::Appointment>,
+}
+
 /// A field that is left out when it does not apply: present, it holds a
 /// value, never `null`.
 fn present<'de, D: serde::Deserializer<'de>, T: serde::Deserialize<'de>>(deserializer: D) -> Result<Option<T>, D::Error> {
@@ -1845,13 +1870,17 @@ enum MailRead {
 	/// How a next step the owner left owed settled: the record's
 	/// `step-settled` event, recorded as it is kept.
 	Step(ToRecord),
+	/// What a message says of an appointment: the record's `step-booking`
+	/// event, recorded as it is kept.
+	Booking(ToRecord),
 }
 
 /// `item` as what the mail pass read, if it reads as an application under
 /// its own name (`applied-<id>.json`), an outcome under its own
 /// (`outcome-<id>.json`), a reply waiting on the owner under its own
-/// (`waiting-<id>.json`) or how a step settled under its own
-/// (`step-<outcomeId>.json`), and holds every rule the record holds. A
+/// (`waiting-<id>.json`), how a step settled under its own
+/// (`step-<outcomeId>.json`) or what a message says of an appointment under
+/// its own (`<id>.json`, the id being `booking-<outcomeId>-<message>`), and holds every rule the record holds. A
 /// step's file says no instant: its event is `at` home's `now`, when home
 /// kept it.
 fn mail_read(name: &str, bytes: &[u8], now: &str) -> Option<MailRead> {
@@ -1860,6 +1889,37 @@ fn mail_read(name: &str, bytes: &[u8], now: &str) -> Option<MailRead> {
 		.or_else(|| mail_outcome(name, bytes).map(MailRead::Outcome))
 		.or_else(|| mail_waiting(name, bytes).map(MailRead::Waiting))
 		.or_else(|| mail_step(name, bytes, now).map(MailRead::Step))
+		.or_else(|| mail_booking(name, bytes).map(MailRead::Booking))
+}
+
+/// `item` as the Jobs record's `step-booking` event, if it reads as one
+/// under its own name and holds every rule the record holds, each value of
+/// its appointment included: half of one kept would stay half for good, since
+/// the record takes an id once.
+fn mail_booking(name: &str, bytes: &[u8]) -> Option<ToRecord> {
+	let Ok(file) = serde_json::from_slice::<MailBooking>(bytes) else {
+		return None;
+	};
+	if file.schema != BOOKING_SCHEMA || name.strip_suffix(".json") != Some(file.id.as_str()) {
+		return None;
+	}
+	let mut body = serde_json::json!({
+		"id": &file.id,
+		"at": file.sent,
+		"type": "step-booking",
+		"outcomeId": file.outcome_id,
+		"says": file.says,
+		"source": jobs_repo::Source::Mail,
+	});
+	if let Some(appointment) = file.appointment {
+		body["appointment"] = serde_json::json!(appointment);
+	}
+	let body = body.to_string().into_bytes();
+	jobs_repo::parse_event(&file.id, &body).is_ok().then_some(ToRecord {
+		id: file.id,
+		fingerprint: String::new(),
+		body,
+	})
 }
 
 /// `item` as the Jobs record's `step-settled` event, at `now`, if it reads
@@ -2011,9 +2071,10 @@ fn is_sent(text: &str) -> bool {
 /// the Jobs record in the same transaction, as [`keep`] does a pickup's
 /// answer (paulgsc/some-ui#3789): an application as the record's `applied`
 /// event, what came of one as its `outcome` event, a reply that waits on
-/// the owner but matches no application as its `mail-waiting` event, and
-/// how a step the owner left owed settled as its `step-settled` event, each
-/// of the last two waiting on nothing.
+/// the owner but matches no application as its `mail-waiting` event, how a
+/// step the owner left owed settled as its `step-settled` event, and what a
+/// message says of an appointment as its `step-booking` event, each of the
+/// last three waiting on nothing.
 ///
 /// Refused, and neither kept nor recorded, as a broken file is: one that
 /// reads as none of them under its own name (`not_an_outcome`, the folder's
@@ -2063,7 +2124,7 @@ async fn keep_mail_read(db: &SqlitePool, deletion: &DeletionLock, subject: &str,
 	}
 	let (event, application) = match read {
 		MailRead::Application(application) => (application, true),
-		MailRead::Waiting(waiting) | MailRead::Step(waiting) => (waiting, false),
+		MailRead::Waiting(event) | MailRead::Step(event) | MailRead::Booking(event) => (event, false),
 		MailRead::Outcome(outcome) => {
 			if !jobs_repo::applied_to(&mut tx, subject, &outcome.fingerprint).await? {
 				if jobs_repo::holds(&mut tx, subject, &outcome.id).await? {
@@ -2125,7 +2186,7 @@ const SHADOWED: &str = "an outcome kept to wait is never recorded: an applicatio
 /// still waiting: one the mail pass read first, under the same id, which the
 /// record holds no event under yet.
 async fn held_outcome_of(tx: &mut sqlx::SqliteConnection, subject: &str, read: &MailRead) -> Result<bool, mailbox_repo::MailboxError> {
-	let (MailRead::Application(file) | MailRead::Outcome(file) | MailRead::Waiting(file) | MailRead::Step(file)) = read;
+	let (MailRead::Application(file) | MailRead::Outcome(file) | MailRead::Waiting(file) | MailRead::Step(file) | MailRead::Booking(file)) = read;
 	let name = String::from("outcome-") + &file.id + ".json";
 	let held = mailbox_repo::held_sha256(tx, subject, Folder::Outcome.as_str(), &name).await?.is_some();
 	Ok(held && !jobs_repo::holds(tx, subject, &file.id).await?)
@@ -4753,6 +4814,121 @@ mod tests {
 		assert_eq!(steps_settled(&pool).await.len(), 4);
 	}
 
+	/// `@some-ui/job-desk`'s `src/sample.bookings.json`, copied into
+	/// `jobs_repo`'s testdata: a call confirmed and moved, one confirmed and
+	/// cancelled, one in person.
+	const BOOKINGS: &str = include_str!("../../../../../crates/db/jobs/testdata/sample.bookings.json");
+
+	fn bookings() -> Vec<serde_json::Value> {
+		let said: Vec<serde_json::Value> = serde_json::from_str(BOOKINGS).unwrap();
+		said.into_iter().map(|said| said["event"].clone()).collect()
+	}
+
+	/// A booking's file as the record's event: its `sent` is the event's `at`,
+	/// as written, and nothing else is changed.
+	fn as_booked(file: &serde_json::Value) -> serde_json::Value {
+		let mut event = file.clone();
+		let members = event.as_object_mut().unwrap();
+		members.remove("schema");
+		let sent = members.remove("sent").unwrap();
+		event["at"] = sent;
+		event["type"] = serde_json::json!("step-booking");
+		event["source"] = serde_json::json!("mail");
+		event
+	}
+
+	fn booking_name(file: &serde_json::Value) -> String {
+		String::from(file["id"].as_str().unwrap()) + ".json"
+	}
+
+	/// paulgsc/some-ui#4550: what each message says of an appointment is kept
+	/// and recorded at once as an event of its own, `at` the instant the
+	/// message was sent, in whatever order the files come; so a move and a
+	/// cancellation stand beside the first time, and the phone, given all of
+	/// them, picks the one sent last. A settled step's event is never made of
+	/// one. Read again, nothing is written.
+	#[tokio::test]
+	async fn each_booking_in_mail_is_an_event_of_its_own_whatever_order_it_comes_in() {
+		let files = bookings();
+		let mut expected: Vec<serde_json::Value> = files.iter().map(as_booked).collect();
+		expected.sort_by_key(|event| event["at"].as_str().unwrap().to_owned());
+		for backwards in [false, true] {
+			let (pool, fake) = (pool().await, Fake::default());
+			let mut order: Vec<&serde_json::Value> = files.iter().collect();
+			if backwards {
+				order.reverse();
+			}
+			for (seq, file) in (1..).zip(order) {
+				fake.add_outcome(seq, &booking_name(file), &file.to_string());
+			}
+			let outcome = pass_at(&pool, &fake, "2027-01-03T18:00:00.000Z").await.unwrap();
+			assert!(outcome.refused.is_empty());
+			assert_eq!(outcome.kept, files.len());
+			assert!(steps_settled(&pool).await.is_empty());
+			let mut conn = pool.acquire().await.unwrap();
+			let from_mail = jobs_repo::from_mail(&mut conn, OWNER).await.unwrap();
+			assert!(from_mail.unread.is_empty());
+			let served: Vec<serde_json::Value> = from_mail.events.iter().map(|event| serde_json::to_value(event).unwrap()).collect();
+			assert_eq!(served, expected, "backwards: {backwards}");
+			assert_eq!(mailbox_repo::outcomes_unrecorded(&mut conn, OWNER).await.unwrap(), 0);
+			drop(conn);
+			assert_eq!(pass_at(&pool, &fake, "2027-01-04T18:00:00.000Z").await.unwrap().kept, 0);
+		}
+	}
+
+	/// A booking off the schema, in a key or in a value, or not under its own
+	/// name, is refused whole and counted, never kept or half recorded.
+	#[tokio::test]
+	async fn a_booking_that_does_not_read_is_refused_whole() {
+		let (pool, fake) = (pool().await, Fake::default());
+		let booked = bookings()[0].clone();
+		let cancelled = bookings()[3].clone();
+		let mut off: Vec<serde_json::Value> = Vec::new();
+		for (pointer, value) in [
+			("/schema", serde_json::json!("some-ui.job-booking/2")),
+			("/sent", serde_json::json!("2026-12-29T23:40:00.500Z")),
+			("/sent", serde_json::json!("2026-12-29T15:40:00-08:00")),
+			("/says", serde_json::json!("moved")),
+			("/outcomeId", serde_json::json!("mail-18f0000000000006")),
+			("/appointment", serde_json::Value::Null),
+			("/appointment/mode", serde_json::json!("fax")),
+			("/appointment/join", serde_json::json!("http://meet.northline-systems.example/intro")),
+			("/appointment/place", serde_json::json!("Davis office ")),
+			("/appointment/at/day", serde_json::json!("2026-02-30")),
+			("/appointment/at/time", serde_json::json!("2 PM")),
+			("/appointment/at/zone", serde_json::json!("PST")),
+		] {
+			let mut file = booked.clone();
+			*file.pointer_mut(pointer).unwrap() = value;
+			off.push(file);
+		}
+		let mut noted = booked.clone();
+		noted["note"] = serde_json::json!("See you then");
+		off.push(noted);
+		let mut unsaid = booked.clone();
+		unsaid.as_object_mut().unwrap().remove("appointment");
+		off.push(unsaid);
+		let mut both = cancelled;
+		both["appointment"] = booked["appointment"].clone();
+		off.push(both.clone());
+		both["appointment"] = serde_json::Value::Null;
+		off.push(both);
+		for (seq, file) in (10..).zip(&mut off) {
+			// Each a message of its own, so no two share a name.
+			let id = String::from(file["id"].as_str().unwrap());
+			file["id"] = serde_json::json!(id + &seq.to_string());
+			let name = booking_name(file);
+			assert!(super::mail_read(&name, file.to_string().as_bytes(), "2027-01-03T18:00:00.000Z").is_none(), "{file}");
+			fake.add_outcome(seq, &name, &file.to_string());
+		}
+		fake.add_outcome(50, "booking-mail-18f0000000000005-18f0000000000099.json", &booked.to_string());
+		let outcome = pass_at(&pool, &fake, "2027-01-03T18:00:00.000Z").await.unwrap();
+		assert_eq!(outcome.kept, 0);
+		assert_eq!(outcome.refused, vec!["not_an_outcome"; off.len() + 1]);
+		let held: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM jobs_event").fetch_one(&pool).await.unwrap();
+		assert_eq!(held, 0);
+	}
+
 	/// A step settled under an id the record holds as another event is kept
 	/// and never recorded, counted once. A step file held with no event
 	/// under its id at all (none reaches that today: one is recorded as it is
@@ -4772,6 +4948,15 @@ mod tests {
 			.bind(OWNER)
 			.bind(&name)
 			.bind(body.as_bytes())
+			.execute(&pool)
+			.await
+			.unwrap();
+		// So is a booking held with no event.
+		let booking = &bookings()[0];
+		sqlx::query("INSERT INTO mailbox_item (subject_id, folder, name, seq, sha256, size, body, pulled_at) VALUES (?1, 'outcome', ?2, 3, 's', 0, ?3, 'now')")
+			.bind(OWNER)
+			.bind(booking_name(booking))
+			.bind(booking.to_string().as_bytes())
 			.execute(&pool)
 			.await
 			.unwrap();

@@ -821,19 +821,23 @@ nowhere is marked as such and belongs to review.
     reached home. An answer (`answered`, call C1955) names an
     outcome, or a reply waiting on the owner from mail, the record holds, of
     its own subject, by id
-    (`jobs_repo::put_event` refuses `outcomeId` otherwise), and says `done`,
-    `go` or `no-go`: a `no-go` always says why (`interview` or `assessment`,
+    (`jobs_repo::put_event` refuses `outcomeId` otherwise), and says
+    `scheduled`, `done`, `go`, `no-go` or `later`: a `later` says nothing
+    beside itself, and counts only while the ask has no other answer, in
+    whatever order they were given or arrive (paulgsc/some-ui#4550); a
+    `no-go` always says why (`interview` or `assessment`,
     "I expect I won't do well at it", `role`, `company`, `pay`, `timing`,
-    `other`), a `go` may say how ready, and either may carry the owner's own
-    words. Why a next step is declined is kept as data about the owner (the
+    `other`) and may name the voice notes that say it aloud, by the phone's
+    ids; a `go` may say how ready; and any but a `later` may carry the
+    owner's own words. Why a next step is declined is kept as data about the owner (the
     owner, 2026-12-09, close paraphrase,
     https://github.com/paulgsc/some-ui/issues/3789#issuecomment-7538081218:
     "we are also studying me. I'm a first-class artifact. So what I say,
     especially when I reject a follow-up on a next step, is very important:
     why?"); only the phone writes one. An outcome may be answered again:
     every answer is kept, since a changed mind (a `go`, then a `no-go`) is
-    itself the data the owner asked to keep, and the newest stands, as the
-    phone reads it. An answer to a withdrawn outcome is kept, and means
+    itself the data the owner asked to keep, and the newest that is no
+    `later` stands, by the rule the phone is to read them by (home applies none). An answer to a withdrawn outcome is kept, and means
     nothing while the outcome stays withdrawn. Beside those, and only as `outcome` events
     marked `"source": "mail"`, the outcomes the owner's Jobs routine read in
     their mail and put to the Jobs mailbox's `outcome` folder
@@ -873,7 +877,19 @@ nowhere is marked as such and belongs to review.
     `done` with `completed`, or `lapsed`), and no word of any email; recorded
     as it is kept, `at` the instant home kept it, since the file says none.
     What the owner answers of the step on the phone (`answered`) stands over
-    it, as the phone reads them. Each outcome is recorded only against an
+    it, as the phone reads them. And, only as `step-booking` events, also
+    `"source": "mail"`, what one message says of an appointment an ask led to
+    (paulgsc/some-ui#4550): put to the same folder as
+    `some-ui.job-booking/1`, under the id `booking-<outcomeId>-<message>`
+    (one a message, so a move or a cancellation is an event beside the
+    first, never over it), `at` the instant Gmail took the message in, to
+    the second: `cancelled`, or `booked` with the appointment, its day, time
+    and zone, how they meet (`video`, `phone` or `in-person`), the link that
+    joins it and the place, each as the email gives it or `null`. Those are
+    the email's own facts; they reach the owner's own phones and no log. One whose values do not read is refused whole, since
+    half of one would stay half for good. Home serves every one; the one
+    with the latest `at` stands, of two the greater `id`, as the phone reads
+    them. Each outcome is recorded only against an
     application the record holds (a `taken` event with its fingerprint, or
     an `applied` one, `jobs_repo::applied_to`), never matched to another (one
     whose application has not reached home yet is kept and waits for it,
@@ -901,7 +917,7 @@ nowhere is marked as such and belongs to review.
     already, sent back unchanged, is `unchanged`), and by the
     `mailbox` poller (`mailbox::pass`, its `keep_mail_read` and
     `record_waiting_outcomes`) for a mail application, outcome, waiting
-    reply or step settled alone
+    reply, step settled or booking alone
     (`jobs_repo::Writer`), readable only by its own subject (`GET /jobs`,
     and `GET /jobs?source=mail` for what mail said alone; an event this
     build of home can't read, as after a rollback, is left out of the answer,
@@ -926,11 +942,17 @@ nowhere is marked as such and belongs to review.
     `a_reply_waiting_from_mail_is_the_mail_writers_and_can_be_answered`,
     `an_answer_says_why_with_a_no_go_and_how_ready_only_with_a_go`,
     `an_answer_names_an_outcome_the_record_holds`,
+    `a_later_says_nothing_more_and_only_a_no_go_is_said_aloud`,
+    `a_later_is_kept_beside_any_other_answer_in_either_order`,
+    `a_booking_carries_its_whole_appointment_or_none`,
+    `a_booking_is_the_mail_writers_alone`,
     `a_shares_untouched_days_are_kept_as_sent`,
     `handlers::jobs`'s `refusals_name_their_fields_and_records_stay_apart`
     and `the_phone_reads_what_home_recorded_from_mail_and_cannot_write_it`,
     and `mailbox::pass`'s
     `an_outcome_read_in_mail_is_recorded_once_as_the_records_outcome`,
+    `each_booking_in_mail_is_an_event_of_its_own_whatever_order_it_comes_in`,
+    `a_booking_that_does_not_read_is_refused_whole`,
     `an_outcome_that_does_not_read_is_refused_and_one_with_no_application_waits_for_it`,
     `waiting_outcomes_are_recorded_a_batch_a_pass`,
     `the_sweep_skips_a_held_outcome_it_no_longer_takes`,
@@ -1028,12 +1050,18 @@ nowhere is marked as such and belongs to review.
     when it looked, nothing else; paulgsc/some-ui#2401, the owner's route a;
     and the Jobs brief routine's briefs and prep plans for jobs that wait on
     the owner, `job-brief-<outcomeId>.json` and `job-prep-<outcomeId>.json`,
-    `-r<n>` on for a correction, `some-ui.job-brief/3` or `/2`: the next
+    `-r<n>` on for a correction, `some-ui.job-brief/4`, `/3` or `/2`: the next
     step's facts, and the job, the company and the fit researched on the
     web, each point citing a web source or the résumé evidence it restates;
     a `/3` step may carry a reply ready in the owner's mail app, the address
     the reply came from, a subject and a body the pass wrote, the owner's
-    own mail, kept verbatim with the deck and logged nowhere; kept only when
+    own mail, kept verbatim with the deck and logged nowhere; a `/4` deck
+    (paulgsc/some-ui#4550) opens with the exact request: one unbroken excerpt
+    of the email of at most 300 characters, or none (the owner's decision C,
+    C3081), the attachments' names and never the files, the days, times,
+    place and pages the email gives, the address a reply goes to and a link
+    that opens the message in Gmail, and then the application as it was
+    saved; kept only when
     it reads as one under its own name, `jobs_repo::brief`, and refused as
     `not_a_brief` otherwise, as is a retired `/1` deck or prep plan;
     paulgsc/some-ui#3789, JOBMAIL-BRIEF, JOBMAIL-STEP and JOBMAIL-ACT),
@@ -1056,7 +1084,10 @@ nowhere is marked as such and belongs to review.
     message's id, the day and instant it was sent and the routine's few
     words; and how a step the owner left owed past its day settled,
     `some-ui.job-step/1` (the reply's id, the day it fell due, and how it
-    settled from closed sets, no words; JOBMAIL-ACT);
+    settled from closed sets, no words; JOBMAIL-ACT); and what a message says
+    of an appointment, `some-ui.job-booking/1` (the ask's id, when the
+    message was sent, and the appointment or that it is off;
+    paulgsc/some-ui#4550);
     paulgsc/some-ui#3789, invariant 16),
     `mailbox::pass::READS`, and puts only to
     `decisions`, `scout`, `opened`, `transcript` (what home heard in a voice
@@ -1135,7 +1166,8 @@ nowhere is marked as such and belongs to review.
       outcomes kept and waiting on its posting are read back from
       `mailbox_item` and recorded (`ITEMS_PER_PASS` of them). A reply waiting
       on the owner is read the same way and recorded as a `mail-waiting`
-      event at once, and how a step settled as a `step-settled` event. An outcome read
+      event at once, how a step settled as a `step-settled` event, and what a
+      message says of an appointment as a `step-booking` event. An outcome read
       in mail is read the same way: it is recorded in `jobs_event` as an
       `outcome` event with `"source": "mail"` when the record holds its
       application. Otherwise it waits, kept, until an application read in

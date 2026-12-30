@@ -11,6 +11,8 @@ use chrono::{DateTime, NaiveDate, SecondsFormat, Utc};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use std::collections::BTreeSet;
 
+use crate::ask::Appointment;
+
 /// `(field, why)`: one reason a write was refused.
 pub type Problem = (&'static str, &'static str);
 
@@ -115,6 +117,11 @@ pub enum Answer {
 	Go,
 	/// I won't, and why ([`DeclineReason`]).
 	NoGo,
+	/// Not now (paulgsc/some-ui#4550). Every one is kept, whenever it comes:
+	/// it counts only while its ask has no other answer, so any other answer
+	/// stands over it, in whatever order the two were given or arrive. Home
+	/// picks none; the phone and the routine do.
+	Later,
 }
 
 /// Why the owner declines a next step: first-class data about them, said
@@ -180,6 +187,17 @@ pub enum Settled {
 	Done,
 	/// Nothing in their mail shows either.
 	Lapsed,
+}
+
+/// What one message says of an appointment an ask led to
+/// (`some-ui.job-booking/1`, paulgsc/some-ui#4550).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Says {
+	/// It is set, or set anew: the whole appointment as this message has it.
+	Booked,
+	/// It is off, with no other time to pick.
+	Cancelled,
 }
 
 /// What in the owner's mail shows how a step settled: a `booking` or an
@@ -456,6 +474,25 @@ pub enum Event {
 		evidence: Option<Evidence>,
 		source: Source,
 	},
+	/// What one message says of an appointment an ask led to, named by the ask
+	/// (`outcomeId`): `booked`, with the whole appointment, or `cancelled`
+	/// (paulgsc/some-ui#4550). Its id is `booking-<outcomeId>-<message>`, one
+	/// a message, so a move and a cancellation are events beside the first,
+	/// never over it. `at` is when the message reached Gmail, to the second.
+	/// The one with the latest `at` stands, of two the greater `id`: a rule
+	/// for whoever shows one, and home, which serves them all, does not. Only
+	/// `file_host`'s mailbox poller writes one.
+	#[serde(rename_all = "camelCase")]
+	StepBooking {
+		id: String,
+		at: String,
+		outcome_id: String,
+		says: Says,
+		/// With `booked`, and only then.
+		#[serde(default, deserialize_with = "present", skip_serializing_if = "Option::is_none")]
+		appointment: Option<Appointment>,
+		source: Source,
+	},
 	/// An outcome I said and take back, named by the phone's id for it: it
 	/// was a mistake, or it no longer stands. The outcome stays in the record.
 	#[serde(rename_all = "camelCase")]
@@ -467,8 +504,8 @@ pub enum Event {
 	/// What the owner did about an outcome that waits on them, named by its
 	/// id: they scheduled its next step (`scheduled`, on a day or none), did
 	/// their part (`done`), or not this one and why (`no-go`); a retired `go`
-	/// still reads. The outcome must be one the record holds; it stays, and
-	/// it waits no more.
+	/// still reads. Or not now (`later`). The outcome must be one the record
+	/// holds; it stays, and but for a `later` it waits no more.
 	#[serde(rename_all = "camelCase")]
 	Answered {
 		id: String,
@@ -485,9 +522,13 @@ pub enum Event {
 		/// never needed.
 		#[serde(default, deserialize_with = "present", skip_serializing_if = "Option::is_none")]
 		on: Option<String>,
-		/// The owner's own few words, if any.
+		/// The owner's own few words, if any; never with a `later`.
 		#[serde(default, deserialize_with = "present", skip_serializing_if = "Option::is_none")]
 		note: Option<String>,
+		/// Why not, said aloud: only with a `no-go`, and left out when there is
+		/// none. The audio stays on the phone, as every event's does.
+		#[serde(default, deserialize_with = "present", skip_serializing_if = "Option::is_none")]
+		voice: Option<Vec<String>>,
 	},
 	Disagree {
 		id: String,
@@ -542,6 +583,7 @@ impl Event {
 			| Self::Applied { id, .. }
 			| Self::MailWaiting { id, .. }
 			| Self::StepSettled { id, .. }
+			| Self::StepBooking { id, .. }
 			| Self::OutcomeWithdrawn { id, .. }
 			| Self::Answered { id, .. }
 			| Self::Disagree { id, .. }
@@ -567,6 +609,7 @@ impl Event {
 			| Self::Applied { at, .. }
 			| Self::MailWaiting { at, .. }
 			| Self::StepSettled { at, .. }
+			| Self::StepBooking { at, .. }
 			| Self::OutcomeWithdrawn { at, .. }
 			| Self::Answered { at, .. }
 			| Self::Disagree { at, .. }
@@ -763,6 +806,14 @@ fn mail_read_ok(problems: &mut Vec<Problem>, event: &Event) {
 			evidence,
 			..
 		} => step_settled_ok(problems, id, outcome_id, due, *settled, on.as_deref(), *evidence),
+		Event::StepBooking {
+			id,
+			at,
+			outcome_id,
+			says,
+			appointment,
+			..
+		} => step_booking_ok(problems, id, at, outcome_id, *says, appointment.as_ref()),
 		_ => {}
 	}
 }
@@ -792,6 +843,37 @@ fn step_settled_ok(problems: &mut Vec<Problem>, id: &str, outcome_id: &str, due:
 	}
 	if on.is_some_and(|on| !is_day(on)) {
 		problems.push(("on", "is a day, YYYY-MM-DD"));
+	}
+}
+
+/// Whether `at` is an instant in UTC to the whole second, on a real calendar
+/// day (`JobBookingSchema`'s `sent`): `YYYY-MM-DDTHH:MM:SSZ`, no leap second.
+fn is_whole_second(at: &str) -> bool {
+	at.len() == 20 && at.as_bytes()[17] < b'6' && instant(at).is_some_and(|read| read.strip_suffix(".000Z") == at.strip_suffix('Z'))
+}
+
+/// Problems with what a message says of an appointment: its id, which is
+/// `booking-`, its ask's and the Gmail message's, when it was sent, and the
+/// appointment, there with `booked` alone and each of its values one that
+/// reads (`JobBookingSchema`'s members, exactly).
+fn step_booking_ok(problems: &mut Vec<Problem>, id: &str, at: &str, outcome_id: &str, says: Says, appointment: Option<&Appointment>) {
+	let message = id
+		.strip_prefix("booking-")
+		.and_then(|rest| rest.strip_prefix(outcome_id))
+		.and_then(|rest| rest.strip_prefix('-'));
+	if !is_event_id(outcome_id) {
+		problems.push(("outcomeId", "must be the id of the ask whose appointment it is"));
+	} else if !message.is_some_and(|message| !message.is_empty() && message.bytes().all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))) {
+		problems.push(("id", "must be booking-, the ask's id, - and the Gmail message's id"));
+	}
+	if !is_whole_second(at) {
+		problems.push(("at", "must be an instant in UTC to the second, YYYY-MM-DDTHH:MM:SSZ"));
+	}
+	if (says == Says::Booked) != appointment.is_some() {
+		problems.push(("appointment", "is said with every booked, and only with one"));
+	}
+	if appointment.is_some_and(|appointment| !appointment.is_ok()) {
+		problems.push(("appointment", "holds a time, a link or a place that does not read as one"));
 	}
 }
 
@@ -878,15 +960,21 @@ pub fn fingerprint(company: &str, title: &str, location: &str) -> String {
 
 /// Problems with an answer to an outcome: the outcome's id, and which of
 /// `reason`, `readiness` and `on` go with the answer given.
-fn answered_ok(
-	problems: &mut Vec<Problem>,
-	outcome_id: &str,
-	answer: Answer,
-	reason: Option<DeclineReason>,
-	readiness: Option<Readiness>,
-	on: Option<&str>,
-	note: Option<&str>,
-) {
+fn answered_ok(problems: &mut Vec<Problem>, event: &Event) {
+	let Event::Answered {
+		outcome_id,
+		answer,
+		reason,
+		readiness,
+		on,
+		note,
+		voice,
+		..
+	} = event
+	else {
+		return;
+	};
+	let (answer, on) = (*answer, on.as_deref());
 	if !is_event_id(outcome_id) {
 		problems.push(("outcomeId", "must be the id of an outcome"));
 	}
@@ -902,8 +990,18 @@ fn answered_ok(
 	if on.is_some_and(|on| !is_day(on)) {
 		problems.push(("on", "is a day, YYYY-MM-DD"));
 	}
-	if note.is_some_and(|note| too_long(note, MAX_ANSWER_NOTE_CHARS)) {
+	if note.as_deref().is_some_and(|note| too_long(note, MAX_ANSWER_NOTE_CHARS)) {
 		problems.push(("note", "is at most 500 characters"));
+	}
+	if note.is_some() && answer == Answer::Later {
+		problems.push(("note", "is never said with a later"));
+	}
+	if let Some(voice) = voice {
+		if answer == Answer::NoGo {
+			voice_ok(problems, voice, MAX_VOICE);
+		} else {
+			problems.push(("voice", "is said only with a no-go"));
+		}
 	}
 }
 
@@ -983,21 +1081,13 @@ fn payload(event: &Event, problems: &mut Vec<Problem>) {
 			on_ok(problems, on);
 			note_ok(problems, "note", note);
 		}
-		Event::Applied { .. } | Event::MailWaiting { .. } | Event::StepSettled { .. } => mail_read_ok(problems, event),
+		Event::Applied { .. } | Event::MailWaiting { .. } | Event::StepSettled { .. } | Event::StepBooking { .. } => mail_read_ok(problems, event),
 		Event::OutcomeWithdrawn { outcome_id, .. } => {
 			if !is_event_id(outcome_id) {
 				problems.push(("outcomeId", "must be the phone's id for an outcome"));
 			}
 		}
-		Event::Answered {
-			outcome_id,
-			answer,
-			reason,
-			readiness,
-			on,
-			note,
-			..
-		} => answered_ok(problems, outcome_id, *answer, *reason, *readiness, on.as_deref(), note.as_deref()),
+		Event::Answered { .. } => answered_ok(problems, event),
 		Event::Disagree { day, fingerprint, note, .. } => {
 			if !is_day(day) {
 				problems.push(("day", "must be a calendar day, YYYY-MM-DD"));
@@ -1555,5 +1645,117 @@ mod tests {
 			off[key] = value;
 			assert_eq!(fields("step-mail-1", &off), ["body"], "{key}");
 		}
+	}
+
+	/// paulgsc/some-ui#4550: what a message says of an appointment reads and
+	/// writes back as it came, a fact it doesn't give `null`; `booked` always
+	/// with its appointment and `cancelled` never; under `booking-`, its ask's
+	/// id and the message's; at a whole second in UTC.
+	#[test]
+	fn a_booking_carries_its_whole_appointment_or_none() {
+		let id = "booking-mail-18f1-a2-18f2";
+		let booking = |extra: Value| {
+			let mut event = json!({ "id": id, "at": "2026-12-29T23:40:00Z", "type": "step-booking", "outcomeId": "mail-18f1-a2", "source": "mail" });
+			for (key, value) in extra.as_object().unwrap() {
+				event[key] = value.clone();
+			}
+			event
+		};
+		let appointment = |at: Value| json!({ "at": at, "mode": "video", "join": "https://meet.acme.example/x", "place": null });
+		let booked = |at: Value| json!({ "says": "booked", "appointment": appointment(at) });
+		for extra in [
+			booked(json!({ "day": "2026-12-30", "time": "14:00", "until": null, "zone": "America/Los_Angeles" })),
+			booked(Value::Null),
+			json!({ "says": "booked", "appointment": { "at": null, "mode": null, "join": null, "place": null } }),
+			json!({ "says": "cancelled" }),
+		] {
+			let event = booking(extra);
+			let read = parse_event(id, event.to_string().as_bytes()).unwrap();
+			assert!(matches!(read, Event::StepBooking { .. }));
+			assert_eq!(serde_json::to_value(&read).unwrap(), event);
+		}
+		for (extra, field) in [
+			(json!({ "says": "booked" }), "appointment"),
+			(json!({ "says": "cancelled", "appointment": appointment(Value::Null) }), "appointment"),
+			(booked(json!({ "day": "2026-12-30", "time": null, "until": null, "zone": "UTC" })), "appointment"),
+			(json!({ "says": "cancelled", "at": "2026-12-29T23:40:00.000Z" }), "at"),
+			(json!({ "says": "cancelled", "at": "2026-12-29T23:40:00+00:00" }), "at"),
+			(json!({ "says": "cancelled", "at": "2026-12-29 23:40:00Z" }), "at"),
+			(json!({ "says": "cancelled", "at": "2026-12-29T23:59:60Z" }), "at"),
+			(json!({ "says": "cancelled", "outcomeId": "mail-18f1" }), "id"),
+			(json!({ "says": "cancelled", "outcomeId": "mail-18f1-a2-18f2" }), "id"),
+			(json!({ "says": "cancelled", "outcomeId": "mail 1" }), "outcomeId"),
+			(
+				json!({ "says": "booked", "appointment": { "at": null, "mode": null, "join": "http://meet.acme.example/x", "place": null } }),
+				"appointment",
+			),
+			(
+				json!({ "says": "booked", "appointment": { "at": null, "mode": null, "join": null, "place": " Davis" } }),
+				"appointment",
+			),
+		] {
+			assert_eq!(fields(id, &booking(extra.clone())), [field], "{extra}");
+		}
+		for (key, value) in [
+			("says", json!("moved")),
+			("appointment", Value::Null),
+			("appointment", json!({ "at": null, "mode": null, "join": null })),
+			("appointment", json!({ "at": null, "mode": null, "join": null, "place": null, "note": "Bring ID" })),
+			(
+				"appointment",
+				json!({ "at": { "day": "2026-12-30", "time": null, "until": null, "zone": null, "note": "TBC" }, "mode": null, "join": null, "place": null }),
+			),
+			("source", Value::Null),
+			("note", json!("See you")),
+		] {
+			let mut off = booking(json!({ "says": "cancelled" }));
+			off[key] = value;
+			assert_eq!(fields(id, &off), ["body"], "{key}");
+		}
+		// Named for a Gmail message, whose id is lower-case hex and never empty.
+		for message in ["", "18G2", "18F2", "18f2-18f3"] {
+			let id = String::from("booking-mail-18f1-a2-") + message;
+			let mut off = booking(json!({ "says": "cancelled" }));
+			off["id"] = json!(id);
+			assert_eq!(fields(&id, &off), ["id"], "{id}");
+		}
+	}
+
+	/// paulgsc/some-ui#4550: a `later` says nothing beside itself, and the
+	/// notes said aloud go only with a `no-go`, each once and at most 20.
+	#[test]
+	fn a_later_says_nothing_more_and_only_a_no_go_is_said_aloud() {
+		let answer = |extra: Value| {
+			let mut event = json!({ "id": "e2", "at": "2026-12-09T10:00:00.000Z", "type": "answered", "outcomeId": "mail-18c2a" });
+			for (key, value) in extra.as_object().unwrap() {
+				event[key] = value.clone();
+			}
+			event
+		};
+		let names = |count: usize| (0..count).map(|n| String::from("n") + &n.to_string()).collect::<Vec<_>>();
+		for good in [
+			answer(json!({ "answer": "later" })),
+			answer(json!({ "answer": "no-go", "reason": "pay", "voice": names(1) })),
+			answer(json!({ "answer": "no-go", "reason": "pay", "voice": names(20), "note": "Too low" })),
+		] {
+			let parsed = parse_event("e2", good.to_string().as_bytes()).unwrap();
+			assert_eq!(serde_json::to_value(&parsed).unwrap(), good, "{good}");
+		}
+		for (extra, field) in [
+			(json!({ "answer": "later", "note": "Next week" }), "note"),
+			(json!({ "answer": "later", "reason": "timing" }), "reason"),
+			(json!({ "answer": "later", "readiness": "unsure" }), "readiness"),
+			(json!({ "answer": "later", "on": "2026-12-12" }), "on"),
+			(json!({ "answer": "later", "voice": names(1) }), "voice"),
+			(json!({ "answer": "done", "voice": names(1) }), "voice"),
+			(json!({ "answer": "go", "voice": names(1) }), "voice"),
+			(json!({ "answer": "scheduled", "voice": [] }), "voice"),
+			(json!({ "answer": "no-go", "reason": "pay", "voice": names(21) }), "voice"),
+			(json!({ "answer": "no-go", "reason": "pay", "voice": ["n1", "n1"] }), "voice"),
+			(json!({ "answer": "no-go", "reason": "pay", "voice": ["a note"] }), "voice"),
+		] {
+			assert_eq!(fields("e2", &answer(extra.clone())), [field], "{extra}");
+		}
+		assert_eq!(fields("e2", &answer(json!({ "answer": "no-go", "reason": "pay", "voice": null }))), ["body"]);
 	}
 }

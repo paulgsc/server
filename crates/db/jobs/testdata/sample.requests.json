@@ -1,0 +1,573 @@
+[
+  {
+    "message": "M04",
+    "event": {
+      "schema": "some-ui.job-outcome/1",
+      "id": "mail-18f0000000000004",
+      "fingerprint": "tallgrass freight|software engineer dispatch tools|not stated",
+      "outcome": "screen",
+      "on": "2026-12-28",
+      "sent": "2026-12-29T00:18:00Z",
+      "note": "A screen or an assessment by email that waits on you"
+    },
+    "company": "Tallgrass Freight",
+    "role": "Software Engineer, Dispatch Tools",
+    "request": {
+      "card": "step",
+      "kind": "assessment",
+      "excerpt": "Please complete the log-reading worksheet within five days. The submission window closes January 2, 2027 at 11:59 PM Pacific. Include your working notes and an AI-use disclosure.",
+      "replyBy": {
+        "day": "2027-01-02",
+        "time": "23:59",
+        "until": null,
+        "zone": "America/Los_Angeles"
+      },
+      "happens": null,
+      "minutes": null,
+      "mode": null,
+      "place": null,
+      "attempts": 3,
+      "ai": "disclose",
+      "attachments": ["log-reading-worksheet.pdf"],
+      "page": "https://worksheets.tallgrass-freight.example/start",
+      "reply": {
+        "to": "recruiting@tallgrass-freight.example",
+        "ready": null
+      },
+      "message": "https://mail.google.com/mail/#all/18f0000000000004",
+      "replaces": null
+    },
+    "applied": {
+      "card": "applied",
+      "on": "2026-12-12",
+      "board": "other",
+      "location": null,
+      "pay": null,
+      "saved": []
+    }
+  },
+  {
+    "message": "M05",
+    "event": {
+      "schema": "some-ui.job-outcome/1",
+      "id": "mail-18f0000000000005",
+      "fingerprint": "northline systems|backend engineer|sacramento",
+      "outcome": "screen",
+      "on": "2026-12-29",
+      "sent": "2026-12-29T16:42:00Z",
+      "note": "A screen or an assessment by email that waits on you"
+    },
+    "company": "Northline Systems",
+    "role": "Backend Engineer",
+    "request": {
+      "card": "step",
+      "kind": "phone-screen",
+      "excerpt": "We'd like to schedule a 30-minute introductory call. Please select a time by December 30, 5 PM Pacific.",
+      "replyBy": {
+        "day": "2026-12-30",
+        "time": "17:00",
+        "until": null,
+        "zone": "America/Los_Angeles"
+      },
+      "happens": {
+        "is": "offered",
+        "times": [
+          {
+            "day": "2026-12-30",
+            "time": "10:30",
+            "until": null,
+            "zone": "America/Los_Angeles"
+          },
+          {
+            "day": "2026-12-30",
+            "time": "14:00",
+            "until": null,
+            "zone": "America/Los_Angeles"
+          },
+          {
+            "day": "2026-12-31",
+            "time": "09:00",
+            "until": null,
+            "zone": "America/Los_Angeles"
+          }
+        ]
+      },
+      "minutes": 30,
+      "mode": "video",
+      "place": null,
+      "attempts": null,
+      "ai": null,
+      "attachments": [],
+      "page": "https://northline-systems.example/schedule",
+      "reply": {
+        "to": "recruiter@northline-systems.example",
+        "ready": null
+      },
+      "message": "https://mail.google.com/mail/#all/18f0000000000005",
+      "replaces": null
+    },
+    "applied": {
+      "card": "applied",
+      "on": "2026-12-06",
+      "board": "indeed",
+      "location": "Sacramento",
+      "pay": "$125–155k",
+      "saved": ["Rust async services", "PostgreSQL and event-driven inventory"]
+    }
+  },
+  {
+    "message": "M06",
+    "event": {
+      "schema": "some-ui.job-outcome/1",
+      "id": "mail-18f0000000000006",
+      "fingerprint": "harbor data|backend platform developer|oakland",
+      "outcome": "reply",
+      "on": "2026-12-29",
+      "sent": "2026-12-29T17:12:00Z",
+      "note": "A reply by email that waits on you"
+    },
+    "company": "Harbor Data",
+    "role": "Backend Platform Developer",
+    "request": {
+      "card": "step",
+      "kind": "reply",
+      "excerpt": "Before we move forward, can you confirm whether you're comfortable coming to our Oakland office two days a week? Our usual office days are Monday and Wednesday, although the exact days are negotiable.",
+      "replyBy": null,
+      "happens": null,
+      "minutes": null,
+      "mode": null,
+      "place": null,
+      "attempts": null,
+      "ai": null,
+      "attachments": [],
+      "page": null,
+      "reply": {
+        "to": "recruiter@harbor-data.example",
+        "ready": {
+          "subject": "Re: Onsite expectations — Backend Platform Developer",
+          "body": "Hello,\n\nOn two days a week in the Oakland office: [choose one: yes / no / I'd like to discuss the schedule].\n\nThank you"
+        }
+      },
+      "message": "https://mail.google.com/mail/#all/18f0000000000006",
+      "replaces": null
+    },
+    "applied": {
+      "card": "applied",
+      "on": "2026-12-18",
+      "board": "linkedin",
+      "location": "Oakland",
+      "pay": "$110–140k",
+      "saved": []
+    }
+  },
+  {
+    "message": "M08",
+    "event": {
+      "schema": "some-ui.job-outcome/1",
+      "id": "mail-18f0000000000008",
+      "fingerprint": "ridge computing|systems software engineer|not stated",
+      "outcome": "offer",
+      "on": "2026-12-29",
+      "sent": "2026-12-29T18:02:00Z",
+      "note": "An offer by email"
+    },
+    "company": "Ridge Computing",
+    "role": "Systems Software Engineer",
+    "request": {
+      "card": "step",
+      "kind": "offer",
+      "excerpt": "We are pleased to extend an offer. Please review the attached terms by January 4, 2027 at 5 PM Pacific. Base salary $138,000 per year.",
+      "replyBy": {
+        "day": "2027-01-04",
+        "time": "17:00",
+        "until": null,
+        "zone": "America/Los_Angeles"
+      },
+      "happens": null,
+      "minutes": null,
+      "mode": null,
+      "place": null,
+      "attempts": null,
+      "ai": null,
+      "attachments": ["offer-RC-42.pdf"],
+      "page": null,
+      "reply": {
+        "to": "hiring@ridge-computing.example",
+        "ready": null
+      },
+      "message": "https://mail.google.com/mail/#all/18f0000000000008",
+      "replaces": null
+    },
+    "applied": {
+      "card": "applied",
+      "on": "2026-11-25",
+      "board": "other",
+      "location": null,
+      "pay": null,
+      "saved": []
+    }
+  },
+  {
+    "message": "M09",
+    "event": {
+      "schema": "some-ui.job-outcome/1",
+      "id": "mail-18f0000000000009",
+      "fingerprint": "pine network|infrastructure engineer|not stated",
+      "outcome": "interview",
+      "on": "2026-12-29",
+      "sent": "2026-12-29T18:15:00Z",
+      "note": "An interview asked for by email"
+    },
+    "company": "Pine Network",
+    "role": "Infrastructure Engineer",
+    "request": {
+      "card": "step",
+      "kind": "interview",
+      "excerpt": "Our interviewer is unavailable for the original appointment (Dec 30 at 11 AM Pacific), which is cancelled. Please choose one of the replacement times: Wed Dec 30 at 3 PM Pacific or Thu Dec 31 at 10 AM Pacific.",
+      "replyBy": {
+        "day": "2026-12-30",
+        "time": "12:00",
+        "until": null,
+        "zone": "America/Los_Angeles"
+      },
+      "happens": {
+        "is": "offered",
+        "times": [
+          {
+            "day": "2026-12-30",
+            "time": "15:00",
+            "until": null,
+            "zone": "America/Los_Angeles"
+          },
+          {
+            "day": "2026-12-31",
+            "time": "10:00",
+            "until": null,
+            "zone": "America/Los_Angeles"
+          }
+        ]
+      },
+      "minutes": null,
+      "mode": null,
+      "place": null,
+      "attempts": null,
+      "ai": null,
+      "attachments": [],
+      "page": null,
+      "reply": {
+        "to": "recruiting@pine-network.example",
+        "ready": {
+          "subject": "Re: Interview needs to be rescheduled — Infrastructure Engineer",
+          "body": "Hello,\n\nOf the two times you offered, Wednesday Dec 30 at 3 PM Pacific or Thursday Dec 31 at 10 AM Pacific, I'd like [choose one].\n\nThank you"
+        }
+      },
+      "message": "https://mail.google.com/mail/#all/18f0000000000009",
+      "replaces": "mail-18f0000000000001"
+    },
+    "applied": {
+      "card": "applied",
+      "on": "2026-12-09",
+      "board": "indeed",
+      "location": null,
+      "pay": null,
+      "saved": []
+    }
+  },
+  {
+    "message": "M10",
+    "event": {
+      "schema": "some-ui.job-outcome/1",
+      "id": "mail-18f0000000000010",
+      "fingerprint": "tallgrass freight|software engineer dispatch tools|not stated",
+      "outcome": "screen",
+      "on": "2026-12-29",
+      "sent": "2026-12-29T19:02:00Z",
+      "note": "A screen or an assessment by email that waits on you"
+    },
+    "company": "Tallgrass Freight",
+    "role": "Software Engineer, Dispatch Tools",
+    "request": {
+      "card": "step",
+      "kind": "phone-screen",
+      "excerpt": "We'd like to arrange a 20-minute screening call as well. Please choose a time by Thursday Dec 31 at 5 PM Pacific; available times are Dec 31 at 10:30 AM or Monday Jan 4 at 1:00 PM Pacific.",
+      "replyBy": {
+        "day": "2026-12-31",
+        "time": "17:00",
+        "until": null,
+        "zone": "America/Los_Angeles"
+      },
+      "happens": {
+        "is": "offered",
+        "times": [
+          {
+            "day": "2026-12-31",
+            "time": "10:30",
+            "until": null,
+            "zone": "America/Los_Angeles"
+          },
+          {
+            "day": "2027-01-04",
+            "time": "13:00",
+            "until": null,
+            "zone": "America/Los_Angeles"
+          }
+        ]
+      },
+      "minutes": 20,
+      "mode": null,
+      "place": null,
+      "attempts": null,
+      "ai": null,
+      "attachments": [],
+      "page": null,
+      "reply": {
+        "to": "recruiting@tallgrass-freight.example",
+        "ready": {
+          "subject": "Re: Screening call in addition to the assessment",
+          "body": "Hello,\n\nOf the times you offered, Dec 31 at 10:30 AM or Monday Jan 4 at 1:00 PM Pacific, I'd like [choose one].\n\nThank you"
+        }
+      },
+      "message": "https://mail.google.com/mail/#all/18f0000000000010",
+      "replaces": null
+    },
+    "applied": {
+      "card": "applied",
+      "on": "2026-12-12",
+      "board": "other",
+      "location": null,
+      "pay": null,
+      "saved": []
+    }
+  },
+  {
+    "message": "M12",
+    "event": {
+      "schema": "some-ui.job-outcome/1",
+      "id": "mail-18f0000000000012",
+      "fingerprint": "larch data|software engineer|not stated",
+      "outcome": "screen",
+      "on": "2026-12-29",
+      "sent": "2026-12-29T21:20:00Z",
+      "note": "A screen or an assessment by email that waits on you"
+    },
+    "company": "Larch Data",
+    "role": "Software Engineer",
+    "request": {
+      "card": "step",
+      "kind": "assessment",
+      "excerpt": "Please send the completed response by January 5, 2027 at 5 PM Pacific. This one asks for a two-page design proposal, not a coding implementation: outline the data model, explain tradeoffs, and give a test strategy. Estimate 60–90 minutes.",
+      "replyBy": {
+        "day": "2027-01-05",
+        "time": "17:00",
+        "until": null,
+        "zone": "America/Los_Angeles"
+      },
+      "happens": null,
+      "minutes": 90,
+      "mode": null,
+      "place": null,
+      "attempts": null,
+      "ai": null,
+      "attachments": ["Larch-design-brief.pdf"],
+      "page": null,
+      "reply": {
+        "to": "recruitment@larch-data.example",
+        "ready": {
+          "subject": "Re: Design exercise — Software Engineer",
+          "body": "Hello,\n\nMy two-page design proposal is attached.\n\nThank you"
+        }
+      },
+      "message": "https://mail.google.com/mail/#all/18f0000000000012",
+      "replaces": null
+    },
+    "applied": {
+      "card": "applied",
+      "on": "2026-12-17",
+      "board": "other",
+      "location": null,
+      "pay": null,
+      "saved": []
+    }
+  },
+  {
+    "message": "M13",
+    "event": {
+      "schema": "some-ui.job-waiting/1",
+      "id": "mail-18f0000000000013",
+      "company": "Stonebridge Services",
+      "outcome": "reply",
+      "on": "2026-12-29",
+      "sent": "2026-12-29T22:01:00Z",
+      "note": "A message on Indeed that waits on you"
+    },
+    "company": "Stonebridge Services",
+    "role": null,
+    "request": {
+      "card": "step",
+      "kind": "reply",
+      "excerpt": null,
+      "replyBy": null,
+      "happens": null,
+      "minutes": null,
+      "mode": null,
+      "place": null,
+      "attempts": null,
+      "ai": null,
+      "attachments": [],
+      "page": "https://messages.indeed.com/",
+      "reply": null,
+      "message": "https://mail.google.com/mail/#all/18f0000000000013",
+      "replaces": null
+    },
+    "applied": {
+      "card": "applied",
+      "on": null,
+      "board": null,
+      "location": null,
+      "pay": null,
+      "saved": []
+    }
+  },
+  {
+    "message": "two clauses, one asks",
+    "event": {
+      "schema": "some-ui.job-outcome/1",
+      "id": "mail-18f0000000000014",
+      "fingerprint": "eastbank tech|software engineer|not stated",
+      "outcome": "reply",
+      "on": "2026-12-29",
+      "sent": "2026-12-29T22:30:00Z",
+      "note": "A reply by email that waits on you"
+    },
+    "company": "Eastbank Tech",
+    "role": "Software Engineer",
+    "request": {
+      "card": "step",
+      "kind": "form",
+      "excerpt": "Please submit your updated portfolio URL by Jan 3.",
+      "replyBy": {
+        "day": "2027-01-03",
+        "time": null,
+        "until": null,
+        "zone": null
+      },
+      "happens": null,
+      "minutes": null,
+      "mode": null,
+      "place": null,
+      "attempts": null,
+      "ai": null,
+      "attachments": [],
+      "page": null,
+      "reply": {
+        "to": "hiring@eastbank-tech.example",
+        "ready": {
+          "subject": "Re: Thank you, and one more thing",
+          "body": "Hello,\n\nMy updated portfolio: [add the address].\n\nThank you"
+        }
+      },
+      "message": "https://mail.google.com/mail/#all/18f0000000000014",
+      "replaces": null
+    },
+    "applied": {
+      "card": "applied",
+      "on": "2026-12-28",
+      "board": "other",
+      "location": null,
+      "pay": null,
+      "saved": []
+    }
+  },
+  {
+    "message": "two asks",
+    "event": {
+      "schema": "some-ui.job-outcome/1",
+      "id": "mail-18f0000000000015",
+      "fingerprint": "juniper services|platform engineer|davis",
+      "outcome": "screen",
+      "on": "2026-12-29",
+      "sent": "2026-12-29T23:05:00Z",
+      "note": "A screen or an assessment by email that waits on you"
+    },
+    "company": "Juniper Services",
+    "role": "Platform Engineer",
+    "request": {
+      "card": "step",
+      "kind": "assessment",
+      "excerpt": "Please complete the short quiz linked below by Jan 6.",
+      "replyBy": {
+        "day": "2027-01-06",
+        "time": null,
+        "until": null,
+        "zone": null
+      },
+      "happens": null,
+      "minutes": null,
+      "mode": null,
+      "place": null,
+      "attempts": null,
+      "ai": null,
+      "attachments": [],
+      "page": "https://quiz.juniper-services.example/start",
+      "reply": {
+        "to": "talent@juniper-services.example",
+        "ready": null
+      },
+      "message": "https://mail.google.com/mail/#all/18f0000000000015",
+      "replaces": null
+    },
+    "applied": {
+      "card": "applied",
+      "on": "2026-12-19",
+      "board": "linkedin",
+      "location": "Davis",
+      "pay": null,
+      "saved": []
+    }
+  },
+  {
+    "message": "two asks",
+    "event": {
+      "schema": "some-ui.job-outcome/1",
+      "id": "mail-18f0000000000015-a2",
+      "fingerprint": "juniper services|platform engineer|davis",
+      "outcome": "interview",
+      "on": "2026-12-29",
+      "sent": "2026-12-29T23:05:00Z",
+      "note": "An interview asked for by email"
+    },
+    "company": "Juniper Services",
+    "role": "Platform Engineer",
+    "request": {
+      "card": "step",
+      "kind": "interview",
+      "excerpt": "Please also send us two times next week for a one-hour interview at our Davis office.",
+      "replyBy": null,
+      "happens": null,
+      "minutes": 60,
+      "mode": "in-person",
+      "place": "Davis office",
+      "attempts": null,
+      "ai": null,
+      "attachments": [],
+      "page": null,
+      "reply": {
+        "to": "talent@juniper-services.example",
+        "ready": {
+          "subject": "Re: Next steps",
+          "body": "Hello,\n\nI could come to the Davis office at [first time] or [second time].\n\nThank you"
+        }
+      },
+      "message": "https://mail.google.com/mail/#all/18f0000000000015",
+      "replaces": null
+    },
+    "applied": {
+      "card": "applied",
+      "on": "2026-12-19",
+      "board": "linkedin",
+      "location": "Davis",
+      "pay": null,
+      "saved": []
+    }
+  }
+]

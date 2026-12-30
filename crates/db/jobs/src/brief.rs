@@ -7,9 +7,12 @@
 //! for and against the company and the role (`/3` only), why the owner fits,
 //! why they might not, and a suggestion. `/3`'s step says how it is done as
 //! `act`: the employer's page, or a reply ready in the owner's mail app;
-//! `/2`'s as `portal`, the page alone. Both read for good: the mail pass
-//! writes `/2` until its step switch is on, and every `/2` deck kept before
-//! stays. Pure: no database.
+//! `/2`'s as `portal`, the page alone. `/4` (paulgsc/some-ui#4550) opens with
+//! the exact request, one short excerpt of the email included, and the
+//! application as it was saved ([`crate::ask`]), then `/3`'s cards from the
+//! job on. Every version reads for good: the mail pass writes each until its
+//! switch for the next is on, and every deck kept before stays. Pure: no
+//! database.
 //!
 //! Home keeps each file the mail pass puts in the mailbox's `brief` folder
 //! as `job-brief-<outcomeId>.json` (`-r<n>` on from 2 for a correction),
@@ -28,7 +31,15 @@
 //! cited, a step's kind that fits its outcome) are its checks before it puts
 //! a file, not the schema's, and home does not repeat them.
 
-use serde::{Deserialize, Deserializer};
+use serde::{de::DeserializeOwned, Deserialize, Deserializer};
+
+use crate::ask::{Applied, Request};
+
+/// What a deck with the exact request is put as (paulgsc/some-ui#4550).
+///
+/// Once the mail pass's switch for it is on: nine cards, the request and the
+/// application as saved (`crate::ask`) before `/3`'s own from the job on.
+pub const BRIEF_SCHEMA_4: &str = "some-ui.job-brief/4";
 
 /// What a deck is put as once the mail pass's step switch is on: eight
 /// cards, the step's `act`.
@@ -56,14 +67,14 @@ const STEP_MINUTES: std::ops::RangeInclusive<f64> = 1.0..=480.0;
 /// The longest address a ready reply goes to (`z.email().max(254)`).
 const MAX_EMAIL: usize = 254;
 /// The longest subject a ready reply carries (`MAX_REPLY_SUBJECT`).
-const MAX_REPLY_SUBJECT: usize = 200;
+pub(crate) const MAX_REPLY_SUBJECT: usize = 200;
 /// The longest body a ready reply carries (`MAX_REPLY_BODY`).
 const MAX_REPLY_BODY: usize = 1_500;
 
 /// A text as `AppliedPartSchema` takes one: 1 to `most` code points, no
 /// control character (U+0000 to U+001F, U+007F to U+009F), and no white
 /// space at either end (Unicode `White_Space`, as `str::trim` knows it).
-fn is_line(text: &str, most: usize) -> bool {
+pub(crate) fn is_line(text: &str, most: usize) -> bool {
 	!text.is_empty() && text.trim() == text && !text.chars().any(char::is_control) && text.chars().count() <= most
 }
 
@@ -71,7 +82,7 @@ fn is_line(text: &str, most: usize) -> bool {
 /// [`MAX_REPLY_BODY`] code points, no control character but a tab and line
 /// breaks (LF or CR), as a mail body holds them. White space at either end
 /// is the body's own.
-fn is_reply_body(text: &str) -> bool {
+pub(crate) fn is_reply_body(text: &str) -> bool {
 	!text.is_empty() && !text.chars().any(|c| c.is_control() && !matches!(c, '\t' | '\n' | '\r')) && text.chars().count() <= MAX_REPLY_BODY
 }
 
@@ -84,7 +95,7 @@ fn is_reply_body(text: &str) -> bool {
 /// labels or more, each of letters, digits and `-` and starting with a letter
 /// or digit, the last two letters or more. Exactly that, so home never
 /// refuses an address the phone takes.
-fn is_email(text: &str) -> bool {
+pub(crate) fn is_email(text: &str) -> bool {
 	let local_char = |c: u8| c.is_ascii_alphanumeric() || matches!(c, b'_' | b'\'' | b'+' | b'-');
 	let Some((local, domain)) = text.split_once('@') else {
 		return false;
@@ -103,7 +114,7 @@ fn is_email(text: &str) -> bool {
 }
 
 /// The phone's id for an event (`EventIdSchema`).
-fn is_event_id(text: &str) -> bool {
+pub(crate) fn is_event_id(text: &str) -> bool {
 	!text.is_empty() && text.len() <= 64 && text.bytes().all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_'))
 }
 
@@ -149,7 +160,7 @@ fn is_written(text: &str) -> bool {
 }
 
 /// A field that may be `null` but must be there (zod's `.nullable()`).
-fn nullable<'de, D: Deserializer<'de>, T: Deserialize<'de>>(deserializer: D) -> Result<Option<T>, D::Error> {
+pub(crate) fn nullable<'de, D: Deserializer<'de>, T: Deserialize<'de>>(deserializer: D) -> Result<Option<T>, D::Error> {
 	Option::<T>::deserialize(deserializer)
 }
 
@@ -170,7 +181,7 @@ impl<'de, T: Deserialize<'de>> Deserialize<'de> for Said<T> {
 }
 
 /// A day as `z.iso.date()` takes one: `YYYY-MM-DD`, a real calendar day.
-fn is_day(text: &str) -> bool {
+pub(crate) fn is_day(text: &str) -> bool {
 	text.len() == 10
 		&& text
 			.bytes()
@@ -192,7 +203,7 @@ enum Outcome {
 /// What the reply asks the owner to do next (`NEXT_STEP_KINDS`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "kebab-case")]
-enum StepKind {
+pub(crate) enum StepKind {
 	PhoneScreen,
 	Assessment,
 	Interview,
@@ -311,11 +322,23 @@ enum Card {
 	},
 }
 
-/// The deck.
+/// What a file says it is, read first: its cards are its version's.
+#[derive(Debug, Deserialize)]
+struct Version {
+	schema: String,
+}
+
+/// `/4`'s nine cards, each in its place: a tenth, or one missing, is no
+/// tuple of nine.
+type Cards4 = (Request, Applied, Card, Card, Card, Card, Card, Card, Card);
+
+/// The deck, with the cards its version has.
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct File {
-	schema: String,
+struct File<Cards> {
+	/// Read already, as [`Version`].
+	#[serde(rename = "schema")]
+	_schema: String,
 	outcome_id: String,
 	#[serde(deserialize_with = "nullable")]
 	fingerprint: Option<String>,
@@ -327,7 +350,7 @@ struct File {
 	company: String,
 	#[serde(deserialize_with = "nullable")]
 	role: Option<String>,
-	cards: Vec<Card>,
+	cards: Cards,
 }
 
 fn points_ok(points: &[Point]) -> bool {
@@ -388,6 +411,30 @@ fn cards_ok(schema: &str, cards: &[Card]) -> bool {
 	}
 }
 
+/// `/4`'s cards: the request, the application as saved, then `/3`'s seven
+/// past its step, in `/3`'s order.
+fn cards_4_ok(cards: &Cards4) -> bool {
+	let (
+		request,
+		applied,
+		Card::Job { points: job },
+		Card::Company { points: company },
+		Card::Highlights { points: highlights },
+		Card::Lowlights { points: lowlights },
+		Card::FitFor { points: fit_for },
+		Card::FitAgainst { points: fit_against },
+		Card::Suggestion { points: suggestion, .. },
+	) = cards
+	else {
+		return false;
+	};
+	request.is_ok()
+		&& applied.is_ok()
+		&& [job, company, highlights, lowlights, fit_for, fit_against, suggestion]
+			.into_iter()
+			.all(|points| points_ok(points))
+}
+
 /// Whether `name` is the deck for `outcome_id`.
 ///
 /// Its first version, or a correction (`-r2` and on), as `isBriefFileFor`
@@ -416,11 +463,23 @@ pub fn is_brief_name(name: &str) -> bool {
 }
 
 /// Whether `bytes`, put as `name`, is a deck under its own name: the schema
-/// `JobBriefSchema` holds, strictly, in either version, named for the reply
-/// it answers.
+/// `JobBriefSchema` holds, strictly, in any version, named for the reply it
+/// answers.
 #[must_use]
 pub fn reads(name: &str, bytes: &[u8]) -> bool {
-	let Ok(file) = serde_json::from_slice::<File>(bytes) else {
+	let Ok(Version { schema }) = serde_json::from_slice::<Version>(bytes) else {
+		return false;
+	};
+	match schema.as_str() {
+		BRIEF_SCHEMA_4 => deck_reads(name, bytes, cards_4_ok),
+		BRIEF_SCHEMA | BRIEF_SCHEMA_2 => deck_reads(name, bytes, |cards: &Vec<Card>| cards_ok(&schema, cards)),
+		_ => false,
+	}
+}
+
+/// [`reads`], for a version whose cards are `Cards` and hold `cards_ok`.
+fn deck_reads<Cards: DeserializeOwned>(name: &str, bytes: &[u8], cards_ok: impl Fn(&Cards) -> bool) -> bool {
+	let Ok(file) = serde_json::from_slice::<File<Cards>>(bytes) else {
 		return false;
 	};
 	is_event_id(&file.outcome_id)
@@ -433,7 +492,7 @@ pub fn reads(name: &str, bytes: &[u8]) -> bool {
 			.all(|source| is_source_id(&source.id) && is_https(&source.url) && is_line(&source.title, MAX_SOURCE_TITLE))
 		&& is_line(&file.company, MAX_APPLIED_PART)
 		&& file.role.as_deref().is_none_or(|role| is_line(role, MAX_APPLIED_PART))
-		&& cards_ok(&file.schema, &file.cards)
+		&& cards_ok(&file.cards)
 		&& is_file_for(name, &file.outcome_id)
 }
 
@@ -740,6 +799,254 @@ mod tests {
 			"jo@acme-.example",
 		] {
 			assert!(is_email(to), "{to}");
+		}
+	}
+
+	/// `@some-ui/job-desk`'s `src/sample.requests.json`, copied: what the
+	/// mail pass read of ten fictional messages, one of them asking twice,
+	/// each with its request and the application as saved.
+	const REQUESTS: &str = include_str!("../testdata/sample.requests.json");
+
+	fn requests() -> Vec<Value> {
+		serde_json::from_str(REQUESTS).unwrap()
+	}
+
+	/// The `/4` deck of one of [`requests`]: its two cards, then `/3`'s seven
+	/// past the step.
+	fn deck_4(read: &Value) -> Value {
+		let mut deck = brief();
+		deck["schema"] = json!("some-ui.job-brief/4");
+		deck["outcomeId"] = read["event"]["id"].clone();
+		let cards = deck["cards"].as_array_mut().unwrap();
+		cards[0] = read["request"].clone();
+		cards.insert(1, read["applied"].clone());
+		deck
+	}
+
+	fn takes_4(deck: &Value) -> bool {
+		let name = String::from("job-brief-") + deck["outcomeId"].as_str().unwrap() + ".json";
+		takes(&name, deck)
+	}
+
+	/// Every request `@some-ui/job-desk` ships reads as a `/4` deck, and as
+	/// no other version's.
+	#[test]
+	fn the_job_desks_requests_read_as_a_deck_of_nine() {
+		let requests = requests();
+		assert_eq!(requests.len(), 11);
+		for read in &requests {
+			let deck = deck_4(read);
+			assert!(takes_4(&deck), "{}", read["message"]);
+			for other in ["some-ui.job-brief/3", "some-ui.job-brief/2", "some-ui.job-brief/5"] {
+				let mut off = deck.clone();
+				off["schema"] = json!(other);
+				assert!(!takes_4(&off), "{other}");
+			}
+		}
+		let mut plain = brief();
+		plain["schema"] = json!("some-ui.job-brief/4");
+		assert!(!takes(&named(), &plain), "/3's cards put as /4");
+	}
+
+	/// One card of a `/4` deck with `pointer` set to `value`, or left out.
+	fn deck_with(pointer: &str, value: Option<Value>) -> Value {
+		let mut deck = deck_4(&full());
+		let (parent, key) = pointer.rsplit_once('/').unwrap();
+		let holder = deck.pointer_mut(parent).unwrap().as_object_mut().unwrap();
+		match value {
+			Some(value) => {
+				holder.insert(key.to_owned(), value);
+			}
+			None => {
+				assert!(holder.remove(key).is_some(), "{pointer}");
+			}
+		}
+		deck
+	}
+
+	/// A request and an application with every fact said.
+	fn full() -> Value {
+		let at = json!({ "day": "2027-01-05", "time": "13:00", "until": "16:00", "zone": "America/Los_Angeles" });
+		json!({
+			"event": { "id": ID },
+			"request": {
+				"card": "step", "kind": "interview", "excerpt": "Please pick a time below.",
+				"replyBy": { "day": "2027-01-03", "time": null, "until": null, "zone": null },
+				"happens": { "is": "offered", "times": [at.clone(), at] },
+				"minutes": 90, "mode": "in-person", "place": "Davis office", "attempts": 2, "ai": "disclose",
+				"attachments": ["Brief.pdf"], "page": "https://book.acme.example/t/1?x=[a]&y=~",
+				"reply": { "to": "jo@acme.example", "ready": { "subject": "Re: Times", "body": "Hi Jo,\n\nTuesday works." } },
+				"message": "https://mail.google.com/mail/u/0/#all/18f0000000000001", "replaces": "mail-18f0000000000001"
+			},
+			"applied": {
+				"card": "applied", "on": "2026-12-01", "board": "greenhouse", "location": "Remote",
+				"pay": "$90k to $110k", "saved": ["Rust", "SQL", "Five years of testing"]
+			}
+		})
+	}
+
+	fn when(time: Value, until: Value, zone: Value) -> Value {
+		let mut when = json!({ "day": "2027-01-05" });
+		for (key, value) in [("time", time), ("until", until), ("zone", zone)] {
+			when[key] = value;
+		}
+		when
+	}
+
+	/// `count` times to pick from.
+	fn times(count: usize) -> Value {
+		json!({ "is": "offered", "times": vec![when(json!("09:00"), Value::Null, Value::Null); count] })
+	}
+
+	/// A link of `length` characters.
+	fn link(length: usize) -> Value {
+		json!(String::from("https://a.example/") + &"a".repeat(length - 18))
+	}
+
+	/// Each fact of a `/4` deck's first two cards at the edge of its bounds
+	/// reads.
+	#[test]
+	fn a_requests_facts_read_up_to_their_bounds() {
+		assert!(takes_4(&deck_4(&full())));
+		let read = [
+			("/cards/0/excerpt", json!("\u{1F600}".repeat(300))),
+			("/cards/0/replyBy", when(json!("00:00"), json!("24:00"), json!("UTC"))),
+			("/cards/0/replyBy", when(json!("23:59"), Value::Null, Value::Null)),
+			("/cards/0/replyBy", when(json!("09:00"), Value::Null, json!("America/Argentina/Buenos_Aires"))),
+			("/cards/0/replyBy", when(json!("09:00"), Value::Null, json!("Etc/GMT+8"))),
+			("/cards/0/replyBy", when(json!("09:00"), Value::Null, json!("Mars/Olympus_Mons"))),
+			("/cards/0/replyBy", when(json!("09:00"), Value::Null, json!(String::from("America/") + &"A".repeat(56)))),
+			("/cards/0/happens", json!({ "is": "set", "at": when(Value::Null, Value::Null, Value::Null) })),
+			("/cards/0/happens", times(12)),
+			("/cards/0/minutes", json!(1)),
+			("/cards/0/minutes", json!(6000.0)),
+			("/cards/0/mode", json!("video")),
+			("/cards/0/mode", json!("phone")),
+			("/cards/0/place", json!("a".repeat(200))),
+			("/cards/0/attempts", json!(100)),
+			("/cards/0/ai", json!("allowed")),
+			("/cards/0/ai", json!("not-allowed")),
+			("/cards/0/attachments", json!([])),
+			("/cards/0/attachments", json!(vec!["a".repeat(200); 10])),
+			("/cards/0/page", link(2_048)),
+			("/cards/0/reply", json!({ "to": "jo@acme.example", "ready": null })),
+			("/cards/1/saved", json!([])),
+			("/cards/1/saved", json!(vec!["a".repeat(240); 3])),
+		];
+		for (pointer, value) in read {
+			assert!(takes_4(&deck_with(pointer, Some(value.clone()))), "{pointer} {value}");
+		}
+	}
+
+	/// And past its bounds, or off its shape, none does.
+	#[test]
+	fn a_requests_facts_past_their_bounds_are_refused() {
+		let off = [
+			("/cards/0/card", json!("applied")),
+			("/cards/0/kind", json!("chat")),
+			("/cards/0/excerpt", json!("")),
+			("/cards/0/excerpt", json!("Two\nlines")),
+			("/cards/0/excerpt", json!("a".repeat(301))),
+			("/cards/0/replyBy", json!("2027-01-05")),
+			("/cards/0/replyBy", json!({ "day": "2027-01-05" })),
+			("/cards/0/replyBy", when(Value::Null, json!("10:00"), Value::Null)),
+			("/cards/0/replyBy", when(Value::Null, Value::Null, json!("UTC"))),
+			("/cards/0/replyBy", when(json!("24:00"), Value::Null, Value::Null)),
+			("/cards/0/replyBy", when(json!("9:00"), Value::Null, Value::Null)),
+			("/cards/0/replyBy", when(json!("09:60"), Value::Null, Value::Null)),
+			("/cards/0/replyBy", when(json!("09:00:00"), Value::Null, Value::Null)),
+			("/cards/0/replyBy", when(json!("09:00"), json!("24:01"), Value::Null)),
+			("/cards/0/replyBy", when(json!("09:00"), Value::Null, json!("PST"))),
+			("/cards/0/replyBy", when(json!("09:00"), Value::Null, json!("america/Los_Angeles"))),
+			("/cards/0/replyBy", when(json!("09:00"), Value::Null, json!("America/"))),
+			("/cards/0/replyBy", when(json!("09:00"), Value::Null, json!("A/B/C/D"))),
+			("/cards/0/replyBy", when(json!("09:00"), Value::Null, json!(String::from("America/") + &"A".repeat(57)))),
+			("/cards/0/happens", times(0)),
+			("/cards/0/happens", times(13)),
+			("/cards/0/happens", json!({ "is": "set", "times": [] })),
+			(
+				"/cards/0/happens",
+				json!({ "is": "offered", "times": [when(json!("09:00"), Value::Null, Value::Null), when(json!("9 AM"), Value::Null, Value::Null)] }),
+			),
+			("/cards/0/happens/note", json!("Any works")),
+			("/cards/0/replyBy/note", json!("End of day")),
+			("/cards/0/reply/cc", json!("al@acme.example")),
+			("/cards/0/reply/ready/cc", json!("al@acme.example")),
+			(
+				"/cards/0/happens",
+				json!({ "is": "set", "at": { "day": "2027-02-30", "time": null, "until": null, "zone": null } }),
+			),
+			("/cards/0/minutes", json!(0)),
+			("/cards/0/minutes", json!(6_001)),
+			("/cards/0/minutes", json!(1.5)),
+			("/cards/0/mode", json!("in_person")),
+			("/cards/0/place", json!("a".repeat(201))),
+			("/cards/0/attempts", json!(0)),
+			("/cards/0/attempts", json!(101)),
+			("/cards/0/ai", json!("maybe")),
+			("/cards/0/attachments", Value::Null),
+			("/cards/0/attachments", json!(vec!["a"; 11])),
+			("/cards/0/attachments", json!(["a".repeat(201)])),
+			("/cards/0/page", link(2_049)),
+			("/cards/0/page", json!("HTTPS://a.example/")),
+			("/cards/0/page", json!("http://a.example/")),
+			("/cards/0/page", json!("https:///a.example/")),
+			("/cards/0/page", json!("https://a.example/a b")),
+			("/cards/0/page", json!("https://a.example\\b")),
+			("/cards/0/page", json!("https://a.example/\u{e9}")),
+			("/cards/0/page", json!("https://")),
+			("/cards/0/page", json!("https://a.example:port/")),
+			("/cards/0/reply", json!({ "to": "jo", "ready": null })),
+			("/cards/0/reply", json!({ "to": "jo@acme.example" })),
+			("/cards/0/reply", json!({ "to": "jo@acme.example", "ready": { "subject": " Re", "body": "Hi" } })),
+			("/cards/0/reply", json!({ "to": "jo@acme.example", "ready": { "subject": "Re", "body": "" } })),
+			("/cards/0/message", json!("https://mail.example/mail/18f")),
+			("/cards/0/message", json!("https://mail.google.com/mail/a b")),
+			("/cards/0/replaces", json!("mail 1")),
+			("/cards/0/by", Value::Null),
+			("/cards/1/card", json!("step")),
+			("/cards/1/on", json!("2026-02-30")),
+			("/cards/1/board", json!("monster")),
+			("/cards/1/location", json!("")),
+			("/cards/1/pay", json!("a".repeat(201))),
+			("/cards/1/saved", json!(vec!["a"; 4])),
+			("/cards/1/saved", json!(["a".repeat(241)])),
+			("/cards/1/note", json!("Applied")),
+			("/cards/8/points", json!([])),
+			("/mood", json!("tired")),
+		];
+		for (pointer, value) in off {
+			assert!(!takes_4(&deck_with(pointer, Some(value.clone()))), "{pointer} {value}");
+		}
+	}
+
+	/// Every fact but the kind may be `null`, and none may be left out; the
+	/// nine cards are nine, in their order.
+	#[test]
+	fn a_requests_facts_are_null_when_unknown_and_never_left_out() {
+		let (mut request, mut applied) = (Vec::new(), Vec::new());
+		for (card, facts) in [("request", &mut request), ("applied", &mut applied)] {
+			facts.extend(full()[card].as_object().unwrap().keys().cloned());
+		}
+		for (card, facts, lists) in [("/cards/0/", request, ["card", "kind", "attachments"]), ("/cards/1/", applied, ["card", "saved", "saved"])] {
+			for fact in facts {
+				let pointer = String::from(card) + &fact;
+				assert!(!takes_4(&deck_with(&pointer, None)), "{pointer} left out");
+				let nullable = !lists.contains(&fact.as_str());
+				assert_eq!(takes_4(&deck_with(&pointer, Some(Value::Null))), nullable, "{pointer} null");
+			}
+		}
+		let mut ten = deck_4(&full());
+		let last = ten["cards"][8].clone();
+		ten["cards"].as_array_mut().unwrap().push(last);
+		assert!(!takes_4(&ten), "a tenth card");
+		let mut eight = deck_4(&full());
+		eight["cards"].as_array_mut().unwrap().pop();
+		assert!(!takes_4(&eight), "a card missing");
+		for n in 0..8 {
+			let mut swapped = deck_4(&full());
+			swapped["cards"].as_array_mut().unwrap().swap(n, n + 1);
+			assert!(!takes_4(&swapped), "cards {n} and the next swapped");
 		}
 	}
 }
