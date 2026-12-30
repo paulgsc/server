@@ -519,7 +519,9 @@ mod tests {
 		let other = session(&state, B, Carrier::Bearer).await;
 		let app = app(state);
 		let at = recent();
-		let kept = outcome("e1", &at, "kept", "worked");
+		// Timed by the phone's `performance.now()`, to a fraction: answered as sent.
+		let mut kept = outcome("e1", &at, "kept", "worked");
+		kept["durationMs"] = json!(5_231.399_999_999_907);
 		assert_eq!(
 			call(&app, Method::PUT, &path("e1"), Some(&phone), &kept).await,
 			(StatusCode::OK, json!({ "change": "added", "event": kept }))

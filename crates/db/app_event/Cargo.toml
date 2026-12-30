@@ -20,7 +20,12 @@ jobs_repo = { workspace = true }
 # The owner's clock, which the weekly read's weeks run on (file_host pins the same).
 chrono-tz = "0.10"
 serde = { workspace = true, features = ["derive"] }
-serde_json = { workspace = true }
+# `float_roundtrip`: a take's times come from the phone's `performance.now()`
+# with up to 17 digits, and the phone lets an event go only once home's answer
+# is what it sent (as `leetype_log_repo`'s).
+serde_json = { workspace = true, features = ["float_roundtrip"] }
+# Which field a refused event stopped reading at.
+serde_path_to_error = "0.1.20"
 sqlx = { workspace = true, features = ["runtime-tokio", "sqlite"] }
 
 [dev-dependencies]
