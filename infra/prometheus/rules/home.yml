@@ -348,8 +348,9 @@ groups:
         # for the hour from 17:00 UTC on a Monday while it holds. The week is
         # counted from when it was told (`ALERTS`), not from when it last
         # held: mail that breaks every week and is mended each time before the
-        # Monday is told each week, not once. So some six hours at most in a
-        # month, and none in one that works. It says what home has seen: with
+        # Monday is told about once a week, not once for good. So some six hours
+        # in a month whose mail is broken throughout, just over seven at worst,
+        # and none in one that works. It says what home has seen: with
         # the mailbox itself out of reach that long, no check's record reaches
         # home.
         expr: |
@@ -376,18 +377,23 @@ groups:
         # from the notes it keeps until a scene it holds answers it, a run says
         # Drive answered it, or the owner sets its notes aside or deletes them.
         # The gauge is the oldest of its kind, 0 when none waits.
-        # It fires for about an hour when one first is three days old with
-        # none so, of any kind, in the week before, and for the hour from
-        # 17:00 UTC on a Monday while any is. Never all along: a run comes
+        # It fires for about an hour when one is three days old and none, of
+        # any kind, was told in the week before, and for the hour from 17:00
+        # UTC on a Monday while any is. The week is counted from when it was
+        # told (`ALERTS`), not from when one last waited: so ones answered before
+        # each Monday with others after them are told about once a week, not
+        # once for good (#1849). Of two kinds that take turns so, only the one
+        # that waits when the week is up is told. Never all along: a run comes
         # once a day, so a standing alert would spend SR1's 7.2 hours a month
-        # (slack-red.yml); this is about six at worst, however many wait, and
+        # (slack-red.yml); this is about six in a month one waits throughout and just over seven
+        # at worst, however many wait, and
         # SR1 is every alert's. Its resolved message says the hour is over,
         # not that an answer came.
         expr: |
           (
             (time() - (unanswered_since_timestamp_seconds > 0)) > 3 * 86400
             unless on ()
-            max(max_over_time(((time() - (unanswered_since_timestamp_seconds > 0)) > 3 * 86400)[7d:15m] offset 1h))
+            max_over_time(ALERTS{alertname="SentUnanswered",alertstate="firing"}[7d:15m] offset 1h)
           )
           or
           (
@@ -401,7 +407,7 @@ groups:
       - record: storage:table_past_ceiling:bytes
         # Each table past the most it states it is meant to hold
         # (file_host::storage::CEILINGS), by the day's sample: no series while
-        # none is. Recorded so that the alert below looks a week back over this
+        # none is. Recorded so that the alert below reads this
         # alone: storage_sample_bytes is some 109 tables, each scraped every
         # 5 s. max_over_time bridges a restart, when both are gone until the
         # server has started and read the stored set.
@@ -413,17 +419,18 @@ groups:
         # KP12 (#1668): a table past its ceiling. Nothing is deleted: the owner
         # decides, and that may take a while. So it fires as SentUnanswered
         # does, never all along (SR1, which is every alert's): for about an
-        # hour when a table is found past with none so, of any table, in the
-        # week before, and for the hour from 17:00 UTC on a Monday while one
-        # is: some six hours a month at worst, however many are. So a second
-        # table that week is told on the Monday, or the next one home is on
-        # for. A restart is no first time, nor an outage of less than a week;
-        # found past as home comes back, it is told then.
+        # hour when a table is past and none, of any table, was told in the
+        # week before (`ALERTS`, #1849), and for the hour from 17:00 UTC on a
+        # Monday while one is: some six hours in a month one is past throughout,
+        # just over seven at worst, however many are. So a second table that
+        # week is told on the Monday, or once the week is up if it is still
+        # past. A restart tells nothing again, nor does an outage, until a week
+        # after the last telling.
         expr: |
           (
             storage:table_past_ceiling:bytes
             unless on ()
-            max(max_over_time(storage:table_past_ceiling:bytes[7d] offset 1h))
+            max_over_time(ALERTS{alertname="StorageTablePastCeiling",alertstate="firing"}[7d:15m] offset 1h)
           )
           or
           (

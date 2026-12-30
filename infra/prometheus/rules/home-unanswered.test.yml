@@ -29,6 +29,10 @@ tests:
       - eval_time: 75h
         alertname: SentUnanswered
         exp_alerts: []
+      # Sunday at 17:00.
+      - eval_time: 89h
+        alertname: SentUnanswered
+        exp_alerts: []
       - eval_time: 112h
         alertname: SentUnanswered
         exp_alerts: []
@@ -158,3 +162,42 @@ tests:
       - eval_time: 123h
         alertname: SentUnanswered
         exp_alerts: []
+
+  - name: ones answered before each Monday, with another each week, are told each week (MI9)
+    # Three days old at 120 h, 288 h and 456 h, Tuesdays, each answered two
+    # days on. The first is told as it gets there, and the others soon after,
+    # once a week is up since the last was told.
+    interval: 15m
+    input_series:
+      - series: 'unanswered_since_timestamp_seconds{job="file_host", kind="reflection"}'
+        values: '0x191 172800x479 777600x671 1382400x671 0x100'
+    alert_rule_test:
+      - {eval_time: 119h, alertname: SentUnanswered, exp_alerts: []}
+      - eval_time: 120h30m
+        alertname: SentUnanswered
+        exp_alerts: &weekly
+          - exp_labels:
+              job: file_host
+              kind: reflection
+              objective: MI9
+              says: "Something you sent has had no answer for three days or more: a reflection. You're told again on Mondays while one waits."
+      - {eval_time: 122h, alertname: SentUnanswered, exp_alerts: []}
+      - {eval_time: 281h, alertname: SentUnanswered, exp_alerts: []}
+      - {eval_time: 290h, alertname: SentUnanswered, exp_alerts: *weekly}
+      - {eval_time: 292h, alertname: SentUnanswered, exp_alerts: []}
+      - {eval_time: 449h, alertname: SentUnanswered, exp_alerts: []}
+      - {eval_time: 460h, alertname: SentUnanswered, exp_alerts: *weekly}
+
+  - name: another alert told that week is no telling of this one (MI9)
+    # A table is past its ceiling from 10 h, and told. The reflection, since
+    # 1800 s, is three days old at 72.5 h.
+    interval: 15m
+    input_series:
+      - series: 'storage_sample_bytes{job="file_host", kind="table", name="a"}'
+        values: '5x39 20x400'
+      - series: 'storage_table_ceiling_bytes{job="file_host", kind="table", name="a"}'
+        values: '10x440'
+      - series: 'unanswered_since_timestamp_seconds{job="file_host", kind="reflection"}'
+        values: '0 1800x440'
+    alert_rule_test:
+      - {eval_time: 73h, alertname: SentUnanswered, exp_alerts: *weekly}
