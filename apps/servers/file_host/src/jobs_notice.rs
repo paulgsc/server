@@ -1484,6 +1484,10 @@ mod tests {
 		event(&pool, "e1", &withdrawn, TAKEN).await;
 		let answered = serde_json::json!({ "id": "e2", "at": "2026-10-26T15:02:00.000Z", "type": "answered", "outcomeId": "mail-2", "answer": "done" });
 		event(&pool, "e2", &answered, TAKEN).await;
+		// Not now is an answer too: the owner has seen it.
+		outcome(&pool, "mail-3", "screen", TAKEN).await;
+		let later = serde_json::json!({ "id": "e3", "at": "2026-10-26T15:03:00.000Z", "type": "answered", "outcomeId": "mail-3", "answer": "later" });
+		event(&pool, "e3", &later, TAKEN).await;
 		assert_eq!(pass(&pool, &sender(&fake), now()).await, Outcome::default());
 		assert!(fake.took().is_empty());
 	}
