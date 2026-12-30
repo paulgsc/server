@@ -17,6 +17,10 @@
 //! per caller ([`Caller::host`]), never read from a URL, so no URL, query,
 //! body or address reaches a label.
 //!
+//! One kind of request is counted only when it fails
+//! ([`Request::count_failures_only`]): one whose number says something the
+//! owner is not to be shown. Whoever makes one says so.
+//!
 //! What is measured ends at the answer's headers: the caller reads the body
 //! afterwards. So a request whose body stalls or fails after the headers
 //! counts as its status's outcome, and the bytes received are the answer's
@@ -295,6 +299,7 @@ impl Client {
 	/// A request with `method` to `url`.
 	pub fn request<U: reqwest::IntoUrl>(&self, method: reqwest::Method, url: U) -> Request {
 		Request {
+			failures_only: false,
 			client: self.clone(),
 			builder: self.inner.request(method, url),
 		}
@@ -308,6 +313,7 @@ impl Client {
 pub struct Request {
 	client: Client,
 	builder: reqwest::RequestBuilder,
+	failures_only: bool,
 }
 
 impl Request {
@@ -349,7 +355,22 @@ impl Request {
 		}
 	}
 
-	/// Send it, and record it once as its caller's.
+	/// Record it only if it fails: it is refused, or gets no answer; and then
+	/// without its bytes. For one
+	/// whose number, or the bytes it brings, says something the owner is not
+	/// to be shown, as how many replies in their mail were rejections.
+	pub fn count_failures_only(self) -> Self {
+		Self { failures_only: true, ..self }
+	}
+
+	/// Whether it is recorded only if it fails.
+	#[must_use]
+	pub const fn counts_failures_only(&self) -> bool {
+		self.failures_only
+	}
+
+	/// Send it, and record it once as its caller's, unless it is one to
+	/// record only when it fails.
 	///
 	/// A request that does not build (a URL that does not parse, a header
 	/// that is not one) never reaches the wire and is not recorded.
@@ -358,7 +379,7 @@ impl Request {
 	/// As `reqwest::RequestBuilder::send`: the request did not build, or got
 	/// no answer.
 	pub async fn send(self) -> Result<reqwest::Response, reqwest::Error> {
-		let Self { client, builder } = self;
+		let Self { client, builder, failures_only } = self;
 		let request = builder.build()?;
 		let sent = request.body().and_then(reqwest::Body::as_bytes).map_or(0, <[u8]>::len);
 		let started = Instant::now();
@@ -367,7 +388,11 @@ impl Request {
 			Ok(response) => (Outcome::of_status(response.status().as_u16()), response.content_length().unwrap_or(0)),
 			Err(err) => (Outcome::of_error(err), 0),
 		};
-		record(client.caller, outcome, started.elapsed(), sent, received);
+		if !failures_only {
+			record(client.caller, outcome, started.elapsed(), sent, received);
+		} else if outcome != Outcome::Ok {
+			record(client.caller, outcome, started.elapsed(), 0, 0);
+		}
 		answer
 	}
 }

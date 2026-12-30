@@ -78,6 +78,22 @@ async fn a_request_is_counted_by_caller_host_and_outcome_and_nothing_else() {
 	assert_eq!(seen, want);
 }
 
+/// One told to be counted only when it fails leaves nothing when it doesn't,
+/// and no bytes when it does.
+#[tokio::test]
+async fn a_request_counted_only_when_it_fails_leaves_nothing_otherwise() {
+	let recorder = DebuggingRecorder::new();
+	let _guard = metrics::set_default_local_recorder(&recorder);
+	let ok = answering("200 OK", "hello").await.unwrap();
+	let refused = answering("503 Service Unavailable", "hello").await.unwrap();
+	let client = outbound::client(Caller::GameFeed).no_proxy().timeout(Duration::from_secs(5)).build().unwrap();
+	client.post(ok.as_str()).body("abc").count_failures_only().send().await.unwrap();
+	assert!(counters(&recorder).iter().all(|(_, _, count)| *count == 0));
+	client.post(refused.as_str()).body("abc").count_failures_only().send().await.unwrap();
+	let counted: Vec<_> = counters(&recorder).into_iter().filter(|(_, _, count)| *count > 0).collect();
+	assert_eq!(counted, [(String::from(REQUESTS_METRIC), labels("game_feed", "espn", Some("refused_5xx")), 1)]);
+}
+
 #[tokio::test]
 async fn a_request_that_does_not_build_is_not_recorded() {
 	let recorder = DebuggingRecorder::new();

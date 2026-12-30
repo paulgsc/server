@@ -112,7 +112,7 @@ pub fn record_pass_duration(duration: Duration) {
 /// What a pass did, and every class it failed in (none when it succeeded). A
 /// failure stays set until the next pass succeeds.
 pub fn record_pass(outcome: &Outcome, failed: &[&'static str]) {
-	metrics::counter!("mailbox_poll_items_kept_total").increment(outcome.kept as u64);
+	metrics::counter!("mailbox_poll_items_kept_total").increment(outcome.kept_to_say() as u64);
 	for why in &outcome.refused {
 		metrics::counter!("mailbox_poll_items_refused_total", "why" => *why).increment(1);
 	}
@@ -161,6 +161,9 @@ fn set_failing(classes: &[&'static str]) {
 /// Every value `mailbox_bell_rings_total`'s `folder` label can take: the
 /// folders a pass reads (`mailbox::pass::READS`), and `other` for a ring
 /// naming any other, so a mailbox can't grow the label.
+///
+/// A ring for `outcome`, what the mail check read, is counted under none
+/// ([`record_ring`]).
 pub const RING_FOLDERS: [&str; 7] = ["brief", "scene", "drama", "run", "leetype", "picked", "other"];
 
 /// The bell's task has started: it is not connected yet, and every failure
@@ -191,7 +194,14 @@ pub fn record_bell_failure(why: &'static str) {
 }
 
 /// The bell rang for `folder`.
+///
+/// It rings once for each file put, so one for what the mail check read is
+/// not counted: it could be how many replies were rejections (the owner's
+/// C1896).
 pub fn record_ring(folder: &str) {
+	if folder == mailbox_kit::Folder::Outcome.as_str() {
+		return;
+	}
 	let folder = RING_FOLDERS.into_iter().find(|known| *known == folder).unwrap_or("other");
 	metrics::counter!("mailbox_bell_rings_total", "folder" => folder).increment(1);
 }
