@@ -43,7 +43,7 @@ mod weeks;
 
 use std::collections::BTreeMap;
 
-pub use model::{instant, is_name, parse_event, Event, Outcome, Problem, Went, BODY_CEILING, MAX_MS};
+pub use model::{instant, is_name, parse_event, Event, Ms, Outcome, Problem, Went, BODY_CEILING, MAX_MS};
 use serde::Serialize;
 use serde_json::Value;
 use sqlx::SqliteConnection;
@@ -170,7 +170,7 @@ pub struct FamilyCount {
 	pub events: i64,
 }
 
-/// How long a step took over the window's outcomes that said, in
+/// How long a step took over the window's outcomes that said, in whole
 /// milliseconds: the median and the longest, and of how many.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Timing {
@@ -312,7 +312,7 @@ pub async fn summary(conn: &mut SqliteConnection, subject: &str, since: &str) ->
 			Went::Failed => entry.failed += 1,
 			Went::Stopped => entry.stopped += 1,
 		}
-		entry.ready.extend(outcome.ready_ms);
+		entry.ready.extend(outcome.ready_ms.map(Ms::rounded));
 	}
 	let outcomes = by_screen
 		.into_iter()
@@ -612,6 +612,31 @@ mod tests {
 		assert_eq!(count(&pool).await, 2);
 		let update = sqlx::query("UPDATE app_event SET body = '{}'").execute(&pool).await;
 		assert!(update.is_err(), "the table refuses an UPDATE");
+	}
+
+	/// A take timed to a fraction is stored as sent, stored once however often
+	/// it is sent, and counted in the summary by its nearest millisecond. One
+	/// timed to a whole number is stored as a build that read only those wrote
+	/// it, so going back to one still reads it.
+	#[tokio::test]
+	async fn a_take_timed_to_a_fraction_is_stored_once_and_counted() {
+		let pool = pool().await;
+		let held = || sqlx::query_scalar::<_, String>("SELECT body FROM app_event ORDER BY rowid").fetch_all(&pool);
+		let whole = outcome("e1", "2026-11-03T09:00:00.000Z", "jobs.pass", "kept", "worked", Some(300));
+		put(&pool, A, &whole).await.unwrap();
+		assert_eq!(held().await.unwrap()[0], whole.to_string());
+		for (id, ready) in [("e2", 300.6), ("e3", 5_231.399_999_999_907)] {
+			let mut sent = outcome(id, "2026-11-03T09:00:00.000Z", "jobs.pass", "kept", "worked", None);
+			sent["readyMs"] = json!(ready);
+			sent["durationMs"] = json!(ready);
+			assert_eq!(put(&pool, A, &sent).await.unwrap(), Change::Added);
+			assert_eq!(put(&pool, A, &sent).await.unwrap(), Change::Unchanged, "a retry stores nothing");
+			assert_eq!(held().await.unwrap().last().unwrap(), &sent.to_string(), "as sent");
+			sent["readyMs"] = json!(ready + 0.1);
+			assert!(matches!(put(&pool, A, &sent).await, Err(EventError::Rewritten)), "another time is another event");
+		}
+		let read = summary(&mut pool.acquire().await.unwrap(), A, "2026-11-01T00:00:00.000Z").await.unwrap();
+		assert_eq!(read.outcomes[0].ready_ms, Some(Timing { median: 301, max: 5_231, of: 3 }));
 	}
 
 	#[tokio::test]
