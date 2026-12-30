@@ -39,6 +39,10 @@ pub(crate) const SESSION_COOKIE: &str = "__Host-session";
 /// of what is stored: changing it unpairs every phone.
 const PHONE_DOMAIN: &[u8] = b"some-ui paired phone session\0";
 
+/// Prefixed to the desk's token before hashing, so it opens no phone's or
+/// browser's session, nor theirs the desk's. Changing it unpairs every desk.
+const DESK_DOMAIN: &[u8] = b"some-ui paired desk session\0";
+
 /// A session token as the client holds it. Never logged, never stored.
 pub(crate) struct SessionToken(Redacted<[u8; 32]>);
 
@@ -67,8 +71,20 @@ impl SessionToken {
 		})
 	}
 
-	/// The token as a paired phone holds it: base64url, sent back as
-	/// `Authorization: Bearer`.
+	/// The desk's token, from `Authorization: Desk`. Never looked for by
+	/// [`Self::from_headers`], so a route takes one only by asking for the
+	/// desk (`subject::Desk`), and every other route sees no session.
+	pub(crate) fn desk(headers: &HeaderMap) -> Option<Self> {
+		authorized(headers, "desk")
+	}
+
+	/// What the server stores and looks the desk's session up by.
+	pub(crate) fn desk_hash(&self) -> [u8; 32] {
+		Sha256::new().chain_update(DESK_DOMAIN).chain_update(self.0.expose()).finalize().into()
+	}
+
+	/// The token as a paired phone (or the desk) holds it: base64url, sent
+	/// back as `Authorization: Bearer` (or `Desk`).
 	pub(crate) fn encoded(&self) -> String {
 		URL_SAFE_NO_PAD.encode(self.0.expose())
 	}
@@ -102,9 +118,16 @@ pub(crate) enum Carrier {
 }
 
 fn bearer(headers: &HeaderMap) -> Option<SessionToken> {
-	let value = headers.get(AUTHORIZATION)?.to_str().ok()?;
+	authorized(headers, "bearer")
+}
+
+/// The token an `Authorization` of `wanted`'s scheme carries.
+fn authorized(headers: &HeaderMap, wanted: &str) -> Option<SessionToken> {
+	let Ok(value) = headers.get(AUTHORIZATION)?.to_str() else {
+		return None;
+	};
 	let (scheme, token) = value.trim().split_once(' ')?;
-	if scheme.eq_ignore_ascii_case("bearer") {
+	if scheme.eq_ignore_ascii_case(wanted) {
 		decode(token.trim())
 	} else {
 		None
@@ -197,6 +220,23 @@ mod tests {
 			only.insert(AUTHORIZATION, HeaderValue::from_static(malformed));
 			assert!(SessionToken::from_headers(&only).is_none(), "{malformed}");
 		}
+	}
+
+	/// Every route but the desk's reads its session here, so the desk's token
+	/// opens none of them, and no other token opens the desk's.
+	#[test]
+	fn a_desks_token_is_no_session_to_any_other_route() {
+		let token = SessionToken::mint();
+		let mut desk = HeaderMap::new();
+		desk.insert(AUTHORIZATION, HeaderValue::from_str(&(String::from("Desk ") + &token.encoded())).unwrap());
+		assert!(SessionToken::from_headers(&desk).is_none());
+		assert_eq!(SessionToken::desk(&desk).unwrap().desk_hash(), token.desk_hash());
+		assert_ne!(token.desk_hash(), token.hash(Carrier::Bearer));
+		assert_ne!(token.desk_hash(), token.hash(Carrier::Cookie));
+
+		let mut phone = headers(&[&(String::from(SESSION_COOKIE) + "=" + &token.encoded())]);
+		phone.insert(AUTHORIZATION, HeaderValue::from_str(&(String::from("Bearer ") + &token.encoded())).unwrap());
+		assert!(SessionToken::desk(&phone).is_none());
 	}
 
 	#[test]

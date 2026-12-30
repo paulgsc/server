@@ -44,6 +44,12 @@ where
 		.get("/auth/phones", handlers::phones)
 		.patch("/auth/phones/:id", handlers::rename_phone)
 		.delete("/auth/phones/:id", handlers::sign_out_phone)
+		// The account's desk (paulgsc/some-ui#4659): it trades a pairing code
+		// for a session that opens `routes::rust_desk` alone; a signed-in
+		// browser sees whether one is paired, and unpairs it.
+		.post("/auth/desk/finish", handlers::finish_desk)
+		.get("/auth/desk", handlers::desk)
+		.delete("/auth/desk", handlers::unpair_desk)
 		// Is this browser (or paired phone) signed in? Also where a session slides.
 		.get("/auth/session", handlers::session)
 		.post("/auth/sign-out", handlers::sign_out)

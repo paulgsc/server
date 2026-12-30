@@ -317,6 +317,8 @@ async fn the_auth_tables_hold_exactly_their_listed_columns() {
 		// `label` (the name the owner typed for a phone): some-ui#3092, the
 		// owner's call invariant 10 left open.
 		("auth_session", &["token_hash", "subject_id", "expires_at", "kind", "pairing_id", "paired_on", "label"][..]),
+		// The paired desk: no day it paired, no last-used time, no name.
+		("desk_session", &["subject_id", "token_hash", "expires_at"][..]),
 		// How each paired phone last said it is running (invariant 44): the
 		// UTC day that last changed, the one it last said what was left on, and
 		// a day for each kind that was; never a time.

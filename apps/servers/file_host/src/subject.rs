@@ -227,6 +227,14 @@ pub const SUBJECT_SCOPED_TABLES: &[(&str, &str)] = &[
 		"rust_work_span_event",
 		"each span of time the owner's phone tracked them working on a week of Rust Rounds (paulgsc/some-ui#3250, RR26): the week, ticket, step, exercise and speak-to points, the phone's own name for the device that started it, when it started and stopped, who stopped it, whether the owner says they worked all, part or none of it and for how many seconds, and when each reached home. See docs/identity.md invariant 28",
 	),
+	(
+		"rust_desk_stretch",
+		"each stretch of work the owner's desk measured on an exercise of a week of Rust Rounds (paulgsc/some-ui#4660, RR43): the week, ticket and exercise, when it began, for how many seconds, how many times its program was run and whether a changed one passed, and when it reached home; never what was typed. See docs/identity.md invariant 28",
+	),
+	(
+		"desk_session",
+		"the account's paired desk, if any (paulgsc/some-ui#4659, RR42): the hash of its token and when it expires. See docs/identity.md, \"Pairing the desk\"",
+	),
 	("sessions", "study sessions"),
 	(
 		"session_deletion",
@@ -538,6 +546,48 @@ where
 			Some((_, Carrier::Bearer)) => Ok(Self { subject }),
 			_ => Err(FileHostError::Forbidden),
 		}
+	}
+}
+
+/// The owner's desk: the one machine an account paired to work Rust Rounds'
+/// exercises on (paulgsc/some-ui#4659), by the token it sends as
+/// `Authorization: Desk`.
+///
+/// Only the desk's own routes take one (`routes::rust_desk`). It is not a
+/// [`SubjectId`], and nothing here turns it into one, so no other handler can
+/// be reached with it: their extractors look for a cookie or a bearer token
+/// and find no session (docs/identity.md, "Pairing the desk").
+#[derive(Debug)]
+pub struct Desk {
+	id: String,
+	_guard: OwnedRwLockReadGuard<()>,
+}
+
+impl Desk {
+	#[must_use]
+	pub fn subject(&self) -> &str {
+		&self.id
+	}
+}
+
+#[axum::async_trait]
+impl<S> FromRequestParts<S> for Desk
+where
+	AuthContext: FromRef<S>,
+	S: Send + Sync,
+{
+	type Rejection = FileHostError;
+
+	async fn from_request_parts(parts: &mut Parts, state: &S) -> Result<Self, Self::Rejection> {
+		let auth = AuthContext::from_ref(state);
+		// The desk is a program, never a page.
+		if crate::auth::csrf::from_a_page(&parts.headers) {
+			return Err(FileHostError::Forbidden);
+		}
+		// Before the session is looked up, as a `SubjectId`'s.
+		let guard = auth.hold_against_deletion().await;
+		let id = auth.desk_subject(&parts.headers).await?.ok_or(FileHostError::Unauthorized)?;
+		Ok(Self { id, _guard: guard })
 	}
 }
 

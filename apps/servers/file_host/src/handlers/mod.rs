@@ -35,6 +35,7 @@ pub(crate) mod quickfire_sets;
 pub(crate) mod readiness;
 pub(crate) mod renders;
 pub(crate) mod routine;
+pub(crate) mod rust_desk;
 pub(crate) mod rust_rounds;
 pub(crate) mod rust_week_record;
 pub(crate) mod rust_work_spans;

@@ -493,6 +493,88 @@ pub(crate) async fn finish_pairing(State(auth): State<AuthContext>, headers: Hea
 	}
 }
 
+/// What the desk sends to pair: the code a signed-in browser shows.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct FinishDesk {
+	pub code: String,
+}
+
+/// The desk's session, handed over once.
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct DeskSession {
+	pub token: String,
+	pub expires_at: i64,
+}
+
+/// The account's desk, as its owner sees it.
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct DeskView {
+	/// When its session ends (ms since the epoch), or null with none paired.
+	pub expires_at: Option<i64>,
+}
+
+/// `POST /auth/desk/finish`: trade an open pairing code for the desk's own
+/// session, in place of any desk the account had (paulgsc/some-ui#4659).
+///
+/// The code is the one `/auth/pairing/start` shows, and is taken as a phone's
+/// is (`finish_pairing`): by a native client, once, under one hold against
+/// deletion. What it opens is `subject::Desk`'s routes alone.
+///
+/// # Errors
+/// 403 from a browser page; 422 for a code that is malformed, unknown,
+/// expired or already used; 401 when the account was deleted while the code
+/// was open; 503 while passkey auth is off.
+#[instrument(name = "auth_desk_finish", skip_all, fields(otel.kind = "server"))]
+pub(crate) async fn finish_desk(State(auth): State<AuthContext>, headers: HeaderMap, Json(request): Json<FinishDesk>) -> Result<Json<DeskSession>, FileHostError> {
+	auth.relying_party()?;
+	if crate::auth::csrf::from_a_page(&headers) {
+		return Err(FileHostError::Forbidden);
+	}
+	let _hold = auth.hold_against_deletion().await;
+	let subject = PairingCode::typed(&request.code)
+		.and_then(|code| auth.pairings().take(&code, Instant::now()))
+		.ok_or_else(|| FileHostError::unprocessable_entity([("code", "unknown or expired; ask for a new one")]))?;
+	let token = SessionToken::mint();
+	let expires_at = now() + auth.session_ttl_seconds();
+	if !auth.repository().pair_desk(&subject, &token.desk_hash(), expires_at).await? {
+		return Err(FileHostError::Unauthorized);
+	}
+	Ok(Json(DeskSession {
+		token: token.encoded(),
+		expires_at: expires_at * 1_000,
+	}))
+}
+
+/// `GET /auth/desk`: whether the account has a desk paired, and until when. A
+/// browser's passkey session only.
+///
+/// # Errors
+/// 401 without a session; 403 for a phone's token.
+#[instrument(name = "auth_desk", skip_all, fields(otel.kind = "server"))]
+pub(crate) async fn desk(State(auth): State<AuthContext>, BrowserSubject(subject): BrowserSubject) -> Result<Json<DeskView>, FileHostError> {
+	let expires_at = auth.repository().desk_expiry(subject.as_str(), now()).await?;
+	Ok(Json(DeskView {
+		expires_at: expires_at.map(|at| at * 1_000),
+	}))
+}
+
+/// `DELETE /auth/desk`: unpair the account's desk. Its next request is `401`.
+/// A browser's passkey session only.
+///
+/// # Errors
+/// 401 without a session; 403 for a phone's token or from an untrusted
+/// origin; 404 with none paired.
+#[instrument(name = "auth_unpair_desk", skip_all, fields(otel.kind = "server"))]
+pub(crate) async fn unpair_desk(State(auth): State<AuthContext>, BrowserSubject(subject): BrowserSubject) -> Result<Json<Value>, FileHostError> {
+	if !auth.repository().end_desk(subject.as_str()).await? {
+		return Err(FileHostError::NotFound);
+	}
+	Ok(Json(Value::Object(Map::new())))
+}
+
 /// `GET /auth/phones`: the phones paired with this account, each with the
 /// day it paired, when its session last renewed and how it is running. A
 /// browser's passkey session only.
@@ -638,7 +720,7 @@ pub(crate) fn utc_day(unix_seconds: i64) -> String {
 }
 
 /// `POST /auth/sign-out-everywhere`: end every session this account holds,
-/// paired phones' included, and close its open pairing code.
+/// paired phones' and its desk's included, and close its open pairing code.
 ///
 /// Under the exclusive hold account deletion takes, so a pairing being
 /// started or redeemed lands wholly before it (and is ended) or after it
@@ -654,6 +736,7 @@ pub(crate) async fn sign_out_everywhere(State(auth): State<AuthContext>, subject
 	let _exclusive = auth.exclude_requests().await;
 	auth.pairings().forget(&subject);
 	auth.repository().end_all_sessions(&subject).await?;
+	auth.repository().end_desk(&subject).await?;
 	Ok(signed_out(Json(Value::Object(Map::new()))))
 }
 
@@ -1709,6 +1792,8 @@ mod tests {
 		"INSERT INTO interview_essay_video_link (subject_id, week_id, youtube_id, recorded_at) VALUES (?1, '2026-w47', 'dQw4w9WgXcQ', 'now')",
 		"INSERT INTO interview_essay_video_deletion (subject_id, week_id, step, cause, youtube_id, note_id, size, deleted_at) VALUES (?1, '2026-w47', 'video', 'let-go', 'dQw4w9WgXcQ', NULL, 1, 'now')",
 		"INSERT INTO rust_round_log (subject_id, session_id, revision, started_at, body, sha256, written_at) VALUES (?1, 's', 1, 'now', '{}', 'h', 'now')",
+		"INSERT INTO rust_desk_stretch (subject_id, stretch_id, week_id, ticket, exercise, at, seconds, runs, done, kept_at) VALUES (?1, 's', '2027-w02', 'TB-101', 1, 'now', 60, 1, 0, 'now')",
+		"INSERT INTO desk_session (subject_id, token_hash, expires_at) VALUES (?1, CAST(?1 AS BLOB), 1)",
 		"INSERT INTO rust_work_span_event (subject_id, span_id, kind, at, week_id, ticket, step, exercise, points, device, kept_at) VALUES (?1, 's', 'started', 'now', '2026-w47', 'TB-101', 'read', NULL, '[1]', 'd', 'now')",
 		"INSERT INTO quickfire_pick (subject_id, set_id, card, at, choice, received_at) VALUES (?1, '2027-w02-react', 'q1', 'then', 'A', 'now')",
 		"INSERT INTO report_week (subject_id, week, body, written_at) VALUES (?1, '2026-W46', '{}', 'now')",

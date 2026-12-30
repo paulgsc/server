@@ -313,9 +313,6 @@
   },
   "apps/servers/file_host/src/auth/cookie.rs": {
     "clippy::disallowed_methods": {
-      "fn bearer": {
-        "let value = headers.get(AUTHORIZATION)?.to_str().ok()?;": 1
-      },
       "fn cookie_header": {
         "HeaderValue::from_str(&header).unwrap_or_else(|_| HeaderValue::from_static(\"__Host-session=; Path=/; Max-Age=0; HttpOnly; Secure; SameSite=Strict\"))": 1
       },

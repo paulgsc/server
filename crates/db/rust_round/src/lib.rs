@@ -48,11 +48,16 @@
 //!   paulgsc/some-ui#3250): [`work_span`] keeps each span's start and close,
 //!   one span open at a time, append-only and the subject's
 //!   (`migrations/20261119000200_create_rust_work_span_event.up.sql`).
+//! - **The owner's desk** (paulgsc/some-ui#4659, #4660): [`desk`] reads a week
+//!   as the desk may see it and keeps each stretch of work it measured,
+//!   append-only and the subject's
+//!   (`migrations/20261230000200_create_rust_desk.up.sql`).
 //! - **What the owner picked in Quickfire** (paulgsc/some-ui#4472):
 //!   [`quickfire`] reads a topic's weekly set and keeps each pick on it,
 //!   append-only and the subject's
 //!   (`migrations/20261229000100_create_quickfire_pick.up.sql`).
 
+pub mod desk;
 pub mod draft;
 pub mod essay;
 pub mod essay_video;

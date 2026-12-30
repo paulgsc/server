@@ -33,6 +33,7 @@ use axum::{
 	response::{IntoResponse, Response},
 	Json,
 };
+use rust_round_repo::desk::{self, Stretch};
 use rust_round_repo::work_span::{self, Span, SpanError, SPAN_OPEN, SPAN_OVERLAPS, SPAN_REWRITTEN};
 use rust_round_repo::Change;
 use serde::{Deserialize, Serialize};
@@ -56,6 +57,9 @@ pub(crate) struct WeekSpans {
 	pub spans: Vec<Span>,
 	/// The span open now, whatever its week, or null.
 	pub open: Option<Span>,
+	/// What the owner's desk measured of the week (paulgsc/some-ui#4660), in
+	/// the order it began. It may overlap `spans`: count an overlap once.
+	pub desk: Vec<Stretch>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -157,7 +161,8 @@ pub(crate) async fn post_close(paired: Paired, State(db): State<SqlitePool>, bod
 }
 
 /// `GET /rust-work-spans?week=<id>`: the week's spans, each its start and
-/// its close or null, and the span open now, whatever its week.
+/// its close or null, the span open now, whatever its week, and what the
+/// owner's desk measured of the week.
 ///
 /// # Errors
 /// 401 without a session, 403 for a browser's, 422 for a `week` missing or
@@ -171,7 +176,8 @@ pub(crate) async fn get_spans(paired: Paired, State(db): State<SqlitePool>, Quer
 	let mut conn = db.acquire().await?;
 	let spans = work_span::week_spans(&mut conn, paired.subject.as_str(), &week).await?;
 	let open = work_span::open(&mut conn, paired.subject.as_str()).await?;
-	Ok(Json(WeekSpans { week, spans, open }))
+	let desk = desk::week_stretches(&mut conn, paired.subject.as_str(), &week).await?;
+	Ok(Json(WeekSpans { week, spans, open, desk }))
 }
 
 #[cfg(test)]

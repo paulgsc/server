@@ -467,6 +467,25 @@ impl AuthContext {
 		Ok(session.map(|session| session.subject_id))
 	}
 
+	/// The subject whose desk this request's `Authorization: Desk` token is,
+	/// if it is a live one, its expiry slid when a day of it has gone.
+	///
+	/// Only [`crate::subject::Desk`] asks.
+	///
+	/// # Errors
+	/// A storage failure.
+	pub(crate) async fn desk_subject(&self, headers: &HeaderMap) -> Result<Option<String>, FileHostError> {
+		if !self.sessions_enabled() {
+			return Ok(None);
+		}
+		let Some(token) = SessionToken::desk(headers) else {
+			return Ok(None);
+		};
+		let now = now();
+		let slid = now + self.session_ttl_seconds();
+		Ok(self.repository().live_desk(&token.desk_hash(), now, slid).await?)
+	}
+
 	/// A session read through a phone's bearer token whose row does not yet
 	/// say it is a phone's was paired before rows said so: mark it now, with a
 	/// fresh pairing id and no day, so the browser cap spares it from here on
