@@ -83,7 +83,7 @@ local perMinute(by) = '60 * sum by (' + by + ') (rate(outbound_requests_total[5m
 
   requestsToday: stat(
     'REQUESTS, 24H',
-    'Requests sent in the last 24 hours, every caller together. Reading what the mail check left, its own records among them, and putting an index, are left out unless they fail, on purpose.',
+    'Requests sent in the last 24 hours, every caller together. Reading what the mail check left, putting its own records back, and putting an index, are left out unless they fail, on purpose.',
     'sum(increase(outbound_requests_total[24h]))',
     'none',
     [{ color: 'green', value: null }],
