@@ -29,7 +29,10 @@
 //! the bell is held, since every put rings it, and every [`UNHELD`] (15
 //! minutes, the old poll) while it isn't, or after a pass that failed, so a
 //! file still reaches home within MI4's 20 minutes whenever the bell can't
-//! carry it (C64). One loop runs every
+//! carry it (C64). A ring for what the mail check read waits for a shared
+//! pass, 15 minutes from the first of it however many follow, so a pass never
+//! stands for one reply ([`bell::Cause::Mail`]): MI4's longest wait with the
+//! bell held, those 15 minutes and the pass, while passes succeed. One loop runs every
 //! pass, so two never overlap, and causes raised during a pass fold into at
 //! most one more. A pass is idempotent (cursor plus SHA-256), so an extra one
 //! costs a few listings and nothing else.
@@ -350,7 +353,7 @@ pub fn start(state: &AppState) {
 pub(crate) fn log_pass(result: &Result<pass::Outcome, pass::PassError>, cause: bell::Cause) {
 	match result {
 		Ok(outcome) => {
-			let busy = outcome.kept > 0
+			let busy = outcome.kept_to_say() > 0
 				|| !outcome.refused.is_empty()
 				|| outcome.filed > 0
 				|| !outcome.handed.is_empty()
@@ -360,7 +363,7 @@ pub(crate) fn log_pass(result: &Result<pass::Outcome, pass::PassError>, cause: b
 				|| outcome.more;
 			if busy || outcome.no_account {
 				info!(
-					kept = outcome.kept,
+					kept = outcome.kept_to_say(),
 					refused = ?outcome.refused,
 					filed = outcome.filed,
 					handed = ?outcome.handed,
@@ -420,6 +423,12 @@ fn spawn(state: &AppState, context: MailboxContext) {
 /// than `unheld`, and an idle day is at most 96 passes however often the
 /// bell reconnects (MI6), while nothing put while the bell was down waits
 /// longer than `unheld` and a pass (MI4).
+///
+/// What the mail check read ([`bell::Cause::Mail`]) waits too, `unheld` from
+/// the first of it, and shares the timer's pass, or an earlier one: so a pass
+/// never stands for one reply (the owner's C1896), and none waits longer than
+/// MI4 allows while passes succeed. After one that fails it waits for the
+/// next, as any file does.
 /// `mailbox_poll_interval_seconds` says which applies while the loop waits.
 /// While idle the loop stamps that it is alive every [`HEARTBEAT`], and runs
 /// `watch` every [`WATCH`]; during a pass it does neither, but for the one
@@ -437,6 +446,8 @@ where
 	let mut last: Option<(tokio::time::Instant, bool)> = None;
 	// A (re)connect is owed a catch-up pass.
 	let mut catch_up = false;
+	// By when what the mail check read is owed a pass.
+	let mut mail_by: Option<tokio::time::Instant> = None;
 	let mut heartbeat = tokio::time::interval(HEARTBEAT);
 	heartbeat.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
 	// The first pass stamps the watch; this one starts a period later.
@@ -446,11 +457,8 @@ where
 		let due = last.map(|(started, succeeded)| {
 			let interval = if succeeded && wake.held() { held } else { unheld };
 			crate::metrics::mailbox::record_current_interval(interval);
-			if catch_up {
-				started + interval.min(unheld)
-			} else {
-				started + interval
-			}
+			let backstop = started + if catch_up { interval.min(unheld) } else { interval };
+			mail_by.map_or(backstop, |mail_by| mail_by.min(backstop))
 		});
 		let backstop = async {
 			if let Some(due) = due {
@@ -472,14 +480,17 @@ where
 			// Whatever was raised before the timer fired rides its pass.
 			() = backstop => {
 				let fallback = if catch_up { bell::Cause::Connect } else { bell::Cause::Timer };
-				wake.take_causes().first().unwrap_or(fallback)
+				wake.take_causes().first().filter(|cause| *cause != bell::Cause::Mail).unwrap_or(fallback)
 			}
 			causes = wake.wait_causes() => {
-				if causes.only_connect() && last.is_some() {
-					catch_up = true;
+				if causes.can_wait() && last.is_some() {
+					catch_up |= causes.has(bell::Cause::Connect);
+					if causes.has(bell::Cause::Mail) {
+						mail_by.get_or_insert_with(|| tokio::time::Instant::now() + unheld);
+					}
 					continue;
 				}
-				causes.first().unwrap_or(bell::Cause::Timer)
+				causes.first().filter(|cause| *cause != bell::Cause::Mail).unwrap_or(bell::Cause::Timer)
 			}
 		};
 		catch_up = false;
@@ -487,6 +498,8 @@ where
 		let started = tokio::time::Instant::now();
 		let succeeded = pass(cause).await;
 		crate::metrics::mailbox::record_alive();
+		// One that rang while the pass ran may have come as it began.
+		mail_by = wake.mail_waits().then_some(started + unheld);
 		last = Some((started, succeeded));
 	}
 }

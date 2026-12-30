@@ -95,7 +95,7 @@ local series(title, description, targets, unit) = {
 
   keptToday: stat(
     'DIGESTS KEPT, 24H',
-    'Files home kept from the mailbox in the last 24 hours. One a day is the routine working; zero for a whole day means no digest reached home.',
+    'Files home kept from the mailbox in the last 24 hours. One a day is the routine working; zero for a whole day means no digest reached home. What the mail check read is not counted.',
     { expr: 'sum(increase(mailbox_poll_items_kept_total[24h]))' },
     'none',
     [{ color: 'red', value: null }, { color: 'green', value: 1 }],
@@ -118,7 +118,7 @@ local series(title, description, targets, unit) = {
 
   keptAndRefused: series(
     'Files kept, refused, handed over, archived and put back',
-    'Per hour. Kept and refused: digests read from the mailbox. Handed: the phone\'s voice-free decisions and scouts given to the mailbox, by its answer; a conflict or an unfit file is final and goes by the share sheet instead, and a refusal is handed again hourly until it has had 7 answers. Each but added and unchanged is a failure, in failures_total. Archived: files live in the mailbox for 30 days (what the owner said or wrote, except notes on episodes) or MAILBOX_ARCHIVE_DAYS (the rest), stored home and then dropped there, or why one stayed live. Put back: archived files the routine asked for again; missing means home holds nothing for the ask. Both stay at 0 without MAILBOX_ARCHIVE_TOKEN.',
+    'Per hour. Kept and refused: digests read from the mailbox; what the mail check read and home kept is left out, on purpose. Handed: the phone\'s voice-free decisions and scouts given to the mailbox, by its answer; a conflict or an unfit file is final and goes by the share sheet instead, and a refusal is handed again hourly until it has had 7 answers. Each but added and unchanged is a failure, in failures_total. Archived: files live in the mailbox for 30 days (what the owner said or wrote, except notes on episodes) or MAILBOX_ARCHIVE_DAYS (the rest), stored home and then dropped there, or why one stayed live. Put back: archived files the routine asked for again; missing means home holds nothing for the ask. Both stay at 0 without MAILBOX_ARCHIVE_TOKEN.',
     [
       { expr: 'sum(increase(mailbox_poll_items_kept_total[1h]))', legendFormat: 'kept', refId: 'A' },
       { expr: 'sum by (why) (increase(mailbox_poll_items_refused_total[1h]))', legendFormat: 'refused: {{why}}', refId: 'B' },
@@ -135,7 +135,7 @@ local series(title, description, targets, unit) = {
   // deployed) or the connection keeps failing; the panel beside it says why.
   bell: stat(
     'BELL',
-    'Whether home holds its connection to the mailbox\'s bell. UP: a routine\'s put reaches home in seconds. DOWN: home reads the mailbox on the backstop timer only, every 15 minutes as before the bell, until the bell answers again; MailboxBellDown tells Slack after 30 minutes. While UP the backstop is hourly.',
+    'Whether home holds its connection to the mailbox\'s bell. UP: a routine\'s put reaches home in seconds, but for what the mail check read, which takes up to 15 minutes. DOWN: home reads the mailbox on the backstop timer only, every 15 minutes as before the bell, until the bell answers again; MailboxBellDown tells Slack after 30 minutes. While UP the backstop is hourly.',
     { expr: 'mailbox_bell_connected' },
     'none',
     [{ color: 'green', value: null }],
@@ -144,7 +144,7 @@ local series(title, description, targets, unit) = {
 
   passesByCause: series(
     'Why passes ran, rings, and bell failures',
-    'Per hour. Passes by cause: ring (the mailbox rang), connect (a catch-up on each connect to the bell), local (home filed something for the mailbox), timer (the backstop: hourly while the bell is held; 15 minutes while it is not, or after a failed pass). Rings by folder. Bell failures by kind: not_found means the mailbox has no bell yet; unauthorized, a wrong MAILBOX_TOKEN; closed, silent or dropped, a held connection that ended.',
+    'Per hour. Passes by cause: ring (the mailbox rang), connect (a catch-up on each connect to the bell), local (home filed something for the mailbox), timer (the backstop: hourly while the bell is held; 15 minutes while it is not, or after a failed pass; and the pass that what the mail check read shares). Rings by folder. What the mail check read rings for no pass of its own: it shares the timer\'s, within 15 minutes, and is not among the rings. Bell failures by kind: not_found means the mailbox has no bell yet; unauthorized, a wrong MAILBOX_TOKEN; closed, silent or dropped, a held connection that ended.',
     [
       { expr: 'sum by (cause) (increase(mailbox_passes_total[1h]))', legendFormat: 'pass: {{cause}}', refId: 'A' },
       { expr: 'sum by (folder) (increase(mailbox_bell_rings_total[1h]))', legendFormat: 'ring: {{folder}}', refId: 'B' },
