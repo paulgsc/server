@@ -42,7 +42,7 @@ tests:
         exp_alerts: &over
           - exp_labels:
               objective: PS1
-              says: "Fewer phones hold something stuck: what waited on one has gone home, or that phone was signed out. If something is stuck again within a day, you're told on Monday."
+              says: "Fewer phones hold something stuck: what waited on one has gone home or was deleted there; or home didn't take it, or the phone can't count it just now (Settings, Account says which); or that phone was signed out. If something is stuck again within a day, you're told on Monday."
       - {eval_time: 130h45m, alertname: PhoneStuck, exp_alerts: []}
       - {eval_time: 130h45m, alertname: PhoneCaughtUp, exp_alerts: []}
 
