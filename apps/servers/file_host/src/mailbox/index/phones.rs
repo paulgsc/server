@@ -19,7 +19,10 @@
 //! The mailbox takes only the kinds it lists (paulgsc/some-ui
 //! `apps/mailbox/src/index-shapes.ts`) and refuses the whole index for
 //! another: a new `voice_repo::Of` goes into that list, and the Worker out,
-//! before home holds a note of it.
+//! before home holds a note of it. A kind this build doesn't know itself (a
+//! note home holds, or a phone's count, from before a rollback) is left out:
+//! a Worker rolled back with home may not list it, and one name it refuses
+//! would cost the whole index.
 //!
 //! **A view, not a record**, as the Jobs index is (the parent module): what
 //! home remembers is a [`LastIndex`] in memory. **Put only when it moves:**
@@ -81,8 +84,8 @@ struct PhonesIndex<'a> {
 }
 
 /// The index's body for `home`, what each phone told, in the owner's order
-/// (nothing for one that has not), and how many recordings of each kind home
-/// holds.
+/// (nothing for one that has not), and how many recordings of each kind this
+/// build knows home holds.
 fn phones_index(home: &str, told: Vec<Told>, held: Vec<(String, u64)>) -> Result<String, serde_json::Error> {
 	let mut recordings: BTreeMap<String, Recordings> = BTreeMap::new();
 	for (kind, held) in held {
@@ -100,6 +103,7 @@ fn phones_index(home: &str, told: Vec<Told>, held: Vec<(String, u64)>) -> Result
 			}
 		}
 	}
+	recordings.retain(|kind, _| voice_repo::Of::named(kind).is_some());
 	let index = serde_json::to_value(PhonesIndex {
 		schema: INDEX_SCHEMA,
 		routine: PHONES,

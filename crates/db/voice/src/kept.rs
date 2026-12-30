@@ -21,6 +21,9 @@
 //!   whether a note plays back is its kind's ([`crate::PLAYED_BACK`]).
 //! - **Per subject, and only per subject.** Every query takes the subject and
 //!   filters on it.
+//! - **A kind this build doesn't know is counted, never an error.** After a
+//!   rollback home may hold notes a newer build took, of a kind this one
+//!   lacks: [`KindsKept::unread`] says how many, and they hide nothing else.
 //! - **Bounded.** [`kinds`] answers at most one row per [`Of`], [`weeks`] one
 //!   row per week since the subject's first note reached home, and [`newest`]
 //!   at most [`NEWEST`] notes and the one it is asked for.
@@ -195,12 +198,22 @@ fn first_words(text: &str) -> (String, bool) {
 	(start.trim_end().to_owned(), true)
 }
 
-/// What `subject` keeps on home, by kind, in [`Of`]'s order.
+/// What [`kinds`] read.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct KindsKept {
+	/// Each kind this build knows, in [`Of`]'s order.
+	pub known: Vec<KindKept>,
+	/// How many notes home holds of kinds this build doesn't know, as after a
+	/// rollback past the build that added one: kept as they are, and in no
+	/// kind of `known`.
+	pub unread: i64,
+}
+
+/// What `subject` keeps on home, by kind.
 ///
 /// # Errors
-/// [`VoiceError::Unreadable`] for a stored kind this crate would not have
-/// written, and [`VoiceError::Storage`] for any `sqlx` failure.
-pub async fn kinds(conn: &mut SqliteConnection, subject: &str) -> Result<Vec<KindKept>, VoiceError> {
+/// Any `sqlx` failure.
+pub async fn kinds(conn: &mut SqliteConnection, subject: &str) -> Result<KindsKept, VoiceError> {
 	let rows = sqlx::query!(
 		r#"SELECT note.of_kind AS "of_kind!: String",
 		          COUNT(*) AS "notes!: i64",
@@ -217,19 +230,20 @@ pub async fn kinds(conn: &mut SqliteConnection, subject: &str) -> Result<Vec<Kin
 	)
 	.fetch_all(&mut *conn)
 	.await?;
-	let mut kinds = rows
-		.into_iter()
-		.map(|row| {
-			Ok(KindKept {
-				of: Of::named(&row.of_kind).ok_or(VoiceError::Unreadable)?,
+	let mut kinds = KindsKept { known: Vec::new(), unread: 0 };
+	for row in rows {
+		match Of::named(&row.of_kind) {
+			Some(of) => kinds.known.push(KindKept {
+				of,
 				notes: row.notes,
 				bytes: row.bytes,
 				set_aside: row.set_aside,
 				since: row.since,
-			})
-		})
-		.collect::<Result<Vec<_>, VoiceError>>()?;
-	kinds.sort_by_key(|kind| Of::ALL.iter().position(|of| *of == kind.of));
+			}),
+			None => kinds.unread += row.notes,
+		}
+	}
+	kinds.known.sort_by_key(|kind| Of::ALL.iter().position(|of| *of == kind.of));
 	Ok(kinds)
 }
 
@@ -390,7 +404,7 @@ pub async fn newest(conn: &mut SqliteConnection, subject: &str, of: Of, on: &[De
 
 #[cfg(test)]
 mod tests {
-	use super::{first_words, kinds, newest, weeks, KindKept, WeekKept, HEARD_CHARS, NEWEST};
+	use super::{first_words, kinds, newest, weeks, KindKept, KindsKept, WeekKept, HEARD_CHARS, NEWEST};
 	use crate::{
 		delete::{delete, let_go_audio, Deletable, Deleted, SWITCHED_ON},
 		set_aside::set_aside,
@@ -435,6 +449,24 @@ mod tests {
 		.unwrap();
 	}
 
+	/// After a rollback home may hold notes of a kind this build doesn't know:
+	/// the rest are answered as ever, those are counted apart, and each is
+	/// still held, recording and all.
+	#[tokio::test]
+	async fn notes_of_a_kind_home_does_not_know_are_counted_apart_and_hide_none() {
+		let pool = pool().await;
+		note(&pool, A, "r1", "reflection", "2026-10-03T10:00:00Z", 50, "2026-10-03T10:00:01.000Z").await;
+		for id in ["n1", "n2"] {
+			note(&pool, A, id, "of-a-new-kind", "2026-10-04T10:00:00Z", 70, "2026-10-04T10:00:01.000Z").await;
+		}
+		note(&pool, B, "n3", "of-a-new-kind", "2026-10-04T10:00:00Z", 70, "2026-10-04T10:00:01.000Z").await;
+		let mut conn = pool.acquire().await.unwrap();
+		let kept = kinds(&mut conn, A).await.unwrap();
+		assert_eq!(kept.known.iter().map(|kind| (kind.of, kind.notes)).collect::<Vec<_>>(), [(Of::Reflection, 1)]);
+		assert_eq!(kept.unread, 2, "A's alone");
+		assert_eq!(crate::unread(&mut conn, A).await.unwrap(), 2, "as the take library counts them");
+	}
+
 	#[tokio::test]
 	async fn home_counts_each_kind_its_room_and_what_was_set_aside_for_its_subject_only() {
 		let pool = pool().await;
@@ -446,7 +478,7 @@ mod tests {
 		set_aside(&mut conn, A, "s1", "2026-10-04T10:00:00.000Z", "2026-10-04T10:00:01.000Z").await.unwrap();
 
 		assert_eq!(
-			kinds(&mut conn, A).await.unwrap(),
+			kinds(&mut conn, A).await.unwrap().known,
 			vec![
 				KindKept {
 					of: Of::Reflection,
@@ -465,7 +497,7 @@ mod tests {
 			],
 			"in Of's order, with B's take in neither"
 		);
-		assert!(kinds(&mut conn, "subject-c").await.unwrap().is_empty());
+		assert_eq!(kinds(&mut conn, "subject-c").await.unwrap(), KindsKept { known: Vec::new(), unread: 0 });
 	}
 
 	/// A note deleted since still counts in the week it reached home, and
@@ -819,7 +851,7 @@ mod tests {
 			let_go_audio(&mut conn, A, "retake", SWITCHED_ON, "2026-11-24T10:00:00.000Z").await.unwrap(),
 			Deleted::Gone(_)
 		));
-		let kinds = kinds(&mut conn, A).await.unwrap();
+		let kinds = kinds(&mut conn, A).await.unwrap().known;
 		assert_eq!((kinds[0].notes, kinds[0].bytes), (2, 100));
 		let weeks = weeks(&mut conn, A).await.unwrap();
 		let held: i64 = weeks.iter().map(|week| week.bytes - week.left_bytes).sum();

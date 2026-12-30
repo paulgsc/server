@@ -47,7 +47,7 @@
 //!                                      (`304` on `If-None-Match`), or a
 //!                                      JSON 404
 //! GET /voice-notes/takes?kind=&from=&to=&about=&q=&sort=&after=
-//!                                   → { takes, total, matched, by, next }:
+//!                                   → { takes, total, unread, matched, by, next }:
 //!                                      the take library, to a paired phone
 //!                                      (paulgsc/some-ui#2590, ST32): without
 //!                                      `kind`, every Studio take home keeps,
@@ -62,8 +62,9 @@
 //!                                      at most 50 a page after `after`, or
 //!                                      with `q` the takes nearest its
 //!                                      meaning, else those whose words hold
-//!                                      every term, `by` saying which
-//! GET /voice-notes/kept?of=           → { kinds, weeks, notes }: how many
+//!                                      every term, `by` saying which;
+//!                                      `unread` as in `kept`, below
+//! GET /voice-notes/kept?of=           → { kinds, unread, weeks, notes }: how many
 //!                                      notes of each kind home keeps,
 //!                                      their bytes, how many were set
 //!                                      aside and since when, what reached
@@ -72,7 +73,10 @@
 //!                                      whether My data may delete it, how
 //!                                      long it ran and the first words
 //!                                      home heard, to a paired phone
-//!                                      (paulgsc/some-ui#2476)
+//!                                      (paulgsc/some-ui#2476); `unread` is
+//!                                      how many notes are of a kind this
+//!                                      build doesn't know, 0 but after a
+//!                                      rollback
 //! DELETE /voice-notes/:id             → { receipt }: deletes the note for
 //!                                      good, from a paired phone's My
 //!                                      data, only of a kind the owner
