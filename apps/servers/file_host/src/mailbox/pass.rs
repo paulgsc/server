@@ -71,12 +71,11 @@
 //! events as they are kept, one per message, and news that an application goes
 //! on, asking nothing (`some-ui.job-going-on/1`, paulgsc/some-ui#4607),
 //! recorded as a `going-on` event as it is kept. One message is one event but
-//! for the bookings: a
-//! second file of it is kept and never recorded, counted once, but for an
-//! application whose message's outcome still waits under its id, which is
-//! recorded, that outcome then never recorded and counted once.
-//! Nothing announces one: rejections are silent (the owner, 2026-12-08), so
-//! it is only appended to the record, and a refusal is counted by why alone.
+//! for the bookings: a second file of it is kept and never recorded, counted
+//! once, but for an application whose message's outcome still waits under its
+//! id, which is recorded, that outcome then never recorded and counted once.
+//! Nothing announces one: rejections are silent (the owner, 2026-12-08), so it
+//! is only appended to the record, and a refusal is counted by why alone.
 //!
 //! A `LeetType` session's log is what home holds of the session
 //! (`leetype_session_event`), rebuilt from that table and never from a
@@ -2177,8 +2176,9 @@ fn is_sent(text: &str) -> bool {
 ///
 /// A second file of a message whose outcome was kept first and still waits
 /// under its id: a waiting reply, or news that the application goes on, is
-/// kept and not recorded, so the outcome keeps waiting; an application is recorded, since the outcome may wait on
-/// it alone, and that outcome is then never recorded. Each is counted once.
+/// kept and not recorded, so the outcome keeps waiting; an application is
+/// recorded, since the outcome may wait on it alone, and that outcome is then
+/// never recorded. Each is counted once.
 ///
 /// Idempotent on the event's id: the record takes the same event again as
 /// `unchanged` and writes nothing.
@@ -2196,9 +2196,9 @@ async fn keep_mail_read(db: &SqlitePool, deletion: &DeletionLock, subject: &str,
 	// A second file of one message whose outcome was kept first and waits
 	// under this id, which the record does not hold yet. A waiting reply, or
 	// news that the application goes on, is kept and not recorded: the
-	// outcome keeps waiting. An application is
-	// recorded, since the outcome may wait on it alone, and the outcome under
-	// its id is then never recorded, counted once below.
+	// outcome keeps waiting. An application is recorded, since the outcome may
+	// wait on it alone, and the outcome under its id is then never recorded,
+	// counted once below.
 	let shadowed = matches!(read, MailRead::Application(_) | MailRead::Waiting(_) | MailRead::GoingOn(_)) && held_outcome_of(&mut tx, subject, &read).await?;
 	if shadowed && !matches!(read, MailRead::Application(_)) {
 		tx.commit().await?;

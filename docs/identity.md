@@ -896,8 +896,8 @@ nowhere is marked as such and belongs to review.
     message was sent, and no word of the email. It is no outcome: it opens no
     ask and closes none, tells no phone anything, and no index or count names
     it by itself. It is recorded as it is kept, its application home or not,
-    and the phone shows it on that application's own page alone. Each outcome is recorded only against an
-    application the record holds (a `taken` event with its fingerprint, or
+    and the phone shows it on that application's own page alone. Each outcome
+    is recorded only against an application the record holds (a `taken` event with its fingerprint, or
     an `applied` one, `jobs_repo::applied_to`), never matched to another (one
     whose application has not reached home yet is kept and waits for it,
     recorded with the application when that is read in mail,
@@ -907,7 +907,8 @@ nowhere is marked as such and belongs to review.
     the id the routine gave it, one per message, so a re-read writes nothing
     and a second file of one message is kept, never recorded, and counted
     once (call C1954): one under an id the record holds as another event, or
-    a waiting reply whose message's outcome waits under its id; an
+    a waiting reply, or an application going on, whose message's outcome waits
+    under its id; an
     application whose message's outcome waits under its id is recorded, and
     that outcome is then never recorded, counted once;
     with the routine's few words as its note, never the message's text; and
@@ -924,7 +925,7 @@ nowhere is marked as such and belongs to review.
     already, sent back unchanged, is `unchanged`), and by the
     `mailbox` poller (`mailbox::pass`, its `keep_mail_read` and
     `record_waiting_outcomes`) for a mail application, outcome, waiting
-    reply, step settled or booking alone
+    reply, step settled, booking or application going on alone
     (`jobs_repo::Writer`), readable only by its own subject (`GET /jobs`,
     and `GET /jobs?source=mail` for what mail said alone; an event this
     build of home can't read, as after a rollback, is left out of the answer,
@@ -953,6 +954,8 @@ nowhere is marked as such and belongs to review.
     `a_later_is_kept_beside_any_other_answer_in_either_order`,
     `a_booking_carries_its_whole_appointment_or_none`,
     `a_booking_is_the_mail_writers_alone`,
+    `a_going_on_says_its_application_and_its_day_alone`,
+    `a_going_on_is_the_mail_writers_alone_and_asks_nothing`,
     `a_shares_untouched_days_are_kept_as_sent`,
     `handlers::jobs`'s `refusals_name_their_fields_and_records_stay_apart`
     and `the_phone_reads_what_home_recorded_from_mail_and_cannot_write_it`,
@@ -960,6 +963,9 @@ nowhere is marked as such and belongs to review.
     `an_outcome_read_in_mail_is_recorded_once_as_the_records_outcome`,
     `each_booking_in_mail_is_an_event_of_its_own_whatever_order_it_comes_in`,
     `a_booking_that_does_not_read_is_refused_whole`,
+    `news_that_an_application_goes_on_is_recorded_at_once_and_is_no_outcome`,
+    `news_under_a_waiting_outcomes_id_leaves_the_outcome_waiting`,
+    `news_that_does_not_read_is_refused_whole`,
     `an_outcome_that_does_not_read_is_refused_and_one_with_no_application_waits_for_it`,
     `waiting_outcomes_are_recorded_a_batch_a_pass`,
     `the_sweep_skips_a_held_outcome_it_no_longer_takes`,

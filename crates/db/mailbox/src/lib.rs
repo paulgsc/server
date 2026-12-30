@@ -1570,10 +1570,11 @@ pub const GOING_ON_SCHEMA: &str = "some-ui.job-going-on/1";
 /// every posting, or of the one `fingerprint` names.
 ///
 /// Those `subject` holds in `outcome`, but an application
-/// ([`APPLICATION_SCHEMA`]) or news that one goes on ([`GOING_ON_SCHEMA`]), that the Jobs record holds no event under the id of, and whose posting
-/// it now holds an application for (a `taken` event with the same
-/// fingerprint, or an `applied` one the routine read in mail). One kept
-/// before its application reached home waits here until it does.
+/// ([`APPLICATION_SCHEMA`]) or news that one goes on ([`GOING_ON_SCHEMA`]),
+/// that the Jobs record holds no event under the id of, and whose posting it
+/// now holds an application for (a `taken` event with the same fingerprint, or
+/// an `applied` one the routine read in mail). One kept before its application
+/// reached home waits here until it does.
 ///
 /// # Errors
 /// Any `sqlx` failure.
@@ -1618,8 +1619,9 @@ pub async fn waiting_outcomes(conn: &mut SqliteConnection, subject: &str, finger
 ///
 /// Those it holds in `outcome` that the Jobs record holds no event under the
 /// id of, whether waiting on their application or on a pass to record them.
-/// An application, a waiting reply, a step settled, a booking or news that an application goes on is never one: each is
-/// recorded as it is kept, or kept and never recorded.
+/// An application, a waiting reply, a step settled, a booking or news that an
+/// application goes on is never one: each is recorded as it is kept, or kept
+/// and never recorded.
 ///
 /// # Errors
 /// Any `sqlx` failure.
