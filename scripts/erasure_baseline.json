@@ -1551,7 +1551,6 @@
     },
     "clippy::map_err_ignore": {
       "fn parse_schedules": {
-        "let at = NaiveTime::parse_from_str(at, \"%H:%M\").map_err(|_| String::from(\"\\\"\") + at + \"\\\" is not HH:MM\")?;": 1,
         "let zone = zone.parse::<Tz>().map_err(|_| String::from(\"\\\"\") + zone + \"\\\" is not a time zone\")?;": 1
       }
     }
