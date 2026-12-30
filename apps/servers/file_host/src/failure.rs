@@ -75,6 +75,7 @@ pub enum Process {
 	HomeTranscription,
 	JobsNotice,
 	MailboxPasses,
+	PhoneRunning,
 	ReportWeeks,
 	RustAsksRinger,
 	RustEssays,
@@ -87,7 +88,7 @@ pub enum Process {
 
 impl Process {
 	/// Every process, for tests and for anything that lists them.
-	pub const ALL: [Self; 19] = [
+	pub const ALL: [Self; 20] = [
 		Self::BiteMatched,
 		Self::CallWeeks,
 		Self::CardsEssays,
@@ -99,6 +100,7 @@ impl Process {
 		Self::HomeTranscription,
 		Self::JobsNotice,
 		Self::MailboxPasses,
+		Self::PhoneRunning,
 		Self::ReportWeeks,
 		Self::RustAsksRinger,
 		Self::RustEssays,
@@ -124,6 +126,7 @@ impl Process {
 			Self::HomeTranscription => "home-transcription",
 			Self::JobsNotice => "jobs-notice",
 			Self::MailboxPasses => "mailbox-passes",
+			Self::PhoneRunning => "phone-running",
 			Self::ReportWeeks => "report-weeks",
 			Self::RustAsksRinger => "rust-asks-ringer",
 			Self::RustEssays => "rust-essays",
@@ -317,6 +320,9 @@ steps! {
 	/// Open: home's deploy marker is there and its time can't be read, so
 	/// how long a deploy has waited is unknown (HD3, #1208).
 	HomeDeployReadMarker => HomeDeploy, "read_marker", open;
+	/// Open: how many phones are stuck could not be read, so `phones_stuck`
+	/// keeps what it last said (`metrics::phone`, paulgsc/some-ui#4582).
+	PhoneRunningCountStuck => PhoneRunning, "count_stuck", open;
 	/// The last run of this process (`file_host`, or a job that runs alone)
 	/// ended in a panic: told once by the next start, from the note it left
 	/// (`crate::crash_note`, #1186). The cause names which process; its own

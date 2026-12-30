@@ -3821,10 +3821,11 @@ the way `CLAUDE.md`'s "Drift is loud" asks.
     it starts, which are the phone's to keep (nothing in an answer says that a
     restore happened).
 
-44. **What a phone tells of itself is its build and counts by names home
-    lists, written over, with the day it last changed.** `phone_running`
-    holds one row per paired phone (paulgsc/some-ui#4345; the owner,
-    2026-12-24: "yes, home can keep each phone's version and share the
+44. **What a phone tells of itself is its build, counts by names home lists
+    and a day for each kind that waits, written over, with the day it last
+    changed and the last day the app was opened there and tried to send.**
+    `phone_running` holds one row per paired phone (paulgsc/some-ui#4345; the
+    owner, 2026-12-24: "yes, home can keep each phone's version and share the
     counts"), written by that phone's `PUT /phone/running`: the commit the app
     was built from and that commit's own time (the public commit's, and
     nothing of when the app was used); how many records of each kind wait
@@ -3832,20 +3833,37 @@ the way `CLAUDE.md`'s "Drift is loud" asks.
     the app's own store is, and what it couldn't keep; which
     permissions are off; and how many failures the app has counted since it
     began counting, by kind (a plugin's or a store's as much as a request's).
+    Since 2026-12-30 it holds two dates more (paulgsc/some-ui#4582). Asked
+    whether home may keep, "for each phone: the last day you opened the app
+    there, and, for each kind of thing still waiting, the day the oldest one
+    began to wait? Days only, never a time, and only the latest, so no
+    history", the owner said: "yes, home can keep those two dates". Both are of
+    the last time the phone told what was left on it once it had tried to
+    send: `oldest`, a UTC day the phone gives for each kind that was, where a
+    time refuses the report; and `opened_on`, home's own UTC day of that
+    telling, which a phone makes only with the app in front. One that hasn't
+    tried yet, opened a moment ago, moves neither. They are for telling the
+    owner of a phone that is stuck (`PhoneStuck`): what was left had waited two
+    days or more. The day is the last home heard of, so an opening away from
+    home isn't known until the phone next tells.
     Every name is one of a closed list in `handlers::phone`. One home doesn't
     know (a phone newer than home) is left out and counted, never kept, and
     any other field, at any depth, refuses the report. So it holds no word,
     id or title of a record, no error's text, no device model, and never
-    the time the phone told it, only the day it last changed.
-    It is no timeline: the report before is not kept, `changed_on` is the UTC
-    day of the last telling that changed what home keeps, and it is its own
-    table so that invariant 10 stands. Nor is it an identity (invariant 4):
+    the time the phone told it, only the day of the last telling that said what
+    was left (`opened_on`) and of the last that changed the rest (`changed_on`).
+    It is no timeline: the report before is not kept, neither day before it
+    is, and it is its own table so that invariant 10 stands. Prometheus keeps
+    what it reads for weeks, so it is given only how many phones are stuck,
+    those used in the last week apart from the rest, and no day, kind or phone
+    (`metrics::phone`). Nor is it an identity (invariant 4):
     which phone it is about is read off the token, and nothing in it is
-    believed for anything but showing it. The owner reads it in
+    believed for anything but showing it and telling the owner of a phone that
+    is stuck. The owner reads it in
     `GET /auth/phones`, a browser's passkey session only; the mailbox is told
-    each phone's build and the counts of recordings, and no more (invariant
-    19). The row leaves with the pairing, however that ends, and with the
-    account, each by a trigger. The mailbox keeps the last note it took until
+    each phone's build and the counts of recordings, and nothing more, neither
+    date among it (invariant 19). The row leaves with the pairing, however that
+    ends, and with the account, each by a trigger. The mailbox keeps the last note it took until
     home puts another. Once a pairing ends the next is without it, unless no
     phone left has told and home restarts first: then the last stands until a
     phone tells. Once the owner's account is gone the last can stand for good,
@@ -3857,7 +3875,8 @@ the way `CLAUDE.md`'s "Drift is loud" asks.
     `a_name_home_does_not_list_is_left_out_and_counted`,
     `a_phones_report_is_kept_beside_its_pairing_and_written_over` and
     `only_a_paired_phone_tells`; and `auth_repo`'s
-    `what_a_phone_tells_is_written_over_and_leaves_with_its_pairing`; and
+    `what_a_phone_tells_is_written_over_and_leaves_with_its_pairing` and
+    `a_phone_is_stuck_only_by_what_was_left_after_a_try`; and
     `mailbox::pass`'s
     `the_phones_index_holds_builds_and_counts_alone_and_is_put_when_they_move`.
     *Not enforced:* that `builtAt` is the commit's time and not the phone's

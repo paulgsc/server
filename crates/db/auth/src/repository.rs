@@ -54,6 +54,27 @@ pub struct Running {
 	pub body: String,
 	/// The UTC day `body` last changed (`YYYY-MM-DD`).
 	pub changed_on: String,
+	/// What was left on it once it had last tried to send, if it ever said.
+	pub left: Option<Left>,
+}
+
+/// What was left on a phone once it had tried to send.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Left {
+	/// JSON the caller checked and wrote: the UTC day the oldest of each kind
+	/// that waits began to.
+	pub oldest: String,
+	/// The UTC day it said so, so the app was opened there.
+	pub opened_on: String,
+}
+
+/// How many paired phones are stuck ([`AuthRepository::stuck_phones`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct StuckPhones {
+	/// Those that tried to send in the last seven days.
+	pub opened_lately: i64,
+	/// The rest: nothing new is known of them.
+	pub not_opened: i64,
 }
 
 /// A phone being paired: its token's hash, its random pairing id, the UTC day
@@ -434,7 +455,7 @@ impl AuthRepository {
 	pub async fn phones(&self, subject_id: &str, now: i64) -> Result<Vec<PairedPhone>, sqlx::Error> {
 		let phones = sqlx::query!(
 			r#"SELECT phone.pairing_id AS "pairing_id!", phone.paired_on, phone.label, phone.expires_at,
-			          running.body AS "body?", running.changed_on AS "changed_on?"
+			          running.body AS "body?", running.changed_on AS "changed_on?", running.oldest, running.opened_on
 			   FROM auth_session AS phone
 			   LEFT JOIN phone_running AS running ON running.subject_id = phone.subject_id AND running.pairing_id = phone.pairing_id
 			   WHERE phone.subject_id = ?1 AND phone.kind = 'phone' AND phone.pairing_id IS NOT NULL AND phone.expires_at > ?2
@@ -452,7 +473,11 @@ impl AuthRepository {
 					paired_on: phone.paired_on,
 					label: phone.label,
 					expires_at: phone.expires_at,
-					running: phone.body.zip(phone.changed_on).map(|(body, changed_on)| Running { body, changed_on }),
+					running: phone.body.zip(phone.changed_on).map(|(body, changed_on)| Running {
+						body,
+						changed_on,
+						left: phone.oldest.zip(phone.opened_on).map(|(oldest, opened_on)| Left { oldest, opened_on }),
+					}),
 				})
 				.collect(),
 		)
@@ -460,26 +485,59 @@ impl AuthRepository {
 
 	/// Keep how the phone whose session `token_hash` names says it is running,
 	/// over what it said before, and say whether there was such a phone. The
-	/// day moves to `today` only when `body` differs from the one kept, so
-	/// saying the same again leaves the row as it was.
+	/// day it changed moves to `today` only when `body` differs from the one
+	/// kept. `oldest` is what was left once it had tried to send (`Left`), and
+	/// moves the day it was opened with it; a telling without one leaves both.
 	///
 	/// # Errors
 	/// Propagates any `sqlx` failure.
-	pub async fn tell_running(&self, token_hash: &[u8], body: &str, today: &str) -> Result<bool, sqlx::Error> {
+	pub async fn tell_running(&self, token_hash: &[u8], body: &str, oldest: Option<&str>, today: &str) -> Result<bool, sqlx::Error> {
 		let told = sqlx::query!(
-			"INSERT INTO phone_running (subject_id, pairing_id, body, changed_on)
-			 SELECT subject_id, pairing_id, ?2, ?3 FROM auth_session
+			"INSERT INTO phone_running (subject_id, pairing_id, body, changed_on, oldest, opened_on)
+			 SELECT subject_id, pairing_id, ?2, ?3, ?4, CASE WHEN ?4 IS NULL THEN NULL ELSE ?3 END FROM auth_session
 			 WHERE token_hash = ?1 AND kind = 'phone' AND pairing_id IS NOT NULL
 			 ON CONFLICT (subject_id, pairing_id) DO UPDATE
-			 SET changed_on = CASE WHEN body = excluded.body THEN changed_on ELSE excluded.changed_on END, body = excluded.body",
+			 SET changed_on = CASE WHEN body = excluded.body THEN changed_on ELSE excluded.changed_on END, body = excluded.body,
+			     oldest = COALESCE(excluded.oldest, oldest), opened_on = COALESCE(excluded.opened_on, opened_on)",
 			token_hash,
 			body,
-			today
+			today,
+			oldest
 		)
 		.execute(&self.pool)
 		.await?
 		.rows_affected();
 		Ok(told > 0)
+	}
+
+	/// How many live phones are stuck, over every account, by `today`.
+	///
+	/// `today` is a UTC day. Stuck: once the phone had last tried to send,
+	/// something there (`Left`) had begun to wait three days before, or
+	/// earlier, so for two whole days at least (paulgsc/some-ui#4582). Both
+	/// days are the phone's last word, so a phone that is off or away, or
+	/// opened for too short a time to try, doesn't become stuck. `oldest` is by
+	/// the phone's clock and the day it was opened by home's: a phone whose
+	/// clock is days slow reads as stuck, and one days fast is told of that
+	/// much later.
+	///
+	/// # Errors
+	/// Propagates any `sqlx` failure.
+	pub async fn stuck_phones(&self, now: i64, today: &str) -> Result<StuckPhones, sqlx::Error> {
+		sqlx::query_as!(
+			StuckPhones,
+			r#"SELECT COUNT(*) FILTER (WHERE running.opened_on >= date(?2, '-7 days')) AS "opened_lately!: i64",
+			          COUNT(*) FILTER (WHERE running.opened_on < date(?2, '-7 days')) AS "not_opened!: i64"
+			   FROM phone_running AS running
+			   JOIN auth_session AS phone ON phone.subject_id = running.subject_id AND phone.pairing_id = running.pairing_id
+			   WHERE phone.kind = 'phone' AND phone.expires_at > ?1
+			     AND EXISTS (SELECT 1 FROM json_each(running.oldest) AS oldest
+			                 WHERE oldest.value <= date(running.opened_on, '-3 days'))"#,
+			now,
+			today
+		)
+		.fetch_one(&self.pool)
+		.await
 	}
 
 	/// Name one of the subject's live phones (`None` clears the name), and
@@ -568,7 +626,7 @@ impl AuthRepository {
 
 #[cfg(test)]
 mod tests {
-	use super::{Accounts, AddPasskey, Admission, AuthRepository, NewPhone, PairPhone, Running, StoredPasskey};
+	use super::{Accounts, AddPasskey, Admission, AuthRepository, Left, NewPhone, PairPhone, Running, StoredPasskey, StuckPhones};
 	use crate::{MAX_PASSKEYS_PER_SUBJECT, MAX_PHONES_PER_SUBJECT, MAX_SESSIONS_PER_SUBJECT};
 	use sqlx::sqlite::SqlitePoolOptions;
 
@@ -836,20 +894,25 @@ mod tests {
 		assert!(repo.create_account("subject-a", &[1; 16], &passkey(1), Admission::Open).await.unwrap());
 		for (token, id, expires_at) in [(b"p1", 1, 10_000), (b"p2", 2, 20_000), (b"p3", 3, 500), (b"p4", 4, 30_000)] {
 			repo.pair_phone("subject-a", &phone(token, &[id; 16], "2026-12-20"), expires_at, 200).await.unwrap();
-			assert!(repo.tell_running(token, "{}", "2026-12-20").await.unwrap());
+			assert!(repo.tell_running(token, "{}", None, "2026-12-20").await.unwrap());
 		}
 		repo.create_session(b"browser", "subject-a", 10_000, 200).await.unwrap();
-		assert!(!repo.tell_running(b"browser", "{}", "2026-12-20").await.unwrap(), "a browser is no phone");
-		assert!(!repo.tell_running(b"nobody", "{}", "2026-12-20").await.unwrap());
+		assert!(!repo.tell_running(b"browser", "{}", None, "2026-12-20").await.unwrap(), "a browser is no phone");
+		assert!(!repo.tell_running(b"nobody", "{}", None, "2026-12-20").await.unwrap());
 
-		let running = |body: &str, on: &str| {
+		let running = |body: &str, changed: &str, left: Option<(&str, &str)>| {
 			Some(Running {
 				body: body.to_owned(),
-				changed_on: on.to_owned(),
+				changed_on: changed.to_owned(),
+				left: left.map(|(oldest, opened_on)| Left {
+					oldest: oldest.to_owned(),
+					opened_on: opened_on.to_owned(),
+				}),
 			})
 		};
-		assert!(repo.tell_running(b"p1", "{}", "2026-12-24").await.unwrap());
-		assert!(repo.tell_running(b"p2", "{\"a\":1}", "2026-12-24").await.unwrap());
+		assert!(repo.tell_running(b"p1", "{}", Some("{\"clock\":\"2026-12-19\"}"), "2026-12-24").await.unwrap());
+		assert!(repo.tell_running(b"p1", "{}", None, "2026-12-25").await.unwrap());
+		assert!(repo.tell_running(b"p2", "{\"a\":1}", None, "2026-12-24").await.unwrap());
 		let told: Vec<_> = repo
 			.phones("subject-a", 300)
 			.await
@@ -860,10 +923,12 @@ mod tests {
 		assert_eq!(
 			told,
 			[
-				(1, running("{}", "2026-12-20")),
-				(2, running("{\"a\":1}", "2026-12-24")),
-				(3, running("{}", "2026-12-20")),
-				(4, running("{}", "2026-12-20"))
+				// Said the same again after a try: the day it was opened moved
+				// alone, and a telling before a try after it moved nothing.
+				(1, running("{}", "2026-12-20", Some(("{\"clock\":\"2026-12-19\"}", "2026-12-24")))),
+				(2, running("{\"a\":1}", "2026-12-24", None)),
+				(3, running("{}", "2026-12-20", None)),
+				(4, running("{}", "2026-12-20", None))
 			]
 		);
 
@@ -882,6 +947,45 @@ mod tests {
 		assert_eq!(left().await, [4], "expired, and swept at the next sign-in");
 		repo.end_all_sessions("subject-a").await.unwrap();
 		assert!(left().await.is_empty(), "signed out everywhere");
+	}
+
+	/// paulgsc/some-ui#4582: a phone is stuck only where what waits on it began
+	/// to two whole days or more before the app was last opened there, however
+	/// long ago that was, and stops being so once it says the thing has gone.
+	#[tokio::test]
+	async fn a_phone_is_stuck_only_by_what_was_left_after_a_try() {
+		let repo = repo().await;
+		assert!(repo.create_account("subject-a", &[1; 16], &passkey(1), Admission::Open).await.unwrap());
+		repo.pair_phone("subject-a", &phone(b"p1", &[1; 16], "2026-12-01"), 10_000, 200).await.unwrap();
+		let stuck = |now: i64, today: &'static str| {
+			let repo = &repo;
+			async move {
+				let StuckPhones { opened_lately, not_opened } = repo.stuck_phones(now, today).await.unwrap();
+				(opened_lately, not_opened)
+			}
+		};
+		assert_eq!(stuck(300, "2026-12-20").await, (0, 0), "none has told");
+		let began = Some(r#"{"clock":"2026-12-20"}"#);
+		let two = Some(r#"{"clock":"2026-12-20","jobs":"2026-12-10"}"#);
+		for (left, opened, today, expected, why) in [
+			(None, "2026-12-20", "2026-12-20", (0, 0), "it never said what was left"),
+			(began, "2026-12-20", "2026-12-20", (0, 0), "began today"),
+			(began, "2026-12-22", "2026-12-22", (0, 0), "two days on: a day and some minutes, perhaps"),
+			(began, "2026-12-22", "2027-02-01", (0, 0), "not opened since, however long ago"),
+			(None, "2026-12-24", "2026-12-24", (0, 0), "opened since, too short a time to try"),
+			(began, "2026-12-24", "2026-12-24", (1, 0), "tried four days on, and it still waits"),
+			(None, "2026-12-25", "2026-12-25", (1, 0), "opened again, too short a time to try: nothing is over"),
+			(two, "2026-12-20", "2026-12-20", (1, 0), "any one kind, counted once"),
+			(two, "2026-12-20", "2026-12-27", (1, 0), "opened a week ago"),
+			(two, "2026-12-20", "2026-12-28", (0, 1), "not opened for more than a week"),
+			(Some("{}"), "2026-12-28", "2026-12-28", (0, 0), "what waited has gone"),
+			(Some(r#"{"clock":"2027-05-01"}"#), "2026-12-28", "2026-12-28", (0, 0), "a phone whose clock is ahead"),
+		] {
+			assert!(repo.tell_running(b"p1", "{}", left, opened).await.unwrap());
+			assert_eq!(stuck(300, today).await, expected, "{why}");
+		}
+		assert!(repo.tell_running(b"p1", "{}", two, "2026-12-28").await.unwrap());
+		assert_eq!(stuck(10_000, "2026-12-28").await, (0, 0), "its pairing has expired");
 	}
 
 	/// A phone paired before rows said what they are reads as a browser
