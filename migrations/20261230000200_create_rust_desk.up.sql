@@ -44,7 +44,8 @@ END;
 --                 compiled and exited 0.
 --   kept_at    -- ISO-8601 UTC, when it reached home.
 --
--- How large each may be is policy, so the code holds it, not a CHECK.
+-- How large `exercise` and `runs` may be is policy, so the code holds it, not a
+-- CHECK.
 --
 -- Never what was typed, a file's contents or the machine's name.
 --
