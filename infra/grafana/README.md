@@ -63,7 +63,7 @@ Two paths reach the owner, both through the Slack contact point in
   nudge waker or game feed, a watcher whose stamp is gone, a watcher whose
   every pass fails (the voice-note transcriber's too), a routine run that
   never came, something the owner sent a routine left three days with no answer (`SentUnanswered`), something
-  that has waited on a phone through an opening of the app (`PhoneStuck`), file_host not answering, and a host that has stopped answering
+  that has waited on a phone through an opening of the app (`PhoneStuck`) or that home has refused for a day (`PhoneRefused`), file_host not answering, and a host that has stopped answering
   one of home's workers (`OutboundNoAnswer`) or keeps refusing the game feed
   (`OutboundRefused`), both from the OUTBOUND series. Prometheus evaluates
   `infra/prometheus/rules/home.yml`, which `rules/home*.test.yml` prove with
