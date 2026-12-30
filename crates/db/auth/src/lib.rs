@@ -28,7 +28,7 @@
 
 pub mod repository;
 
-pub use repository::{Accounts, AddPasskey, Admission, AuthRepository, Left, NewPhone, PairPhone, PairedPhone, Running, SessionRow, StoredPasskey, StuckPhones};
+pub use repository::{Accounts, AddPasskey, Admission, AuthRepository, Left, NewPhone, PairPhone, PairedPhone, PhonesByUse, Running, SessionRow, StoredPasskey};
 
 /// How many passkeys one account may hold. A person with a phone, a laptop
 /// and a hardware key in two ecosystems needs a handful; this is generous

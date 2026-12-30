@@ -3863,9 +3863,10 @@ the way `CLAUDE.md`'s "Drift is loud" asks.
     was left (`opened_on`) and of the last that changed the rest (`changed_on`).
     It is no timeline: the report before is not kept, neither day before it
     is, and it is its own table so that invariant 10 stands. Prometheus keeps
-    what it reads for weeks, so it is given only how many phones are stuck,
-    those used in the last week apart from the rest, and no day, kind or phone
-    (`metrics::phone`). Nor is it an identity (invariant 4):
+    what it reads for weeks, so it is given only how many phones are stuck, and
+    of how many kinds, over all phones, home refused something still there
+    (`PhoneRefused`), each with those used in the last week apart from the
+    rest, and no day, kind or phone (`metrics::phone`). Nor is it an identity (invariant 4):
     which phone it is about is read off the token, and nothing in it is
     believed for anything but showing it and telling the owner of a phone that
     is stuck. The owner reads it in
@@ -3885,7 +3886,8 @@ the way `CLAUDE.md`'s "Drift is loud" asks.
     `a_phones_report_is_kept_beside_its_pairing_and_written_over` and
     `only_a_paired_phone_tells`; and `auth_repo`'s
     `what_a_phone_tells_is_written_over_and_leaves_with_its_pairing` and
-    `a_phone_is_stuck_only_by_what_was_left_after_a_try`; and
+    `a_phone_is_stuck_only_by_what_was_left_after_a_try` and
+    `what_home_refused_is_counted_for_each_phone_and_kind`; and
     `mailbox::pass`'s
     `the_phones_index_holds_builds_and_counts_alone_and_is_put_when_they_move`.
     *Not enforced:* that `builtAt` is the commit's time and not the phone's
