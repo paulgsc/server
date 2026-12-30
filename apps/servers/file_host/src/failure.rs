@@ -320,8 +320,9 @@ steps! {
 	/// Open: home's deploy marker is there and its time can't be read, so
 	/// how long a deploy has waited is unknown (HD3, #1208).
 	HomeDeployReadMarker => HomeDeploy, "read_marker", open;
-	/// Open: how many phones are stuck could not be read, so `phones_stuck`
-	/// keeps what it last said (`metrics::phone`, paulgsc/some-ui#4582).
+	/// Open: how many phones are stuck, or of how many kinds one holds what
+	/// home refused, could not be read, so `phones_stuck` or
+	/// `phone_kinds_refused` keeps what it last said (`metrics::phone`, paulgsc/some-ui#4582).
 	PhoneRunningCountStuck => PhoneRunning, "count_stuck", open;
 	/// The last run of this process (`file_host`, or a job that runs alone)
 	/// ended in a panic: told once by the next start, from the note it left

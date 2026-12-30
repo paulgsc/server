@@ -68,12 +68,13 @@ pub struct Left {
 	pub opened_on: String,
 }
 
-/// How many paired phones are stuck ([`AuthRepository::stuck_phones`]).
+/// A count over the paired phones ([`AuthRepository::stuck_phones`],
+/// [`AuthRepository::refused_kinds`]), those in use apart from the rest.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct StuckPhones {
-	/// Those that tried to send in the last seven days.
+pub struct PhonesByUse {
+	/// Of those that tried to send in the last seven days.
 	pub opened_lately: i64,
-	/// The rest: nothing new is known of them.
+	/// Of the rest: nothing new is known of them.
 	pub not_opened: i64,
 }
 
@@ -523,9 +524,9 @@ impl AuthRepository {
 	///
 	/// # Errors
 	/// Propagates any `sqlx` failure.
-	pub async fn stuck_phones(&self, now: i64, today: &str) -> Result<StuckPhones, sqlx::Error> {
+	pub async fn stuck_phones(&self, now: i64, today: &str) -> Result<PhonesByUse, sqlx::Error> {
 		sqlx::query_as!(
-			StuckPhones,
+			PhonesByUse,
 			r#"SELECT COUNT(*) FILTER (WHERE running.opened_on >= date(?2, '-7 days')) AS "opened_lately!: i64",
 			          COUNT(*) FILTER (WHERE running.opened_on < date(?2, '-7 days')) AS "not_opened!: i64"
 			   FROM phone_running AS running
@@ -533,6 +534,29 @@ impl AuthRepository {
 			   WHERE phone.kind = 'phone' AND phone.expires_at > ?1
 			     AND EXISTS (SELECT 1 FROM json_each(running.oldest) AS oldest
 			                 WHERE oldest.value <= date(running.opened_on, '-3 days'))"#,
+			now,
+			today
+		)
+		.fetch_one(&self.pool)
+		.await
+	}
+
+	/// How many kinds of record home has refused that are still on a phone, as
+	/// each live phone last told it, one for each phone and kind
+	/// (paulgsc/some-ui#4582). A phone that never said what was left on it once
+	/// it had tried to send is with those not opened lately.
+	///
+	/// # Errors
+	/// Propagates any `sqlx` failure.
+	pub async fn refused_kinds(&self, now: i64, today: &str) -> Result<PhonesByUse, sqlx::Error> {
+		sqlx::query_as!(
+			PhonesByUse,
+			r#"SELECT COUNT(*) FILTER (WHERE COALESCE(running.opened_on >= date(?2, '-7 days'), 0)) AS "opened_lately!: i64",
+			          COUNT(*) FILTER (WHERE NOT COALESCE(running.opened_on >= date(?2, '-7 days'), 0)) AS "not_opened!: i64"
+			   FROM phone_running AS running
+			   JOIN auth_session AS phone ON phone.subject_id = running.subject_id AND phone.pairing_id = running.pairing_id
+			   JOIN json_each(running.body, '$.refused') AS refused
+			   WHERE phone.kind = 'phone' AND phone.expires_at > ?1 AND refused.value > 0"#,
 			now,
 			today
 		)
@@ -626,7 +650,7 @@ impl AuthRepository {
 
 #[cfg(test)]
 mod tests {
-	use super::{Accounts, AddPasskey, Admission, AuthRepository, Left, NewPhone, PairPhone, Running, StoredPasskey, StuckPhones};
+	use super::{Accounts, AddPasskey, Admission, AuthRepository, Left, NewPhone, PairPhone, PhonesByUse, Running, StoredPasskey};
 	use crate::{MAX_PASSKEYS_PER_SUBJECT, MAX_PHONES_PER_SUBJECT, MAX_SESSIONS_PER_SUBJECT};
 	use sqlx::sqlite::SqlitePoolOptions;
 
@@ -960,7 +984,7 @@ mod tests {
 		let stuck = |now: i64, today: &'static str| {
 			let repo = &repo;
 			async move {
-				let StuckPhones { opened_lately, not_opened } = repo.stuck_phones(now, today).await.unwrap();
+				let PhonesByUse { opened_lately, not_opened } = repo.stuck_phones(now, today).await.unwrap();
 				(opened_lately, not_opened)
 			}
 		};
@@ -986,6 +1010,40 @@ mod tests {
 		}
 		assert!(repo.tell_running(b"p1", "{}", two, "2026-12-28").await.unwrap());
 		assert_eq!(stuck(10_000, "2026-12-28").await, (0, 0), "its pairing has expired");
+	}
+
+	/// paulgsc/some-ui#4582: each phone and kind home refused something of is
+	/// one, by the phone's last word, with whether that phone is in use.
+	#[tokio::test]
+	async fn what_home_refused_is_counted_for_each_phone_and_kind() {
+		let repo = repo().await;
+		assert!(repo.create_account("subject-a", &[1; 16], &passkey(1), Admission::Open).await.unwrap());
+		repo.pair_phone("subject-a", &phone(b"p1", &[1; 16], "2026-12-01"), 10_000, 200).await.unwrap();
+		repo.pair_phone("subject-a", &phone(b"p2", &[2; 16], "2026-12-01"), 20_000, 200).await.unwrap();
+		let refused = |now: i64, today: &'static str| {
+			let repo = &repo;
+			async move {
+				let PhonesByUse { opened_lately, not_opened } = repo.refused_kinds(now, today).await.unwrap();
+				(opened_lately, not_opened)
+			}
+		};
+		let none = r#"{"refused":{},"waiting":{"clock":3}}"#;
+		let one = r#"{"refused":{"clock":3},"waiting":{}}"#;
+		let two = r#"{"refused":{"clock":3,"jobs":1,"shelf":0},"waiting":{}}"#;
+		assert_eq!(refused(300, "2026-12-20").await, (0, 0), "none has told");
+		for (phone, body, left, today, expected, why) in [
+			(b"p1", none, Some("{}"), "2026-12-20", (0, 0), "what waits isn't refused"),
+			(b"p1", one, Some("{}"), "2026-12-20", (1, 0), "three of a kind are one"),
+			(b"p1", two, Some("{}"), "2026-12-20", (2, 0), "a second kind, and one of none"),
+			(b"p2", one, None, "2026-12-20", (2, 1), "a phone that never said what was left isn't known to be used"),
+			(b"p2", one, Some("{}"), "2026-12-20", (3, 0), "the same kind on another phone"),
+			(b"p2", one, Some("{}"), "2026-12-28", (1, 2), "the first not opened for more than a week"),
+			(b"p2", none, None, "2026-12-28", (0, 2), "none now, before it has tried"),
+		] {
+			assert!(repo.tell_running(phone, body, left, today).await.unwrap());
+			assert_eq!(refused(300, today).await, expected, "{why}");
+		}
+		assert_eq!(refused(10_000, "2026-12-28").await, (0, 0), "its pairing has expired");
 	}
 
 	/// A phone paired before rows said what they are reads as a browser

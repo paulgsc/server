@@ -4876,6 +4876,81 @@ mod tests {
 		bodies.iter().map(|body| serde_json::from_str(body).unwrap()).collect()
 	}
 
+	/// Several asks of one message (paulgsc/some-ui#4551): the first keeps
+	/// the message's id and each after it adds `-a2` to `-a9`. Each is its own
+	/// event, answered and settled on its own, with a deck of its own. Asks
+	/// of one application, in `outcome`, and asks of a reply that matches
+	/// none, in `waiting`, alike.
+	#[tokio::test]
+	async fn asks_of_one_message_are_each_kept_answered_and_settled_alone() {
+		const BRIEF: &str = include_str!("../../../../../crates/db/jobs/testdata/sample.brief.json");
+		let (pool, fake) = (pool().await, Fake::default());
+		taken(&pool, "e-1", APPLIED).await;
+		let (first, second, last) = ("mail-18c2f0a9b3d4e5f7", "mail-18c2f0a9b3d4e5f7-a2", "mail-18c2f0a9b3d4e5f7-a9");
+		let (alone, beside) = ("mail-28c2f0a9b3d4e5f7", "mail-28c2f0a9b3d4e5f7-a2");
+		let asks = [
+			mail_outcome(first, APPLIED, "screen"),
+			mail_outcome(second, APPLIED, "screen"),
+			mail_outcome(last, APPLIED, "interview"),
+			mail_waiting(alone, "reply"),
+			mail_waiting(beside, "reply"),
+		];
+		for (seq, (name, body)) in (1..).zip(&asks) {
+			fake.add_outcome(seq, name, body);
+		}
+		let decks = [first, second].map(|id| (String::from("job-brief-") + id + ".json", BRIEF.replace(first, id)));
+		for (seq, (name, body)) in (1..).zip(&decks) {
+			fake.add(seq, name, body);
+		}
+		let outcome = pass_at(&pool, &fake, "2026-12-08T15:00:00.000Z").await.unwrap();
+		assert_eq!((outcome.kept, outcome.refused), (7, vec![]));
+		let events = || sqlx::query_scalar::<_, String>("SELECT event_id FROM jobs_event WHERE event_id LIKE '%mail-%' ORDER BY rowid").fetch_all(&pool);
+		assert_eq!(events().await.unwrap(), [first, second, last, alone, beside], "each its own event");
+
+		// The owner answers one of each message's, and the other stays unanswered.
+		for (n, id) in [second, beside].into_iter().enumerate() {
+			let answer = String::from("answer-") + &n.to_string();
+			let body = serde_json::json!({ "id": answer, "at": "2026-12-09T10:00:00.000Z", "type": "answered", "outcomeId": id, "answer": "go" });
+			let mut conn = pool.acquire().await.unwrap();
+			jobs_repo::put_event(&mut conn, jobs_repo::Writer::Phone, OWNER, &answer, body.to_string().as_bytes(), "2026-12-09T10:00:01.000Z")
+				.await
+				.unwrap();
+		}
+		let answered: Vec<String> = sqlx::query_scalar("SELECT json_extract(body, '$.outcomeId') FROM jobs_event WHERE json_extract(body, '$.type') = 'answered' ORDER BY rowid")
+			.fetch_all(&pool)
+			.await
+			.unwrap();
+		assert_eq!(answered, [second, beside]);
+
+		// Their steps settle one at a time, each otherwise than the other.
+		let lapsed = serde_json::json!({ "settled": "lapsed" });
+		let done = serde_json::json!({ "settled": "done", "evidence": "completed" });
+		for (seq, (id, settled)) in (10..).zip([(second, &lapsed), (first, &done), (beside, &lapsed)]) {
+			let (name, body) = mail_step(id, settled);
+			fake.add_outcome(seq, &name, &body);
+		}
+		let outcome = pass_at(&pool, &fake, "2026-12-13T18:00:00.000Z").await.unwrap();
+		assert_eq!((outcome.kept, outcome.refused), (3, vec![]));
+		let settled: Vec<(String, String)> = sqlx::query_as(
+			"SELECT json_extract(body, '$.outcomeId'), json_extract(body, '$.settled') FROM jobs_event WHERE json_extract(body, '$.type') = 'step-settled' ORDER BY rowid",
+		)
+		.fetch_all(&pool)
+		.await
+		.unwrap();
+		let of = |id: &str, how: &str| (String::from(id), String::from(how));
+		assert_eq!(settled, [of(second, "lapsed"), of(first, "done"), of(beside, "lapsed")]);
+
+		// Each deck is served under its own name.
+		let mut conn = pool.acquire().await.unwrap();
+		let served = mailbox_repo::briefs_after(&mut conn, OWNER, None, 9).await.unwrap().unwrap();
+		let names: Vec<&str> = served.iter().map(|brief| brief.name.as_str()).collect();
+		assert_eq!(names, [decks[0].0.as_str(), decks[1].0.as_str()]);
+		assert!(
+			!jobs_repo::brief::is_file_for(&decks[1].0, first),
+			"the second ask's deck is not a correction of the first's"
+		);
+	}
+
 	/// paulgsc/some-ui#3789 (JOBMAIL-ACT): how a step the owner left owed
 	/// settled, as the mail pass found it (`some-ui.job-step/1`), is kept and
 	/// recorded at once as the record's `step-settled` event, `at` the pass's

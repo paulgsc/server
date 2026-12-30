@@ -40,6 +40,10 @@ tests:
       - eval_time: 70h30m
         alertname: StorageTablePastCeiling
         exp_alerts: []
+      # Sunday at 17:00.
+      - eval_time: 89h
+        alertname: StorageTablePastCeiling
+        exp_alerts: []
       - eval_time: 112h
         alertname: StorageTablePastCeiling
         exp_alerts: []
@@ -109,12 +113,12 @@ tests:
 
   - name: a table back under and past again within the week waits for Monday, and after a week is told anew (KP12)
     # Past at first, under from 2 h, past again from 48 h; under from 120 h and
-    # past from 312 h, more than a week after; under from 337 h and past from
-    # 487 h, more than six days after.
+    # past from 312 h, more than a week after it was last told; under from
+    # 337 h and past from 472 h, more than six days after.
     interval: 15m
     input_series:
       - series: 'storage_sample_bytes{job="file_host", kind="table", name="a"}'
-        values: '20x7 5x183 20x287 5x767 20x99 5x599 20x100'
+        values: '20x7 5x183 20x287 5x767 20x99 5x539 20x100'
       - series: 'storage_table_ceiling_bytes{job="file_host", kind="table", name="a"}'
         values: '10x2200'
     alert_rule_test:
@@ -148,7 +152,7 @@ tests:
       - eval_time: 314h
         alertname: StorageTablePastCeiling
         exp_alerts: []
-      - eval_time: 487h30m
+      - eval_time: 472h30m
         alertname: StorageTablePastCeiling
         exp_alerts: []
 
@@ -325,3 +329,40 @@ tests:
       - eval_time: 30m
         alertname: StorageTablePastCeiling
         exp_alerts: []
+
+  - name: a table past each week and back under before each Monday is told each week (KP12)
+    # Past from 120 h, 288 h and 456 h, Tuesdays, for four days each.
+    interval: 15m
+    input_series:
+      - series: 'storage_sample_bytes{job="file_host", kind="table", name="a"}'
+        values: '5x479 20x383 5x287 20x383 5x287 20x383 5x100'
+      - series: 'storage_table_ceiling_bytes{job="file_host", kind="table", name="a"}'
+        values: '10x2400'
+    alert_rule_test:
+      - {eval_time: 119h, alertname: StorageTablePastCeiling, exp_alerts: []}
+      - eval_time: 120h30m
+        alertname: StorageTablePastCeiling
+        exp_alerts: &weekly
+          - exp_labels:
+              name: a
+              objective: KP12
+              says: "Home's table a holds more than the most it was meant to; nothing is deleted. STORAGE shows how fast it grows. You're told again on Mondays while it does."
+      - {eval_time: 122h, alertname: StorageTablePastCeiling, exp_alerts: []}
+      - {eval_time: 281h, alertname: StorageTablePastCeiling, exp_alerts: []}
+      - {eval_time: 290h, alertname: StorageTablePastCeiling, exp_alerts: *weekly}
+      - {eval_time: 292h, alertname: StorageTablePastCeiling, exp_alerts: []}
+      - {eval_time: 460h, alertname: StorageTablePastCeiling, exp_alerts: *weekly}
+
+  - name: another alert told that week is no telling of this one (KP12)
+    # A reflection, since 1800 s, is told at 72.5 h, and the table is past from
+    # 80 h.
+    interval: 15m
+    input_series:
+      - series: 'unanswered_since_timestamp_seconds{job="file_host", kind="reflection"}'
+        values: '0 1800x440'
+      - series: 'storage_sample_bytes{job="file_host", kind="table", name="a"}'
+        values: '5x319 20x100'
+      - series: 'storage_table_ceiling_bytes{job="file_host", kind="table", name="a"}'
+        values: '10x440'
+    alert_rule_test:
+      - {eval_time: 80h30m, alertname: StorageTablePastCeiling, exp_alerts: *weekly}

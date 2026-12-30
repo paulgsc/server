@@ -1,5 +1,6 @@
 # promtool test rules home-phone.test.yml: home.yml's PhoneStuck and
-# PhoneCaughtUp (PS1, paulgsc/some-ui#4582), over days, which home.test.yml's
+# PhoneCaughtUp (PS1), and PhoneRefused and PhoneNoneRefused (PS2,
+# paulgsc/some-ui#4582), over days, which home.test.yml's
 # 15 s steps are too short for. Time starts on a Thursday at 00:00 UTC, so
 # Mondays at 17:00 are 113 h and 281 h. A step is 5 minutes, 12 an hour.
 rule_files:
@@ -125,3 +126,252 @@ tests:
         exp_alerts: *told
       - {eval_time: 35h30m, alertname: PhoneStuck, exp_alerts: []}
       - {eval_time: 59h30m, alertname: PhoneStuck, exp_alerts: []}
+
+  - name: what home refused is told after a day, then on Mondays while it stands, and its end after a day of none (PS2)
+    # From 10 h to 130 h, a second kind from 40 h. Home is off for ten minutes
+    # at 50 h.
+    interval: 5m
+    input_series:
+      - series: 'phone_kinds_refused{job="file_host", opened="lately"}'
+        values: '0x119 1x359 2x119 _x2 2x957 0x599'
+      - series: 'phone_kinds_refused{job="file_host", opened="before"}'
+        values: '0x119 0x359 0x119 _x2 0x957 0x599'
+    alert_rule_test:
+      - {eval_time: 11h, alertname: PhoneRefused, exp_alerts: []}
+      - {eval_time: 33h55m, alertname: PhoneRefused, exp_alerts: []}
+      - eval_time: 34h
+        alertname: PhoneRefused
+        exp_alerts: &refused
+          - exp_labels:
+              objective: PS2
+              says: "Home has refused something on a phone for a day or more. It's still on that phone: Settings, Account says which phone and what kind. It likely needs the app or home fixed, so tell a Claude session. This message ends by itself after an hour: you're told again on Mondays while it lasts and you use the app there, and usually when nothing is refused any more."
+      - eval_time: 34h55m
+        alertname: PhoneRefused
+        exp_alerts: *refused
+      - {eval_time: 35h, alertname: PhoneRefused, exp_alerts: []}
+      - {eval_time: 41h, alertname: PhoneRefused, exp_alerts: []}
+      - {eval_time: 50h30m, alertname: PhoneRefused, exp_alerts: []}
+      - {eval_time: 65h, alertname: PhoneRefused, exp_alerts: []}
+      - {eval_time: 112h55m, alertname: PhoneRefused, exp_alerts: []}
+      - eval_time: 113h
+        alertname: PhoneRefused
+        exp_alerts: *refused
+      - eval_time: 113h55m
+        alertname: PhoneRefused
+        exp_alerts: *refused
+      - {eval_time: 114h, alertname: PhoneRefused, exp_alerts: []}
+      - {eval_time: 131h, alertname: PhoneNoneRefused, exp_alerts: []}
+      - {eval_time: 153h50m, alertname: PhoneNoneRefused, exp_alerts: []}
+      - eval_time: 153h55m
+        alertname: PhoneNoneRefused
+        exp_alerts: &none_refused
+          - exp_labels:
+              objective: PS2
+              says: "Nothing is refused on your phones now, and hasn't been for a day: home took what was left, or it was deleted there, or the phone can't count it just now (Settings, Account says so), or the app was only opened briefly there since, or that phone was signed out."
+      - {eval_time: 154h10m, alertname: PhoneNoneRefused, exp_alerts: []}
+      - {eval_time: 179h, alertname: PhoneNoneRefused, exp_alerts: []}
+
+  - name: one that goes within the day is never told of, nor its end (PS2)
+    # For 19 hours.
+    interval: 5m
+    input_series:
+      - series: 'phone_kinds_refused{job="file_host", opened="lately"}'
+        values: '0x119 1x227 0x611'
+      - series: 'phone_kinds_refused{job="file_host", opened="before"}'
+        values: '0x119 0x227 0x611'
+    alert_rule_test:
+      - {eval_time: 28h, alertname: PhoneRefused, exp_alerts: []}
+      - {eval_time: 34h, alertname: PhoneRefused, exp_alerts: []}
+      - {eval_time: 34h30m, alertname: PhoneRefused, exp_alerts: []}
+      - {eval_time: 52h50m, alertname: PhoneNoneRefused, exp_alerts: []}
+      - {eval_time: 52h55m, alertname: PhoneNoneRefused, exp_alerts: []}
+      - {eval_time: 53h, alertname: PhoneNoneRefused, exp_alerts: []}
+
+  - name: one gone by the Monday's hour is not told of then (PS2)
+    # From 10 h to 112 h.
+    interval: 5m
+    input_series:
+      - series: 'phone_kinds_refused{job="file_host", opened="lately"}'
+        values: '0x119 1x1223 0x95'
+      - series: 'phone_kinds_refused{job="file_host", opened="before"}'
+        values: '0x119 0x1223 0x95'
+    alert_rule_test:
+      - eval_time: 34h30m
+        alertname: PhoneRefused
+        exp_alerts: *refused
+      - {eval_time: 113h30m, alertname: PhoneRefused, exp_alerts: []}
+
+  - name: a dip as the app opens neither starts the day again nor ends what stands (PS2)
+    # Refused from 10 h; none for ten minutes at 20 h, for 5 hours at 28 h, and
+    # for 23 hours and a half from 60 h, so it stands again from 107 h 30.
+    interval: 5m
+    input_series:
+      - series: 'phone_kinds_refused{job="file_host", opened="lately"}'
+        values: '0x119 1x119 0x1 1x93 0x59 1x323 0x281 1x557'
+      - series: 'phone_kinds_refused{job="file_host", opened="before"}'
+        values: '0x119 0x119 0x1 0x93 0x59 0x323 0x281 0x557'
+    alert_rule_test:
+      - {eval_time: 33h55m, alertname: PhoneRefused, exp_alerts: []}
+      - eval_time: 34h
+        alertname: PhoneRefused
+        exp_alerts: *refused
+      - {eval_time: 35h30m, alertname: PhoneRefused, exp_alerts: []}
+      - {eval_time: 60h30m, alertname: PhoneNoneRefused, exp_alerts: []}
+      - {eval_time: 83h25m, alertname: PhoneNoneRefused, exp_alerts: []}
+      - {eval_time: 83h55m, alertname: PhoneNoneRefused, exp_alerts: []}
+      - {eval_time: 107h30m, alertname: PhoneRefused, exp_alerts: []}
+      - {eval_time: 108h, alertname: PhoneRefused, exp_alerts: []}
+      - {eval_time: 108h25m, alertname: PhoneRefused, exp_alerts: []}
+      - {eval_time: 109h, alertname: PhoneRefused, exp_alerts: []}
+      - eval_time: 113h30m
+        alertname: PhoneRefused
+        exp_alerts: *refused
+
+  - name: a dip as the day is up only puts off the telling (PS2)
+    # None from 33 h to 35 h.
+    interval: 5m
+    input_series:
+      - series: 'phone_kinds_refused{job="file_host", opened="lately"}'
+        values: '0x119 1x275 0x23 1x119'
+      - series: 'phone_kinds_refused{job="file_host", opened="before"}'
+        values: '0x119 0x275 0x23 0x119'
+    alert_rule_test:
+      - {eval_time: 34h30m, alertname: PhoneRefused, exp_alerts: []}
+      - eval_time: 35h
+        alertname: PhoneRefused
+        exp_alerts: *refused
+      - eval_time: 35h55m
+        alertname: PhoneRefused
+        exp_alerts: *refused
+      - {eval_time: 36h, alertname: PhoneRefused, exp_alerts: []}
+
+  - name: one that ends and another that begins later are each told of (PS2)
+    # To 40 h; again from 64 h 30, then to 100 h and again from 148 h.
+    interval: 5m
+    input_series:
+      - series: 'phone_kinds_refused{job="file_host", opened="lately"}'
+        values: '0x119 1x359 0x293 1x425 0x575 1x383'
+      - series: 'phone_kinds_refused{job="file_host", opened="before"}'
+        values: '0x119 0x359 0x293 0x425 0x575 0x383'
+    alert_rule_test:
+      - eval_time: 34h30m
+        alertname: PhoneRefused
+        exp_alerts: *refused
+      - eval_time: 63h55m
+        alertname: PhoneNoneRefused
+        exp_alerts: *none_refused
+      - {eval_time: 88h30m, alertname: PhoneRefused, exp_alerts: []}
+      - eval_time: 89h15m
+        alertname: PhoneRefused
+        exp_alerts: *refused
+      - {eval_time: 89h30m, alertname: PhoneRefused, exp_alerts: []}
+      - eval_time: 123h55m
+        alertname: PhoneNoneRefused
+        exp_alerts: *none_refused
+      - {eval_time: 171h55m, alertname: PhoneRefused, exp_alerts: []}
+      - eval_time: 172h30m
+        alertname: PhoneRefused
+        exp_alerts: *refused
+
+  - name: none for more than six hours starts the day again (PS2)
+    # Refused from 10 h; none from 20 h to 27 h.
+    interval: 5m
+    input_series:
+      - series: 'phone_kinds_refused{job="file_host", opened="lately"}'
+        values: '0x119 1x119 0x83 1x395'
+      - series: 'phone_kinds_refused{job="file_host", opened="before"}'
+        values: '0x119 0x119 0x83 0x395'
+    alert_rule_test:
+      - {eval_time: 34h30m, alertname: PhoneRefused, exp_alerts: []}
+      - {eval_time: 50h55m, alertname: PhoneRefused, exp_alerts: []}
+      - eval_time: 51h
+        alertname: PhoneRefused
+        exp_alerts: *refused
+
+  - name: one never told of doesn't tell the end again (PS2)
+    # Refused from 10 h to 40 h, and from 70 h to 75 h.
+    interval: 5m
+    input_series:
+      - series: 'phone_kinds_refused{job="file_host", opened="lately"}'
+        values: '0x119 1x359 0x359 1x59 0x419'
+      - series: 'phone_kinds_refused{job="file_host", opened="before"}'
+        values: '0x119 0x359 0x359 0x59 0x419'
+    alert_rule_test:
+      - eval_time: 63h55m
+        alertname: PhoneNoneRefused
+        exp_alerts: *none_refused
+      - {eval_time: 98h55m, alertname: PhoneNoneRefused, exp_alerts: []}
+      - {eval_time: 99h, alertname: PhoneNoneRefused, exp_alerts: []}
+
+  - name: home off, then a dip, is not the end (PS2)
+    # Refused from 10 h; home off from 60 h for 20 hours, none till 85 h. Off
+    # again from 120 h for 23 hours, and what it held gone meanwhile: told once
+    # a day has said so. Off that long, one that still stands is told of again.
+    interval: 5m
+    input_series:
+      - series: 'phone_kinds_refused{job="file_host", opened="lately"}'
+        values: '0x119 1x599 _x240 0x59 1x419 _x276 0x443'
+      - series: 'phone_kinds_refused{job="file_host", opened="before"}'
+        values: '0x119 0x599 _x240 0x59 0x419 _x276 0x443'
+    alert_rule_test:
+      - {eval_time: 80h30m, alertname: PhoneNoneRefused, exp_alerts: []}
+      - {eval_time: 83h55m, alertname: PhoneNoneRefused, exp_alerts: []}
+      - {eval_time: 84h30m, alertname: PhoneNoneRefused, exp_alerts: []}
+      - eval_time: 109h30m
+        alertname: PhoneRefused
+        exp_alerts: *refused
+      - {eval_time: 110h30m, alertname: PhoneRefused, exp_alerts: []}
+      - {eval_time: 143h55m, alertname: PhoneNoneRefused, exp_alerts: []}
+      - {eval_time: 150h, alertname: PhoneNoneRefused, exp_alerts: []}
+      - {eval_time: 165h50m, alertname: PhoneNoneRefused, exp_alerts: []}
+      - eval_time: 166h
+        alertname: PhoneNoneRefused
+        exp_alerts: *none_refused
+      - {eval_time: 167h, alertname: PhoneNoneRefused, exp_alerts: []}
+
+  - name: one already refused as Prometheus begins to look is told once it has seen a day of it (PS2)
+    interval: 5m
+    input_series:
+      - series: 'phone_kinds_refused{job="file_host", opened="lately"}'
+        values: '1x359'
+      - series: 'phone_kinds_refused{job="file_host", opened="before"}'
+        values: '0x359'
+    alert_rule_test:
+      - {eval_time: 0h30m, alertname: PhoneRefused, exp_alerts: []}
+      - {eval_time: 23h55m, alertname: PhoneRefused, exp_alerts: []}
+      - eval_time: 24h30m
+        alertname: PhoneRefused
+        exp_alerts: *refused
+      - {eval_time: 25h, alertname: PhoneRefused, exp_alerts: []}
+
+  - name: a phone not heard from for a week is not told of again, nor as over (PS2)
+    # Unused from 100 h.
+    interval: 5m
+    input_series:
+      - series: 'phone_kinds_refused{job="file_host", opened="lately"}'
+        values: '0x119 1x1079 0x2279'
+      - series: 'phone_kinds_refused{job="file_host", opened="before"}'
+        values: '0x1199 1x2279'
+    alert_rule_test:
+      - eval_time: 34h30m
+        alertname: PhoneRefused
+        exp_alerts: *refused
+      - {eval_time: 113h30m, alertname: PhoneRefused, exp_alerts: []}
+      - {eval_time: 123h55m, alertname: PhoneNoneRefused, exp_alerts: []}
+      - {eval_time: 124h, alertname: PhoneNoneRefused, exp_alerts: []}
+      - {eval_time: 281h30m, alertname: PhoneRefused, exp_alerts: []}
+
+  - name: one refused on an unused phone hides no other's beginning (PS2)
+    # The other from 30 h.
+    interval: 5m
+    input_series:
+      - series: 'phone_kinds_refused{job="file_host", opened="lately"}'
+        values: '0x359 1x359'
+      - series: 'phone_kinds_refused{job="file_host", opened="before"}'
+        values: '1x719'
+    alert_rule_test:
+      - {eval_time: 29h, alertname: PhoneRefused, exp_alerts: []}
+      - eval_time: 54h30m
+        alertname: PhoneRefused
+        exp_alerts: *refused
+      - {eval_time: 56h, alertname: PhoneRefused, exp_alerts: []}
