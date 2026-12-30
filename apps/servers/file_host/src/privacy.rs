@@ -318,8 +318,9 @@ async fn the_auth_tables_hold_exactly_their_listed_columns() {
 		// owner's call invariant 10 left open.
 		("auth_session", &["token_hash", "subject_id", "expires_at", "kind", "pairing_id", "paired_on", "label"][..]),
 		// How each paired phone last said it is running (invariant 44): the
-		// UTC day that last changed, and never the time it told.
-		("phone_running", &["subject_id", "pairing_id", "body", "changed_on"][..]),
+		// UTC day that last changed, the one it last said what was left on, and
+		// a day for each kind that was; never a time.
+		("phone_running", &["subject_id", "pairing_id", "body", "changed_on", "oldest", "opened_on"][..]),
 	] {
 		let columns: Vec<String> = sqlx::query("SELECT name FROM pragma_table_info(?) ORDER BY cid")
 			.bind(table)

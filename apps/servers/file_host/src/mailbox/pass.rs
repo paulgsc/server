@@ -6952,7 +6952,8 @@ mod tests {
 			.to_string()
 		};
 		let waiting = serde_json::json!({ "voiceNotes:studio": 2, "voiceNotes:scene": 1, "voiceNotes:of-a-new-kind": 3, "jobs": 5 });
-		assert!(auth.tell_running(b"p2", &report(waiting.clone(), serde_json::json!([])), "2026-12-24").await.unwrap());
+		let left = Some(r#"{"voiceNotes:studio":"2026-12-20"}"#);
+		assert!(auth.tell_running(b"p2", &report(waiting.clone(), serde_json::json!([])), left, "2026-12-24").await.unwrap());
 		assert_eq!(pass_at(&pool, &fake, "2026-12-24T10:15:00.000Z").await.unwrap().indexed, ["added"]);
 		let recordings = serde_json::json!({
 			"scene": { "held": 1, "waiting": 1, "refused": 0 },
@@ -6968,7 +6969,7 @@ mod tests {
 		);
 
 		assert!(auth
-			.tell_running(b"p2", &report(waiting.clone(), serde_json::json!(["usage"])), "2026-12-25")
+			.tell_running(b"p2", &report(waiting.clone(), serde_json::json!(["usage"])), left, "2026-12-25")
 			.await
 			.unwrap());
 		assert!(
@@ -6981,7 +6982,7 @@ mod tests {
 			pass_at(&pool, &fake, "2026-12-25T10:20:00.000Z").await.unwrap().indexed.is_empty(),
 			"using a phone never renumbers it"
 		);
-		assert!(auth.tell_running(b"p1", &report(waiting, serde_json::json!([])), "2026-12-25").await.unwrap());
+		assert!(auth.tell_running(b"p1", &report(waiting, serde_json::json!([])), left, "2026-12-25").await.unwrap());
 		assert_eq!(pass_at(&pool, &fake, "2026-12-25T10:30:00.000Z").await.unwrap().indexed, ["added"]);
 		assert_eq!(
 			put(&fake)[1]["recordings"]["studio"],

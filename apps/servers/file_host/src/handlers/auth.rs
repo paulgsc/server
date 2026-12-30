@@ -512,6 +512,10 @@ pub(crate) async fn phones(State(auth): State<AuthContext>, BrowserSubject(subje
 			let running = phone.running.map(|running| -> Result<Value, FileHostError> {
 				let mut body: Value = serde_json::from_str(&running.body)?;
 				body["changedOn"] = Value::String(running.changed_on);
+				if let Some(left) = running.left {
+					body["oldest"] = serde_json::from_str(&left.oldest)?;
+					body["openedOn"] = Value::String(left.opened_on);
+				}
 				Ok(body)
 			});
 			Ok(PhoneView {

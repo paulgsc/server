@@ -3,7 +3,7 @@
 //!
 //! **What it holds of the person:** nothing they said or did. The app's
 //! build, and counts by names from the code: how many records of each kind
-//! wait or were refused, what the phone couldn't keep, which permissions are
+//! wait or were refused, the day the oldest of each that waits began to, what the phone couldn't keep, which permissions are
 //! off, how many failures the app has counted. [`parse`] refuses any other
 //! field, so a word, an id or a title has nowhere to go (docs/identity.md
 //! invariant 44).
@@ -25,7 +25,7 @@ use axum::{
 	extract::State,
 	http::{HeaderMap, StatusCode},
 };
-use chrono::NaiveDateTime;
+use chrono::{NaiveDate, NaiveDateTime};
 use serde::{Deserialize, Deserializer, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use tracing::instrument;
@@ -153,6 +153,13 @@ struct Told {
 	#[serde(deserialize_with = "present")]
 	built_at: Option<String>,
 	waiting: BTreeMap<String, u32>,
+	/// Of each kind, the day the oldest that waits began to, where the phone
+	/// knows it: said only once it has tried to send, so of what was left, and
+	/// empty where nothing was. Missing, it hasn't tried since it last said, or
+	/// is from before home kept it, and what it last said stands
+	/// (paulgsc/some-ui#4582).
+	#[serde(default)]
+	oldest: Option<Oldest>,
 	refused: BTreeMap<String, u32>,
 	uncounted: BTreeSet<String>,
 	room: Room,
@@ -188,6 +195,10 @@ struct Kept {
 	left_out: Option<usize>,
 }
 
+/// The day the oldest of each kind that waits began to, as `phone_running`
+/// keeps it.
+type Oldest = BTreeMap<String, String>;
+
 type Problem = (&'static str, &'static str);
 
 fn is_build(build: &str) -> bool {
@@ -201,6 +212,12 @@ fn is_commit_time(at: &str) -> bool {
 	at.len() == 20 && NaiveDateTime::parse_from_str(at, FORM).is_ok_and(|read| read.format(FORM).to_string() == at)
 }
 
+/// A day, `YYYY-MM-DD`: never a time.
+fn is_day(day: &str) -> bool {
+	const FORM: &str = "%Y-%m-%d";
+	day.len() == 10 && NaiveDate::parse_from_str(day, FORM).is_ok_and(|read| read.format(FORM).to_string() == day)
+}
+
 /// A name from the app's code: no space or digit, so none for a sentence.
 fn is_name(name: &str) -> bool {
 	!name.is_empty() && name.len() <= MAX_NAME_CHARS && name.bytes().all(|byte| byte.is_ascii_alphabetic() || matches!(byte, b':' | b'-'))
@@ -210,8 +227,9 @@ fn names_problem<'a>(names: impl ExactSizeIterator<Item = &'a String>) -> bool {
 	names.len() > MAX_NAMES || names.into_iter().any(|name| !is_name(name))
 }
 
-/// The report `body` holds, as home keeps it, or what is wrong with it.
-fn parse(body: &[u8]) -> Result<Kept, Vec<Problem>> {
+/// The report `body` holds, as home keeps it, and what was left once the phone
+/// had tried to send, if it says; or what is wrong with it.
+fn parse(body: &[u8]) -> Result<(Kept, Option<Oldest>), Vec<Problem>> {
 	const NAMES: &str = "at most 64 names from the app's code, each 1 to 40 letters, `:` or `-`";
 	if body.len() > BODY_CEILING {
 		return Err(vec![("body", "at most 32 KiB")]);
@@ -243,6 +261,12 @@ fn parse(body: &[u8]) -> Result<Kept, Vec<Problem>> {
 			problems.push((field, "each count at most 1000000"));
 		}
 	}
+	if told.oldest.as_ref().is_some_and(|oldest| names_problem(oldest.keys())) {
+		problems.push(("oldest", NAMES));
+	}
+	if told.oldest.iter().flat_map(BTreeMap::values).any(|day| !is_day(day)) {
+		problems.push(("oldest", "each a day, `YYYY-MM-DD`"));
+	}
 	for (field, names) in [("uncounted", Some(&told.uncounted)), ("room", Some(&told.room.not_kept)), ("off", told.off.as_ref())] {
 		if names.is_some_and(|names| names_problem(names.iter())) {
 			problems.push((field, NAMES));
@@ -261,11 +285,17 @@ fn parse(body: &[u8]) -> Result<Kept, Vec<Problem>> {
 	told.refused.retain(|name, count| *count > 0 && known(is_kind(name)));
 	told.failures.retain(|name, count| *count > 0 && known(FAILURES.contains(&name.as_str())));
 	told.uncounted.retain(|name| known(is_kind(name)));
+	// One of nothing that waits says nothing; one the phone can't count now may
+	// still wait. A name home doesn't list is already counted there, so a report
+	// that says what was left differs in nothing else from one that doesn't.
+	if let Some(oldest) = &mut told.oldest {
+		oldest.retain(|name, _| told.waiting.contains_key(name) || told.uncounted.contains(name));
+	}
 	told.room.not_kept.retain(|name| known(NOT_KEPT.contains(&name.as_str())));
 	if let Some(off) = &mut told.off {
 		off.retain(|name| known(PERMISSIONS.contains(&name.as_str())));
 	}
-	Ok(Kept {
+	let kept = Kept {
 		build: told.build,
 		built_at: told.built_at,
 		waiting: told.waiting,
@@ -275,11 +305,14 @@ fn parse(body: &[u8]) -> Result<Kept, Vec<Problem>> {
 		off: told.off,
 		failures: told.failures,
 		left_out: (left_out > 0).then_some(left_out),
-	})
+	};
+	Ok((kept, told.oldest))
 }
 
 /// `PUT /phone/running`: how this phone is running, written over what it said
-/// before. The day it is kept under moves only when what it says does.
+/// before. The day it changed moves only when what it says does. What was left
+/// after a try to send moves the day the app was last opened there to today, by
+/// home's clock, since a phone tells only with the app in front.
 ///
 /// # Errors
 /// 401 without a session, or when the phone was signed out meanwhile; 403
@@ -287,10 +320,11 @@ fn parse(body: &[u8]) -> Result<Kept, Vec<Problem>> {
 /// failure.
 #[instrument(name = "phone_running_put", skip_all, fields(otel.kind = "server"))]
 pub(crate) async fn put_running(_paired: Paired, State(auth): State<AuthContext>, headers: HeaderMap, body: Bytes) -> Result<StatusCode, FileHostError> {
-	let kept = parse(&body).map_err(FileHostError::unprocessable_entity)?;
+	let (kept, oldest) = parse(&body).map_err(FileHostError::unprocessable_entity)?;
 	let (token, carrier) = SessionToken::from_headers(&headers).ok_or(FileHostError::Unauthorized)?;
 	let kept = serde_json::to_value(&kept)?.to_string();
-	if auth.repository().tell_running(&token.hash(carrier), &kept, &utc_day(now())).await? {
+	let oldest = oldest.map(serde_json::to_value).transpose()?.map(|days| days.to_string());
+	if auth.repository().tell_running(&token.hash(carrier), &kept, oldest.as_deref(), &utc_day(now())).await? {
 		Ok(StatusCode::NO_CONTENT)
 	} else {
 		Err(FileHostError::Unauthorized)
@@ -383,12 +417,23 @@ mod tests {
 			"build": "7b1e9dfa".repeat(5),
 			"builtAt": "2026-12-24T02:40:49Z",
 			"waiting": { "voiceNotes:studio": 3, "clock": 1 },
+			"oldest": { "clock": "2026-12-22" },
 			"refused": { "appEvents": 2 },
 			"uncounted": ["voiceNotes:soundbite"],
 			"room": { "usedPercent": 110, "notKept": ["gameBite", "take", "usage"] },
 			"off": ["microphone"],
 			"failures": { "unreachable": 40 }
 		})
+	}
+
+	/// What home keeps of `sent`, as one: the report and what was left.
+	fn joined(sent: &Value) -> Value {
+		let (kept, oldest) = parse(sent.to_string().as_bytes()).unwrap();
+		let mut kept = serde_json::to_value(kept).unwrap();
+		if let Some(oldest) = oldest {
+			kept["oldest"] = json!(oldest);
+		}
+		kept
 	}
 
 	/// A phone's report is what the owner reads beside that phone, written over
@@ -403,6 +448,7 @@ mod tests {
 		assert_eq!(tell(&auth, &first, &report()).await, (StatusCode::NO_CONTENT, Value::Null));
 		let mut quiet = report();
 		quiet["waiting"] = json!({});
+		quiet.as_object_mut().unwrap().remove("oldest");
 		quiet["build"] = Value::Null;
 		quiet["builtAt"] = Value::Null;
 		quiet["off"] = Value::Null;
@@ -413,6 +459,9 @@ mod tests {
 		let kept = |mut sent: Value| {
 			sent.as_object_mut().unwrap().remove("schema");
 			sent["changedOn"] = json!(today);
+			if sent.get("oldest").is_some() {
+				sent["openedOn"] = json!(today);
+			}
 			sent
 		};
 		let read = listed(&auth, &owner).await;
@@ -420,8 +469,16 @@ mod tests {
 		assert!(read.contains(&kept(report())) && read.contains(&kept(quiet.clone())), "{read:?}");
 		assert_eq!(listed(&auth, &stranger).await, [Value::Null], "the same pairing id on another account is another phone");
 
+		// Told before it tried to send: what was left after the last try stands.
 		assert_eq!(tell(&auth, &first, &quiet).await.0, StatusCode::NO_CONTENT);
-		assert_eq!(listed(&auth, &owner).await, [kept(quiet.clone()), kept(quiet)], "written over");
+		let mut stands = quiet.clone();
+		stands["oldest"] = report()["oldest"].clone();
+		let read = listed(&auth, &owner).await;
+		assert!(read.contains(&kept(stands)) && read.contains(&kept(quiet.clone())), "{read:?}");
+		let mut empty = quiet.clone();
+		empty["oldest"] = json!({});
+		assert_eq!(tell(&auth, &first, &empty).await.0, StatusCode::NO_CONTENT);
+		assert_eq!(listed(&auth, &owner).await, [kept(empty), kept(quiet)], "written over");
 		assert_eq!(tell(&auth, &other, &report()).await.0, StatusCode::NO_CONTENT);
 	}
 
@@ -447,17 +504,18 @@ mod tests {
 	fn a_name_home_does_not_list_is_left_out_and_counted() {
 		let mut newer = report();
 		newer["waiting"] = json!({ "clock": 1, "dreams": 4, "voiceNotes:dream": 1, "voiceNotes": 2, "jobs": 0, "later": 0 });
+		newer["oldest"] = json!({ "clock": "2026-12-22", "dreams": "2026-12-22", "jobs": "2026-12-22", "shelf": "2026-12-21" });
 		newer["refused"] = json!({ "dreams": 1 });
 		newer["uncounted"] = json!(["dreams", "shelf", "shelf"]);
 		newer["room"]["notKept"] = json!(["dreams", "usage"]);
 		newer["off"] = json!(["camera"]);
 		newer["failures"] = json!({ "melted": 1, "unknown": 1 });
-		let kept = serde_json::to_value(parse(newer.to_string().as_bytes()).unwrap()).unwrap();
+		let kept = joined(&newer);
 		assert_eq!(
 			kept,
 			json!({
 				"build": report()["build"], "builtAt": "2026-12-24T02:40:49Z",
-				"waiting": { "clock": 1 }, "refused": {}, "uncounted": ["shelf"],
+				"waiting": { "clock": 1 }, "oldest": { "clock": "2026-12-22", "shelf": "2026-12-21" }, "refused": {}, "uncounted": ["shelf"],
 				"room": { "usedPercent": 110, "notKept": ["usage"] },
 				"off": [], "failures": { "unknown": 1 }, "leftOut": 8
 			})
@@ -474,6 +532,13 @@ mod tests {
 			let names = names[list].as_array().unwrap().iter();
 			names.map(|name| (name.as_str().unwrap().to_owned(), json!(1))).collect::<serde_json::Map<_, _>>().into()
 		};
+		let dated = |list: &str| -> Value {
+			let names = names[list].as_array().unwrap().iter();
+			names
+				.map(|name| (name.as_str().unwrap().to_owned(), json!("2026-12-22")))
+				.collect::<serde_json::Map<_, _>>()
+				.into()
+		};
 		let sorted = |list: &str| -> Value {
 			let mut names: Vec<&str> = names[list].as_array().unwrap().iter().map(|name| name.as_str().unwrap()).collect();
 			names.sort_unstable();
@@ -485,6 +550,7 @@ mod tests {
 		let mut every = report();
 		for (field, value) in [
 			("waiting", counted("kinds")),
+			("oldest", dated("kinds")),
 			("refused", counted("kinds")),
 			("uncounted", sorted("kinds")),
 			("off", sorted("off")),
@@ -493,7 +559,7 @@ mod tests {
 			every[field] = value;
 		}
 		every["room"]["notKept"] = sorted("notKept");
-		let kept = serde_json::to_value(parse(every.to_string().as_bytes()).unwrap()).unwrap();
+		let kept = joined(&every);
 		every.as_object_mut().unwrap().remove("schema");
 		assert_eq!(kept, every);
 	}
@@ -506,6 +572,10 @@ mod tests {
 		for key in report().as_object().unwrap().keys() {
 			let mut missing = report();
 			missing.as_object_mut().unwrap().remove(key);
+			if key == "oldest" {
+				assert!(parse(missing.to_string().as_bytes()).is_ok(), "a phone from before home kept it");
+				continue;
+			}
 			assert_eq!(fields(&missing), ["body"], "without {key}");
 		}
 		for key in ["usedPercent", "notKept"] {
@@ -528,6 +598,12 @@ mod tests {
 			("/builtAt", json!("2026-02-30T00:00:00Z"), "builtAt"),
 			("/waiting", json!({ "clock": 1_000_001 }), "waiting"),
 			("/refused", json!({ "a take of mine": 1 }), "refused"),
+			("/oldest", json!({ "clock": "2026-12-22T01:00:00Z" }), "oldest"),
+			("/oldest", json!({ "clock": "2026-02-30" }), "oldest"),
+			("/oldest", json!({ "clock": "my secret" }), "oldest"),
+			("/oldest", json!({ "a take of mine": "2026-12-22" }), "oldest"),
+			("/oldest", json!({ "clock": 20_261_222 }), "body"),
+			("/openedOn", json!("2026-12-22"), "body"),
 			("/failures", json!({ "x".repeat(41): 1 }), "failures"),
 			("/uncounted", json!(["note-7"]), "uncounted"),
 			("/room/usedPercent", json!(1_001), "room"),

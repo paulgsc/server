@@ -59,6 +59,8 @@ pub fn spawn(state: AppState, rate_limiter: Arc<HttpLimiter>, freshness: Duratio
 					crate::metrics::pool::record(&state.core.shared_db);
 					crate::storage::refresh_footprint(&state.core.shared_db).await;
 					crate::handlers::readiness::refresh_gauges(&state).await;
+					// Phones holding something home should have by now (some-ui#4582).
+					crate::metrics::phone::refresh(&state.core.shared_db, chrono::Utc::now().timestamp()).await;
 					// Home's on-demand deploy (`metrics::deploy`): two small files.
 					let folder = std::path::Path::new(crate::deploy::FOLDER);
 					crate::metrics::deploy::record_state(

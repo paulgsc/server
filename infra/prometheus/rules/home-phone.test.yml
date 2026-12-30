@@ -1,0 +1,127 @@
+# promtool test rules home-phone.test.yml: home.yml's PhoneStuck and
+# PhoneCaughtUp (PS1, paulgsc/some-ui#4582), over days, which home.test.yml's
+# 15 s steps are too short for. Time starts on a Thursday at 00:00 UTC, so
+# Mondays at 17:00 are 113 h and 281 h. A step is 5 minutes, 12 an hour.
+rule_files:
+  - home.yml
+evaluation_interval: 5m
+tests:
+  - name: a phone stuck for an hour is told once, then on Mondays while it is used, and its end is told (PS1)
+    # Stuck from 10 h to 130 h. Home is off for 15 minutes at 40 h, and for 3
+    # hours at 60 h.
+    interval: 5m
+    input_series:
+      - series: 'phones_stuck{job="file_host", opened="lately"}'
+        values: '0x119 1x359 _x2 1x236 _x35 1x805 0x700'
+      - series: 'phones_stuck{job="file_host", opened="before"}'
+        values: '0x479 _x2 0x236 _x35 0x1505'
+    alert_rule_test:
+      - {eval_time: 9h, alertname: PhoneStuck, exp_alerts: []}
+      - {eval_time: 10h30m, alertname: PhoneStuck, exp_alerts: []}
+      - eval_time: 11h30m
+        alertname: PhoneStuck
+        exp_alerts: &told
+          - exp_labels:
+              objective: PS1
+              says: "Something has waited on a phone for two days or more, though the app was opened there since. Leave the app open on that phone for a few minutes, at home; Settings, Account says what waits on which. This message ends by itself after an hour: you're usually told when it has gone, and again on Mondays while it waits and you use the app there."
+      - {eval_time: 13h, alertname: PhoneStuck, exp_alerts: []}
+      - {eval_time: 13h, alertname: PhoneCaughtUp, exp_alerts: []}
+      - {eval_time: 40h5m, alertname: PhoneStuck, exp_alerts: []}
+      - {eval_time: 40h5m, alertname: PhoneCaughtUp, exp_alerts: []}
+      - {eval_time: 40h30m, alertname: PhoneStuck, exp_alerts: []}
+      - {eval_time: 63h30m, alertname: PhoneStuck, exp_alerts: []}
+      - {eval_time: 63h30m, alertname: PhoneCaughtUp, exp_alerts: []}
+      - {eval_time: 65h, alertname: PhoneStuck, exp_alerts: []}
+      - {eval_time: 112h, alertname: PhoneStuck, exp_alerts: []}
+      - eval_time: 113h30m
+        alertname: PhoneStuck
+        exp_alerts: *told
+      - {eval_time: 115h, alertname: PhoneStuck, exp_alerts: []}
+      - eval_time: 130h
+        alertname: PhoneCaughtUp
+        exp_alerts: &over
+          - exp_labels:
+              objective: PS1
+              says: "Fewer phones hold something stuck: what waited on one has gone home, or that phone was signed out. If something is stuck again within a day, you're told on Monday."
+      - {eval_time: 130h45m, alertname: PhoneStuck, exp_alerts: []}
+      - {eval_time: 130h45m, alertname: PhoneCaughtUp, exp_alerts: []}
+
+  - name: a phone opened with an old backlog that goes within the hour is never told of, nor its end (PS1)
+    interval: 5m
+    input_series:
+      - series: 'phones_stuck{job="file_host", opened="lately"}'
+        values: '0x119 1x6 0x180'
+      - series: 'phones_stuck{job="file_host", opened="before"}'
+        values: '0x306'
+    alert_rule_test:
+      - {eval_time: 10h20m, alertname: PhoneStuck, exp_alerts: []}
+      - {eval_time: 11h10m, alertname: PhoneStuck, exp_alerts: []}
+      - {eval_time: 10h35m, alertname: PhoneCaughtUp, exp_alerts: []}
+      - {eval_time: 10h40m, alertname: PhoneCaughtUp, exp_alerts: []}
+      - {eval_time: 11h30m, alertname: PhoneCaughtUp, exp_alerts: []}
+
+  - name: one left unused for a week is not told of again, nor as over (PS1)
+    # Told at 11 h; unused from then, it counts as such from 100 h.
+    interval: 5m
+    input_series:
+      - series: 'phones_stuck{job="file_host", opened="lately"}'
+        values: '0x119 1x1079 0x2400'
+      - series: 'phones_stuck{job="file_host", opened="before"}'
+        values: '0x1199 1x2400'
+    alert_rule_test:
+      - {eval_time: 100h5m, alertname: PhoneStuck, exp_alerts: []}
+      - {eval_time: 100h5m, alertname: PhoneCaughtUp, exp_alerts: []}
+      - {eval_time: 113h30m, alertname: PhoneStuck, exp_alerts: []}
+      - {eval_time: 281h30m, alertname: PhoneStuck, exp_alerts: []}
+
+  - name: one left in a drawer hides neither another that is stuck nor its end, and a second one is told of too (PS1)
+    # One unused throughout. Another from 30 h to 40 h, a third from 35 h.
+    interval: 5m
+    input_series:
+      - series: 'phones_stuck{job="file_host", opened="lately"}'
+        values: '0x359 1x59 2x59 1x200'
+      - series: 'phones_stuck{job="file_host", opened="before"}'
+        values: '1x680'
+    alert_rule_test:
+      - {eval_time: 29h, alertname: PhoneStuck, exp_alerts: []}
+      - eval_time: 31h30m
+        alertname: PhoneStuck
+        exp_alerts: *told
+      - {eval_time: 33h, alertname: PhoneStuck, exp_alerts: []}
+      - eval_time: 36h30m
+        alertname: PhoneStuck
+        exp_alerts: *told
+      - {eval_time: 38h, alertname: PhoneCaughtUp, exp_alerts: []}
+      - eval_time: 40h
+        alertname: PhoneCaughtUp
+        exp_alerts: *over
+
+  - name: one already stuck as Prometheus begins to look is told of (PS1)
+    # As after the whole machine was off from soon after it became so: no
+    # sample says when it began.
+    interval: 5m
+    input_series:
+      - series: 'phones_stuck{job="file_host", opened="lately"}'
+        values: '1x200'
+      - series: 'phones_stuck{job="file_host", opened="before"}'
+        values: '0x200'
+    alert_rule_test:
+      - eval_time: 30m
+        alertname: PhoneStuck
+        exp_alerts: *told
+      - {eval_time: 3h, alertname: PhoneStuck, exp_alerts: []}
+
+  - name: one stuck for some hours of each day is told once, not daily (PS1)
+    # From 10 h to 16 h each day: a day is 288 steps.
+    interval: 5m
+    input_series:
+      - series: 'phones_stuck{job="file_host", opened="lately"}'
+        values: '0x119 1x71 0x215 1x71 0x215 1x71 0x100'
+      - series: 'phones_stuck{job="file_host", opened="before"}'
+        values: '0x870'
+    alert_rule_test:
+      - eval_time: 11h30m
+        alertname: PhoneStuck
+        exp_alerts: *told
+      - {eval_time: 35h30m, alertname: PhoneStuck, exp_alerts: []}
+      - {eval_time: 59h30m, alertname: PhoneStuck, exp_alerts: []}
