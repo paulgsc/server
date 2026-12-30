@@ -415,7 +415,8 @@ const REFUSED_AGAIN_AFTER: std::time::Duration = std::time::Duration::from_secs(
 pub struct Outcome {
 	/// Files kept this pass.
 	pub kept: usize,
-	/// Of `kept`, what the mail check read (`outcome`): counted in no metric
+	/// Of `kept`, what the mail check read (`outcome`) and its own files in
+	/// `run`, one of them a list for each 25 messages: counted in no metric
 	/// and no log line, since a check may read a few replies, each a rejection, and
 	/// their number is shown nowhere unasked (the owner's C1896).
 	pub kept_of_mail: usize,
@@ -894,7 +895,9 @@ async fn read_one<T: MailboxTransport>(
 	match kept {
 		Ok(Change::Added) => {
 			outcome.kept += 1;
-			outcome.kept_of_mail += usize::from(folder == Folder::Outcome);
+			let of_check =
+				folder == Folder::Run && (mailbox_repo::Routine::of_run(&item.name) == Some(mailbox_repo::Routine::Mail) || mailbox_repo::MailBeside::of(&item.name).is_some());
+			outcome.kept_of_mail += usize::from(folder == Folder::Outcome || of_check);
 		}
 		Ok(Change::Unchanged) => {}
 		Ok(Change::NoAccount) => {
@@ -1671,8 +1674,9 @@ async fn keep(db: &SqlitePool, deletion: &DeletionLock, subject: &str, item: Ite
 	let names_answer = in_brief && item.name.starts_with(drama_prompt_repo::ANSWER_PREFIX);
 	let answer_reads = names_answer && drama_prompt_repo::read_answer(item.name, item.body).is_some();
 	// A run record is read only as its own routine's, by its name, so one of
-	// a routine home does not know is served to no one.
-	let unknown_run = item.folder == Folder::Run.as_str() && mailbox_repo::Routine::of_run(item.name).is_none();
+	// a routine home does not know is served to no one. What a mail check
+	// leaves beside its record is known, and served to no one on purpose.
+	let unknown_run = item.folder == Folder::Run.as_str() && mailbox_repo::Routine::of_run(item.name).is_none() && mailbox_repo::MailBeside::of(item.name).is_none();
 	// Named as one of those, and not reading as it, or a run of no routine
 	// home knows: kept as a plain file,
 	// counted once, when it is first kept (#1175).
@@ -2998,12 +3002,13 @@ mod tests {
 		let snapshotter = recorder.snapshotter();
 		let _recorder = metrics::set_default_local_recorder(&recorder);
 		let (pool, fake) = (pool().await, Fake::default());
-		let names = ["jobs", "reflections", "chores"].map(|routine| String::from("run-") + routine + "-20261023T145207Z.json");
+		let names = ["jobs", "reflections", "mail", "mailstart", "mailseen", "chores"].map(|routine| String::from("run-") + routine + "-20261023T145207Z.json");
 		for (seq, name) in (1..).zip(&names) {
 			fake.add_run(seq, name, r#"{"schema":"some-ui.routine-run/1"}"#);
 		}
 		let outcome = pass(&pool, &fake).await.unwrap();
-		assert_eq!((outcome.kept, outcome.refused), (3, vec![]), "each is kept");
+		assert_eq!((outcome.kept, outcome.kept_to_say()), (6, 3), "each is kept, and the mail check's own are counted nowhere");
+		assert!(outcome.refused.is_empty());
 		pass_at(&pool, &fake, "2026-10-23T15:15:00.000Z").await.unwrap();
 		assert_eq!(failures(&snapshotter), [(String::from("read_body"), 1)], "the unknown one alone, once");
 		let lines = captured.lines();

@@ -3939,6 +3939,48 @@ the way `CLAUDE.md`'s "Drift is loud" asks.
     today: `write_order` itself, the five modules' CORS lists, and the comment on
     `routes::table::Module::numbered`.
 
+47. **No number home shows says how many of the owner's job replies were
+    rejections, or lets it be worked out** (the owner's C1896;
+    paulgsc/some-ui#4553). The Jobs mail check's records say what each did in
+    messages. A check may read a handful, and when each is a rejection, any
+    count of messages found, reached, needing nothing done or trashed is their
+    number. So **no count leaves the records**, alone, as a sum or as a rate:
+    home publishes from them, as `metrics::mail_run`'s gauges alone, what became
+    of the newest check, when the last that finished began, the day since when a
+    message has gone unread, whether the trash has failed for two days, and a
+    yes or a no for each thing a check can leave behind; and `routine_watch`
+    publishes when the newest began. When one ended is not published, since a
+    check that reads more takes longer; that one is running shows roughly how
+    long. Nor may a series, a log line or an instant stand for one message or
+    one trash, since those can be counted. A rejection, a board's promotion and
+    a receipt are one class in the records, `nothing-to-do`, told apart in no
+    record, gauge, label or log line, and `mail_watch` reads a record with a key
+    beyond those as one it can't read. The owner's own phone may ask for the
+    outcomes themselves (`GET /jobs`, whose app shows a rejection only on
+    asking): this is about what is shown unasked. The records are served to no
+    one. The list of messages a check settled (`run-mailseen-<stamp>.json`: the
+    provider's ids, and what each was, a rejection as `nothing-to-do`) is kept
+    and archived like every file of its folder and read by nothing at home. It
+    rings as every file of `run` does, one for each 25 messages, which hints at
+    how much mail came. It is not counted among the files kept, and neither is
+    reading it, since its size goes up with each message
+    (`mailbox_kit::Request::tells_of_mail`). *Enforced by* `mail_watch`'s
+    `the_gauges_are_whole_and_count_no_message` (every gauge and label there is,
+    the same for one message as for twenty) and
+    `a_record_that_does_not_add_up_shows_nothing`, and `mailbox_repo`'s
+    `a_routines_runs_are_its_own_and_no_unknown_ones` and
+    `what_a_mail_check_leaves_beside_its_record_is_no_run`. *Not enforced:* that
+    no later figure undoes it, which a diff shows: one that counts messages,
+    `outcome` files or events, or trash, in a metric, a dashboard, an alert, a
+    log line or a route's answer, or a new reader of `Routine::Mail` or
+    `MailBeside::Seen`. `git grep -n -e Routine::Mail -e MailBeside -e mail_run_
+    -e mailseen` shows today `mail_watch`, `metrics::mail_run`, `mailbox`,
+    `mailbox::pass`'s check of a run's name, `mailbox_repo`, the MAILBOX
+    dashboard's mail check row and `home.yml`'s mail rules. The mailbox's own
+    figures count no `outcome` file, ring or pass
+    (`one_reply_read_in_mail_or_many_leave_the_same_counts_and_lines` in
+    `mailbox::pass`); one home can't read or record is counted as a failure.
+
 ## What is still exposed
 
 - **Push endpoints.** A `push_subscriptions.endpoint` is a URL that is stable

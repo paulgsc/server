@@ -50,18 +50,19 @@ pub struct Request {
 
 impl Request {
 	/// Whether its number or its size says how many replies the owner's mail
-	/// check read: it reads the `outcome` folder, a file for each, or puts an
-	/// index, and the Jobs one can grow by as much for each rejection. A check
-	/// may read a few replies, each a rejection, so neither is told anywhere
-	/// (the owner's C1896).
+	/// check read: it reads the `outcome` folder, a file for each, or one of
+	/// the check's own files in `run`, whose lists hold an entry for each
+	/// message, or puts an index, and the Jobs one can grow by as much for
+	/// each rejection. A check may read a few replies, each a rejection, so
+	/// neither is told anywhere (the owner's C1896).
 	#[must_use]
 	pub fn tells_of_mail(&self) -> bool {
-		let folder = match self.method {
-			Method::Get => crate::Folder::Outcome,
-			Method::Put => crate::Folder::Index,
-			Method::Delete => return false,
-		};
-		self.url.contains(&(String::from("/v1/") + folder.as_str() + "/"))
+		let is_of = |folder: crate::Folder, rest: &str| self.url.contains(&(String::from("/v1/") + folder.as_str() + "/" + rest));
+		match self.method {
+			Method::Get => is_of(crate::Folder::Outcome, "") || is_of(crate::Folder::Run, "items/run-mail"),
+			Method::Put => is_of(crate::Folder::Index, ""),
+			Method::Delete => false,
+		}
 	}
 }
 
@@ -154,6 +155,9 @@ pub mod reqwest_transport {
 			for (method, path, failures_only) in [
 				(Method::Get, "outcome/items/a.json", true),
 				(Method::Get, "outcome/items?after=0&limit=1", true),
+				(Method::Get, "run/items/run-mailseen-1.json", true),
+				(Method::Get, "run/items/run-mail-1.json", true),
+				(Method::Get, "run/items/run-jobs-1.json", false),
 				(Method::Put, "index/items/index-jobs-1.json", true),
 				(Method::Get, "brief/items/outcome.json", false),
 				(Method::Get, "brief/items?after=0&limit=1", false),

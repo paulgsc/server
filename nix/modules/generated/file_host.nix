@@ -111,7 +111,7 @@
     ROUTINE_SCHEDULE = lib.mkOption {
       type = lib.types.nullOr lib.types.str;
       default = null;
-      description = "When each routine that leaves run records in the mailbox is due: `<routine> <HH:MM>[,<HH:MM>…] <IANA zone>` entries separated by `;`, the routine `jobs` or `reflections`, each time a day it starts, over two hours apart. Empty expects no run. Read only with the mailbox on (`routine_watch`)\n\nUnset (null), the binary's default: `jobs 07:52 America/Los_Angeles; reflections 09:00 America/Los_Angeles`.";
+      description = "When each routine that leaves run records in the mailbox is due: `<routine> <HH:MM>[,<HH:MM>…] <IANA zone>` entries separated by `;`, the routine `jobs`, `reflections` or `mail`, each time a day it starts, over two hours apart. Empty expects no run. Read only with the mailbox on (`routine_watch`)\n\nUnset (null), the binary's default: `jobs 07:52 America/Los_Angeles; reflections 09:00 America/Los_Angeles`.";
     };
     MAILBOX_ARCHIVE_DAYS = lib.mkOption {
       type = lib.types.nullOr lib.types.ints.unsigned;

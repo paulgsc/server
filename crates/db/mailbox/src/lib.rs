@@ -491,11 +491,15 @@ pub enum Routine {
 	Jobs,
 	/// paulgsc/some-ui `packages/ui/topik/ROUTINE.md`.
 	Reflections,
+	/// The Jobs mail check (paulgsc/some-ui#4553, `packages/job-desk/MAIL.md`):
+	/// the record a check leaves as it ends. What else it leaves beside that
+	/// is a [`MailBeside`].
+	Mail,
 }
 
 impl Routine {
 	/// Every member. One left out has its records counted as no routine's.
-	pub const ALL: [Self; 2] = [Self::Jobs, Self::Reflections];
+	pub const ALL: [Self; 3] = [Self::Jobs, Self::Reflections, Self::Mail];
 
 	/// As its records say it (`"routine": "<name>"`).
 	#[must_use]
@@ -503,6 +507,7 @@ impl Routine {
 		match self {
 			Self::Jobs => "jobs",
 			Self::Reflections => "reflections",
+			Self::Mail => "mail",
 		}
 	}
 
@@ -522,8 +527,56 @@ impl Routine {
 	/// How each of its run records' names starts. The `-` after the name ends
 	/// it, so no routine's prefix is the start of another's.
 	fn run_prefix(self) -> String {
-		String::from("run-") + self.name() + "-"
+		run_prefix(self.name())
 	}
+}
+
+/// How the names of the files put for `routine` in [`RUN`] start.
+fn run_prefix(routine: &str) -> String {
+	String::from("run-") + routine + "-"
+}
+
+/// What a mail check leaves in [`RUN`] beside its run record.
+///
+/// That record is [`Routine::Mail`]'s (paulgsc/some-ui#4553). Each is a file of its own name,
+/// and no run: nothing reads one as a run record, and no routine is due it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MailBeside {
+	/// That a check began, put before anything else, so one that died
+	/// leaves a start with no end.
+	Start,
+	/// Which messages a check settled, by the provider's ids, for the next
+	/// check to read. Home keeps and archives it as it does every file: it is
+	/// served to no one, and counted only as a ring (docs/identity.md,
+	/// invariant 47).
+	Seen,
+}
+
+impl MailBeside {
+	pub const ALL: [Self; 2] = [Self::Start, Self::Seen];
+
+	/// As its name and its `"routine"` say it.
+	const fn name(self) -> &'static str {
+		match self {
+			Self::Start => "mailstart",
+			Self::Seen => "mailseen",
+		}
+	}
+
+	/// Which of them `file` is, by its name, or `None`.
+	#[must_use]
+	pub fn of(file: &str) -> Option<Self> {
+		Self::ALL.into_iter().find(|beside| file.starts_with(&run_prefix(beside.name())))
+	}
+}
+
+/// `subject`'s newest records of a mail check's start ([`MailBeside::Start`]),
+/// newest first, at most `limit`.
+///
+/// # Errors
+/// Any `sqlx` failure.
+pub async fn mail_starts(conn: &mut SqliteConnection, subject: &str, limit: i64) -> Result<Vec<RoutineFile>, MailboxError> {
+	named_runs(conn, subject, &run_prefix(MailBeside::Start.name()), limit).await
 }
 
 /// `subject`'s newest run records from `routine` (what each run found and
@@ -535,7 +588,11 @@ impl Routine {
 /// # Errors
 /// Any `sqlx` failure.
 pub async fn runs(conn: &mut SqliteConnection, subject: &str, routine: Routine, limit: i64) -> Result<Vec<RoutineFile>, MailboxError> {
-	let prefix = routine.run_prefix();
+	named_runs(conn, subject, &routine.run_prefix(), limit).await
+}
+
+/// `subject`'s newest files in [`RUN`] whose names start with `prefix`.
+async fn named_runs(conn: &mut SqliteConnection, subject: &str, prefix: &str, limit: i64) -> Result<Vec<RoutineFile>, MailboxError> {
 	let runs = sqlx::query_as!(
 		RoutineFile,
 		"SELECT folder, name, body FROM mailbox_item
@@ -2546,7 +2603,7 @@ mod tests {
 		next_leetype_log_number, next_transcript_number, pending_outgoing, record_handed, refuse_leetype_log, set_aside_from_routines, unfiled_leetype_logs, unfiled_transcripts,
 		Answer, ArchiveIn, Change, ItemIn, MailboxError, BRIEF, LEETYPE,
 	};
-	use super::{jobs_as_of, jobs_inputs, reflections_as_of, reflections_inputs, runs, Routine, RUN};
+	use super::{jobs_as_of, jobs_inputs, reflections_as_of, reflections_inputs, runs, MailBeside, Routine, RUN};
 	use sqlx::{sqlite::SqlitePoolOptions, SqlitePool};
 
 	static MIGRATOR: sqlx::migrate::Migrator = sqlx::migrate!("../../../migrations");
@@ -2563,6 +2620,8 @@ mod tests {
 			"run-job-20261228T150000Z.json",
 			"run-jobs.json",
 			"xrun-jobs-20261228T150000Z.json",
+			"run-mailstart-20261228T150000Z.json",
+			"run-mailseen-20261228T150000Z.json",
 			"run-20261228T150000Z.json",
 			"",
 		] {
@@ -2570,6 +2629,22 @@ mod tests {
 		}
 		for name in ["chores", "jobsmail", "job", "Jobs", ""] {
 			assert_eq!(Routine::named(name), None, "{name}");
+		}
+	}
+
+	/// What a mail check leaves beside its record is known for what it is, and
+	/// never a run.
+	#[test]
+	fn what_a_mail_check_leaves_beside_its_record_is_no_run() {
+		for (file, beside) in [
+			("run-mailstart-20261228T150000Z.json", Some(MailBeside::Start)),
+			("run-mailseen-20261228T150000Z.json", Some(MailBeside::Seen)),
+			("run-mail-20261228T150000Z.json", None),
+			("run-mailseen.json", None),
+			("run-mailbox-20261228T150000Z.json", None),
+			("run-jobs-20261228T150000Z.json", None),
+		] {
+			assert_eq!(MailBeside::of(file), beside, "{file}");
 		}
 	}
 
@@ -2587,6 +2662,9 @@ mod tests {
 			(A, RUN, "run-jobs-5.json"),
 			(A, RUN, "run-jobs-6.json"),
 			(B, RUN, "run-jobs-7.json"),
+			(A, RUN, "run-mail-9.json"),
+			(A, RUN, "run-mailstart-10.json"),
+			(A, RUN, "run-mailseen-11.json"),
 			(A, BRIEF, "run-jobs-8.json"),
 			(A, RUN, "run-chores-9.json"),
 		];
@@ -2606,7 +2684,14 @@ mod tests {
 			assert!(names.iter().all(|name| Routine::of_run(name) == Some(routine)), "{names:?}");
 			read.push(names);
 		}
-		assert_eq!(read, [vec!["run-jobs-6.json", "run-jobs-5.json", "run-jobs-1.json"], vec!["run-reflections-2.json"]]);
+		assert_eq!(
+			read,
+			[
+				vec!["run-jobs-6.json", "run-jobs-5.json", "run-jobs-1.json"],
+				vec!["run-reflections-2.json"],
+				vec!["run-mail-9.json"]
+			]
+		);
 		let newest = runs(&mut conn, A, Routine::Jobs, 1).await.unwrap();
 		assert_eq!((newest.len(), newest[0].name.as_str()), (1, "run-jobs-6.json"));
 	}
