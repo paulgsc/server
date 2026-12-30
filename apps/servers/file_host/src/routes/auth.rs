@@ -44,9 +44,10 @@ where
 		.get("/auth/phones", handlers::phones)
 		.patch("/auth/phones/:id", handlers::rename_phone)
 		.delete("/auth/phones/:id", handlers::sign_out_phone)
-		// The account's desk (paulgsc/some-ui#4659): it trades a pairing code
+		// The account's desk (paulgsc/some-ui#4659): it trades a code of its own
 		// for a session that opens `routes::rust_desk` alone; a signed-in
 		// browser sees whether one is paired, and unpairs it.
+		.post("/auth/desk/start", handlers::start_desk)
 		.post("/auth/desk/finish", handlers::finish_desk)
 		.get("/auth/desk", handlers::desk)
 		.delete("/auth/desk", handlers::unpair_desk)

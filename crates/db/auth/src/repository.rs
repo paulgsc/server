@@ -703,13 +703,16 @@ impl AuthRepository {
 		Ok(())
 	}
 
-	/// End every session a subject holds, on every device.
+	/// End every session a subject holds, on every device, its desk's
+	/// included: all of them or, on a failure, none.
 	///
 	/// # Errors
 	/// Propagates any `sqlx` failure.
 	pub async fn end_all_sessions(&self, subject_id: &str) -> Result<(), sqlx::Error> {
-		sqlx::query!("DELETE FROM auth_session WHERE subject_id = ?1", subject_id).execute(&self.pool).await?;
-		Ok(())
+		let mut tx = self.pool.begin().await?;
+		sqlx::query!("DELETE FROM auth_session WHERE subject_id = ?1", subject_id).execute(&mut *tx).await?;
+		sqlx::query("DELETE FROM desk_session WHERE subject_id = ?1").bind(subject_id).execute(&mut *tx).await?;
+		tx.commit().await
 	}
 }
 

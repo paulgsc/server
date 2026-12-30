@@ -445,7 +445,10 @@ The owner works Rust Rounds' exercises on one machine of theirs, the desk
 (paulgsc/some-ui#4659, #4660). It reads the week from home and tells home
 what was worked, so it needs a session, and it gets one that does only that.
 
-1. A signed-in browser asks for a code, as for a phone.
+1. A signed-in browser asks for a code (`POST /auth/desk/start`), as for a
+   phone. It pairs the desk and no phone, and a phone's pairs no desk: a
+   program running at the desk could read what is typed there, and must not
+   get a phone's session by it.
 2. The person types it at the desk, which sends it to
    `POST /auth/desk/finish` and is answered `{ token, expiresAt }`. As with a
    phone, a request from a page is refused and a code is taken once.
@@ -463,6 +466,7 @@ build or an older one. `subject::Desk` is no `SubjectId`, and gives none.
 **One desk an account.** Pairing again replaces it. It ends when a signed-in
 browser unpairs it (`DELETE /auth/desk`), with `/auth/sign-out-everywhere`,
 with the account, or when it expires: a phone's term, slid at most once a day.
+The desk itself can't end it: `/auth/sign-out` finds no session in its token.
 A build from before the table signs out everywhere without ending it; unpair
 it once this build is back.
 
@@ -474,7 +478,8 @@ take, no answer sent, and nothing the phone holds.
 
 *Enforced by* `auth::cookie`'s `a_desks_token_is_no_session_to_any_other_route`
 and `handlers::rust_desk`'s `the_desks_session_and_every_other_are_apart` and
-`every_way_a_desks_session_ends`.
+`every_way_a_desks_session_ends`, and `auth::pairing`'s
+`a_code_pairs_only_what_it_was_asked_for`.
 
 ### Who can make an account
 
@@ -601,7 +606,8 @@ nowhere is marked as such and belongs to review.
    ceremony with a software authenticator that sends `packed` attestation.
 
 8. **No secret is stored or logged in the clear.** The database holds a
-   session token's SHA-256 (a phone's, over a fixed prefix too), never the
+   session token's SHA-256 (a phone's and the desk's, each over a fixed prefix
+   of its own), never the
    token, and a pairing code is never
    stored at all: it lives in memory under its SHA-256 until it is taken or
    expires. No session token, pairing code, credential id or user handle
@@ -635,9 +641,10 @@ nowhere is marked as such and belongs to review.
      across a push delivery, so a deletion waits for writes, not for a pass.
      The claim and its log entry need no wrapper: they share a transaction
      with an `UPDATE engagement_gate … WHERE subject_id = ?`.
-   - redeeming a pairing code (`/auth/pairing/finish`), which acts for no
+   - redeeming a pairing code (`/auth/pairing/finish`, and the desk's
+     `/auth/desk/finish`), which acts for no
      `SubjectId` and so takes the hold itself, from taking the code to
-     making the phone's session; sign-out everywhere takes the exclusive
+     making the session; sign-out everywhere takes the exclusive
      hold too, so neither leaves a session or a code behind it.
    - the Jobs mailbox poller (`mailbox::pass`), which takes the lock around
      each file it keeps and each answer it records, and writes each in a
@@ -724,7 +731,8 @@ nowhere is marked as such and belongs to review.
    code does what it says.
 
 10. **The auth tables keep no timeline.** `account`, `passkey` and
-    `auth_session` hold exactly the columns listed under "What an account is":
+    `auth_session` (and `desk_session`) hold exactly the columns listed under
+    "What an account is":
     no last-seen or last-used time, and no creation time but one: the UTC
     day a phone paired (`auth_session.paired_on`), which the owner chose
     on 2026-11-17 ("yes, keep phone pairings past 32 and list them",
@@ -2817,8 +2825,8 @@ nowhere is marked as such and belongs to review.
     **The work the desk measured** (RR43, paulgsc/some-ui#4660) is theirs too:
     `rust_desk_stretch` keeps each stretch once (`POST /rust-desk/stretches`):
     the week, ticket and exercise, when it began, for how many seconds, how
-    many times its program ran and whether a changed one passed. Any other
-    field is refused, so nothing typed at the desk, no file and no name of the
+    many times its program ran and whether a changed one passed, each within
+    bounds, and at most 1,000 a week. Any other field is refused, so nothing typed at the desk, no file and no name of the
     machine can reach home by it. The desk reads the week without what a
     ticket's own program does (`expect`, `ran`), by a list of what may leave.
     A stretch may overlap a span the phone's tracker kept: both stay as they

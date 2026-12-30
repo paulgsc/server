@@ -53,10 +53,10 @@ CREATE TABLE rust_desk_stretch (
     stretch_id TEXT    NOT NULL,
     week_id    TEXT    NOT NULL,
     ticket     TEXT    NOT NULL,
-    exercise   INTEGER NOT NULL CHECK (exercise >= 1),
+    exercise   INTEGER NOT NULL CHECK (exercise BETWEEN 1 AND 8),
     at         TEXT    NOT NULL,
     seconds    INTEGER NOT NULL CHECK (seconds BETWEEN 0 AND 86400),
-    runs       INTEGER NOT NULL CHECK (runs >= 0),
+    runs       INTEGER NOT NULL CHECK (runs BETWEEN 0 AND 10000),
     done       INTEGER NOT NULL CHECK (done IN (0, 1)),
     kept_at    TEXT    NOT NULL,
     PRIMARY KEY (subject_id, stretch_id)

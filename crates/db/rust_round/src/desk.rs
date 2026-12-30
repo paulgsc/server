@@ -15,7 +15,7 @@
 
 use crate::round::Problem;
 use crate::sent::{is_ahead, is_instant, json_object};
-use crate::week::{is_ticket_key, is_week_id, WEEK_SCHEMA_V2};
+use crate::week::{is_ticket_key, is_week_id, ACADEMY_MAX, WEEK_SCHEMA_V2};
 use crate::work_span::is_span_id;
 use crate::Change;
 use serde::{Deserialize, Serialize};
@@ -29,7 +29,21 @@ pub const DESK_WEEK_SCHEMA: &str = "some-ui.rust-desk-week/1";
 pub const STRETCH_CEILING: usize = 1024;
 
 /// The longest stretch, a day.
-pub const STRETCH_MOST_SECONDS: i64 = 86_400;
+const MOST_SECONDS: i64 = 86_400;
+
+/// The most runs a stretch may name, and the most characters its moment.
+///
+/// A stretch can't be corrected once kept, and the phone reads every one of
+/// its week, so each fact is bounded. An instant to the nanosecond with its
+/// offset is 35 characters; more would carry something else.
+const MOST_RUNS: i64 = 10_000;
+const AT_MOST_CHARS: usize = 35;
+
+/// The most stretches a week may hold: more than a week of ten-minute gaps.
+pub const WEEK_MOST: i64 = 1_000;
+
+/// [`StretchError::Full`]'s words, for the `409`.
+pub const STRETCH_FULL: &str = "this week holds the most stretches it may";
 
 /// [`StretchError::Rewritten`]'s words, for the `409`.
 pub const STRETCH_REWRITTEN: &str = "home holds another stretch under this id; a stretch is written once, so send it as it was";
@@ -239,6 +253,8 @@ pub struct Stretch {
 pub enum StretchError {
 	/// Another stretch under the same id.
 	Rewritten,
+	/// The week holds [`WEEK_MOST`].
+	Full,
 	Storage(sqlx::Error),
 }
 
@@ -270,11 +286,15 @@ pub fn read(body: &[u8], now: &str) -> Result<NewStretch, Vec<Problem>> {
 	check(is_span_id(&new.id), "id", "must be a UUID in lower case");
 	check(is_week_id(&new.week), "week", "must be an ISO year and week, like 2026-w47");
 	check(is_ticket_key(&new.ticket), "ticket", "must be a key like TB-101");
-	check(new.exercise >= 1, "exercise", "must be a number from 1");
-	check(is_instant(&new.at), "at", "must be an RFC 3339 instant");
-	check(!is_ahead(&new.at, now), "at", "is ahead of home's clock");
-	check((0..=STRETCH_MOST_SECONDS).contains(&new.seconds), "seconds", "must be 0 to a day");
-	check(new.runs >= 0, "runs", "must be 0 or more");
+	check(
+		usize::try_from(new.exercise).is_ok_and(|n| (1..=ACADEMY_MAX).contains(&n)),
+		"exercise",
+		"must be a number from 1 to 8",
+	);
+	check(new.at.len() <= AT_MOST_CHARS && is_instant(&new.at), "at", "must be an RFC 3339 instant");
+	check(!ends_ahead(&new, now), "at", "ends ahead of home's clock");
+	check((0..=MOST_SECONDS).contains(&new.seconds), "seconds", "must be 0 to a day");
+	check((0..=MOST_RUNS).contains(&new.runs), "runs", "must be 0 to 10000");
 	check(!new.done || new.runs > 0, "done", "needs a run");
 	if problems.is_empty() {
 		Ok(new)
@@ -283,17 +303,30 @@ pub fn read(body: &[u8], now: &str) -> Result<NewStretch, Vec<Problem>> {
 	}
 }
 
+/// Whether `new` ends more than a few minutes past `now`: one is sent only
+/// once it has ended.
+fn ends_ahead(new: &NewStretch, now: &str) -> bool {
+	let Ok(at) = chrono::DateTime::parse_from_rfc3339(&new.at) else {
+		return false;
+	};
+	let seconds = chrono::Duration::seconds(new.seconds.clamp(0, MOST_SECONDS));
+	is_ahead(&(at + seconds).to_rfc3339(), now)
+}
+
 const COLUMNS: &str = "SELECT stretch_id AS id, week_id AS week, ticket, exercise, at, seconds, runs, done, kept_at FROM rust_desk_stretch WHERE subject_id = ?1";
 
 /// Keep `new` for `subject`, or nothing when the same one is held.
 ///
 /// # Errors
-/// [`StretchError::Rewritten`] for another stretch under its id, writing
-/// nothing; [`StretchError::Storage`] for any `sqlx` failure.
+/// [`StretchError::Rewritten`] for another stretch under its id and
+/// [`StretchError::Full`] past [`WEEK_MOST`], each writing nothing;
+/// [`StretchError::Storage`] for any `sqlx` failure.
 pub async fn keep(conn: &mut SqliteConnection, subject: &str, new: &NewStretch, now: &str) -> Result<(Change, Stretch), StretchError> {
 	let added = sqlx::query(
 		"INSERT INTO rust_desk_stretch (subject_id, stretch_id, week_id, ticket, exercise, at, seconds, runs, done, kept_at)
-		 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10) ON CONFLICT (subject_id, stretch_id) DO NOTHING",
+		 SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10
+		 WHERE (SELECT COUNT(*) FROM rust_desk_stretch WHERE subject_id = ?1 AND week_id = ?3) < ?11
+		 ON CONFLICT (subject_id, stretch_id) DO NOTHING",
 	)
 	.bind(subject)
 	.bind(&new.id)
@@ -305,11 +338,15 @@ pub async fn keep(conn: &mut SqliteConnection, subject: &str, new: &NewStretch, 
 	.bind(new.runs)
 	.bind(new.done)
 	.bind(now)
+	.bind(WEEK_MOST)
 	.execute(&mut *conn)
 	.await?
 	.rows_affected();
 	let one = String::from(COLUMNS) + " AND stretch_id = ?2";
-	let held: Stretch = sqlx::query_as(sqlx::AssertSqlSafe(one)).bind(subject).bind(&new.id).fetch_one(&mut *conn).await?;
+	let held: Option<Stretch> = sqlx::query_as(sqlx::AssertSqlSafe(one)).bind(subject).bind(&new.id).fetch_optional(&mut *conn).await?;
+	let Some(held) = held else {
+		return Err(StretchError::Full);
+	};
 	if added == 1 {
 		return Ok((Change::Added, held));
 	}
@@ -424,6 +461,11 @@ mod tests {
 			("seconds", json!(86_401)),
 			("seconds", json!(-1)),
 			("runs", json!(-1)),
+			("runs", json!(10_001)),
+			("exercise", json!(9)),
+			("at", json!("2027-01-12T10:00:00.0000000001234567890Z")),
+			// Begun before home's clock, and not over by it.
+			("at", json!("2027-01-12T11:59:00Z")),
 		] {
 			let mut wrong = stretch();
 			wrong[field] = value;
@@ -439,7 +481,7 @@ mod tests {
 	}
 
 	/// Written once, whatever the phone's tracker holds then; read back in the
-	/// order they began; never changed; and gone with the account.
+	/// order they began; never changed; and only so many a week.
 	#[tokio::test]
 	async fn a_stretch_is_kept_once_beside_an_open_span() {
 		let pool = SqlitePoolOptions::new().max_connections(1).connect("sqlite::memory:").await.unwrap();
@@ -473,7 +515,16 @@ mod tests {
 		for statement in ["UPDATE rust_desk_stretch SET seconds = 1", "DELETE FROM rust_desk_stretch"] {
 			assert!(sqlx::query(statement).execute(&mut *conn).await.is_err(), "{statement}");
 		}
-		sqlx::query("DELETE FROM account").execute(&mut *conn).await.unwrap();
-		assert!(week_stretches(&mut conn, A, "2027-w02").await.unwrap().is_empty());
+
+		let mut more = first.clone();
+		for n in 2..super::WEEK_MOST {
+			more.id = String::from("00000000-0000-4000-8000-") + &(100_000_000_000 + n).to_string();
+			keep(&mut conn, A, &more, NOW).await.unwrap();
+		}
+		"00000000-0000-4000-8000-999999999999".clone_into(&mut more.id);
+		assert!(matches!(keep(&mut conn, A, &more, NOW).await, Err(StretchError::Full)));
+		assert_eq!(keep(&mut conn, A, &first, NOW).await.unwrap().0, Change::Unchanged, "one held is still that one");
+		"2027-w03".clone_into(&mut more.week);
+		assert_eq!(keep(&mut conn, A, &more, NOW).await.unwrap().0, Change::Added);
 	}
 }

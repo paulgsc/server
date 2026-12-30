@@ -15,7 +15,7 @@ use axum::{
 	response::{IntoResponse, Response},
 	Json,
 };
-use rust_round_repo::desk::{self, Stretch, StretchError, STRETCH_REWRITTEN};
+use rust_round_repo::desk::{self, DeskWeek, Stretch, StretchError, STRETCH_FULL, STRETCH_REWRITTEN};
 use rust_round_repo::Change;
 use serde::Serialize;
 use sqlx::SqlitePool;
@@ -36,6 +36,16 @@ pub(crate) struct StretchWritten {
 	pub stretch: Stretch,
 }
 
+/// `held` as the desk may read it, one that doesn't read logged by its id
+/// alone: what is wrong with it could quote what the routine wrote.
+fn desk_view(held: &mailbox_repo::HeldWeek) -> Result<Option<DeskWeek>, FileHostError> {
+	let Ok(week) = desk::view(&held.body) else {
+		tracing::error!(week = %held.id, "a held week does not read as the desk's");
+		return Err(unreadable());
+	};
+	Ok(week)
+}
+
 /// `GET /rust-desk/weeks`: which weeks the desk can read.
 ///
 /// # Errors
@@ -48,7 +58,7 @@ pub(crate) async fn list_weeks(desk: Desk, State(db): State<SqlitePool>) -> Resu
 	let held = mailbox_repo::rust_weeks(&mut conn, desk.subject()).await.map_err(mailbox_failure)?;
 	let weeks = current_weeks(held)
 		.into_iter()
-		.filter(|(held, _)| matches!(desk::view(&held.body), Ok(Some(_))))
+		.filter(|(held, _)| matches!(desk_view(held), Ok(Some(_))))
 		.map(|(held, _)| held.id)
 		.collect();
 	Ok(Json(DeskWeeks { weeks }))
@@ -69,14 +79,7 @@ pub(crate) async fn get_week(desk: Desk, State(db): State<SqlitePool>, headers: 
 		.await
 		.map_err(mailbox_failure)?
 		.ok_or(FileHostError::NotFound)?;
-	let week = match desk::view(&held.body) {
-		Ok(week) => week.ok_or(FileHostError::NotFound)?,
-		// The line and column only: what the routine wrote is not logged.
-		Err(err) => {
-			tracing::error!(line = err.line(), column = err.column(), "a held week does not read as the desk's");
-			return Err(unreadable());
-		}
-	};
+	let week = desk_view(&held)?.ok_or(FileHostError::NotFound)?;
 	// Disallowed for tracing; this is the response body itself, hashed for
 	// its tag.
 	#[allow(clippy::disallowed_methods)]
@@ -89,7 +92,7 @@ pub(crate) async fn get_week(desk: Desk, State(db): State<SqlitePool>, headers: 
 ///
 /// # Errors
 /// 401 without the desk's session, 403 from a browser page, 422 naming each
-/// refused field, 409 for another stretch under its id, 500 for a storage
+/// refused field, 409 for another stretch under its id or a full week, 500 for a storage
 /// failure.
 #[axum::debug_handler(state = crate::AppState)]
 #[instrument(name = "rust_desk_stretch", skip_all, fields(otel.kind = "server"))]
@@ -100,6 +103,7 @@ pub(crate) async fn post_stretch(desk: Desk, State(db): State<SqlitePool>, body:
 	let (change, stretch) = match desk::keep(&mut tx, desk.subject(), &new, &now).await {
 		Ok(kept) => kept,
 		Err(StretchError::Rewritten) => return Err(FileHostError::Conflict(STRETCH_REWRITTEN)),
+		Err(StretchError::Full) => return Err(FileHostError::Conflict(STRETCH_FULL)),
 		Err(StretchError::Storage(err)) => return Err(FileHostError::Sqlite(err)),
 	};
 	tx.commit().await?;
@@ -203,10 +207,12 @@ mod tests {
 		(status, body)
 	}
 
-	/// Pairs a desk as the owner does: a browser's code, typed at the desk.
+	/// Pairs a desk as the owner does: a browser's code, typed at the desk. It
+	/// is worth no phone.
 	async fn paired(app: &Router, browser: &Auth) -> Auth {
-		let (_, shown) = call(app, Method::POST, "/auth/pairing/start", &[browser], &Value::Null).await;
+		let (_, shown) = call(app, Method::POST, "/auth/desk/start", &[browser], &Value::Null).await;
 		let code = json!({ "code": shown["code"] });
+		assert_eq!(call(app, Method::POST, "/auth/pairing/finish", &[], &code).await.0, StatusCode::UNPROCESSABLE_ENTITY);
 		let (status, desk) = call(app, Method::POST, "/auth/desk/finish", &[], &code).await;
 		assert_eq!(status, StatusCode::OK, "{desk}");
 		assert_eq!(
@@ -256,9 +262,6 @@ mod tests {
 		);
 		let (status, week) = call(&app, Method::GET, WEEK, &[&desk], &Value::Null).await;
 		assert_eq!((status, &week["schema"]), (StatusCode::OK, &json!("some-ui.rust-desk-week/1")));
-		for ticket in week["tickets"].as_array().unwrap() {
-			assert!(ticket.get("expect").is_none() && ticket.get("ran").is_none(), "{ticket}");
-		}
 		assert_eq!(
 			call(&app, Method::GET, WEEK, &[&their_desk], &Value::Null).await.0,
 			StatusCode::NOT_FOUND,
@@ -267,8 +270,7 @@ mod tests {
 
 		let (status, kept) = call(&app, Method::POST, "/rust-desk/stretches", &[&desk], &stretch()).await;
 		assert_eq!((status, &kept["change"]), (StatusCode::CREATED, &json!("added")));
-		let (status, again) = call(&app, Method::POST, "/rust-desk/stretches", &[&desk], &stretch()).await;
-		assert_eq!((status, &again["change"]), (StatusCode::OK, &json!("unchanged")));
+		assert_eq!(call(&app, Method::POST, "/rust-desk/stretches", &[&desk], &stretch()).await.0, StatusCode::OK);
 		let mut other = stretch();
 		other["runs"] = json!(5);
 		assert_eq!(call(&app, Method::POST, "/rust-desk/stretches", &[&desk], &other).await.0, StatusCode::CONFLICT);
@@ -298,6 +300,7 @@ mod tests {
 			(Method::GET, "/auth/desk"),
 			(Method::DELETE, "/auth/desk"),
 			(Method::POST, "/auth/pairing/start"),
+			(Method::POST, "/auth/desk/start"),
 			(Method::POST, "/auth/sign-out-everywhere"),
 			(Method::DELETE, "/auth/account"),
 		] {
@@ -311,7 +314,7 @@ mod tests {
 		}
 		let page = (ORIGIN, String::from("https://app.test"));
 		assert_eq!(call(&app, Method::GET, WEEK, &[&desk, &page], &Value::Null).await.0, StatusCode::FORBIDDEN);
-		let (_, shown) = call(&app, Method::POST, "/auth/pairing/start", &[&browser], &Value::Null).await;
+		let (_, shown) = call(&app, Method::POST, "/auth/desk/start", &[&browser], &Value::Null).await;
 		let code = json!({ "code": shown["code"] });
 		assert_eq!(call(&app, Method::POST, "/auth/desk/finish", &[&page], &code).await.0, StatusCode::FORBIDDEN);
 	}

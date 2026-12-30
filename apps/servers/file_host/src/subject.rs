@@ -553,10 +553,8 @@ where
 /// exercises on (paulgsc/some-ui#4659), by the token it sends as
 /// `Authorization: Desk`.
 ///
-/// Only the desk's own routes take one (`routes::rust_desk`). It is not a
-/// [`SubjectId`], and nothing here turns it into one, so no other handler can
-/// be reached with it: their extractors look for a cookie or a bearer token
-/// and find no session (docs/identity.md, "Pairing the desk").
+/// Not a [`SubjectId`], and nothing turns it into one: only
+/// `routes::rust_desk` takes it (docs/identity.md, "Pairing the desk").
 #[derive(Debug)]
 pub struct Desk {
 	id: String,

@@ -332,19 +332,6 @@
       }
     }
   },
-  "apps/servers/file_host/src/auth/pairing.rs": {
-    "clippy::disallowed_methods": {
-      "fn forget": {
-        "self.open.lock().unwrap_or_else(PoisonError::into_inner).retain(|_, (_, owner)| owner != subject);": 1
-      },
-      "fn open": {
-        "let mut open = self.open.lock().unwrap_or_else(PoisonError::into_inner);": 1
-      },
-      "fn take": {
-        "let (expires, subject) = self.open.lock().unwrap_or_else(PoisonError::into_inner).remove(&code.digest())?;": 1
-      }
-    }
-  },
   "apps/servers/file_host/src/bin/dump_leetype_snapshot.rs": {
     "clippy::let_underscore_must_use": {
       "fn main": {

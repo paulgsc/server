@@ -19,6 +19,10 @@
 //! clients, or N open codes, multiply that by N. Sign-out everywhere and
 //! account deletion close the account's open code ([`PairingStore::forget`]).
 //!
+//! A code pairs what it was asked for, a phone or the owner's desk
+//! ([`Pairs`]), and nothing else: the desk runs programs its owner didn't
+//! write, so a code typed there must not be worth a phone.
+//!
 //! The phone calls these routes, and everything after, over native HTTP: a
 //! request with no `Origin` or `Sec-Fetch-Site` passes `auth::csrf`, which a
 //! `WebView` `fetch` from `https://localhost` would not.
@@ -28,7 +32,7 @@ use rand::Rng;
 use sha2::{Digest, Sha256};
 use std::{
 	collections::HashMap,
-	sync::{Mutex, PoisonError},
+	sync::{Mutex, MutexGuard},
 	time::{Duration, Instant},
 };
 
@@ -93,23 +97,55 @@ impl PairingCode {
 	}
 }
 
+/// What a code pairs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Pairs {
+	Phone,
+	/// The machine Rust Rounds' exercises are worked on (docs/identity.md,
+	/// "Pairing the desk").
+	Desk,
+}
+
+/// A code in flight.
+struct Open {
+	expires: Instant,
+	subject: String,
+	pairs: Pairs,
+}
+
 #[derive(Default)]
 pub(crate) struct PairingStore {
-	/// By the code's digest: the subject it pairs to, and when it expires.
-	open: Mutex<HashMap<[u8; 32], (Instant, String)>>,
+	/// By the code's digest.
+	open: Mutex<HashMap<[u8; 32], Open>>,
 }
 
 impl PairingStore {
-	/// A new code for `subject`, replacing any it already holds. `None` when
+	/// The codes in flight. A panic while they were held leaves whole codes
+	/// behind, so they are used on, and it is said.
+	fn held(&self) -> MutexGuard<'_, HashMap<[u8; 32], Open>> {
+		let poisoned = match self.open.lock() {
+			Ok(held) => return held,
+			Err(poisoned) => poisoned,
+		};
+		tracing::error!("a request panicked while it held the pairing codes");
+		poisoned.into_inner()
+	}
+
+	/// A new code to pair `pairs` with `subject`, replacing any it already holds. `None` when
 	/// [`MAX_OPEN_PAIRINGS`] are open and unexpired.
-	pub(crate) fn open(&self, subject: &str, now: Instant) -> Option<PairingCode> {
+	pub(crate) fn open(&self, subject: &str, pairs: Pairs, now: Instant) -> Option<PairingCode> {
 		let code = PairingCode::mint();
-		let mut open = self.open.lock().unwrap_or_else(PoisonError::into_inner);
-		open.retain(|_, (expires, owner)| *expires > now && owner != subject);
+		let mut open = self.held();
+		open.retain(|_, held| held.expires > now && held.subject != subject);
 		if open.len() >= MAX_OPEN_PAIRINGS {
 			return None;
 		}
-		open.insert(code.digest(), (now + PAIRING_TTL, subject.to_owned()));
+		let held = Open {
+			expires: now + PAIRING_TTL,
+			subject: subject.to_owned(),
+			pairs,
+		};
+		open.insert(code.digest(), held);
 		drop(open);
 		Some(code)
 	}
@@ -117,20 +153,27 @@ impl PairingStore {
 	/// Close `subject`'s open code, if it has one: a sign-out everywhere or an
 	/// account deletion must not leave a session to be had after it.
 	pub(crate) fn forget(&self, subject: &str) {
-		self.open.lock().unwrap_or_else(PoisonError::into_inner).retain(|_, (_, owner)| owner != subject);
+		self.held().retain(|_, held| held.subject != subject);
 	}
 
-	/// The subject `code` pairs to, once. An expired code is dropped and
-	/// reads as absent.
-	pub(crate) fn take(&self, code: &PairingCode, now: Instant) -> Option<String> {
-		let (expires, subject) = self.open.lock().unwrap_or_else(PoisonError::into_inner).remove(&code.digest())?;
-		(expires > now).then_some(subject)
+	/// The subject `code` pairs `pairs` to, once. An expired code is dropped
+	/// and reads as absent; one that pairs something else reads as absent too,
+	/// and stays for what it is for.
+	pub(crate) fn take(&self, code: &PairingCode, pairs: Pairs, now: Instant) -> Option<String> {
+		let mut open = self.held();
+		let digest = code.digest();
+		if open.get(&digest)?.pairs != pairs {
+			return None;
+		}
+		let held = open.remove(&digest)?;
+		drop(open);
+		(held.expires > now).then_some(held.subject)
 	}
 }
 
 #[cfg(test)]
 mod tests {
-	use super::{PairingCode, PairingStore, CODE_LENGTH, MAX_OPEN_PAIRINGS, PAIRING_TTL, PAIRING_TTL_SECONDS};
+	use super::{Open, PairingCode, PairingStore, Pairs, CODE_LENGTH, MAX_OPEN_PAIRINGS, PAIRING_TTL, PAIRING_TTL_SECONDS};
 	use std::time::Instant;
 
 	#[test]
@@ -143,44 +186,55 @@ mod tests {
 		let store = PairingStore::default();
 		let now = Instant::now();
 
-		let code = store.open("subject-a", now).unwrap();
+		let code = store.open("subject-a", Pairs::Phone, now).unwrap();
 		assert_eq!(code.expose().len(), CODE_LENGTH);
-		assert_eq!(store.take(&code, now).as_deref(), Some("subject-a"));
-		assert!(store.take(&code, now).is_none(), "a redeemed code cannot be replayed");
+		assert_eq!(store.take(&code, Pairs::Phone, now).as_deref(), Some("subject-a"));
+		assert!(store.take(&code, Pairs::Phone, now).is_none(), "a redeemed code cannot be replayed");
 
-		let code = store.open("subject-a", now).unwrap();
-		assert!(store.take(&code, now + PAIRING_TTL).is_none(), "an expired code reads as absent");
+		let code = store.open("subject-a", Pairs::Phone, now).unwrap();
+		assert!(store.take(&code, Pairs::Phone, now + PAIRING_TTL).is_none(), "an expired code reads as absent");
+	}
+
+	#[test]
+	fn a_code_pairs_only_what_it_was_asked_for() {
+		let store = PairingStore::default();
+		let now = Instant::now();
+		for (asked, other) in [(Pairs::Phone, Pairs::Desk), (Pairs::Desk, Pairs::Phone)] {
+			let code = store.open("subject-a", asked, now).unwrap();
+			assert!(store.take(&code, other, now).is_none(), "{asked:?} as {other:?}");
+			assert_eq!(store.take(&code, asked, now).as_deref(), Some("subject-a"), "and it is still there for {asked:?}");
+		}
 	}
 
 	#[test]
 	fn asking_again_replaces_the_subjects_open_code_only() {
 		let store = PairingStore::default();
 		let now = Instant::now();
-		let first = store.open("subject-a", now).unwrap();
-		let other = store.open("subject-b", now).unwrap();
-		let second = store.open("subject-a", now).unwrap();
+		let first = store.open("subject-a", Pairs::Phone, now).unwrap();
+		let other = store.open("subject-b", Pairs::Phone, now).unwrap();
+		let second = store.open("subject-a", Pairs::Phone, now).unwrap();
 
-		assert!(store.take(&first, now).is_none(), "the older code no longer pairs");
-		assert_eq!(store.take(&second, now).as_deref(), Some("subject-a"));
-		assert_eq!(store.take(&other, now).as_deref(), Some("subject-b"));
+		assert!(store.take(&first, Pairs::Phone, now).is_none(), "the older code no longer pairs");
+		assert_eq!(store.take(&second, Pairs::Phone, now).as_deref(), Some("subject-a"));
+		assert_eq!(store.take(&other, Pairs::Phone, now).as_deref(), Some("subject-b"));
 	}
 
 	#[test]
 	fn forgetting_a_subject_closes_its_code_only() {
 		let store = PairingStore::default();
 		let now = Instant::now();
-		let mine = store.open("subject-a", now).unwrap();
-		let theirs = store.open("subject-b", now).unwrap();
+		let mine = store.open("subject-a", Pairs::Phone, now).unwrap();
+		let theirs = store.open("subject-b", Pairs::Phone, now).unwrap();
 		store.forget("subject-a");
-		assert!(store.take(&mine, now).is_none());
-		assert_eq!(store.take(&theirs, now).as_deref(), Some("subject-b"));
+		assert!(store.take(&mine, Pairs::Phone, now).is_none());
+		assert_eq!(store.take(&theirs, Pairs::Phone, now).as_deref(), Some("subject-b"));
 	}
 
 	#[test]
 	fn a_typed_code_reads_the_way_crockford_base32_does() {
 		let store = PairingStore::default();
 		let now = Instant::now();
-		let code = store.open("subject-a", now).unwrap();
+		let code = store.open("subject-a", Pairs::Phone, now).unwrap();
 		let shown = code.expose().to_owned();
 		let typed = shown.to_ascii_lowercase().chars().enumerate().fold(String::new(), |mut out, (n, c)| {
 			if n == 4 {
@@ -189,7 +243,7 @@ mod tests {
 			out.push(c);
 			out
 		});
-		assert_eq!(store.take(&PairingCode::typed(&typed).unwrap(), now).as_deref(), Some("subject-a"));
+		assert_eq!(store.take(&PairingCode::typed(&typed).unwrap(), Pairs::Phone, now).as_deref(), Some("subject-a"));
 
 		assert_eq!(PairingCode::typed(" o1il-OOOO\n").unwrap().expose(), "01110000");
 		for wrong in ["", "1234567", "123456789", "1234567U", "12345678!"] {
@@ -206,10 +260,15 @@ mod tests {
 			for n in 0..MAX_OPEN_PAIRINGS {
 				let mut digest = [0_u8; 32];
 				digest[..8].copy_from_slice(&n.to_le_bytes());
-				open.insert(digest, (now + PAIRING_TTL, String::from("subject-") + &n.to_string()));
+				let held = Open {
+					expires: now + PAIRING_TTL,
+					subject: String::from("subject-") + &n.to_string(),
+					pairs: Pairs::Phone,
+				};
+				open.insert(digest, held);
 			}
 		}
-		assert!(store.open("subject-new", now).is_none(), "full, and nothing has expired");
-		assert!(store.open("subject-new", now + PAIRING_TTL).is_some(), "expired codes make room");
+		assert!(store.open("subject-new", Pairs::Phone, now).is_none(), "full, and nothing has expired");
+		assert!(store.open("subject-new", Pairs::Phone, now + PAIRING_TTL).is_some(), "expired codes make room");
 	}
 }

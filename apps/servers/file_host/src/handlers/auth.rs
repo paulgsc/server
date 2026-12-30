@@ -22,7 +22,7 @@ use crate::auth::{
 	ceremony::{Ceremony, CeremonyId},
 	cookie::{clear_cookie, Carrier, SessionToken},
 	now,
-	pairing::{new_pairing_id, PairingCode, PAIRING_TTL_SECONDS},
+	pairing::{new_pairing_id, PairingCode, Pairs, PAIRING_TTL_SECONDS},
 	passkey, AuthContext, PRODUCT_NAME,
 };
 use crate::subject::{new_account_subject, BrowserSubject, SubjectId, SUBJECT_SCOPED_TABLES};
@@ -426,11 +426,36 @@ pub(crate) async fn sign_out(State(auth): State<AuthContext>, method: Method, he
 /// are open.
 #[instrument(name = "auth_pairing_start", skip_all, fields(otel.kind = "server"))]
 pub(crate) async fn start_pairing(State(auth): State<AuthContext>, BrowserSubject(subject): BrowserSubject) -> Result<Json<PairingStarted>, FileHostError> {
-	let code = auth.pairings().open(subject.as_str(), Instant::now()).ok_or(FileHostError::ServiceOverloaded)?;
+	show_code(&auth, &subject, Pairs::Phone)
+}
+
+/// `POST /auth/desk/start`: a one-time code that pairs the account's desk, and
+/// no phone. A browser's passkey session only.
+///
+/// # Errors
+/// As [`start_pairing`]'s.
+#[instrument(name = "auth_desk_start", skip_all, fields(otel.kind = "server"))]
+pub(crate) async fn start_desk(State(auth): State<AuthContext>, BrowserSubject(subject): BrowserSubject) -> Result<Json<PairingStarted>, FileHostError> {
+	show_code(&auth, &subject, Pairs::Desk)
+}
+
+fn show_code(auth: &AuthContext, subject: &SubjectId, pairs: Pairs) -> Result<Json<PairingStarted>, FileHostError> {
+	let code = auth.pairings().open(subject.as_str(), pairs, Instant::now()).ok_or(FileHostError::ServiceOverloaded)?;
 	Ok(Json(PairingStarted {
 		code: code.expose().to_owned(),
 		expires_at: (now() + PAIRING_TTL_SECONDS) * 1_000,
 	}))
+}
+
+/// The subject an open code pairs `pairs` to, taking it.
+///
+/// # Errors
+/// 422 for a code that is malformed, unknown, expired, already used or for
+/// something else.
+fn redeem(auth: &AuthContext, typed: &str, pairs: Pairs) -> Result<String, FileHostError> {
+	PairingCode::typed(typed)
+		.and_then(|code| auth.pairings().take(&code, pairs, Instant::now()))
+		.ok_or_else(|| FileHostError::unprocessable_entity([("code", "unknown or expired; ask for a new one")]))
 }
 
 /// `POST /auth/pairing/finish`: trade an open code for a phone's own session.
@@ -459,9 +484,7 @@ pub(crate) async fn finish_pairing(State(auth): State<AuthContext>, headers: Hea
 	// code open to try again.
 	let label = phone_label(request.label.as_deref())?;
 	let _hold = auth.hold_against_deletion().await;
-	let subject = PairingCode::typed(&request.code)
-		.and_then(|code| auth.pairings().take(&code, Instant::now()))
-		.ok_or_else(|| FileHostError::unprocessable_entity([("code", "unknown or expired; ask for a new one")]))?;
+	let subject = redeem(&auth, &request.code, Pairs::Phone)?;
 	let now = now();
 	let token = SessionToken::mint();
 	let expires_at = now + auth.session_ttl_seconds();
@@ -516,17 +539,14 @@ pub(crate) struct DeskView {
 	pub expires_at: Option<i64>,
 }
 
-/// `POST /auth/desk/finish`: trade an open pairing code for the desk's own
-/// session, in place of any desk the account had (paulgsc/some-ui#4659).
-///
-/// The code is the one `/auth/pairing/start` shows, and is taken as a phone's
-/// is (`finish_pairing`): by a native client, once, under one hold against
-/// deletion. What it opens is `subject::Desk`'s routes alone.
+/// `POST /auth/desk/finish`: trade an open code from `/auth/desk/start` for
+/// the desk's own session, in place of any desk the account had
+/// (paulgsc/some-ui#4659). Taken as `finish_pairing` takes a phone's.
 ///
 /// # Errors
 /// 403 from a browser page; 422 for a code that is malformed, unknown,
-/// expired or already used; 401 when the account was deleted while the code
-/// was open; 503 while passkey auth is off.
+/// expired, already used or a phone's; 401 when the account was deleted while
+/// the code was open; 503 while passkey auth is off.
 #[instrument(name = "auth_desk_finish", skip_all, fields(otel.kind = "server"))]
 pub(crate) async fn finish_desk(State(auth): State<AuthContext>, headers: HeaderMap, Json(request): Json<FinishDesk>) -> Result<Json<DeskSession>, FileHostError> {
 	auth.relying_party()?;
@@ -534,9 +554,7 @@ pub(crate) async fn finish_desk(State(auth): State<AuthContext>, headers: Header
 		return Err(FileHostError::Forbidden);
 	}
 	let _hold = auth.hold_against_deletion().await;
-	let subject = PairingCode::typed(&request.code)
-		.and_then(|code| auth.pairings().take(&code, Instant::now()))
-		.ok_or_else(|| FileHostError::unprocessable_entity([("code", "unknown or expired; ask for a new one")]))?;
+	let subject = redeem(&auth, &request.code, Pairs::Desk)?;
 	let token = SessionToken::mint();
 	let expires_at = now() + auth.session_ttl_seconds();
 	if !auth.repository().pair_desk(&subject, &token.desk_hash(), expires_at).await? {
@@ -736,7 +754,6 @@ pub(crate) async fn sign_out_everywhere(State(auth): State<AuthContext>, subject
 	let _exclusive = auth.exclude_requests().await;
 	auth.pairings().forget(&subject);
 	auth.repository().end_all_sessions(&subject).await?;
-	auth.repository().end_desk(&subject).await?;
 	Ok(signed_out(Json(Value::Object(Map::new()))))
 }
 
