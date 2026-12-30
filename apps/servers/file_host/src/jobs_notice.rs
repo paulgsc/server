@@ -36,7 +36,7 @@
 //!
 //! **When.** After each mailbox pass ([`crate::mailbox`]), [`run_once`]
 //! looks at the jobs routine's run records home holds
-//! (`mailbox_repo::jobs_runs`, the newest [`RUNS_READ`]) that started within
+//! (`mailbox_repo::runs`, the newest [`RUNS_READ`]) that started within
 //! [`WINDOW_HOURS`] and that `jobs_notice_sent` does not name yet. It tells
 //! each phone in `jobs_notice_device` once per record, oldest record first,
 //! and records what it said. A record past the window that a phone was owed
@@ -260,10 +260,12 @@ pub async fn run_once<T: FcmTransport>(db: &SqlitePool, deletion: &DeletionLock,
 	// With no phone asking for runs, their records are not read: none is
 	// owed, as with no phone at all.
 	let held = if devices.iter().any(|phone| phone.runs_since.is_some()) {
-		mailbox_repo::jobs_runs(&mut conn, subject, RUNS_READ).await.map_err(|err| match err {
-			mailbox_repo::MailboxError::Storage(err) => err,
-			mailbox_repo::MailboxError::Rewritten => sqlx::Error::Protocol(String::from("a read cannot rewrite")),
-		})?
+		mailbox_repo::runs(&mut conn, subject, mailbox_repo::Routine::Jobs, RUNS_READ)
+			.await
+			.map_err(|err| match err {
+				mailbox_repo::MailboxError::Storage(err) => err,
+				mailbox_repo::MailboxError::Rewritten => sqlx::Error::Protocol(String::from("a read cannot rewrite")),
+			})?
 	} else {
 		Vec::new()
 	};

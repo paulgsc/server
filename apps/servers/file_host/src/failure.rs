@@ -207,9 +207,11 @@ steps! {
 	MailboxHandOverConflict => MailboxPasses, "hand_over_conflict";
 	/// A file kept as a plain brief because its body does not read as its
 	/// name says: a Drive takes list, a Rust Rounds week, a mock interview's
-	/// week, or a pickup's answer. What it would have queued or moved is not,
-	/// and a week's essay is never owed (#1178). Counted when it is first
-	/// kept (#1175): nothing rewrites a kept file, so it never clears.
+	/// week, or a pickup's answer; or a run record whose name says a routine
+	/// home does not know, which no one is served. What it would have queued
+	/// or moved is not, and a week's essay is never owed (#1178). Counted when
+	/// it is first kept (#1175): nothing rewrites a kept file, so it never
+	/// clears.
 	MailboxReadBody => MailboxPasses, "read_body";
 	/// A file read from the mailbox and not kept (`read_incoming`) that a
 	/// newer file kept in its folder passes: the cursor moves past it, so it

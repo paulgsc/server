@@ -474,43 +474,77 @@ pub async fn opened_since(conn: &mut SqliteConnection, subject: &str, since: &st
 	Ok(opened)
 }
 
-/// `subject`'s newest run records from the reflections routine (the `run`
-/// folder: what each run found and added), newest first, at most `limit`.
+/// The folder every routine leaves its run records in.
+pub const RUN: &str = "run";
+
+/// The routines whose run records home reads: a closed family.
 ///
-/// The jobs routine's (`run-jobs-*`) are read by [`jobs_runs`], so neither
-/// routine's runs crowd out the other's.
-///
-/// # Errors
-/// Any `sqlx` failure.
-pub async fn routine_runs(conn: &mut SqliteConnection, subject: &str, limit: i64) -> Result<Vec<RoutineFile>, MailboxError> {
-	let runs = sqlx::query_as!(
-		RoutineFile,
-		"SELECT folder, name, body FROM mailbox_item
-		 WHERE subject_id = ?1 AND folder = 'run' AND name NOT LIKE 'run-jobs-%'
-		 ORDER BY seq DESC
-		 LIMIT ?2",
-		subject,
-		limit
-	)
-	.fetch_all(&mut *conn)
-	.await?;
-	Ok(runs)
+/// Every run record is in the one [`RUN`] folder, told apart by the routine
+/// its name says (`run-<routine>-<stamp>.json`, paulgsc/some-ui
+/// `apps/mailbox`). So each reader asks for one member's ([`runs`], and by
+/// the same name the reflections index's own reads), and a
+/// record that names none of them is no routine's: never read as another's,
+/// and counted as `file_host`'s `mailbox::pass` keeps it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Routine {
+	/// paulgsc/some-ui `packages/job-desk/ROUTINE.md`.
+	Jobs,
+	/// paulgsc/some-ui `packages/ui/topik/ROUTINE.md`.
+	Reflections,
 }
 
-/// `subject`'s newest run records from the jobs routine (`run-jobs-*` in
-/// the `run` folder: what each morning run found and added, a stopped one
-/// included), newest first, at most `limit`.
+impl Routine {
+	/// Every member. One left out has its records counted as no routine's.
+	pub const ALL: [Self; 2] = [Self::Jobs, Self::Reflections];
+
+	/// As its records say it (`"routine": "<name>"`).
+	#[must_use]
+	pub const fn name(self) -> &'static str {
+		match self {
+			Self::Jobs => "jobs",
+			Self::Reflections => "reflections",
+		}
+	}
+
+	/// The routine of that very name, if home knows it.
+	#[must_use]
+	pub fn named(name: &str) -> Option<Self> {
+		Self::ALL.into_iter().find(|routine| routine.name() == name)
+	}
+
+	/// Whose run record `file` is, by its name, or `None` for a routine home
+	/// does not know.
+	#[must_use]
+	pub fn of_run(file: &str) -> Option<Self> {
+		Self::ALL.into_iter().find(|routine| file.starts_with(&routine.run_prefix()))
+	}
+
+	/// How each of its run records' names starts. The `-` after the name ends
+	/// it, so no routine's prefix is the start of another's.
+	fn run_prefix(self) -> String {
+		String::from("run-") + self.name() + "-"
+	}
+}
+
+/// `subject`'s newest run records from `routine` (what each run found and
+/// added, a stopped one included), newest first, at most `limit`.
+///
+/// Only that routine's, by [`Routine::of_run`]'s rule, so no routine's runs,
+/// known or not, crowd out another's or pass for them.
 ///
 /// # Errors
 /// Any `sqlx` failure.
-pub async fn jobs_runs(conn: &mut SqliteConnection, subject: &str, limit: i64) -> Result<Vec<RoutineFile>, MailboxError> {
+pub async fn runs(conn: &mut SqliteConnection, subject: &str, routine: Routine, limit: i64) -> Result<Vec<RoutineFile>, MailboxError> {
+	let prefix = routine.run_prefix();
 	let runs = sqlx::query_as!(
 		RoutineFile,
 		"SELECT folder, name, body FROM mailbox_item
-		 WHERE subject_id = ?1 AND folder = 'run' AND name LIKE 'run-jobs-%'
+		 WHERE subject_id = ?1 AND folder = ?2 AND substr(name, 1, length(?3)) = ?3
 		 ORDER BY seq DESC
-		 LIMIT ?2",
+		 LIMIT ?4",
 		subject,
+		RUN,
+		prefix,
 		limit
 	)
 	.fetch_all(&mut *conn)
@@ -2501,10 +2535,70 @@ mod tests {
 		next_leetype_log_number, next_transcript_number, pending_outgoing, record_handed, refuse_leetype_log, set_aside_from_routines, unfiled_leetype_logs, unfiled_transcripts,
 		Answer, ArchiveIn, Change, ItemIn, MailboxError, BRIEF, LEETYPE,
 	};
-	use super::{jobs_as_of, jobs_inputs, reflections_as_of, reflections_inputs};
+	use super::{jobs_as_of, jobs_inputs, reflections_as_of, reflections_inputs, runs, Routine, RUN};
 	use sqlx::{sqlite::SqlitePoolOptions, SqlitePool};
 
 	static MIGRATOR: sqlx::migrate::Migrator = sqlx::migrate!("../../../migrations");
+
+	#[test]
+	fn a_run_record_is_its_own_routines_or_no_ones() {
+		for routine in Routine::ALL {
+			assert_eq!(Routine::named(routine.name()), Some(routine));
+			assert_eq!(Routine::of_run(&(String::from("run-") + routine.name() + "-20261228T150000Z.json")), Some(routine));
+		}
+		for file in [
+			"run-chores-20261228T150000Z.json",
+			"run-jobsmail-20261228T150000Z.json",
+			"run-job-20261228T150000Z.json",
+			"run-jobs.json",
+			"xrun-jobs-20261228T150000Z.json",
+			"run-20261228T150000Z.json",
+			"",
+		] {
+			assert_eq!(Routine::of_run(file), None, "{file}");
+		}
+		for name in ["chores", "jobsmail", "job", "Jobs", ""] {
+			assert_eq!(Routine::named(name), None, "{name}");
+		}
+	}
+
+	/// Each routine's runs are read alone, newest first, and [`runs`] and
+	/// [`Routine::of_run`] say the same of every name held.
+	#[tokio::test]
+	async fn a_routines_runs_are_its_own_and_no_unknown_ones() {
+		let pool = pool().await;
+		let mut conn = pool.acquire().await.unwrap();
+		let held = [
+			(A, RUN, "run-jobs-1.json"),
+			(A, RUN, "run-reflections-2.json"),
+			(A, RUN, "run-chores-3.json"),
+			(A, RUN, "run-jobsmail-4.json"),
+			(A, RUN, "run-jobs-5.json"),
+			(A, RUN, "run-jobs-6.json"),
+			(B, RUN, "run-jobs-7.json"),
+			(A, BRIEF, "run-jobs-8.json"),
+			(A, RUN, "run-chores-9.json"),
+		];
+		for (seq, (subject, folder, name)) in (1..).zip(held) {
+			let item = ItemIn {
+				folder,
+				name,
+				seq,
+				sha256: "s",
+				body: b"{}",
+			};
+			assert_eq!(keep_item(&mut conn, subject, item, "now").await.unwrap(), Change::Added);
+		}
+		let mut read = Vec::new();
+		for routine in Routine::ALL {
+			let names: Vec<String> = runs(&mut conn, A, routine, 9).await.unwrap().into_iter().map(|run| run.name).collect();
+			assert!(names.iter().all(|name| Routine::of_run(name) == Some(routine)), "{names:?}");
+			read.push(names);
+		}
+		assert_eq!(read, [vec!["run-jobs-6.json", "run-jobs-5.json", "run-jobs-1.json"], vec!["run-reflections-2.json"]]);
+		let newest = runs(&mut conn, A, Routine::Jobs, 1).await.unwrap();
+		assert_eq!((newest.len(), newest[0].name.as_str()), (1, "run-jobs-6.json"));
+	}
 
 	/// `BLANK` is Unicode `White_Space`, every code point of it and no other,
 	/// so the filer's `trim_matches(BLANK)` is `str::trim`, and

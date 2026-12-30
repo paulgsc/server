@@ -1096,7 +1096,9 @@ nowhere is marked as such and belongs to review.
       briefs and prep plans, the latter in the order they arrived after the
       one the phone last got, from the first without one), `GET /jobs/runs` (the jobs routine's
       `run-jobs-*` records in `run`), `GET /routine/files` (`scene`,
-      `drama` and the other `run` records) and `GET /leetype/session-files`
+      `drama` and the reflections routine's `run-reflections-*` records in
+      `run`; a run record of a routine home does not know is kept, served by
+      no route and counted once, `mailbox_repo::Routine`) and `GET /leetype/session-files`
       and `GET /leetype/session-files/:name` (`leetype`, invariant 27), and
       `GET /rust-weeks/:id/replies` (`brief`'s answers to the caller's
       `reading` asks, invariant 31), each for its own subject, and by

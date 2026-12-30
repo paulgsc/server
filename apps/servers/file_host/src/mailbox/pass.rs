@@ -1608,7 +1608,11 @@ async fn keep(db: &SqlitePool, deletion: &DeletionLock, subject: &str, item: Ite
 	// one the phone could never be shown is heard of here (RR40).
 	let names_answer = in_brief && item.name.starts_with(drama_prompt_repo::ANSWER_PREFIX);
 	let answer_reads = names_answer && drama_prompt_repo::read_answer(item.name, item.body).is_some();
-	// Named as one of those, and not reading as it: kept as a plain brief,
+	// A run record is read only as its own routine's, by its name, so one of
+	// a routine home does not know is served to no one.
+	let unknown_run = item.folder == Folder::Run.as_str() && mailbox_repo::Routine::of_run(item.name).is_none();
+	// Named as one of those, and not reading as it, or a run of no routine
+	// home knows: kept as a plain file,
 	// counted once, when it is first kept (#1175).
 	let unread = [
 		(names_listed && listed.is_none(), "a Drive takes list"),
@@ -1616,6 +1620,7 @@ async fn keep(db: &SqlitePool, deletion: &DeletionLock, subject: &str, item: Ite
 		(names_interview && !interview_reads, "a mock interview's week"),
 		(names_picked && picked.is_none(), "a pickup's answer"),
 		(names_answer && !answer_reads, "the answer to a Rust Rounds ask"),
+		(unknown_run, "a run of a routine home knows"),
 	]
 	.into_iter()
 	.find_map(|(unread, what)| unread.then_some(what));
@@ -2283,6 +2288,8 @@ mod tests {
 		picked: Mutex<Vec<(i64, String, String, String)>>,
 		/// The `outcome` folder's files, as `items`.
 		outcomes: Mutex<Vec<(i64, String, String, String)>>,
+		/// The `run` folder's files, as `items`.
+		runs: Mutex<Vec<(i64, String, String, String)>>,
 		bodies: Mutex<HashMap<String, String>>,
 		listing_fails: Mutex<bool>,
 		gets: Mutex<Vec<String>>,
@@ -2314,6 +2321,12 @@ mod tests {
 		fn add_picked(&self, seq: i64, name: &str, body: &str) {
 			let sha = hex::encode(Sha256::digest(body.as_bytes()));
 			self.picked.lock().unwrap().push((seq, name.to_owned(), body.to_owned(), sha));
+			self.bodies.lock().unwrap().insert(name.to_owned(), body.to_owned());
+		}
+
+		fn add_run(&self, seq: i64, name: &str, body: &str) {
+			let sha = hex::encode(Sha256::digest(body.as_bytes()));
+			self.runs.lock().unwrap().push((seq, name.to_owned(), body.to_owned(), sha));
 			self.bodies.lock().unwrap().insert(name.to_owned(), body.to_owned());
 		}
 
@@ -2380,16 +2393,14 @@ mod tests {
 				return Ok(answer(status, body));
 			}
 			assert_eq!(request.method, Method::Get, "and reads nothing but the folders home reads");
-			if ["/v1/scene/items?", "/v1/drama/items?", "/v1/run/items?", "/v1/leetype/items?"]
-				.iter()
-				.any(|read| path.starts_with(read))
-			{
+			if ["/v1/scene/items?", "/v1/drama/items?", "/v1/leetype/items?"].iter().any(|read| path.starts_with(read)) {
 				return Ok(answer(200, r#"{"items":[]}"#));
 			}
 			let listing = path
 				.strip_prefix("/v1/brief/items?")
 				.map(|query| (query, &self.items))
 				.or_else(|| path.strip_prefix("/v1/picked/items?").map(|query| (query, &self.picked)))
+				.or_else(|| path.strip_prefix("/v1/run/items?").map(|query| (query, &self.runs)))
 				.or_else(|| path.strip_prefix("/v1/outcome/items?").map(|query| (query, &self.outcomes)));
 			if let Some((query, items)) = listing {
 				if *self.listing_fails.lock().unwrap() {
@@ -2415,6 +2426,7 @@ mod tests {
 			let name = path
 				.strip_prefix("/v1/brief/items/")
 				.or_else(|| path.strip_prefix("/v1/picked/items/"))
+				.or_else(|| path.strip_prefix("/v1/run/items/"))
 				.or_else(|| path.strip_prefix("/v1/outcome/items/"))
 				.unwrap()
 				.to_owned();
@@ -2865,6 +2877,30 @@ mod tests {
 		fake.add(12, "digest-2026-10-24.json", "not json");
 		assert_eq!(pass_at(&pool, &fake, "2026-10-23T15:45:00.000Z").await.unwrap().open_incoming, 1);
 		assert_eq!(open_level(&snapshotter, "read_incoming"), Some(1.0), "and never counted again");
+	}
+
+	/// A run record of a routine home does not know is kept, as every file is,
+	/// and counted once, never guessed to be another routine's. The log names
+	/// neither the file nor the routine.
+	#[tokio::test]
+	async fn a_run_of_a_routine_home_does_not_know_is_kept_and_counted_once() {
+		let (captured, _capture) = crate::privacy::capture_where(|meta| *meta.level() == tracing::Level::ERROR);
+		let recorder = metrics_util::debugging::DebuggingRecorder::new();
+		let snapshotter = recorder.snapshotter();
+		let _recorder = metrics::set_default_local_recorder(&recorder);
+		let (pool, fake) = (pool().await, Fake::default());
+		let names = ["jobs", "reflections", "chores"].map(|routine| String::from("run-") + routine + "-20261023T145207Z.json");
+		for (seq, name) in (1..).zip(&names) {
+			fake.add_run(seq, name, r#"{"schema":"some-ui.routine-run/1"}"#);
+		}
+		let outcome = pass(&pool, &fake).await.unwrap();
+		assert_eq!((outcome.kept, outcome.refused), (3, vec![]), "each is kept");
+		pass_at(&pool, &fake, "2026-10-23T15:15:00.000Z").await.unwrap();
+		assert_eq!(failures(&snapshotter), [(String::from("read_body"), 1)], "the unknown one alone, once");
+		let lines = captured.lines();
+		let cause = "cause=run: kept as a plain file, as it does not read as a run of a routine home knows";
+		assert_eq!(lines.iter().filter(|line| *line == cause).count(), 1, "{lines:#?}");
+		assert!(!lines.iter().any(|line| line.contains("chores")), "never the file's name: {lines:#?}");
 	}
 
 	/// #1201: a refused file passed in the same pass by a newer one kept was
