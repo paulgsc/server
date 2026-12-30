@@ -68,12 +68,13 @@ pub enum Folder {
 	/// came of one, `outcome-<id>.json` (`some-ui.job-outcome/1`), and a reply
 	/// waiting on the owner that matches no application, `waiting-<id>.json`
 	/// (`some-ui.job-waiting/1`), how a next step the owner left owed
-	/// settled, `step-<outcomeId>.json` (`some-ui.job-step/1`), and what a
+	/// settled, `step-<outcomeId>.json` (`some-ui.job-step/1`), what a
 	/// message says of an appointment, `booking-<outcomeId>-<message>.json`
-	/// (`some-ui.job-booking/1`). Read by `file_host`, which records each as
-	/// the Jobs record's `applied`, `outcome`, `mail-waiting`, `step-settled`
-	/// or `step-booking` event. Named for the
-	/// outcomes it held first.
+	/// (`some-ui.job-booking/1`), and that an application goes on,
+	/// `going-on-<id>.json` (`some-ui.job-going-on/1`). Read by `file_host`,
+	/// which records each as the Jobs record's `applied`, `outcome`,
+	/// `mail-waiting`, `step-settled`, `step-booking` or `going-on` event.
+	/// Named for the outcomes it held first.
 	Outcome,
 	/// Which choice of a Quickfire set's cards is right (paulgsc/some-ui#4472),
 	/// put by the routine and read by it. `file_host` never reads one: it

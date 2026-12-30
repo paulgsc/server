@@ -1559,14 +1559,22 @@ pub const STEP_SCHEMA: &str = "some-ui.job-step/1";
 /// message, recorded as it is kept, and never waits: never an outcome.
 pub const BOOKING_SCHEMA: &str = "some-ui.job-booking/1";
 
+/// The schema of news that an application goes on, asking nothing.
+///
+/// Put to the same folder by the mail pass (paulgsc/some-ui#4607), recorded
+/// as it is kept, and never waits: never an outcome, though it names its
+/// application as one does.
+pub const GOING_ON_SCHEMA: &str = "some-ui.job-going-on/1";
+
 /// The oldest `limit` held outcomes the mailbox poller can record now, of
 /// every posting, or of the one `fingerprint` names.
 ///
 /// Those `subject` holds in `outcome`, but an application
-/// ([`APPLICATION_SCHEMA`]), that the Jobs record holds no event under the id of, and whose posting
-/// it now holds an application for (a `taken` event with the same
-/// fingerprint, or an `applied` one the routine read in mail). One kept
-/// before its application reached home waits here until it does.
+/// ([`APPLICATION_SCHEMA`]) or news that one goes on ([`GOING_ON_SCHEMA`]),
+/// that the Jobs record holds no event under the id of, and whose posting it
+/// now holds an application for (a `taken` event with the same fingerprint, or
+/// an `applied` one the routine read in mail). One kept before its application
+/// reached home waits here until it does.
 ///
 /// # Errors
 /// Any `sqlx` failure.
@@ -1587,7 +1595,7 @@ pub async fn waiting_outcomes(conn: &mut SqliteConnection, subject: &str, finger
 		   )
 		   SELECT name AS "name!: String", body AS "body!: Vec<u8>"
 		   FROM read
-		   WHERE id IS NOT NULL AND schema IS NOT ?4
+		   WHERE id IS NOT NULL AND schema IS NOT ?4 AND schema IS NOT ?5
 		     AND (?3 IS NULL OR fingerprint = ?3)
 		     AND NOT EXISTS (SELECT 1 FROM jobs_event
 		       WHERE subject_id = ?1 AND event_id = read.id)
@@ -1599,7 +1607,8 @@ pub async fn waiting_outcomes(conn: &mut SqliteConnection, subject: &str, finger
 		subject,
 		limit,
 		fingerprint,
-		APPLICATION_SCHEMA
+		APPLICATION_SCHEMA,
+		GOING_ON_SCHEMA
 	)
 	.fetch_all(&mut *conn)
 	.await?;
@@ -1610,8 +1619,9 @@ pub async fn waiting_outcomes(conn: &mut SqliteConnection, subject: &str, finger
 ///
 /// Those it holds in `outcome` that the Jobs record holds no event under the
 /// id of, whether waiting on their application or on a pass to record them.
-/// An application, a waiting reply, a step settled or a booking is never one: each is
-/// recorded as it is kept, or kept and never recorded.
+/// An application, a waiting reply, a step settled, a booking or news that an
+/// application goes on is never one: each is recorded as it is kept, or kept
+/// and never recorded.
 ///
 /// # Errors
 /// Any `sqlx` failure.
@@ -1627,6 +1637,8 @@ pub async fn outcomes_unrecorded(conn: &mut SqliteConnection, subject: &str) -> 
 		       THEN json_extract(CAST(mailbox_item.body AS TEXT), '$.schema') END) IS NOT ?4
 		     AND (CASE WHEN json_valid(CAST(mailbox_item.body AS TEXT))
 		       THEN json_extract(CAST(mailbox_item.body AS TEXT), '$.schema') END) IS NOT ?5
+		     AND (CASE WHEN json_valid(CAST(mailbox_item.body AS TEXT))
+		       THEN json_extract(CAST(mailbox_item.body AS TEXT), '$.schema') END) IS NOT ?6
 		     AND NOT EXISTS (SELECT 1 FROM jobs_event
 		       WHERE jobs_event.subject_id = ?1
 		         AND jobs_event.event_id = CASE WHEN json_valid(CAST(mailbox_item.body AS TEXT))
@@ -1635,7 +1647,8 @@ pub async fn outcomes_unrecorded(conn: &mut SqliteConnection, subject: &str) -> 
 		APPLICATION_SCHEMA,
 		WAITING_SCHEMA,
 		STEP_SCHEMA,
-		BOOKING_SCHEMA
+		BOOKING_SCHEMA,
+		GOING_ON_SCHEMA
 	)
 	.fetch_one(&mut *conn)
 	.await?;
