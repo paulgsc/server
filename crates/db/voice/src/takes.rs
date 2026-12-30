@@ -424,6 +424,10 @@ pub struct Library {
 	pub takes: Vec<Take>,
 	/// How many takes the read's kinds, dates and `about` hold.
 	pub total: usize,
+	/// How many of the subject's notes are of kinds this build doesn't know
+	/// ([`crate::unread`]), whatever the read asks: none is among `takes` or
+	/// in `total`.
+	pub unread: u64,
 	/// With a search, how many takes it found, which may be more than it
 	/// lists; null without one.
 	pub matched: Option<usize>,
@@ -698,7 +702,15 @@ async fn chosen(conn: &mut SqliteConnection, subject: &str, ask: &Ask) -> Result
 	let rest = listed.len().saturating_sub(start);
 	let takes: Vec<Take> = listed.into_iter().skip(start).take(NEWEST).collect();
 	let next = (rest > NEWEST).then(|| takes.last().map(Cursor::of)).flatten();
-	Ok(Some(Library { takes, total, matched, by, next }))
+	let unread = crate::unread(conn, subject).await?;
+	Ok(Some(Library {
+		takes,
+		total,
+		unread,
+		matched,
+		by,
+		next,
+	}))
 }
 
 /// A take's station, when its newest move put it there and that move's
@@ -794,6 +806,34 @@ mod tests {
 		.execute(pool)
 		.await
 		.unwrap();
+	}
+
+	/// The notes of a kind this build doesn't know are counted the same
+	/// whatever is asked: a kind, a time, a subject, words, or a later page.
+	#[tokio::test]
+	async fn every_read_says_how_many_notes_it_cannot_read() {
+		let pool = pool().await;
+		note(&pool, A, "take", "studio", "ep04:s1:1", "2026-11-02T00:00:00.000Z").await;
+		for id in ["n1", "n2"] {
+			note(&pool, A, id, "of-a-new-kind", "x", "2026-11-03T00:00:00.000Z").await;
+		}
+		let mut conn = pool.acquire().await.unwrap();
+		for asked in [
+			&[][..],
+			&[("kind", "all")][..],
+			&[("kind", "studio"), ("sort", "oldest")][..],
+			&[("kind", "all"), ("from", "2026-12-01T00:00:00Z")][..],
+			&[("kind", "all"), ("to", "2026-11-01T00:00:00Z")][..],
+			&[("about", "studio:ep04")][..],
+			&[("q", "brand")][..],
+			&[("kind", "all"), ("after", "2026-11-02T00:00:00.000Z|2026-11-01T00:00:00.000Z|take")][..],
+		] {
+			let pairs: Vec<(String, String)> = asked.iter().map(|(key, value)| ((*key).to_owned(), (*value).to_owned())).collect();
+			let ask = Ask::parse(&pairs).unwrap();
+			let read = library(&mut conn, A, Some(KEYS), NOW, &ask).await.unwrap().unwrap();
+			assert_eq!(read.unread, 2, "{asked:?}");
+			assert!(read.takes.iter().all(|take| take.id == "take"), "{asked:?}");
+		}
 	}
 
 	/// Stores a hearing of `subject`'s note `id` by `model`, ending at `at`:

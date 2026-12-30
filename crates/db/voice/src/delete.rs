@@ -16,7 +16,8 @@
 //!   note), as for the kinds below. A Rust Rounds or interview take deleted
 //!   so withdraws its week's essay video only if the essay plays it rather
 //!   than calling it a silence (`file_host`'s `rust_essays`,
-//!   paulgsc/server#912).
+//!   paulgsc/server#912). Never one of a kind this build doesn't know
+//!   ([`Kept::Unread`], after a rollback), heard or not.
 //! - **Otherwise two kinds of note can be deleted:** a Studio take
 //!   ([`Deletable::StudioTake`]): a `studio` note whose `ref` names a take
 //!   (`<project>:<shot>:<take>`) and that no idea's answer names; and an
@@ -150,6 +151,9 @@ pub enum Kept {
 	SwitchedOff,
 	/// Its kind is kept for good: it is the work, or nothing does its job.
 	ForGood,
+	/// Its kind is one this build doesn't know (after a rollback), so what
+	/// deleting it would lose can't be judged here.
+	Unread,
 }
 
 /// What a delete did.
@@ -406,6 +410,9 @@ pub async fn delete(conn: &mut SqliteConnection, subject: &str, note_id: &str, o
 	if let Some(receipt) = receipt(conn, subject, note_id).await? {
 		return Ok(Deleted::Gone(receipt));
 	}
+	if Of::named(&note.of_kind).is_none() {
+		return Ok(Deleted::Kept(Kept::Unread));
+	}
 	let answers = sqlx::query_scalar!(
 		r#"SELECT EXISTS (SELECT 1 FROM idea_answer WHERE subject_id = ?1 AND note_id = ?2) AS "answers!: bool""#,
 		subject,
@@ -510,6 +517,9 @@ pub async fn let_go_audio(conn: &mut SqliteConnection, subject: &str, note_id: &
 	else {
 		return Ok(Deleted::NotHeld);
 	};
+	if Of::named(&note.of_kind).is_none() {
+		return Ok(Deleted::Kept(Kept::Unread));
+	}
 	if !on.contains(&Deletable::InterviewRetake) {
 		return Ok(Deleted::Kept(Kept::SwitchedOff));
 	}
@@ -770,6 +780,27 @@ mod tests {
 		.execute(pool)
 		.await
 		.unwrap();
+	}
+
+	/// After a rollback, a note of a kind this build doesn't know is never
+	/// deleted, nor its recording let go, even one home could not hear with
+	/// every switch on: nothing of it goes and no receipt is written.
+	#[tokio::test]
+	async fn a_note_of_a_kind_home_does_not_know_is_never_deleted() {
+		let pool = pool().await;
+		note(&pool, A, "newer", "of-a-new-kind").await;
+		judged(&pool, A, "newer", "failed").await;
+		assert_eq!(gone(&pool, A, "newer", SWITCHED_ON).await, Deleted::Kept(Kept::Unread));
+		let mut conn = pool.acquire().await.unwrap();
+		assert_eq!(let_go_audio(&mut conn, A, "newer", SWITCHED_ON, NOW).await.unwrap(), Deleted::Kept(Kept::Unread));
+		let held: (i64, i64, i64) = sqlx::query_as(
+			"SELECT (SELECT COUNT(*) FROM voice_note WHERE note_id = 'newer'), (SELECT COUNT(*) FROM voice_note_audio WHERE note_id = 'newer'),
+			        (SELECT COUNT(*) FROM voice_note_deletion)",
+		)
+		.fetch_one(&mut *conn)
+		.await
+		.unwrap();
+		assert_eq!(held, (1, 1, 0));
 	}
 
 	/// The owner's call on paulgsc/some-ui#3076: a note of any kind home
