@@ -968,7 +968,9 @@ pub struct Heard {
 /// (paulgsc/some-ui#2074, GWB8), and a soundbite, a grammar-lens take or a
 /// `LeetType` spoken answer never does, since no routine reads them
 /// (paulgsc/some-ui#2180, HF5; docs/identity.md invariant 19), and neither
-/// does a spoken hunch or a day said for Clock, which home reads itself. Nor is a
+/// does a spoken hunch or a day said for Clock, which home reads itself, nor a
+/// reason said for letting an employer's ask pass (`jobs-answer`), which is the
+/// owner's alone (paulgsc/some-ui#4552). Nor is a
 /// note the owner set aside ([`set_aside_from_routines`]): it is out of what
 /// the routines read (D3, paulgsc/some-ui epic #2368), and a transcript filed
 /// before the mark stays filed. A Jobs note is the exception, filed though
@@ -3274,6 +3276,54 @@ mod tests {
 			[(String::from("n1"), String::from("small"))],
 			"only a kind a routine reads is filed"
 		);
+	}
+
+	/// paulgsc/some-ui#4552: why the owner let an ask pass stays at home. No
+	/// transcript of it is ever filed for the mailbox, whether it was heard,
+	/// silent or given up on, and whether it is kept or set aside. A Jobs note beside
+	/// it, set aside too, is the one kind a mark does not hold back.
+	#[tokio::test]
+	async fn the_words_of_a_reason_for_letting_an_ask_pass_never_leave_home() {
+		let pool = pool().await;
+		for (id, of_kind) in [
+			("kept", "jobs-answer"),
+			("silent", "jobs-answer"),
+			("failed", "jobs-answer"),
+			("aside", "jobs-answer"),
+			("pick", "jobs"),
+		] {
+			sqlx::query(
+				"INSERT INTO voice_note (subject_id, note_id, of_kind, of_ref, recorded_at, content_type, size, sha256, stored_at)
+				 VALUES (?1, ?2, ?3, 'mail-1', '2026-12-29T20:00:00.000Z', 'audio/webm', 1, 's', 'now')",
+			)
+			.bind(A)
+			.bind(id)
+			.bind(of_kind)
+			.execute(&pool)
+			.await
+			.unwrap();
+		}
+		for id in ["kept", "aside", "pick"] {
+			heard(&pool, A, (id, "small", 1), "heard", Some("I would rather not"), "2026-12-29T20:01:00.000Z").await;
+		}
+		heard(&pool, A, ("silent", "small", 1), "silent", None, "2026-12-29T20:01:00.000Z").await;
+		heard(&pool, A, ("failed", "small", 1), "failed", None, "2026-12-29T20:01:00.000Z").await;
+		sqlx::query(
+			"INSERT INTO voice_transcript_verdict (subject_id, note_id, model, attempt, rule, verdict, reasons, judged_at) VALUES (?1, 'failed', 'small', 1, 'r', 'failed', '[]', 'now')",
+		)
+		.bind(A)
+		.execute(&pool)
+		.await
+		.unwrap();
+		for id in ["aside", "pick"] {
+			sqlx::query("INSERT INTO voice_note_set_aside (subject_id, note_id, set_aside_at, stored_at) VALUES (?1, ?2, 'then', 'now')")
+				.bind(A)
+				.bind(id)
+				.execute(&pool)
+				.await
+				.unwrap();
+		}
+		assert_eq!(unfiled(&pool, A).await, [(String::from("pick"), String::from("small"))]);
 	}
 
 	/// A Studio take's transcript (paulgsc/server#552) and a Rust Rounds

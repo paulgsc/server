@@ -46,6 +46,10 @@
 //! - **A Quickfire reason is a voice note** (paulgsc/some-ui#4472), said for
 //!   [`Of::Quickfire`], its `ref` the card it is about
 //!   (`rust_round_repo::quickfire::parse_ref`), and nothing beside it.
+//! - **A spoken reason for letting an ask pass is a voice note**
+//!   (paulgsc/some-ui#4552), said for [`Of::JobsAnswer`], its `ref` the ask's
+//!   event id, and nothing beside it. No routine reads it: its transcript
+//!   stays at home (`mailbox_repo::unfiled_transcripts`).
 //! - **Per subject, and only per subject.** Every query takes the subject and
 //!   filters on it; nothing reads across subjects.
 //! - **No background writer of a note.** The one caller of [`put_note`] is
@@ -228,6 +232,12 @@ kinds! {
 	/// `2027-w02-react:q1` (`rust_round_repo::quickfire::parse_ref`), and a
 	/// card may have several.
 	Quickfire => "quickfire",
+	/// Why the owner let an employer's ask pass, said aloud
+	/// (paulgsc/some-ui#4552). Its `ref` is the ask, by its event id in the
+	/// Jobs record ([`is_ask_ref`]). A kind of its own and not
+	/// [`Of::Jobs`], whose transcripts go to the mailbox: these words are the
+	/// owner's alone, and no routine reads them.
+	JobsAnswer => "jobs-answer",
 }
 
 impl Of {
@@ -777,7 +787,7 @@ pub fn describe(id: &str, said: Said<'_>, body: &[u8]) -> Result<Note, Vec<Probl
 	if of.is_none() {
 		problems.push((
 			"of",
-			"not what a note is said for: reflection, jobs, scene, game, studio, soundbite, lens, leetype, rust-round, interview, hunch, day or quickfire",
+			"not what a note is said for: reflection, jobs, scene, game, studio, soundbite, lens, leetype, rust-round, interview, hunch, day, quickfire or jobs-answer",
 		));
 	}
 	let of_ref = said.of_ref.filter(|of_ref| is_name(of_ref, MAX_REF_CHARS));
@@ -806,6 +816,10 @@ pub fn describe(id: &str, said: Said<'_>, body: &[u8]) -> Result<Note, Vec<Probl
 		}
 		(Some(Of::Quickfire), Some(of_ref)) if rust_round_repo::quickfire::parse_ref(of_ref).is_none() => {
 			problems.push(("ref", "not the Quickfire card it is about: <set>:<card>, like 2027-w02-react:q1"));
+			None
+		}
+		(Some(Of::JobsAnswer), Some(of_ref)) if !is_ask_ref(of_ref) => {
+			problems.push(("ref", "not the ask it is about: its event's id, 1 to 64 letters, digits, '-' or '_'"));
 			None
 		}
 		(Some(Of::Game), Some(of_ref)) if !is_game_ref(of_ref) => {
@@ -1230,6 +1244,12 @@ pub async fn put_note(conn: &mut SqliteConnection, subject: &str, note: &Note, b
 	Ok(Change::Added)
 }
 
+/// Whether `of_ref` is an event's id as the Jobs record takes one
+/// (`jobs_repo`'s `is_event_id`): the ask a [`Of::JobsAnswer`] note is about.
+fn is_ask_ref(of_ref: &str) -> bool {
+	!of_ref.is_empty() && of_ref.len() <= MAX_ID_CHARS && of_ref.bytes().all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_'))
+}
+
 /// The kinds of note whose audio home gives back to the owner's paired
 /// phone, and why each:
 ///
@@ -1252,12 +1272,15 @@ pub async fn put_note(conn: &mut SqliteConnection, subject: &str, note: &Note, b
 ///   for Clock is a recording home keeps (paulgsc/some-ui#3712, CLK9).
 /// - [`Of::Quickfire`]: as every other kind, under the same ruling: a reason
 ///   said for a pick is a recording home keeps (paulgsc/some-ui#4472).
+/// - [`Of::JobsAnswer`]: as every other kind, under the same ruling: a
+///   reason said for letting an ask pass is a recording home keeps
+///   (paulgsc/some-ui#4552).
 ///
 /// So every kind is played back, and still only to the note's own subject's
 /// paired phone. The kinds are listed one by one, not taken from every
 /// [`Of`], so a kind added later is not played back until someone lists it
 /// and says why.
-pub const PLAYED_BACK: [Of; 13] = [
+pub const PLAYED_BACK: [Of; 14] = [
 	Of::Reflection,
 	Of::Jobs,
 	Of::Scene,
@@ -1271,6 +1294,7 @@ pub const PLAYED_BACK: [Of; 13] = [
 	Of::Hunch,
 	Of::Day,
 	Of::Quickfire,
+	Of::JobsAnswer,
 ];
 
 /// What home holds of a note's audio short of its bytes: its container and
@@ -2889,7 +2913,8 @@ mod tests {
 				"interview",
 				"hunch",
 				"day",
-				"quickfire"
+				"quickfire",
+				"jobs-answer"
 			]
 		);
 		for of in Of::ALL {
@@ -2910,7 +2935,8 @@ mod tests {
 				"interview",
 				"hunch",
 				"day",
-				"quickfire"
+				"quickfire",
+				"jobs-answer"
 			]
 		);
 	}
@@ -3181,6 +3207,25 @@ mod tests {
 		assert_eq!((note.of, note.of_ref.as_str()), (Of::Quickfire, "2027-w02-react:q1"));
 		for refused in ["2027-w02-react", "2027-w02-go:q1", "2027-w02-react:q13", "2027-w02-react:q1:B"] {
 			let problems = describe("w1", said_take("quickfire", refused), b"said").unwrap_err();
+			assert_eq!(problems.iter().map(|(field, _)| *field).collect::<Vec<_>>(), ["ref"], "{refused}");
+		}
+	}
+
+	/// A reason for letting an ask pass names the ask as the Jobs record does
+	/// (paulgsc/some-ui#4552): the phone's own ids, and mail's.
+	#[test]
+	fn a_reason_for_letting_an_ask_pass_names_the_ask() {
+		for ask in [
+			"mail-18c2f0a9b3d4e5f7",
+			"mail-18c2f0a9b3d4e5f7-a2",
+			"0b9c1f0e-5a3f-4c1e-9d6b-2f1d8e7a6c5b",
+			&("a_".to_owned() + &"b".repeat(62)),
+		] {
+			let note = describe("a1", said_take("jobs-answer", ask), b"said").unwrap();
+			assert_eq!((note.of, note.of_ref.as_str()), (Of::JobsAnswer, ask));
+		}
+		for refused in ["mail:1", "mail.1", &"a".repeat(65)] {
+			let problems = describe("a1", said_take("jobs-answer", refused), b"said").unwrap_err();
 			assert_eq!(problems.iter().map(|(field, _)| *field).collect::<Vec<_>>(), ["ref"], "{refused}");
 		}
 	}

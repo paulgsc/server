@@ -75,6 +75,9 @@ pub enum Detail {
 	/// A reason said for a Quickfire pick: the set and its card
 	/// (paulgsc/some-ui#4472).
 	Quickfire { set: String, card: Option<String> },
+	/// Why an employer's ask was let pass: the ask, by its event id in the
+	/// Jobs record (paulgsc/some-ui#4552).
+	JobsAnswer { ask: String },
 	/// A `LeetType` answer: the session file and its screen.
 	Leetype { file: String, screen: Option<String> },
 	/// A note said on a Rust Rounds card, a week's ticket or a pasted error.
@@ -260,6 +263,7 @@ pub fn about(of: Of, of_ref: &str, idea: Option<(String, String)>) -> About {
 		Of::Lens => plain(of.as_str(), Detail::Lens { line: of_ref.to_owned() }),
 		Of::Hunch => plain(of.as_str(), Detail::Hunch { hunch: of_ref.to_owned() }),
 		Of::Day => plain(of.as_str(), Detail::Day { day: of_ref.to_owned() }),
+		Of::JobsAnswer => plain(of.as_str(), Detail::JobsAnswer { ask: of_ref.to_owned() }),
 		Of::Game => About {
 			key: key(of.as_str(), of_ref),
 			detail: Detail::Game(Box::new(GameAbout {
@@ -715,6 +719,11 @@ mod tests {
 				card: None,
 				rung: None
 			}
+		);
+		let passed = about(Of::JobsAnswer, "mail-1-a2", None);
+		assert_eq!(
+			(passed.key.as_str(), &passed.detail),
+			("jobs-answer:mail-1-a2", &Detail::JobsAnswer { ask: "mail-1-a2".into() })
 		);
 		let reason = about(Of::Quickfire, "2027-w02-react:q1", None);
 		assert_eq!(reason.key, "quickfire:2027-w02-react", "a set's reasons are found together");
