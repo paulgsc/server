@@ -29,8 +29,8 @@ pub struct Schedule {
 
 /// Parse `ROUTINE_SCHEDULE`: `<routine> <HH:MM>[,<HH:MM>…] <IANA zone>`,
 /// separated by `;`, each routine and each of its times at most once. Empty
-/// means no routine is expected. A routine's times are more than an hour
-/// apart ([`APART`]).
+/// means no routine is expected. A routine's times are over two hours apart
+/// ([`APART`]).
 ///
 /// # Errors
 /// The first entry that does not parse, by its text: a schedule that is
@@ -53,11 +53,14 @@ pub(crate) fn parse_schedules(text: &str) -> Result<Vec<Schedule>, String> {
 	Ok(schedules)
 }
 
-/// The least two of a routine's times may be apart, round midnight too:
+/// The least two of a routine's times may be apart by the clock, round
+/// midnight too: over two hours.
+///
 /// `RoutineRunOverdue` counts a run for a time up to an hour after it
-/// started, so one run would count for two no further apart than that, and
-/// the second's never coming would go untold.
-const APART: Duration = Duration::minutes(61);
+/// started, so one run would count for two times no further apart than that,
+/// and the second's never coming would go untold. The other hour is what
+/// clocks going forward take from the two, or by which a run may start late.
+const APART: Duration = Duration::minutes(121);
 
 /// The times of the day in `text`, `<HH:MM>[,<HH:MM>…]`.
 fn times(text: &str) -> Result<Vec<NaiveTime>, String> {
@@ -75,7 +78,7 @@ fn times(text: &str) -> Result<Vec<NaiveTime>, String> {
 			gap.min(Duration::days(1) - gap) < APART
 		};
 		if times.iter().any(near) {
-			return Err(String::from("\"") + at + "\" is not over an hour from its routine's other times");
+			return Err(String::from("\"") + at + "\" is not over two hours from its routine's other times");
 		}
 		times.push(time);
 	}
@@ -237,16 +240,20 @@ mod tests {
 			("jobs 07:52, UTC", "\"\" is not HH:MM"),
 			("jobs 07:52,13:00,07:52 UTC", "\"07:52\" is said twice"),
 			("jobs 07:52, 13:00 UTC", "is not \"<routine>"),
-			("jobs 07:52,08:52 UTC", "\"08:52\" is not over an hour"),
-			("jobs 13:00,07:52,12:01 UTC", "\"12:01\" is not over an hour"),
-			("jobs 23:30,00:30 UTC", "\"00:30\" is not over an hour"),
+			("jobs 07:52,09:52 UTC", "\"09:52\" is not over two hours"),
+			("jobs 13:00,07:52,12:01 UTC", "\"12:01\" is not over two hours"),
+			("jobs 23:30,01:30 UTC", "\"01:30\" is not over two hours"),
 			("jobs 07:52 Mars/Olympus", "\"Mars/Olympus\" is not a time zone"),
 			("jobs 07:52 UTC; jobs 08:00 UTC", "jobs is scheduled twice"),
 		] {
 			assert!(parse_schedules(text).unwrap_err().contains(said), "{text}");
 		}
 		assert_eq!(parse_schedules(" ; ").unwrap(), []);
-		assert_eq!(parse_schedules("jobs 07:52,08:53 UTC; reflections 23:30,00:31 UTC").unwrap().len(), 2, "over an hour apart");
+		assert_eq!(
+			parse_schedules("jobs 07:52,09:53 UTC; reflections 23:30,01:31 UTC").unwrap().len(),
+			2,
+			"over two hours apart"
+		);
 	}
 
 	#[test]
@@ -296,6 +303,16 @@ mod tests {
 		let at_two = parse_schedules("jobs 02:30 America/Los_Angeles").unwrap().remove(0);
 		// 2027-03-14: 02:00 Pacific jumps to 03:00, 10:00Z.
 		assert_eq!(last_due(&at_two, utc("2027-03-14T12:00:00Z")), utc("2027-03-14T10:00:00Z"));
+	}
+
+	/// The closest two times may be are still over an hour apart on the day clocks
+	/// go forward, so the first's run never counts for the second.
+	#[test]
+	fn the_closest_times_are_over_an_hour_apart_as_clocks_go_forward() {
+		let close = parse_schedules("jobs 01:59,04:00 America/Los_Angeles").unwrap().remove(0);
+		let (first, second) = (last_due(&close, utc("2027-03-14T10:00:00Z")), last_due(&close, utc("2027-03-14T11:00:00Z")));
+		assert_eq!((first, second), (utc("2027-03-14T09:59:00Z"), utc("2027-03-14T11:00:00Z")));
+		assert!(second - first > chrono::Duration::hours(1));
 	}
 
 	#[test]

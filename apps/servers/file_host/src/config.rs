@@ -527,8 +527,8 @@ pub struct Config {
 
 	/// When each routine that leaves run records in the mailbox is due:
 	/// `<routine> <HH:MM>[,<HH:MM>…] <IANA zone>` entries separated by `;`, the
-	/// routine `jobs` or `reflections`, each time a day it starts, over an hour
-	/// apart. Empty expects no run. Read only with the mailbox on
+	/// routine `jobs` or `reflections`, each time a day it starts, over two
+	/// hours apart. Empty expects no run. Read only with the mailbox on
 	/// (`routine_watch`).
 	#[arg(long, env = "ROUTINE_SCHEDULE", default_value = DEFAULT_ROUTINE_SCHEDULE, help_heading = "Jobs mailbox")]
 	pub routine_schedule: String,
