@@ -919,8 +919,9 @@ pub async fn held_by_kind(conn: &mut SqliteConnection, subject: &str) -> Result<
 /// How many of `subject`'s notes home holds are of kinds this build doesn't
 /// know, as after a rollback past the build that added one.
 ///
-/// Such a note is kept as it is, recording and all: nothing here lists,
-/// describes or deletes it, and a build that knows its kind serves it again.
+/// Such a note is kept as it is, recording and all: My data and the take
+/// library leave it out, nothing here deletes it, and a build that knows its
+/// kind serves it again.
 ///
 /// # Errors
 /// Any `sqlx` failure.

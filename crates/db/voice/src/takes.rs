@@ -808,6 +808,34 @@ mod tests {
 		.unwrap();
 	}
 
+	/// The notes of a kind this build doesn't know are counted the same
+	/// whatever is asked: a kind, a time, a subject, words, or a later page.
+	#[tokio::test]
+	async fn every_read_says_how_many_notes_it_cannot_read() {
+		let pool = pool().await;
+		note(&pool, A, "take", "studio", "ep04:s1:1", "2026-11-02T00:00:00.000Z").await;
+		for id in ["n1", "n2"] {
+			note(&pool, A, id, "of-a-new-kind", "x", "2026-11-03T00:00:00.000Z").await;
+		}
+		let mut conn = pool.acquire().await.unwrap();
+		for asked in [
+			&[][..],
+			&[("kind", "all")][..],
+			&[("kind", "studio"), ("sort", "oldest")][..],
+			&[("kind", "all"), ("from", "2026-12-01T00:00:00Z")][..],
+			&[("kind", "all"), ("to", "2026-11-01T00:00:00Z")][..],
+			&[("about", "studio:ep04")][..],
+			&[("q", "brand")][..],
+			&[("kind", "all"), ("after", "2026-11-02T00:00:00.000Z|2026-11-01T00:00:00.000Z|take")][..],
+		] {
+			let pairs: Vec<(String, String)> = asked.iter().map(|(key, value)| ((*key).to_owned(), (*value).to_owned())).collect();
+			let ask = Ask::parse(&pairs).unwrap();
+			let read = library(&mut conn, A, Some(KEYS), NOW, &ask).await.unwrap().unwrap();
+			assert_eq!(read.unread, 2, "{asked:?}");
+			assert!(read.takes.iter().all(|take| take.id == "take"), "{asked:?}");
+		}
+	}
+
 	/// Stores a hearing of `subject`'s note `id` by `model`, ending at `at`:
 	/// `text` heard, or silence for `None`.
 	async fn hearing(pool: &SqlitePool, subject: &str, id: &str, model: &str, text: Option<&str>, at: &str) {

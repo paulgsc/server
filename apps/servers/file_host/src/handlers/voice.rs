@@ -2861,6 +2861,8 @@ mod tests {
 		let (status, kept) = get(&app, "/voice-notes/kept", Some(&phone)).await;
 		assert_eq!((status, &kept["unread"]), (StatusCode::OK, &json!(1)), "{kept}");
 		assert_eq!(kept["kinds"].as_array().map(Vec::len), Some(1), "{kept}");
+		let (status, kept) = get(&app, "/voice-notes/kept?of=reflection", Some(&phone)).await;
+		assert_eq!((status, &kept["unread"]), (StatusCode::OK, &json!(1)), "{kept}");
 		for (read, listed) in [("/voice-notes/takes", 0), ("/voice-notes/takes?kind=all", 1)] {
 			let (status, library) = get(&app, read, Some(&phone)).await;
 			assert_eq!((status, &library["unread"], &library["total"]), (StatusCode::OK, &json!(1), &json!(listed)), "{library}");
@@ -2874,6 +2876,7 @@ mod tests {
 		assert_eq!(status, StatusCode::CONFLICT, "{answer}");
 		let (status, answer) = remove(&app, "/voice-notes/newer", &phone).await;
 		assert_eq!(status, StatusCode::CONFLICT, "{answer}");
+		assert!(answer.to_string().contains(super::KEPT_UNREAD), "{answer}");
 		let held: Vec<u8> = sqlx::query_scalar("SELECT body FROM voice_note_audio WHERE note_id = 'newer'")
 			.fetch_one(&pool)
 			.await
