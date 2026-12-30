@@ -5015,6 +5015,26 @@ mod tests {
 		assert_eq!(pass_at(&pool, &fake, "2027-01-22T18:15:00.000Z").await.unwrap().kept, 0, "read again, it writes nothing");
 	}
 
+	/// `@some-ui/job-desk`'s `src/sample.going-on.json`, copied into
+	/// `jobs_repo`'s testdata: the file the mail check writes is the one home
+	/// records.
+	#[tokio::test]
+	async fn the_shared_sample_of_going_on_is_recorded_as_it_says() {
+		const SAMPLE: &str = include_str!("../../../../../crates/db/jobs/testdata/sample.going-on.json");
+		let (pool, fake) = (pool().await, Fake::default());
+		fake.add_outcome(1, "going-on-mail-18c2f0a9b3d4e5f9.json", SAMPLE);
+		let outcome = pass_at(&pool, &fake, "2026-12-08T18:00:00.000Z").await.unwrap();
+		assert_eq!((outcome.kept, outcome.refused), (1, vec![]));
+		let body: String = sqlx::query_scalar("SELECT CAST(body AS TEXT) FROM jobs_event").fetch_one(&pool).await.unwrap();
+		assert_eq!(
+			serde_json::from_str::<serde_json::Value>(&body).unwrap(),
+			serde_json::json!({
+				"id": "mail-18c2f0a9b3d4e5f9", "at": "2026-12-07T18:22:10Z", "type": "going-on",
+				"fingerprint": "acme|data analyst|remote", "on": "2026-12-07", "source": "mail"
+			})
+		);
+	}
+
 	/// One under the id of an outcome that still waits is kept and never
 	/// recorded, counted once, so the outcome is recorded when its application
 	/// comes, and the sweep that records it passes the news over.
