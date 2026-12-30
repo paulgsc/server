@@ -281,9 +281,9 @@ pub async fn record(conn: &mut SqliteConnection, subject: &str) -> Result<Record
 /// Those with `"source": "mail"` (the applications, the outcomes, the
 /// replies waiting on the owner, the steps settled, the bookings and the
 /// applications going on the Jobs routine read in mail), which `file_host`'s
-/// mailbox poller alone writes: the part of the record the phone did not write, so a phone that
-/// holds the rest reads only these (`GET /jobs?source=mail`,
-/// paulgsc/some-ui#3789).
+/// mailbox poller alone writes: the part of the record the phone did not
+/// write, so a phone that holds the rest reads only these
+/// (`GET /jobs?source=mail`, paulgsc/some-ui#3789).
 ///
 /// # Errors
 /// Any `sqlx` failure.
