@@ -889,7 +889,14 @@ nowhere is marked as such and belongs to review.
     the email's own facts; they reach the owner's own phones and no log. One whose values do not read is refused whole, since
     half of one would stay half for good. Home serves every one; the one
     with the latest `at` stands, of two the greater `id`, as the phone reads
-    them. Each outcome is recorded only against an
+    them. And, only as `going-on` events, also `"source": "mail"`, news that
+    an application goes on, asking nothing (paulgsc/some-ui#4607, call C3099):
+    put to the same folder as `some-ui.job-going-on/1`, `going-on-<id>.json`,
+    naming the application by its fingerprint, the day and the instant the
+    message was sent, and no word of the email. It is no outcome: it opens no
+    ask and closes none, tells no phone anything, and no index or count names
+    it by itself. It is recorded as it is kept, its application home or not,
+    and the phone shows it on that application's own page alone. Each outcome is recorded only against an
     application the record holds (a `taken` event with its fingerprint, or
     an `applied` one, `jobs_repo::applied_to`), never matched to another (one
     whose application has not reached home yet is kept and waits for it,
@@ -1087,7 +1094,9 @@ nowhere is marked as such and belongs to review.
     settled from closed sets, no words; JOBMAIL-ACT); and what a message says
     of an appointment, `some-ui.job-booking/1` (the ask's id, when the
     message was sent, and the appointment or that it is off;
-    paulgsc/some-ui#4550);
+    paulgsc/some-ui#4550); and that an application goes on,
+    `some-ui.job-going-on/1` (the posting's fingerprint, and the day and
+    instant the message was sent; paulgsc/some-ui#4607);
     paulgsc/some-ui#3789, invariant 16),
     `mailbox::pass::READS`, and puts only to
     `decisions`, `scout`, `opened`, `transcript` (what home heard in a voice
@@ -1166,8 +1175,9 @@ nowhere is marked as such and belongs to review.
       outcomes kept and waiting on its posting are read back from
       `mailbox_item` and recorded (`ITEMS_PER_PASS` of them). A reply waiting
       on the owner is read the same way and recorded as a `mail-waiting`
-      event at once, how a step settled as a `step-settled` event, and what a
-      message says of an appointment as a `step-booking` event. An outcome read
+      event at once, how a step settled as a `step-settled` event, what a
+      message says of an appointment as a `step-booking` event, and that an
+      application goes on as a `going-on` event. An outcome read
       in mail is read the same way: it is recorded in `jobs_event` as an
       `outcome` event with `"source": "mail"` when the record holds its
       application. Otherwise it waits, kept, until an application read in

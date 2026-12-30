@@ -493,6 +493,21 @@ pub enum Event {
 		appointment: Option<Appointment>,
 		source: Source,
 	},
+	/// News the Jobs routine read in the owner's mail that an application goes
+	/// on, asking nothing of them (paulgsc/some-ui#4607): the application, by
+	/// its fingerprint, and the day the message was sent. No outcome: it opens
+	/// no ask and closes none, no answer names it, and nothing counts it by
+	/// itself. Every one is kept; which of several to show, and none that an
+	/// outcome sent later has overtaken, is for whoever shows one to say. It
+	/// carries no word of the email. Only `file_host`'s mailbox poller writes
+	/// one.
+	GoingOn {
+		id: String,
+		at: String,
+		fingerprint: String,
+		on: String,
+		source: Source,
+	},
 	/// An outcome I said and take back, named by the phone's id for it: it
 	/// was a mistake, or it no longer stands. The outcome stays in the record.
 	#[serde(rename_all = "camelCase")]
@@ -584,6 +599,7 @@ impl Event {
 			| Self::MailWaiting { id, .. }
 			| Self::StepSettled { id, .. }
 			| Self::StepBooking { id, .. }
+			| Self::GoingOn { id, .. }
 			| Self::OutcomeWithdrawn { id, .. }
 			| Self::Answered { id, .. }
 			| Self::Disagree { id, .. }
@@ -610,6 +626,7 @@ impl Event {
 			| Self::MailWaiting { at, .. }
 			| Self::StepSettled { at, .. }
 			| Self::StepBooking { at, .. }
+			| Self::GoingOn { at, .. }
 			| Self::OutcomeWithdrawn { at, .. }
 			| Self::Answered { at, .. }
 			| Self::Disagree { at, .. }
@@ -779,8 +796,8 @@ fn untouched_ok(problems: &mut Vec<Problem>, kind: ShareKind, days: &[String]) {
 }
 
 /// Problems with what the Jobs routine read in mail and the record names by
-/// itself: an application, a reply waiting on the owner, or how a step it
-/// asked settled.
+/// itself: an application, a reply waiting on the owner, how a step it asked
+/// settled, what it says of an appointment, or that an application goes on.
 fn mail_read_ok(problems: &mut Vec<Problem>, event: &Event) {
 	match event {
 		Event::Applied {
@@ -814,6 +831,10 @@ fn mail_read_ok(problems: &mut Vec<Problem>, event: &Event) {
 			appointment,
 			..
 		} => step_booking_ok(problems, id, at, outcome_id, *says, appointment.as_ref()),
+		Event::GoingOn { fingerprint, on, .. } => {
+			fingerprint_ok(problems, fingerprint);
+			on_ok(problems, on);
+		}
 		_ => {}
 	}
 }
@@ -1081,7 +1102,7 @@ fn payload(event: &Event, problems: &mut Vec<Problem>) {
 			on_ok(problems, on);
 			note_ok(problems, "note", note);
 		}
-		Event::Applied { .. } | Event::MailWaiting { .. } | Event::StepSettled { .. } | Event::StepBooking { .. } => mail_read_ok(problems, event),
+		Event::Applied { .. } | Event::MailWaiting { .. } | Event::StepSettled { .. } | Event::StepBooking { .. } | Event::GoingOn { .. } => mail_read_ok(problems, event),
 		Event::OutcomeWithdrawn { outcome_id, .. } => {
 			if !is_event_id(outcome_id) {
 				problems.push(("outcomeId", "must be the phone's id for an outcome"));
@@ -1644,6 +1665,36 @@ mod tests {
 			let mut off = settled(json!({ "settled": "lapsed" }));
 			off[key] = value;
 			assert_eq!(fields("step-mail-1", &off), ["body"], "{key}");
+		}
+	}
+
+	/// paulgsc/some-ui#4607: that an application goes on reads and writes back
+	/// as it came, and says the application, the day and nothing more.
+	#[test]
+	fn a_going_on_says_its_application_and_its_day_alone() {
+		let event = json!({
+			"id": "mail-18f3-a2", "at": "2027-01-20T18:04:11Z", "type": "going-on",
+			"fingerprint": "acme|analyst|remote", "on": "2027-01-20", "source": "mail"
+		});
+		let read = parse_event("mail-18f3-a2", event.to_string().as_bytes()).unwrap();
+		assert!(matches!(read, Event::GoingOn { .. }));
+		assert_eq!(serde_json::to_value(&read).unwrap(), event);
+		for (key, value, field) in [
+			("fingerprint", json!("acme"), "fingerprint"),
+			("on", json!("2027-02-30"), "on"),
+			("source", Value::Null, "body"),
+			("note", json!("We'd like to move ahead"), "body"),
+			("company", json!("Acme"), "body"),
+			("event", json!("reply"), "body"),
+		] {
+			let mut off = event.clone();
+			off[key] = value;
+			assert_eq!(fields("mail-18f3-a2", &off), [field], "{key}");
+		}
+		for key in ["fingerprint", "on", "source"] {
+			let mut off = event.clone();
+			off.as_object_mut().unwrap().remove(key).unwrap();
+			assert_eq!(fields("mail-18f3-a2", &off), ["body"], "without {key}");
 		}
 	}
 

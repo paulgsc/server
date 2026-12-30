@@ -68,8 +68,10 @@
 //! recorded as `step-settled` events as they are kept, one per step, and what
 //! each message says of an appointment an ask led to
 //! (`some-ui.job-booking/1`, paulgsc/some-ui#4550), recorded as `step-booking`
-//! events as they are kept, one per message. One message is one event but for
-//! those: a
+//! events as they are kept, one per message, and news that an application goes
+//! on, asking nothing (`some-ui.job-going-on/1`, paulgsc/some-ui#4607),
+//! recorded as a `going-on` event as it is kept. One message is one event but
+//! for the bookings: a
 //! second file of it is kept and never recorded, counted once, but for an
 //! application whose message's outcome still waits under its id, which is
 //! recorded, that outcome then never recorded and counted once.
@@ -267,6 +269,10 @@ pub const STEP_SCHEMA: &str = mailbox_repo::STEP_SCHEMA;
 /// What a message says of an appointment an ask led to is put as, in the
 /// `outcome` folder (paulgsc/some-ui#4550).
 pub const BOOKING_SCHEMA: &str = mailbox_repo::BOOKING_SCHEMA;
+
+/// What news that an application goes on, asking nothing, is put as, in the
+/// `outcome` folder (paulgsc/some-ui#4607).
+pub const GOING_ON_SCHEMA: &str = mailbox_repo::GOING_ON_SCHEMA;
 
 /// The one note an application read in mail carries (`@some-ui/job-desk`).
 const APPLIED_NOTE: &str = "Applied, by email";
@@ -1856,6 +1862,21 @@ struct MailBooking {
 	appointment: Option<jobs_repo::Appointment>,
 }
 
+/// News the Jobs routine read in the owner's mail that an application goes
+/// on, asking nothing, `some-ui.job-going-on/1` (paulgsc/some-ui
+/// `packages/job-desk`): the Jobs record's `going-on` event, under its id,
+/// with the schema it was put as. It says no word of the email.
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct MailGoingOn {
+	schema: String,
+	id: String,
+	fingerprint: String,
+	on: String,
+	/// When the message was sent: the event's `at`.
+	sent: String,
+}
+
 /// A field that is left out when it does not apply: present, it holds a
 /// value, never `null`.
 fn present<'de, D: serde::Deserializer<'de>, T: serde::Deserialize<'de>>(deserializer: D) -> Result<Option<T>, D::Error> {
@@ -1899,6 +1920,9 @@ enum MailRead {
 	/// What a message says of an appointment: the record's `step-booking`
 	/// event, recorded as it is kept.
 	Booking(ToRecord),
+	/// That an application goes on: the record's `going-on` event, recorded
+	/// as it is kept.
+	GoingOn(ToRecord),
 }
 
 /// `item` as what the mail pass read, if it reads as an application under
@@ -1916,6 +1940,33 @@ fn mail_read(name: &str, bytes: &[u8], now: &str) -> Option<MailRead> {
 		.or_else(|| mail_waiting(name, bytes).map(MailRead::Waiting))
 		.or_else(|| mail_step(name, bytes, now).map(MailRead::Step))
 		.or_else(|| mail_booking(name, bytes).map(MailRead::Booking))
+		.or_else(|| mail_going_on(name, bytes).map(MailRead::GoingOn))
+}
+
+/// `item` as the Jobs record's `going-on` event, if it reads as one under
+/// its own name and holds every rule the record holds.
+fn mail_going_on(name: &str, bytes: &[u8]) -> Option<ToRecord> {
+	let Ok(file) = serde_json::from_slice::<MailGoingOn>(bytes) else {
+		return None;
+	};
+	let named = String::from("going-on-") + &file.id + ".json";
+	if file.schema != GOING_ON_SCHEMA || named != name || !is_sent(&file.sent) || !sent_on(&file.sent, &file.on) {
+		return None;
+	}
+	let body = serde_json::json!({
+		"id": &file.id,
+		"at": file.sent,
+		"type": "going-on",
+		"fingerprint": &file.fingerprint,
+		"on": file.on,
+		"source": jobs_repo::Source::Mail,
+	});
+	let body = body.to_string().into_bytes();
+	jobs_repo::parse_event(&file.id, &body).is_ok().then_some(ToRecord {
+		id: file.id,
+		fingerprint: file.fingerprint,
+		body,
+	})
 }
 
 /// `item` as the Jobs record's `step-booking` event, if it reads as one
@@ -2098,9 +2149,12 @@ fn is_sent(text: &str) -> bool {
 /// answer (paulgsc/some-ui#3789): an application as the record's `applied`
 /// event, what came of one as its `outcome` event, a reply that waits on
 /// the owner but matches no application as its `mail-waiting` event, how a
-/// step the owner left owed settled as its `step-settled` event, and what a
-/// message says of an appointment as its `step-booking` event, each of the
-/// last three waiting on nothing.
+/// step the owner left owed settled as its `step-settled` event, what a
+/// message says of an appointment as its `step-booking` event, and that an
+/// application goes on as its `going-on` event, each of the last four waiting
+/// on nothing. The last names its application, but is recorded whether or not
+/// the record holds that yet: the routine matched it, and the phone shows it
+/// on the application's own page alone.
 ///
 /// Refused, and neither kept nor recorded, as a broken file is: one that
 /// reads as none of them under its own name (`not_an_outcome`, the folder's
@@ -2122,8 +2176,8 @@ fn is_sent(text: &str) -> bool {
 /// reached home since, on the first pass of a later process.
 ///
 /// A second file of a message whose outcome was kept first and still waits
-/// under its id: a waiting reply is kept and not recorded, so the outcome
-/// keeps waiting; an application is recorded, since the outcome may wait on
+/// under its id: a waiting reply, or news that the application goes on, is
+/// kept and not recorded, so the outcome keeps waiting; an application is recorded, since the outcome may wait on
 /// it alone, and that outcome is then never recorded. Each is counted once.
 ///
 /// Idempotent on the event's id: the record takes the same event again as
@@ -2140,18 +2194,19 @@ async fn keep_mail_read(db: &SqlitePool, deletion: &DeletionLock, subject: &str,
 		return Ok(Recorded::Kept(change));
 	}
 	// A second file of one message whose outcome was kept first and waits
-	// under this id, which the record does not hold yet. A waiting reply is
-	// kept and not recorded: the outcome keeps waiting. An application is
+	// under this id, which the record does not hold yet. A waiting reply, or
+	// news that the application goes on, is kept and not recorded: the
+	// outcome keeps waiting. An application is
 	// recorded, since the outcome may wait on it alone, and the outcome under
 	// its id is then never recorded, counted once below.
-	let shadowed = matches!(read, MailRead::Application(_) | MailRead::Waiting(_)) && held_outcome_of(&mut tx, subject, &read).await?;
-	if shadowed && matches!(read, MailRead::Waiting(_)) {
+	let shadowed = matches!(read, MailRead::Application(_) | MailRead::Waiting(_) | MailRead::GoingOn(_)) && held_outcome_of(&mut tx, subject, &read).await?;
+	if shadowed && !matches!(read, MailRead::Application(_)) {
 		tx.commit().await?;
 		return Ok(Recorded::Unrecorded(change, SECOND_FILE));
 	}
 	let (event, application) = match read {
 		MailRead::Application(application) => (application, true),
-		MailRead::Waiting(event) | MailRead::Step(event) | MailRead::Booking(event) => (event, false),
+		MailRead::Waiting(event) | MailRead::Step(event) | MailRead::Booking(event) | MailRead::GoingOn(event) => (event, false),
 		MailRead::Outcome(outcome) => {
 			if !jobs_repo::applied_to(&mut tx, subject, &outcome.fingerprint).await? {
 				if jobs_repo::holds(&mut tx, subject, &outcome.id).await? {
@@ -2203,7 +2258,7 @@ const SHADOWED: &str = "an outcome kept to wait is never recorded: an applicatio
 /// still waiting: one the mail pass read first, under the same id, which the
 /// record holds no event under yet.
 async fn held_outcome_of(tx: &mut sqlx::SqliteConnection, subject: &str, read: &MailRead) -> Result<bool, mailbox_repo::MailboxError> {
-	let (MailRead::Application(file) | MailRead::Outcome(file) | MailRead::Waiting(file) | MailRead::Step(file) | MailRead::Booking(file)) = read;
+	let (MailRead::Application(file) | MailRead::Outcome(file) | MailRead::Waiting(file) | MailRead::Step(file) | MailRead::Booking(file) | MailRead::GoingOn(file)) = read;
 	let name = String::from("outcome-") + &file.id + ".json";
 	let held = mailbox_repo::held_sha256(tx, subject, Folder::Outcome.as_str(), &name).await?.is_some();
 	Ok(held && !jobs_repo::holds(tx, subject, &file.id).await?)
@@ -4913,6 +4968,103 @@ mod tests {
 		let again = pass_at(&pool, &fake, "2026-12-14T18:00:00.000Z").await.unwrap();
 		assert_eq!(again.kept, 0);
 		assert_eq!(steps_settled(&pool).await.len(), 4);
+	}
+
+	fn going_on(id: &str, fingerprint: &str, sent: &str, on: &str) -> (String, serde_json::Value) {
+		let file = serde_json::json!({ "schema": "some-ui.job-going-on/1", "id": id, "fingerprint": fingerprint, "on": on, "sent": sent });
+		(String::from("going-on-") + id + ".json", file)
+	}
+
+	/// paulgsc/some-ui#4607: news that an application goes on is kept and
+	/// recorded at once as an event of its own, whether or not its application
+	/// is home yet, and each of two. It is no outcome: none waits because of
+	/// it, none is recorded by it, and nothing counts it.
+	#[tokio::test]
+	async fn news_that_an_application_goes_on_is_recorded_at_once_and_is_no_outcome() {
+		let (pool, fake) = (pool().await, Fake::default());
+		for (seq, id, sent, on) in [
+			(1, "mail-70", "2027-01-20T18:04:11Z", "2027-01-20"),
+			// Seven in the evening of the 21st, the owner's day.
+			(2, "mail-71-a2", "2027-01-22T03:00:00Z", "2027-01-21"),
+		] {
+			let (name, file) = going_on(id, APPLIED, sent, on);
+			fake.add_outcome(seq, &name, &file.to_string());
+		}
+		let (name, body) = mail_outcome("mail-72", APPLIED, "screen");
+		fake.add_outcome(3, &name, &body);
+		let outcome = pass_at(&pool, &fake, "2027-01-22T18:00:00.000Z").await.unwrap();
+		assert_eq!((outcome.refused.len(), outcome.kept, outcome.kept_to_say()), (0, 3, 0));
+		let mut conn = pool.acquire().await.unwrap();
+		let served: Vec<serde_json::Value> = jobs_repo::from_mail(&mut conn, OWNER)
+			.await
+			.unwrap()
+			.events
+			.iter()
+			.map(|event| serde_json::to_value(event).unwrap())
+			.collect();
+		assert_eq!(
+			served,
+			[
+				serde_json::json!({ "id": "mail-70", "at": "2027-01-20T18:04:11Z", "type": "going-on", "fingerprint": APPLIED, "on": "2027-01-20", "source": "mail" }),
+				serde_json::json!({ "id": "mail-71-a2", "at": "2027-01-22T03:00:00Z", "type": "going-on", "fingerprint": APPLIED, "on": "2027-01-21", "source": "mail" }),
+			],
+			"and the outcome still waits on its application"
+		);
+		assert_eq!(mailbox_repo::outcomes_unrecorded(&mut conn, OWNER).await.unwrap(), 1, "the outcome alone");
+		drop(conn);
+		assert_eq!(pass_at(&pool, &fake, "2027-01-22T18:15:00.000Z").await.unwrap().kept, 0, "read again, it writes nothing");
+	}
+
+	/// One under the id of an outcome that still waits is kept and never
+	/// recorded, counted once, so the outcome is recorded when its application
+	/// comes, and the sweep that records it passes the news over.
+	#[tokio::test]
+	async fn news_under_a_waiting_outcomes_id_leaves_the_outcome_waiting() {
+		let recorder = metrics_util::debugging::DebuggingRecorder::new();
+		let snapshotter = recorder.snapshotter();
+		let _recorder = metrics::set_default_local_recorder(&recorder);
+		let (pool, fake) = (pool().await, Fake::default());
+		let (name, body) = mail_outcome("mail-73", APPLIED, "screen");
+		fake.add_outcome(1, &name, &body);
+		let (name, file) = going_on("mail-73", APPLIED, "2027-01-20T18:04:11Z", "2027-01-20");
+		fake.add_outcome(2, &name, &file.to_string());
+		pass_at(&pool, &fake, "2027-01-22T18:00:00.000Z").await.unwrap();
+		assert!(outcomes(&pool).await.is_empty());
+		taken(&pool, "e-1", APPLIED).await;
+		let restarted = Fake::default();
+		assert!(!pass_at(&pool, &restarted, "2027-01-22T18:15:00.000Z").await.unwrap().more);
+		assert_eq!(outcomes(&pool).await.len(), 1);
+		assert_eq!(failures(&snapshotter), [(String::from("read_body"), 1)], "the second file of one message, once");
+	}
+
+	/// One off the schema, in a key or a value, or not under its own name, is
+	/// refused whole, never kept.
+	#[tokio::test]
+	async fn news_that_does_not_read_is_refused_whole() {
+		let (pool, fake) = (pool().await, Fake::default());
+		let (name, good) = going_on("mail-74", APPLIED, "2027-01-20T18:04:11Z", "2027-01-20");
+		let mut off = Vec::new();
+		for (key, value) in [
+			("schema", "some-ui.job-going-on/2"),
+			("fingerprint", "acme"),
+			("on", "2027-01-21"),
+			("sent", "2027-01-20T10:04:11-08:00"),
+			("note", "We'd like to move ahead"),
+			("company", "Acme"),
+			("id", "mail-75"),
+		] {
+			let mut file = good.clone();
+			file[key] = serde_json::json!(value);
+			off.push((name.clone(), file));
+		}
+		off.push((String::from("outcome-mail-74.json"), good.clone()));
+		off.push((String::from("going-on.json"), good));
+		for (seq, (name, file)) in (1..).zip(&off) {
+			fake.add_outcome(seq, name, &file.to_string());
+			let outcome = pass_at(&pool, &fake, "2027-01-22T18:00:00.000Z").await.unwrap();
+			assert_eq!((outcome.kept, outcome.refused), (0, vec!["not_an_outcome"]), "{name}: {file}");
+			fake.outcomes.lock().unwrap().clear();
+		}
 	}
 
 	/// `@some-ui/job-desk`'s `src/sample.bookings.json`, copied into

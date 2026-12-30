@@ -31,8 +31,9 @@
 //!   with `"source": "mail"`: an application, as an `applied` event, what
 //!   came of one, as an `outcome` event, a reply that waits on the owner
 //!   but matches no application, as a `mail-waiting` event, how a next
-//!   step the owner left owed settled, as a `step-settled` event, and what a
-//!   message says of an appointment, as a `step-booking` event
+//!   step the owner left owed settled, as a `step-settled` event, what a
+//!   message says of an appointment, as a `step-booking` event, and that an
+//!   application goes on, as a `going-on` event
 //!   (docs/identity.md invariant 16, paulgsc/some-ui#3789). A `git grep -n put_event -- '*.rs'` shows no
 //!   other writer.
 
@@ -171,8 +172,8 @@ pub enum Writer {
 	/// `file_host`'s mailbox poller: an application (`applied`), an
 	/// `outcome`, a reply that waits on the owner and matches no application
 	/// (`mail-waiting`), how a next step the owner left owed settled
-	/// (`step-settled`), or what a message says of an appointment
-	/// (`step-booking`), each read in their mail by their Jobs routine,
+	/// (`step-settled`), what a message says of an appointment
+	/// (`step-booking`), or that an application goes on (`going-on`), each read in their mail by their Jobs routine,
 	/// saying so, and nothing else (docs/identity.md invariant 16).
 	Mail,
 }
@@ -183,7 +184,12 @@ impl Writer {
 		match self {
 			Self::Phone => !matches!(
 				event,
-				Event::Outcome { source: Some(_), .. } | Event::Applied { .. } | Event::MailWaiting { .. } | Event::StepSettled { .. } | Event::StepBooking { .. }
+				Event::Outcome { source: Some(_), .. }
+					| Event::Applied { .. }
+					| Event::MailWaiting { .. }
+					| Event::StepSettled { .. }
+					| Event::StepBooking { .. }
+					| Event::GoingOn { .. }
 			),
 			Self::Mail => matches!(
 				event,
@@ -192,6 +198,7 @@ impl Writer {
 					| Event::MailWaiting { source: Source::Mail, .. }
 					| Event::StepSettled { source: Source::Mail, .. }
 					| Event::StepBooking { source: Source::Mail, .. }
+					| Event::GoingOn { source: Source::Mail, .. }
 			),
 		}
 	}
@@ -795,6 +802,26 @@ mod tests {
 		assert!(matches!(phone, Err(JobsError::Invalid(problems)) if problems.iter().any(|(field, _)| *field == "source")));
 		assert_eq!(put_event(&mut conn, Writer::Mail, A, id, body.as_bytes(), NOW).await.unwrap().0, Change::Added);
 		assert_eq!(put_event(&mut conn, Writer::Phone, A, id, body.as_bytes(), NOW).await.unwrap().0, Change::Unchanged);
+	}
+
+	/// paulgsc/some-ui#4607: that an application goes on is the mail writer's
+	/// alone, and no reply an answer may name: it asks nothing. It makes no
+	/// application of its own either.
+	#[tokio::test]
+	async fn a_going_on_is_the_mail_writers_alone_and_asks_nothing() {
+		let pool = pool().await;
+		let body =
+			json!({ "id": "mail-7", "at": "2027-01-20T18:04:11Z", "type": "going-on", "fingerprint": "acme|analyst|remote", "on": "2027-01-20", "source": "mail" }).to_string();
+		let mut conn = pool.acquire().await.unwrap();
+		let phone = put_event(&mut conn, Writer::Phone, A, "mail-7", body.as_bytes(), NOW).await;
+		assert!(matches!(phone, Err(JobsError::Invalid(problems)) if problems.iter().any(|(field, _)| *field == "source")));
+		assert_eq!(put_event(&mut conn, Writer::Mail, A, "mail-7", body.as_bytes(), NOW).await.unwrap().0, Change::Added);
+		assert_eq!(put_event(&mut conn, Writer::Phone, A, "mail-7", body.as_bytes(), NOW).await.unwrap().0, Change::Unchanged);
+		let answer = json!({ "id": "a1", "at": "2027-01-21T10:00:00.000Z", "type": "answered", "outcomeId": "mail-7", "answer": "done" }).to_string();
+		let answered = put_event(&mut conn, Writer::Phone, A, "a1", answer.as_bytes(), NOW).await;
+		assert!(matches!(answered, Err(JobsError::Invalid(problems)) if problems.iter().any(|(field, _)| *field == "outcomeId")));
+		assert!(!super::applied_to(&mut conn, A, "acme|analyst|remote").await.unwrap());
+		assert_eq!(super::from_mail(&mut conn, A).await.unwrap().events.len(), 1);
 	}
 
 	/// paulgsc/some-ui#4550: home keeps every `later` and every other answer
