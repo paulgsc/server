@@ -1911,8 +1911,7 @@
   "crates/db/app_event/src/friction.rs": {
     "clippy::disallowed_methods": {
       "fn friction": {
-        "measured_days: i64::try_from(measured_days).unwrap_or(i64::MAX),": 1,
-        "said: i64::try_from(frictions.len()).unwrap_or(i64::MAX),": 1
+        "measured_days: i64::try_from(measured_days).unwrap_or(i64::MAX),": 1
       },
       "fn places": {
         "let partial = i64::try_from(rows.len()).unwrap_or(i64::MAX) > crate::WINDOW_READ;": 1
@@ -2052,9 +2051,6 @@
     "clippy::map_err_ignore": {
       "fn put_event": {
         "let text = serde_json::to_value(&event).map(|json| json.to_string()).map_err(|_| JobsError::Unreadable)?;": 1
-      },
-      "fn read_body": {
-        "serde_json::from_str(body).map_err(|_| JobsError::Unreadable)": 1
       }
     }
   },

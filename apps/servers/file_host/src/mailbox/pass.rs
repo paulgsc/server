@@ -121,7 +121,7 @@ use serde::de::IgnoredAny;
 use sha2::{Digest, Sha256};
 use sqlx::SqlitePool;
 use std::fmt;
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 /// The most files one pass takes from a folder. More waiting are taken by
 /// the next pass.
@@ -624,6 +624,9 @@ pub async fn run_once<T: MailboxTransport>(
 			Err(err) => inbound = Err(err),
 		}
 	}
+	if !outcome.no_account {
+		say_unread(db, subject, &last_index.unread_said).await;
+	}
 	let filing = if outcome.no_account {
 		Ok(())
 	} else {
@@ -701,6 +704,36 @@ pub async fn run_once<T: MailboxTransport>(
 		Ok(outcome)
 	} else {
 		Err(PassError { outcome, failures })
+	}
+}
+
+/// Counts as one failure, once per process, that `subject`'s Jobs record
+/// holds events this build can't read: home checks every event it takes, so
+/// only one another build wrote can be such, and none is new until a restart.
+/// A read that fails is tried again next pass. The log says how many: never
+/// an event's id or its kind.
+async fn say_unread(db: &SqlitePool, subject: &str, said: &AtomicBool) {
+	if said.load(Ordering::Relaxed) {
+		return;
+	}
+	let read = match db.acquire().await {
+		Ok(mut conn) => jobs_repo::record(&mut conn, subject).await,
+		Err(err) => Err(err),
+	};
+	match read {
+		Ok(record) => {
+			if !record.unread.is_empty() {
+				Counted::alone(
+					Step::JobsRecordUnread,
+					&format_args!(
+						"{} events of the Jobs record can't be read by this build; they are kept, and served by id alone",
+						record.unread.len()
+					),
+				);
+			}
+			said.store(true, Ordering::Relaxed);
+		}
+		Err(err) => tracing::error!(error = %err, "could not read the Jobs record to count the events this build can't read"),
 	}
 }
 
@@ -2050,7 +2083,9 @@ async fn keep_mail_read(db: &SqlitePool, deletion: &DeletionLock, subject: &str,
 	};
 	match jobs_repo::put_event(&mut tx, jobs_repo::Writer::Mail, subject, &event.id, &event.body, now).await {
 		Ok(_) => {}
-		Err(jobs_repo::JobsError::Rewritten) => {
+		// Held as another event, or as one this build can't read (after a
+		// rollback): an error here would end every pass at this file.
+		Err(jobs_repo::JobsError::Rewritten | jobs_repo::JobsError::Unreadable) => {
 			// `put_event` decides before it writes: only the file is kept.
 			tx.commit().await?;
 			return Ok(Recorded::Unrecorded(change, HELD_OTHERWISE));
@@ -2079,7 +2114,7 @@ async fn keep_mail_read(db: &SqlitePool, deletion: &DeletionLock, subject: &str,
 
 /// Why a file read in mail is kept and never recorded: the record holds its
 /// id as another event.
-const HELD_OTHERWISE: &str = "a file read in mail under an id the Jobs record holds as another event is kept and not recorded";
+const HELD_OTHERWISE: &str = "a file read in mail under an id the Jobs record holds as another event, or as one it can't read, is kept and not recorded";
 /// Why: its message's outcome was kept first and waits under its id.
 const SECOND_FILE: &str = "a second file of one message, whose outcome waits under its id, is kept and not recorded";
 /// Why an outcome kept to wait is never recorded: an application read of
@@ -2264,7 +2299,7 @@ async fn record(
 
 #[cfg(test)]
 mod tests {
-	use super::{file_pickup, file_transcript, run_once, Failure, Outcome, Phase, ARCHIVES, ITEMS_PER_PASS};
+	use super::{file_pickup, file_transcript, run_once, say_unread, Failure, Outcome, Phase, ARCHIVES, ITEMS_PER_PASS};
 	use crate::auth::DeletionLock;
 	use crate::mailbox::index::LastIndexes;
 	use mailbox_kit::{Mailbox, MailboxError, MailboxTransport, Method, Request, Response, Token};
@@ -4268,6 +4303,80 @@ mod tests {
 		assert_eq!(events.len(), 1);
 		assert_eq!(events[0].0, "mail-2");
 		assert_eq!(failures(&snapshotter), [(String::from("read_body"), 1)]);
+	}
+
+	/// An id the record holds as an event this build can't read (a rollback):
+	/// the file is kept, not recorded and counted once, and those after it are
+	/// read.
+	#[tokio::test]
+	async fn an_id_held_as_an_event_this_build_cannot_read_ends_no_pass() {
+		let recorder = metrics_util::debugging::DebuggingRecorder::new();
+		let snapshotter = recorder.snapshotter();
+		let _recorder = metrics::set_default_local_recorder(&recorder);
+		let (pool, fake) = (pool().await, Fake::default());
+		taken(&pool, "e-1", APPLIED).await;
+		sqlx::query("INSERT INTO jobs_event (subject_id, event_id, at, body, written_at) VALUES (?1, 'mail-1', '2026-12-08T14:00:00.000Z', ?2, 'then')")
+			.bind(OWNER)
+			.bind(r#"{"id":"mail-1","at":"2026-12-08T14:00:00Z","type":"of-a-new-kind"}"#)
+			.execute(&pool)
+			.await
+			.unwrap();
+		for (seq, id) in [(1, "mail-1"), (2, "mail-2")] {
+			let (name, body) = mail_outcome(id, APPLIED, "screen");
+			fake.add_outcome(seq, &name, &body);
+		}
+		let outcome = pass_at(&pool, &fake, "2026-12-08T15:00:00.000Z").await.unwrap();
+		assert_eq!((outcome.kept, outcome.refused.len()), (2, 0));
+		let ids: Vec<String> = outcomes(&pool).await.into_iter().map(|(id, _)| id).collect();
+		assert_eq!(ids, ["mail-2"], "the file after it is read");
+		assert_eq!(held(&pool).await, ["outcome-mail-1.json", "outcome-mail-2.json"], "each is kept");
+		// The pass says too, once, that the record holds one it can't read.
+		assert_eq!(failures(&snapshotter), [(String::from("jobs_record_unread"), 1), (String::from("read_body"), 1)]);
+		pass_at(&pool, &fake, "2026-12-08T15:15:00.000Z").await.unwrap();
+		assert_eq!(failures(&snapshotter), []);
+	}
+
+	/// Events of the Jobs record this build can't read are one failure, looked
+	/// at once per process, and only once the record could be read.
+	#[tokio::test]
+	async fn what_the_jobs_record_holds_unread_is_counted_once() {
+		static MIGRATOR: sqlx::migrate::Migrator = sqlx::migrate!("../../../migrations");
+		let recorder = metrics_util::debugging::DebuggingRecorder::new();
+		let snapshotter = recorder.snapshotter();
+		let _recorder = metrics::set_default_local_recorder(&recorder);
+		// A snapshot drains what it reads, so each covers what came since the last.
+		let counted = || {
+			let of_this = snapshotter
+				.snapshot()
+				.into_vec()
+				.into_iter()
+				.filter(|(key, ..)| key.key().labels().any(|label| label.value() == "jobs_record_unread"));
+			of_this
+				.map(|(_, _, _, value)| match value {
+					metrics_util::debugging::DebugValue::Counter(count) => count,
+					other => panic!("{other:?}"),
+				})
+				.sum::<u64>()
+		};
+		let pool = sqlx::sqlite::SqlitePoolOptions::new().max_connections(1).connect("sqlite::memory:").await.unwrap();
+		let said = std::sync::atomic::AtomicBool::new(false);
+		say_unread(&pool, "a", &said).await;
+		assert_eq!(counted(), 0, "no table yet: the read failed, and is tried again");
+		MIGRATOR.run(&pool).await.unwrap();
+		sqlx::query("INSERT INTO account (subject_id, user_handle) VALUES ('a', 'a')").execute(&pool).await.unwrap();
+		for id in ["n1", "n2"] {
+			sqlx::query("INSERT INTO jobs_event (subject_id, event_id, at, body, written_at) VALUES ('a', ?1, 'then', '{\"type\":\"of-a-new-kind\"}', 'then')")
+				.bind(id)
+				.execute(&pool)
+				.await
+				.unwrap();
+		}
+		say_unread(&pool, "a", &said).await;
+		assert_eq!(counted(), 1, "both events are one failure");
+		say_unread(&pool, "a", &said).await;
+		assert_eq!(counted(), 0, "not looked at again");
+		say_unread(&pool, "nobody", &std::sync::atomic::AtomicBool::new(false)).await;
+		assert_eq!(counted(), 0, "a whole record is no failure");
 	}
 
 	/// A file read in mail under an id the record already holds as another

@@ -354,6 +354,19 @@ steps! {
 	/// (#1222, `strikes`), as `device_set_aside`. Counted once, when the
 	/// mark is written.
 	JobsNoticePhoneSetAside => JobsNotice, "phone_set_aside";
+	/// The owner's Jobs record holds events this build can't read, as after a
+	/// rollback past the build that wrote them (paulgsc/some-ui#4551). Each is
+	/// held as it was, and named apart from what is served. Counted once per
+	/// process, however many there are, and not held open: only another build
+	/// clears it, and an alert held until then would tell nothing more. So the
+	/// alert clearing does not mean it is fixed: `unread` in `GET /jobs` says
+	/// so for as long as it is not.
+	JobsRecordUnread => HomeServer, "jobs_record_unread";
+	/// A week has no report, for good: its friction window held a debrief
+	/// this build couldn't read until the week was no longer asked
+	/// (`report_weeks::LOOKBACK`). Counted once per process, by the pass that
+	/// finds it just past being asked.
+	ReportWeeksUnread => ReportWeeks, "week_unread";
 	/// Open: what the render worker made of the Report weeks, which a tick
 	/// could not read (a storage error), or the worker's `last-pass` there
 	/// and unreadable; the `report_render_*` gauges are unknown (`NaN`) while

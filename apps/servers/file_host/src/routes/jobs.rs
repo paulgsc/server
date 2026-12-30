@@ -3,7 +3,9 @@
 //! picks, and what came of it.
 //!
 //! ```text
-//! GET /jobs              → { events }: the record, in the order recorded
+//! GET /jobs              → { events, unread }: the record, in the order
+//!                          recorded, and the ids of the events home holds
+//!                          and can't read (after a rollback)
 //! PUT /jobs/events/:id   → { change, event }: the body is the event itself
 //! GET /jobs/digests      → { digests }: the daily job digests home holds,
 //!                          oldest first, at most 7; `?after=YYYY-MM-DD` for
@@ -31,7 +33,8 @@
 //! token once paired.
 //!
 //! **Append-only.** A `PUT` adds an event or changes nothing, and a different
-//! body under a held id is a `409`; there is no `DELETE`. See
+//! body under a held id is a `409`, as is any body under an id whose event
+//! home can't read; there is no `DELETE`. See
 //! `handlers::jobs` and `jobs_repo`.
 //!
 //! **Digests**, **briefs** and **runs** are read only: the `mailbox` poller is their one

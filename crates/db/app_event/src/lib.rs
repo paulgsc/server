@@ -689,6 +689,22 @@ mod tests {
 		assert_eq!(super::median_of(vec![5, 1, 3, 9]), Some(Timing { median: 5, max: 9, of: 4 }));
 	}
 
+	/// Holds a debrief of A's Jobs record, `friction` as given.
+	async fn hold_debrief(pool: &SqlitePool, id: &str, at: &str, friction: &Value) {
+		let body = json!({
+			"id": id, "at": at, "type": "debrief", "day": "2026-11-01", "pickId": "blu-7f2a", "fingerprint": "a|b|c",
+			"minutes": null, "friction": friction, "chips": [], "what": "", "voice": [], "result": "submitted"
+		});
+		sqlx::query("INSERT INTO jobs_event (subject_id, event_id, at, body, written_at) VALUES (?1, ?2, ?3, ?4, ?3)")
+			.bind(A)
+			.bind(id)
+			.bind(at)
+			.bind(body.to_string())
+			.execute(pool)
+			.await
+			.unwrap();
+	}
+
 	fn engaged(id: &str, at: &str, affordance: &str, kind: &str) -> Value {
 		let mut event = json!({
 			"family": "engagement", "id": id, "at": at, "build": null,
@@ -1016,14 +1032,7 @@ mod tests {
 			("j5", "2026-11-08T09:00:00.000Z", Some(4)),
 			("j6", "2026-10-01T09:00:00.000Z", Some(1)),
 		] {
-			sqlx::query("INSERT INTO jobs_event (subject_id, event_id, at, body, written_at) VALUES (?1, ?2, ?3, ?4, ?3)")
-				.bind(A)
-				.bind(id)
-				.bind(at)
-				.bind(json!({ "type": "debrief", "friction": friction }).to_string())
-				.execute(&pool)
-				.await
-				.unwrap();
+			hold_debrief(&pool, id, at, &json!(friction)).await;
 		}
 		let week = super::IsoWeek::parse("2026-W46").unwrap();
 		let read = super::weekly(&mut pool.acquire().await.unwrap(), A, week, "2026-12-01T00:00:00.000Z").await.unwrap();
@@ -1063,6 +1072,26 @@ mod tests {
 		let read = super::weekly(&mut fresh.acquire().await.unwrap(), A, week, "2026-12-01T00:00:00.000Z").await.unwrap();
 		assert_eq!(read.friction.measured_days, 2, "the first event's day, Saturday the 14th, and Sunday");
 		assert_eq!(read.friction.debrief.median, None);
+	}
+
+	/// A debrief a newer build wrote, which this one can't read: how many said
+	/// a friction still stands, and there is no median, since the rest's is
+	/// not the window's.
+	#[tokio::test]
+	async fn the_friction_read_gives_no_median_beside_a_debrief_it_cannot_read() {
+		let pool = pool_with(&[engaged("f1", "2026-11-02T09:00:00.000Z", "todays-pick", "offered")]).await;
+		let week = super::IsoWeek::parse("2026-W46").unwrap();
+		for (n, friction) in [2, 4, 3, 5, 4].into_iter().enumerate() {
+			hold_debrief(&pool, &(String::from("j") + &n.to_string()), "2026-11-03T09:00:00.000Z", &json!(friction)).await;
+		}
+		let whole = super::weekly(&mut pool.acquire().await.unwrap(), A, week, "2026-12-01T00:00:00.000Z").await.unwrap();
+		assert_eq!(
+			(whole.friction.debrief.said, whole.friction.debrief.median, whole.friction.debrief.unread),
+			(5, Some(4.0), 0)
+		);
+		hold_debrief(&pool, "j7", "2026-11-09T09:00:00.000Z", &json!("high")).await;
+		let partly = super::weekly(&mut pool.acquire().await.unwrap(), A, week, "2026-12-01T00:00:00.000Z").await.unwrap();
+		assert_eq!((partly.friction.debrief.said, partly.friction.debrief.median, partly.friction.debrief.unread), (5, None, 1));
 	}
 
 	async fn pool_with(events: &[Value]) -> SqlitePool {

@@ -41,6 +41,8 @@
 //!   Taps per step stay the owner's for later.
 //! - **Debrief** is Applying's friction, 1 to 5, as the Jobs record holds
 //!   it (`jobs_repo::debrief_frictions`): how many said it and their median.
+//!   While home holds one it can't read (after a rollback), the median is not
+//!   said, and `report_weeks` keeps no such week (`Debrief::unread`).
 //! - **"Fewer than 5" (ask #2701).** Counts leave raw: banding them is the
 //!   report writer's rule, as every count of the weekly read is. A median is
 //!   not a count, and one of fewer than [`UNDER`] values is close to a single
@@ -119,8 +121,13 @@ pub struct NextCount {
 pub struct Debrief {
 	/// Debriefs that said a friction.
 	pub said: i64,
-	/// Their median, 1 to 5 (a half between two); `null` under [`UNDER`].
+	/// Their median, 1 to 5 (a half between two); `null` under [`UNDER`], and
+	/// while `unread` is above 0.
 	pub median: Option<f64>,
+	/// Debriefs of the window this build can't read, so the two above are not
+	/// all of them. Home's own: the read's answer is as it was.
+	#[serde(skip)]
+	pub unread: usize,
 }
 
 /// The measures, as the weekly read carries them.
@@ -236,10 +243,11 @@ pub async fn friction(conn: &mut SqliteConnection, subject: &str, week: IsoWeek,
 
 	let frictions = jobs_repo::debrief_frictions(conn, subject, &from, &to).await?;
 	#[allow(clippy::cast_precision_loss)] // 1 to 5
-	let halves: Vec<f64> = frictions.iter().map(|&friction| friction as f64).collect();
+	let halves: Vec<f64> = frictions.said.iter().map(|&friction| friction as f64).collect();
 	let debrief = Debrief {
-		said: i64::try_from(frictions.len()).unwrap_or(i64::MAX),
-		median: median(&halves, f64::midpoint),
+		said: frictions.said.iter().map(|_| 1).sum(),
+		median: if frictions.unread == 0 { median(&halves, f64::midpoint) } else { None },
+		unread: frictions.unread,
 	};
 
 	Ok(Friction {
