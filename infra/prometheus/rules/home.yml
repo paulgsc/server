@@ -363,6 +363,55 @@ groups:
           objective: KP12
           says: "Home's table {{ $labels.name }} holds more than the most it was meant to; nothing is deleted. STORAGE shows how fast it grows. You're told again on Mondays while it does."
 
+      - record: phone:stuck:held
+        # How many phones have held for an hour something that waited two days
+        # or more and was still there once the phone had last tried to send
+        # (paulgsc/some-ui#4582, file_host::metrics::phone); the hour lets a
+        # send that failed once be tried again. Looking back an hour also
+        # bridges a restart, when the series are gone until the first sweep.
+        expr: min_over_time((sum(phones_stuck))[1h:1m])
+
+      - record: phone:stuck:lately:held
+        # Those of them that tried to send in the last week, so the app was
+        # opened there, and long enough: one opened only briefly since isn't
+        # told of again.
+        expr: min_over_time((max(phones_stuck{opened="lately"}))[1h:1m])
+
+      - alert: PhoneStuck
+        # PS1 (paulgsc/some-ui#4582). The owner opened the app, and what waits
+        # there didn't go. The days it is judged by are the phone's last word,
+        # so time passing alone never starts it: a phone that is off or away,
+        # or opened too briefly to try, is not stuck. It may stay so for days, so it fires as SentUnanswered
+        # does, never all along (SR1): for an hour once more phones hold than
+        # did in the day before, and for the hour from 17:00 UTC on a Monday
+        # while one does. Only of phones the app was opened on in the last
+        # week, so one in a drawer hides no other and is not told of again.
+        # One that clears and is stuck again within a day is told on the
+        # Monday; so is a second as the first falls out of use. Home off for
+        # over a day tells again of one it told of.
+        expr: |
+          (
+            max(phone:stuck:lately:held) > 0
+            unless on ()
+            max(phone:stuck:lately:held) <= max(max_over_time(phone:stuck:lately:held[1d] offset 1h))
+          )
+          or
+          (max(phone:stuck:lately:held) > 0 and on () (day_of_week() == 1 and hour() == 17))
+        labels:
+          objective: PS1
+          says: "Something has waited on a phone for two days or more, though the app was opened there since. Leave the app open on that phone for a few minutes, at home; Settings, Account says what waits on which. This message ends by itself after an hour: you're usually told when it has gone, and again on Mondays while it waits and you use the app there."
+
+      - alert: PhoneCaughtUp
+        # PS1: the end of one, for ten minutes, since good news counts as red
+        # too (SR1). A pairing that ends takes what the phone told with it, so
+        # the words allow for it. Not told: one that ends as another begins, or
+        # while home is off.
+        expr: |
+          max(max_over_time(phone:stuck:held[10m])) > sum(phones_stuck)
+        labels:
+          objective: PS1
+          says: "Fewer phones hold something stuck: what waited on one has gone home, or that phone was signed out. If something is stuck again within a day, you're told on Monday."
+
       - alert: CallWeeksStale
         # CW2 (some-ui#2635, server#684): the call weeks worker reads
         # paulgsc/testing's index every hour (call_weeks::INTERVAL), sooner
