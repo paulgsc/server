@@ -95,7 +95,7 @@ local series(title, description, targets, unit) = {
 
   keptToday: stat(
     'DIGESTS KEPT, 24H',
-    'Files home kept from the mailbox in the last 24 hours. One a day is the routine working; zero for a whole day means no digest reached home. What the mail check read is not counted.',
+    'Files home kept from the mailbox in the last 24 hours. One a day is the routine working; zero for a whole day means no digest reached home. What the mail check read and its own records are not counted.',
     { expr: 'sum(increase(mailbox_poll_items_kept_total[24h]))' },
     'none',
     [{ color: 'red', value: null }, { color: 'green', value: 1 }],
@@ -159,4 +159,69 @@ local series(title, description, targets, unit) = {
     [{ expr: 'mailbox_poll_last_pass_duration_seconds', legendFormat: 'last pass', refId: 'A' }],
     's',
   ),
+
+  // paulgsc/some-ui#4553: the Jobs mail check's own row, from the records it
+  // leaves (crate::mail_watch, metrics/mail_run.rs). No count of messages: a
+  // small check's could be how many replies were rejections (docs/identity.md,
+  // invariant 47). What is not known is NaN, so grey, never 0.
+  mailLast: stat(
+    'LAST MAIL CHECK',
+    'What became of the newest check of the job mail. PARTLY did some of it and the next goes on; STOPPED could not (no mail connection, no index, or files waiting); DIED started over two hours ago and has left no end; OFF is switched off and looked at nothing; UNREADABLE left a record home cannot read. LATE means none has started for over a day, whatever the newest was. No data means home holds no record of one.',
+    // By number, so that one panel shows whichever it is; NaN while not known.
+    { expr: '1 * max(mail_run_state{state="done"}) + on () 2 * max(mail_run_state{state="partly"}) + on () 3 * max(mail_run_state{state="stopped"}) + on () 4 * max(mail_run_state{state="off"}) + on () 5 * max(mail_run_state{state="running"}) + on () 6 * max(mail_run_state{state="died"}) + on () 7 * max(mail_run_state{state="unreadable"}) + on () 8 * max(mail_run_state{state="late"})' },
+    'none',
+    [{ color: '#8E8E8E', value: null }],
+    [{ type: 'value', options: {
+      '1': { text: 'DONE', color: 'green' },
+      '2': { text: 'PARTLY', color: 'orange' },
+      '3': { text: 'STOPPED', color: 'red' },
+      '4': { text: 'OFF', color: '#8E8E8E' },
+      '5': { text: 'RUNNING', color: 'blue' },
+      '6': { text: 'DIED', color: 'red' },
+      '7': { text: 'UNREADABLE', color: 'red' },
+      '8': { text: 'LATE', color: 'red' },
+    } }],
+  ),
+
+  mailSinceFinished: stat(
+    'SINCE ONE FINISHED',
+    'How long since a check that did all of it began. Checks run three times a day; past two days MailUnchecked tells Slack, as it does of a message unread, or something Gmail would not trash, for that long. NEVER means checks are expected and none has finished lately.',
+    { expr: '(time() - max(mail_run_finished_timestamp_seconds > 0)) or (0 * max(mail_run_finished_timestamp_seconds == 0) - 1)' },
+    's',
+    [{ color: 'red', value: null }, { color: 'green', value: 0 }, { color: 'orange', value: 86400 }, { color: 'red', value: 172800 }],
+    [{ type: 'value', options: { '-1': { text: 'NEVER', color: 'red' } } }],
+  ),
+
+  mailUnreadSince: stat(
+    'OLDEST UNREAD',
+    'How long the oldest message no check has got to has waited, from the start of the day it came. NONE is healthy; no data means the last check did not say.',
+    { expr: '(time() - max(mail_unread_since_timestamp_seconds > 0)) or (0 * max(mail_unread_since_timestamp_seconds == 0) - 1)' },
+    's',
+    [{ color: 'green', value: null }, { color: 'orange', value: 172800 }, { color: 'red', value: 259200 }],
+    [{ type: 'value', options: { '-1': { text: 'NONE', color: 'green' } } }],
+  ),
+
+  mailLeft: {
+    title: 'What the last check left behind',
+    description: 'By the last check that read your mail, one that was stopped or switched off passed over: messages it never reached, messages it could not tell, read or keep, and messages Gmail refused to trash or that it cannot say went. Trash failing is each check that tried the trash, over two days, leaving some. YES or NO alone, never how many. Each check tries again what the last one left. A message you starred is kept out of the trash on purpose and is not here. Grey is not known: no check has read the mail for a day, or its record cannot be read. Trash failing keeps what the last checks to try it said, and is grey only when none did.',
+    type: 'state-timeline',
+    datasource: ds,
+    targets: [
+      { expr: 'max(mail_run_left{what="unreached"})', legendFormat: 'Not reached', refId: 'A' },
+      { expr: 'max(mail_run_left{what="unsettled"})', legendFormat: 'Not settled', refId: 'B' },
+      { expr: 'max(mail_run_left{what="trash-refused"})', legendFormat: 'Trash refused', refId: 'C' },
+      { expr: 'max(mail_run_left{what="trash-unknown"})', legendFormat: 'Trash not known', refId: 'D' },
+      { expr: 'max(mail_trash_fails)', legendFormat: 'Trash failing', refId: 'E' },
+    ],
+    fieldConfig: {
+      defaults: {
+        color: { mode: 'thresholds' },
+        thresholds: { mode: 'absolute', steps: [{ color: 'green', value: null }, { color: 'orange', value: 1 }] },
+        mappings: [{ type: 'value', options: { '0': { text: 'NO', color: 'green' }, '1': { text: 'YES', color: 'orange' } } }],
+        custom: { fillOpacity: 70, lineWidth: 0, spanNulls: false },
+      },
+      overrides: [],
+    },
+    options: { mergeValues: true, showValue: 'auto', legend: { showLegend: false }, tooltip: { mode: 'single' } },
+  },
 }

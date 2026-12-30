@@ -84,6 +84,10 @@
 //! routine in `ROUTINE_SCHEDULE` was last due and when its newest run started,
 //! so an alert can tell a run that never came from a quiet morning.
 //!
+//! **How the mail checks went** (`mail_watch`). With it, home says what became
+//! of the Jobs mail check's newest run and how far it got, from the records it
+//! leaves, so one that died, stopped or did part of it shows as that.
+//!
 //! **What waits for an answer** (`unanswered`). With it, home says since when
 //! the oldest thing the owner sent a routine has waited, so an alert can tell a
 //! run that left something from one with nothing to do.
@@ -102,6 +106,7 @@ use crate::auth::DeletionLock;
 use crate::{AppState, Config};
 use axum::extract::FromRef;
 use mailbox_kit::{Mailbox, ReqwestTransport, Token};
+use mailbox_repo::Routine;
 use sqlx::SqlitePool;
 use std::collections::BTreeSet;
 use std::sync::Arc;
@@ -242,6 +247,11 @@ impl FromRef<AppState> for Outbox {
 }
 
 impl MailboxContext {
+	/// Whether home is told to expect runs of `routine` (`ROUTINE_SCHEDULE`).
+	fn expects(&self, routine: Routine) -> bool {
+		self.schedules.iter().any(|schedule| schedule.routine == routine)
+	}
+
 	/// Validate the mailbox's configuration once, at startup.
 	///
 	/// Off is fine and logged. On with anything missing or unusable is a hard
@@ -512,8 +522,12 @@ async fn watch(db: &SqlitePool, context: &MailboxContext) {
 		Ok(Owner::Subject(subject)) => {
 			crate::routine_watch::stamp(db, &subject, &context.schedules, chrono::Utc::now()).await;
 			crate::unanswered::stamp(db, &subject).await;
+			crate::mail_watch::stamp(db, &subject, context.expects(Routine::Mail), chrono::Utc::now()).await;
 		}
-		Ok(Owner::NoAccount | Owner::Several) => crate::unanswered::nothing_waits(),
+		Ok(Owner::NoAccount | Owner::Several) => {
+			crate::unanswered::nothing_waits();
+			crate::mail_watch::nothing_known();
+		}
 		Err(err) => error!(error = %err, "could not read whose routines to watch"),
 	}
 }
@@ -746,6 +760,7 @@ async fn tick(db: &SqlitePool, context: &MailboxContext, cause: bell::Cause) -> 
 		// phones and records with it.
 		crate::jobs_notice::nothing_open();
 		crate::unanswered::nothing_waits();
+		crate::mail_watch::nothing_known();
 		if context.notice.is_some() {
 			crate::metrics::mailbox::record_jobs_notice_pass(false);
 		}
@@ -758,6 +773,7 @@ async fn tick(db: &SqlitePool, context: &MailboxContext, cause: bell::Cause) -> 
 	};
 	crate::routine_watch::stamp(db, &subject, &context.schedules, chrono::Utc::now()).await;
 	crate::unanswered::after_pass(db, &subject, &result).await;
+	crate::mail_watch::stamp(db, &subject, context.expects(Routine::Mail), chrono::Utc::now()).await;
 	// A pass that kept a file may have kept the on-call routine's answer to
 	// a Rust Rounds ask (`rust-answer-…` in `brief`), which takes the ask
 	// out of the ring marker (paulgsc/server#1584). Any file kept, not only
@@ -812,6 +828,81 @@ mod tests {
 		let (_, limit) = rules.split_once("(time() - max(mailbox_poll_alive_timestamp_seconds)) > ").unwrap();
 		let told: u64 = limit.lines().next().unwrap().split(" + ").map(|part| part.trim().parse::<u64>().unwrap()).sum();
 		assert_eq!(told, STALE_AFTER.as_secs());
+	}
+
+	static MIGRATOR: sqlx::migrate::Migrator = sqlx::migrate!("../../../migrations");
+
+	/// A mailbox that can't be reached, with `ROUTINE_SCHEDULE` as `schedule`.
+	fn unreachable(schedule: &str) -> MailboxContext {
+		use clap::Parser;
+		let args = "file_host --database-url sqlite::memory: --auth-enabled false --allowed-origins https://app.example --app-base-url https://app.example/ \
+			--nats-url nats://nats:4222 --redis-url redis://redis:6379 --mailbox-enabled true --mailbox-url https://127.0.0.1:1 --mailbox-token home-token \
+			--routine-schedule";
+		let config = Config::try_parse_from(args.split_whitespace().chain([schedule])).unwrap();
+		MailboxContext::from_config(&config, DeletionLock::default()).unwrap().unwrap()
+	}
+
+	/// How the mail checks went is said after a pass, one that failed too, and
+	/// between passes; that none finished, only where a check is due; and
+	/// nothing with no account.
+	#[tokio::test]
+	async fn how_the_mail_checks_went_is_said_each_pass_and_between() {
+		use metrics_util::debugging::{DebugValue, DebuggingRecorder};
+		let recorder = DebuggingRecorder::new();
+		let snapshotter = recorder.snapshotter();
+		let _recorder = metrics::set_default_local_recorder(&recorder);
+		let finished = || {
+			snapshotter.snapshot().into_vec().into_iter().find_map(|(key, _, _, value)| match value {
+				DebugValue::Gauge(value) if key.key().name() == "mail_run_finished_timestamp_seconds" => {
+					let value = value.into_inner();
+					Some((!value.is_nan()).then_some(value))
+				}
+				_ => None,
+			})
+		};
+		let pool = sqlx::sqlite::SqlitePoolOptions::new().max_connections(1).connect("sqlite::memory:").await.unwrap();
+		MIGRATOR.run(&pool).await.unwrap();
+		let (due, not_due) = (unreachable("mail 07:30 America/Los_Angeles"), unreachable("jobs 07:30 America/Los_Angeles"));
+		for account in [false, true] {
+			if account {
+				sqlx::query("INSERT INTO account (subject_id, user_handle) VALUES ('subject-me', 'subject-me')")
+					.execute(&pool)
+					.await
+					.unwrap();
+			}
+			for (context, none_finished) in [(&due, Some(0.0)), (&not_due, None)] {
+				let said = if account { none_finished } else { None };
+				crate::mail_watch::stamp(&pool, "subject-other", !account, chrono::Utc::now()).await;
+				watch(&pool, context).await;
+				assert_eq!(finished(), Some(said), "between passes, account: {account}");
+				crate::mail_watch::stamp(&pool, "subject-other", !account, chrono::Utc::now()).await;
+				assert!(!tick(&pool, context, bell::Cause::Timer).await, "the mailbox can't be reached");
+				assert_eq!(finished(), Some(said), "after a pass, account: {account}");
+			}
+		}
+		// And from the owner's own records, as of now.
+		let began = chrono::Utc::now() - chrono::Duration::hours(1);
+		let body = String::from(r#"{"schema":"some-ui.routine-run/1","routine":"mail","startedAt":"AT","finishedAt":"AT","outcome":"done","why":null,"found":0,"reached":0,"classes":{"waits":0,"nothing-to-do":0},"unsettled":0,"unreadSince":null,"trash":{"planned":0,"held":0,"tried":0,"seen":0,"refused":0,"unknown":0}}"#)
+			.replace("AT", &began.format("%Y-%m-%dT%H:%M:%SZ").to_string());
+		sqlx::query("INSERT INTO mailbox_item (subject_id, folder, name, seq, sha256, size, body, pulled_at) VALUES ('subject-me', 'run', ?1, 1, 's', 0, ?2, 'now')")
+			.bind(began.format("run-mail-%Y%m%dT%H%M%SZ.json").to_string())
+			.bind(body.into_bytes())
+			.execute(&pool)
+			.await
+			.unwrap();
+		#[allow(clippy::cast_precision_loss)]
+		let began = began.timestamp() as f64;
+		watch(&pool, &not_due).await;
+		assert_eq!(finished(), Some(Some(began)), "between passes");
+		crate::mail_watch::nothing_known();
+		tick(&pool, &not_due, bell::Cause::Timer).await;
+		assert_eq!(finished(), Some(Some(began)), "after a pass");
+		// A read that fails leaves them as they were (a snapshot takes a gauge's
+		// value with it, so it is set again first).
+		watch(&pool, &not_due).await;
+		sqlx::query("DROP TABLE mailbox_item").execute(&pool).await.unwrap();
+		watch(&pool, &not_due).await;
+		assert_eq!(finished(), Some(Some(began)));
 	}
 
 	/// Answers each put by its name's first word after `snips-`.
