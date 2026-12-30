@@ -1238,7 +1238,8 @@ nowhere is marked as such and belongs to review.
       `quickfire` (Quickfire's routine reads the reasons; paulgsc/some-ui#4472), the
       kinds a routine reads and
       the mailbox's `transcript` folder takes (never a game bite, a soundbite, a
-      grammar-lens take or a LeetType spoken answer; paulgsc/some-ui#2180),
+      grammar-lens take or a LeetType spoken answer; paulgsc/some-ui#2180; nor
+      a hunch, a day said for Clock or a reason for letting an ask pass),
       and never of a note but a Jobs note the owner set aside before it was
       filed (`voice_note_set_aside`, invariant 23, read again in the
       transaction that files it). Each carries home's verdict on it
@@ -1621,7 +1622,7 @@ nowhere is marked as such and belongs to review.
     `voice_note` describes each voice note the phone sends home
     (paulgsc/server#460): what it was said for (`reflection`, `jobs`,
     `scene`, `game`, `studio`, `soundbite`, `lens`, `leetype`,
-    `rust-round`, `interview`, `hunch`, `day` or `quickfire`; since C1893 the kinds are
+    `rust-round`, `interview`, `hunch`, `day`, `quickfire` or `jobs-answer`; since C1893 the kinds are
     held by the type, `voice_repo::Of`, and no CHECK lists them) and which one, when the phone recorded it and when it reached
     home, its container (`audio/webm`, `audio/ogg` or `audio/mp4`), its size
     and SHA-256. `voice_note_audio` holds its bytes as the phone sent them,
@@ -1677,7 +1678,15 @@ nowhere is marked as such and belongs to review.
     (`20261030000100_add_studio_to_voice_note`). A redo is a new take under a
     new id, never an update of the one it redoes. A take is sent home like
     every note, heard by the transcriber like every note, and its transcript filed for the mailbox like every
-    note's but a game bite's (invariant 19). **A soundbite, a grammar-lens
+    note's but a game bite's (invariant 19). **Why the owner let an employer's
+    ask pass, said aloud, is a voice note** (paulgsc/some-ui#4552, C3095):
+    said for `jobs-answer`, its `ref` the ask's event id in the Jobs record.
+    It is a kind of its own so that no routine reads it: its audio and its
+    transcript stay at home, kept or set aside, where a `jobs` note's
+    transcript goes to the mailbox. All the mailbox learns of it is how many
+    home holds, as of every kind (`index-phones-…`). *Enforced by*
+    `mailbox_repo`'s `the_words_of_a_reason_for_letting_an_ask_pass_never_leave_home`
+    for the transcript. **A soundbite, a grammar-lens
     take and a LeetType spoken answer are voice notes** too
     (paulgsc/some-ui#2180, HF5; owner's decision D1 on paulgsc/some-ui#2174:
     home is the record, and the phone lets go only what home has read back):

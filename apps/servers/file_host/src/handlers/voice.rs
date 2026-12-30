@@ -2176,7 +2176,8 @@ mod tests {
 				| voice_repo::Of::Soundbite
 				| voice_repo::Of::Lens
 				| voice_repo::Of::Leetype
-				| voice_repo::Of::Hunch => ("x", ""),
+				| voice_repo::Of::Hunch
+				| voice_repo::Of::JobsAnswer => ("x", ""),
 			};
 			for (id, aside) in [("plain", ""), ("aside", "&aside=2026-11-01T09:15:00Z")] {
 				let id = [of.as_str(), "-", id].concat();

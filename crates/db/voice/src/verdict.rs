@@ -143,7 +143,9 @@ pub fn expected_language(of_kind: &str, of_ref: &str) -> Option<&'static str> {
 	let english = match of {
 		crate::Of::RustRound | crate::Of::Interview | crate::Of::Hunch | crate::Of::Day | crate::Of::Quickfire => true,
 		crate::Of::Studio => crate::about::studio_script_or_spoken(of_ref),
-		crate::Of::Reflection | crate::Of::Jobs | crate::Of::Scene | crate::Of::Game | crate::Of::Soundbite | crate::Of::Lens | crate::Of::Leetype => false,
+		crate::Of::Reflection | crate::Of::Jobs | crate::Of::Scene | crate::Of::Game | crate::Of::Soundbite | crate::Of::Lens | crate::Of::Leetype | crate::Of::JobsAnswer => {
+			false
+		}
 	};
 	english.then_some("en")
 }

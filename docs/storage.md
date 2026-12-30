@@ -73,10 +73,10 @@ in free disk and a shorter runway, while the database's own rows stay the same.
 paulgsc/server#1668). A change that makes a table states the most it is meant
 to hold, in `storage::CEILINGS`, exported as `storage_table_ceiling_bytes`.
 Past it, by the day's sample, `StorageTablePastCeiling` tells the owner in
-Slack: for about an hour when it is first found past, then for an hour each
-Monday while it is, never all along, so it leaves Slack's red for what is broken
-(SR1). One that passes within a week of another being past is first told on a
-Monday, the next one home is on for at that hour. **It deletes nothing:** a table outgrowing what was expected of
+Slack: for about an hour when it is past and none was told in the week
+before, then for an hour each Monday while it is, never all along, so it leaves Slack's red for what is broken
+(SR1). One that passes within a week of another being told is told on the next
+Monday home is on for at that hour, or once the week is up. **It deletes nothing:** a table outgrowing what was expected of
 it is a question for the owner. Four tables have a ceiling so far, `game_feed_state`,
 `session_note` and `session_deletion` (64 MiB each) and `phone_running` (1 MiB); the
 rest are the epic's.
