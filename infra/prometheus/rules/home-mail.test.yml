@@ -1,0 +1,280 @@
+# promtool test rules home-mail.test.yml: home.yml's MailUnchecked, whose days
+# are too long to step through at home.test.yml's 15 s. Time starts on a
+# Thursday at 00:00 UTC, so Mondays at 17:00 are 113 h and 281 h. Home publishes
+# NaN for what it doesn't know, which promtool can't feed in, so those series
+# are left out here: a comparison with NaN is false, as one with no series is.
+rule_files:
+  - home.yml
+evaluation_interval: 15m
+tests:
+  - name: checks that stop finishing are told after two days, then on Mondays (MI10)
+    # Due from the start. The last to finish does so at 30 h, so two days are
+    # up at 78 h; one finishes again at 300 h.
+    interval: 15m
+    input_series:
+      - series: 'routine_due_timestamp_seconds{job="file_host",routine="mail"}'
+        values: '-7200+900x1300'
+      - series: 'routine_last_run_timestamp_seconds{job="file_host",routine="mail"}'
+        values: '-86400x1300'
+      - series: 'routine_due_timestamp_seconds{job="file_host",routine="jobs"}'
+        values: '-7200+900x1300'
+      - series: 'routine_last_run_timestamp_seconds{job="file_host",routine="jobs"}'
+        values: '-86400x1300'
+      - series: 'mail_run_finished_timestamp_seconds{job="file_host"}'
+        values: '0x119 108000x1079 1080000x100'
+      - series: 'mail_unread_since_timestamp_seconds{job="file_host"}'
+        values: '0x1300'
+    alert_rule_test:
+      - {eval_time: 77h, alertname: MailUnchecked, exp_alerts: []}
+      - eval_time: 78h30m
+        alertname: MailUnchecked
+        exp_alerts: &told
+          - exp_labels:
+              objective: MI10
+              says: "Your job mail needs a look: for two days or more, home has seen no check finish, a message left unread, or something that would not go to the trash. The MAILBOX dashboard says which. You're told again on Mondays while it lasts."
+      - {eval_time: 80h, alertname: MailUnchecked, exp_alerts: []}
+      # Sunday at 17:00.
+      - {eval_time: 89h, alertname: MailUnchecked, exp_alerts: []}
+      - {eval_time: 112h, alertname: MailUnchecked, exp_alerts: []}
+      - {eval_time: 113h, alertname: MailUnchecked, exp_alerts: *told}
+      - {eval_time: 114h, alertname: MailUnchecked, exp_alerts: []}
+      - {eval_time: 281h, alertname: MailUnchecked, exp_alerts: *told}
+      - {eval_time: 301h, alertname: MailUnchecked, exp_alerts: []}
+      # The one alert of a missed mail check, never RR2's too, which tells of
+      # the jobs run beside it, as late.
+      - eval_time: 78h30m
+        alertname: RoutineRunOverdue
+        exp_alerts:
+          - exp_labels:
+              job: file_host
+              routine: jobs
+              objective: RR2
+              says: "A routine was due more than 30 minutes ago, and home has no record of its run."
+
+  - name: a message unread for two whole days is told though checks finish (MI10)
+    # Each check finishes. A message of the day that starts at 24 h stays
+    # unread: that day ends at 48 h, so two whole days are up at 96 h.
+    interval: 15m
+    input_series:
+      - series: 'routine_due_timestamp_seconds{job="file_host",routine="mail"}'
+        values: '0x500'
+      - series: 'mail_run_finished_timestamp_seconds{job="file_host"}'
+        values: '0+900x500'
+      - series: 'mail_unread_since_timestamp_seconds{job="file_host"}'
+        values: '0x119 86400x380'
+    alert_rule_test:
+      - {eval_time: 95h, alertname: MailUnchecked, exp_alerts: []}
+      - {eval_time: 96h30m, alertname: MailUnchecked, exp_alerts: *told}
+      - {eval_time: 98h, alertname: MailUnchecked, exp_alerts: []}
+
+  - name: trash that fails is told though checks finish (MI10)
+    # Home says it fails from 58 h. What a check left unsettled, unreached or
+    # untrashed just now is no reason of its own.
+    interval: 15m
+    input_series:
+      - series: 'routine_due_timestamp_seconds{job="file_host",routine="mail"}'
+        values: '0x400'
+      - series: 'mail_run_finished_timestamp_seconds{job="file_host"}'
+        values: '0+900x400'
+      - series: 'mail_trash_fails{job="file_host"}'
+        values: '0x231 1x168'
+      - series: 'mail_run_left{job="file_host",what="trash-refused"}'
+        values: '1x400'
+      - series: 'mail_run_left{job="file_host",what="unsettled"}'
+        values: '1x400'
+      - series: 'mail_run_left{job="file_host",what="unreached"}'
+        values: '1x400'
+    alert_rule_test:
+      - {eval_time: 57h30m, alertname: MailUnchecked, exp_alerts: []}
+      - {eval_time: 58h30m, alertname: MailUnchecked, exp_alerts: *told}
+      - {eval_time: 60h, alertname: MailUnchecked, exp_alerts: []}
+
+  - name: mail that breaks each week and is mended before each Monday is told each week (MI10)
+    # A check finishes on Sundays alone, at 72 h, 240 h and 408 h, so each
+    # time two days are up on the Tuesday, at 120 h, 288 h and 456 h. The
+    # first is told, and the next two a week after it, to the hour.
+    interval: 15m
+    input_series:
+      - series: 'routine_due_timestamp_seconds{job="file_host",routine="mail"}'
+        values: '0x2000'
+      - series: 'mail_run_finished_timestamp_seconds{job="file_host"}'
+        values: '0+900x288 259200x671 864000x671 1468800x300'
+    alert_rule_test:
+      - {eval_time: 113h, alertname: MailUnchecked, exp_alerts: []}
+      - {eval_time: 120h30m, alertname: MailUnchecked, exp_alerts: *told}
+      - {eval_time: 122h, alertname: MailUnchecked, exp_alerts: []}
+      - {eval_time: 239h, alertname: MailUnchecked, exp_alerts: []}
+      - {eval_time: 281h, alertname: MailUnchecked, exp_alerts: []}
+      - {eval_time: 290h, alertname: MailUnchecked, exp_alerts: *told}
+      - {eval_time: 292h, alertname: MailUnchecked, exp_alerts: []}
+      - {eval_time: 460h, alertname: MailUnchecked, exp_alerts: *told}
+
+  - name: a second reason within the week waits for the Monday (MI10)
+    # None finishes until 60 h, so told at 48 h. Then every check does, and a
+    # message of the day that starts at 120 h stays unread, so two whole days
+    # are up at 192 h, five and a half days after the first was over.
+    interval: 15m
+    input_series:
+      - series: 'routine_due_timestamp_seconds{job="file_host",routine="mail"}'
+        values: '0x1200'
+      - series: 'mail_run_finished_timestamp_seconds{job="file_host"}'
+        values: '0x239 216000+900x960'
+      - series: 'mail_unread_since_timestamp_seconds{job="file_host"}'
+        values: '0x483 432000x716'
+    alert_rule_test:
+      - {eval_time: 48h30m, alertname: MailUnchecked, exp_alerts: *told}
+      - {eval_time: 113h, alertname: MailUnchecked, exp_alerts: []}
+      - {eval_time: 192h30m, alertname: MailUnchecked, exp_alerts: []}
+      - {eval_time: 281h, alertname: MailUnchecked, exp_alerts: *told}
+
+  - name: a check just switched on has two days before it is told of (MI10)
+    # Due from 50 h, with none ever finished, so told from 98 h. The jobs run
+    # was due all along.
+    interval: 15m
+    input_series:
+      - series: 'routine_due_timestamp_seconds{job="file_host",routine="mail"}'
+        values: '_x199 0x300'
+      - series: 'routine_due_timestamp_seconds{job="file_host",routine="jobs"}'
+        values: '0x500'
+      - series: 'mail_run_finished_timestamp_seconds{job="file_host"}'
+        values: '0x500'
+    alert_rule_test: &from_98h
+      - {eval_time: 49h, alertname: MailUnchecked, exp_alerts: []}
+      - {eval_time: 60h, alertname: MailUnchecked, exp_alerts: []}
+      - {eval_time: 97h, alertname: MailUnchecked, exp_alerts: []}
+      - {eval_time: 98h30m, alertname: MailUnchecked, exp_alerts: *told}
+
+  - name: nor of what was unread or left before it (MI10)
+    interval: 15m
+    input_series:
+      - series: 'routine_due_timestamp_seconds{job="file_host",routine="mail"}'
+        values: '_x199 0x300'
+      - series: 'routine_due_timestamp_seconds{job="file_host",routine="jobs"}'
+        values: '0x500'
+      - series: 'mail_run_finished_timestamp_seconds{job="file_host"}'
+        values: '0+900x500'
+      - series: 'mail_unread_since_timestamp_seconds{job="file_host"}'
+        values: '3600x500'
+      - series: 'mail_trash_fails{job="file_host"}'
+        values: '1x500'
+    alert_rule_test: *from_98h
+
+  - name: where no check is expected, or none is any more, nothing is said (MI10)
+    # Expected until 47 h, an hour before two days are up. The jobs run, expected all along, stands for none.
+    interval: 15m
+    input_series:
+      - series: 'routine_due_timestamp_seconds{job="file_host",routine="jobs"}'
+        values: '0x500'
+      - series: 'routine_due_timestamp_seconds{job="file_host",routine="mail"}'
+        values: '0x187 _x312'
+      - series: 'mail_run_finished_timestamp_seconds{job="file_host"}'
+        values: '0x500'
+      - series: 'mail_unread_since_timestamp_seconds{job="file_host"}'
+        values: '3600x500'
+      - series: 'mail_trash_fails{job="file_host"}'
+        values: '1x500'
+    alert_rule_test:
+      - {eval_time: 48h30m, alertname: MailUnchecked, exp_alerts: []}
+      - {eval_time: 76h, alertname: MailUnchecked, exp_alerts: []}
+      - {eval_time: 113h, alertname: MailUnchecked, exp_alerts: []}
+
+  - name: home off two days before is told no later (MI10)
+    # The last to finish does so at 48 h, and home is off from 49 h to 56 h.
+    # Two days are up at 96 h; at 97 h home was off two days before.
+    interval: 15m
+    input_series:
+      - series: 'routine_due_timestamp_seconds{job="file_host",routine="mail"}'
+        values: '0x195 _x28 0x260'
+      - series: 'mail_run_finished_timestamp_seconds{job="file_host"}'
+        values: '176400x195 _x28 176400x260'
+    alert_rule_test:
+      - {eval_time: 96h45m, alertname: MailUnchecked, exp_alerts: []}
+      - {eval_time: 97h30m, alertname: MailUnchecked, exp_alerts: *told}
+      - {eval_time: 98h30m, alertname: MailUnchecked, exp_alerts: []}
+      - {eval_time: 104h30m, alertname: MailUnchecked, exp_alerts: []}
+
+  - name: home back from days off catches up before it tells (MI10)
+    # Off from 50 h to 146 h. What it holds as it comes back is four days
+    # old; it has caught up within an hour.
+    interval: 15m
+    input_series:
+      - series: 'routine_due_timestamp_seconds{job="file_host",routine="mail"}'
+        values: '0x199 _x384 0x100'
+      - series: 'mail_run_finished_timestamp_seconds{job="file_host"}'
+        values: '0+900x199 _x384 180000x4 525600x95'
+      - series: 'mail_unread_since_timestamp_seconds{job="file_host"}'
+        values: '0x199 _x384 172800x4 0x95'
+    alert_rule_test:
+      - {eval_time: 146h15m, alertname: MailUnchecked, exp_alerts: []}
+      - {eval_time: 147h, alertname: MailUnchecked, exp_alerts: []}
+      - {eval_time: 149h, alertname: MailUnchecked, exp_alerts: []}
+
+  - name: and tells what is still so once it has (MI10)
+    # Off from 50 h to 146 h, and no check has finished since 50 h.
+    interval: 15m
+    input_series:
+      - series: 'routine_due_timestamp_seconds{job="file_host",routine="mail"}'
+        values: '0x199 _x384 0x100'
+      - series: 'mail_run_finished_timestamp_seconds{job="file_host"}'
+        values: '0+900x199 _x384 180000x100'
+    alert_rule_test:
+      - {eval_time: 147h, alertname: MailUnchecked, exp_alerts: []}
+      - {eval_time: 148h45m, alertname: MailUnchecked, exp_alerts: *told}
+
+  - name: a restart in the hour it is told neither ends it nor tells it again (MI10)
+    # Every 5 minutes. Told from 48 h; all are gone at 48 h 25 and 30, and were
+    # two hours before.
+    interval: 5m
+    input_series:
+      - series: 'routine_due_timestamp_seconds{job="file_host",routine="mail"}'
+        values: '0x556 _x2 0x21 _x2 0x60'
+      - series: 'mail_run_finished_timestamp_seconds{job="file_host"}'
+        values: '0x580 _x2 0x60'
+    alert_rule_test:
+      - {eval_time: 48h15m, alertname: MailUnchecked, exp_alerts: *told}
+      - {eval_time: 48h30m, alertname: MailUnchecked, exp_alerts: *told}
+      - {eval_time: 48h45m, alertname: MailUnchecked, exp_alerts: *told}
+      - {eval_time: 49h30m, alertname: MailUnchecked, exp_alerts: []}
+
+  - name: a restart is no missed check, and neither does a day unread end by it (MI10)
+    # Unread since the start, so told from 72 h; all are gone at 72 h 25 and 30.
+    interval: 5m
+    input_series:
+      - series: 'routine_due_timestamp_seconds{job="file_host",routine="mail"}'
+        values: '0x868 _x2 0x60'
+      - series: 'mail_run_finished_timestamp_seconds{job="file_host"}'
+        values: '0+300x868 _x2 261300+300x60'
+      - series: 'mail_unread_since_timestamp_seconds{job="file_host"}'
+        values: '1x868 _x2 1x60'
+    alert_rule_test:
+      - {eval_time: 71h, alertname: MailUnchecked, exp_alerts: []}
+      - {eval_time: 72h30m, alertname: MailUnchecked, exp_alerts: *told}
+
+  - name: nor does trash that fails (MI10)
+    # Failing from 72 h; all are gone at 72 h 25 and 30.
+    interval: 5m
+    input_series:
+      - series: 'routine_due_timestamp_seconds{job="file_host",routine="mail"}'
+        values: '0x868 _x2 0x60'
+      - series: 'mail_run_finished_timestamp_seconds{job="file_host"}'
+        values: '0+300x868 _x2 261300+300x60'
+      - series: 'mail_trash_fails{job="file_host"}'
+        values: '0x863 1x4 _x2 1x60'
+    alert_rule_test:
+      - {eval_time: 71h45m, alertname: MailUnchecked, exp_alerts: []}
+      - {eval_time: 72h30m, alertname: MailUnchecked, exp_alerts: *told}
+
+  - name: checks that finish every day say nothing, a restart or not (MI10)
+    interval: 15m
+    input_series:
+      - series: 'routine_due_timestamp_seconds{job="file_host",routine="mail"}'
+        values: '0x250 _x1 0x240'
+      - series: 'mail_run_finished_timestamp_seconds{job="file_host"}'
+        values: '0+900x500'
+      - series: 'mail_unread_since_timestamp_seconds{job="file_host"}'
+        values: '0x500'
+      - series: 'mail_trash_fails{job="file_host"}'
+        values: '0x500'
+    alert_rule_test:
+      - {eval_time: 72h, alertname: MailUnchecked, exp_alerts: []}
+      - {eval_time: 113h, alertname: MailUnchecked, exp_alerts: []}

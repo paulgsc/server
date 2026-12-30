@@ -34,6 +34,7 @@ pub mod jobs_notice;
 #[cfg(test)]
 mod lifecycle;
 pub mod listen;
+pub(crate) mod mail_watch;
 pub mod mailbox;
 pub mod meaning;
 pub mod metrics;

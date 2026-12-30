@@ -14,6 +14,7 @@ pub mod game_feed;
 pub mod http;
 pub mod instruments;
 pub mod lane;
+pub(crate) mod mail_run;
 pub mod mailbox;
 pub mod observability;
 pub mod periodic;

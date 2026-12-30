@@ -285,13 +285,84 @@ groups:
         # the backstop pass is hourly while the bell is held). A record
         # arrives when its run ends: its put rings the bell and a pass keeps
         # it within seconds, or the 15-minute backstop does while the bell is
-        # down. RR2's 30 minutes is the owner's bound (#525).
+        # down. RR2's 30 minutes is the owner's bound (#525). Not the mail
+        # check: it runs three times a day and picks up what the last one
+        # left, so one missed costs nothing, and MailUnchecked tells when
+        # enough are.
         expr: |
-          (time() - routine_due_timestamp_seconds > 1800)
+          (time() - routine_due_timestamp_seconds{routine!="mail"} > 1800)
           and on(routine) (routine_last_run_timestamp_seconds + 3600 < routine_due_timestamp_seconds)
         labels:
           objective: RR2
           says: "A routine was due more than 30 minutes ago, and home has no record of its run."
+
+      - record: mail:unchecked:bool
+        # Why the owner's job mail needs a look, one series a reason, none
+        # while it doesn't (`crate::mail_watch`):
+        #
+        # - `finished`: no check that did all of it began for two days, or none
+        #   ever did (0). A partial, stopped, died or switched-off one is not
+        #   one, nor is one whose record home can't read. So messages left
+        #   unreached, which make a check partial, are told here.
+        # - `unread`: a message has gone unread for two whole days. The gauge
+        #   is the start of a day, which may be that message's last minute,
+        #   so three days from it is two from any message of it.
+        # - `trash`: over two days, each check that tried the trash left some
+        #   of it. A check with that alone still did all of it. Home works it
+        #   out from the records, since a check with nothing to trash says
+        #   nothing of whether the trash works.
+        #
+        # Only where checks are expected now, and only once they have been for two
+        # days: a check just switched on has not failed for two days, and
+        # before the switch nothing is due and nothing is said. Five days of
+        # that are looked at, so home being off two days ago hides nothing.
+        # And only if home was up two hours ago too (`offset 2h`): home
+        # back from days off has records to catch up on, the oldest first, and
+        # what they say on the way is old. Each gauge is gone while the server
+        # restarts, so the last 15 minutes stand in, and a restart shorter than
+        # that neither resolves the alert nor tells it again. A longer outage
+        # can do both, then and two hours on.
+        expr: |
+          (
+            label_replace(
+              time() - max(max_over_time(mail_run_finished_timestamp_seconds[15m])) > bool 2 * 86400,
+              "why", "finished", "", "") == 1
+            or
+            label_replace(
+              time() - (max(max_over_time(mail_unread_since_timestamp_seconds[15m])) > 0) > bool 3 * 86400,
+              "why", "unread", "", "") == 1
+            or
+            label_replace(max(max_over_time(mail_trash_fails[15m])), "why", "trash", "", "") == 1
+          )
+          and on () max_over_time(routine_due_timestamp_seconds{routine="mail"}[15m])
+          and on () max_over_time(routine_due_timestamp_seconds{routine="mail"}[15m] offset 2h)
+          and on () max_over_time(routine_due_timestamp_seconds{routine="mail"}[5d:15m] offset 2d)
+
+      - alert: MailUnchecked
+        # paulgsc/some-ui#4553: for two days the owner's job mail has had no
+        # check that did all of it, a message unread, or something that would
+        # not go to the trash. The one alert of the mail check, whatever the
+        # reason: MAILBOX's mail check row says which, and how the last ones
+        # went. Never all along (SR1, which is every alert's): for about an
+        # hour when it holds and it has not been told in the week before, and
+        # for the hour from 17:00 UTC on a Monday while it holds. The week is
+        # counted from when it was told (`ALERTS`), not from when it last
+        # held: mail that breaks every week and is mended each time before the
+        # Monday is told each week, not once. So some six hours at most in a
+        # month, and none in one that works. It says what home has seen: with
+        # the mailbox itself out of reach that long, no check's record reaches
+        # home.
+        expr: |
+          max (
+            mail:unchecked:bool
+            unless on ()
+            max_over_time(ALERTS{alertname="MailUnchecked",alertstate="firing"}[7d:15m] offset 1h)
+          )
+          or
+          max (mail:unchecked:bool and on () (day_of_week() == 1 and hour() == 17))
+        labels:
+          objective: MI10
+          says: "Your job mail needs a look: for two days or more, home has seen no check finish, a message left unread, or something that would not go to the trash. The MAILBOX dashboard says which. You're told again on Mondays while it lasts."
 
       - alert: SentUnanswered
         # MI9 (#1706, #1713): something the owner sent a routine that no run
