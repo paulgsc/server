@@ -894,25 +894,27 @@ nowhere is marked as such and belongs to review.
     put to the same folder as `some-ui.job-going-on/1`, `going-on-<id>.json`,
     naming the application by its fingerprint, the day and the instant the
     message was sent, and no word of the email. It is no outcome: it opens no
-    ask and closes none, tells no phone anything, and no index or count names
-    it by itself. It is recorded as it is kept, its application home or not,
-    and the phone shows it on that application's own page alone. Each outcome
+    ask and closes none, tells no phone anything, and is in no index and no
+    count but that of all a record holds. It is recorded as it is kept, its
+    application home or not, and the phone shows it on that application's own page alone. Each outcome
     is recorded only against an application the record holds (a `taken` event with its fingerprint, or
     an `applied` one, `jobs_repo::applied_to`), never matched to another (one
     whose application has not reached home yet is kept and waits for it,
     recorded with the application when that is read in mail,
     `mailbox::pass::keep_mail_read`, or else on the first passes of a later
     process, `mailbox::pass::record_waiting_outcomes`). Each, application,
-    outcome or waiting reply, is recorded under
+    outcome, waiting reply or application going on, is recorded under
     the id the routine gave it, one per message, so a re-read writes nothing
     and a second file of one message is kept, never recorded, and counted
     once (call C1954): one under an id the record holds as another event, or
     a waiting reply, or an application going on, whose message's outcome waits
-    under its id; an
-    application whose message's outcome waits under its id is recorded, and
-    that outcome is then never recorded, counted once;
-    with the routine's few words as its note, never the message's text; and
-    it passes the same checks as the phone's (`jobs_repo::parse_event`). The
+    under its id; an application whose message's outcome waits under its id is recorded, and
+    that outcome is then never recorded, counted once. So the mail check never
+    files a later reading of a message under an id it has used, but under the
+    next of its own (`-a2` to `-a9`): an ask filed under the id of an
+    application going on would be told to no one. A
+    note is the routine's few words, never the message's text; and each
+    passes the same checks as the phone's (`jobs_repo::parse_event`). The
     owner takes an outcome back as any outcome, with `outcome-withdrawn`. Nothing
     announces one: it is appended, and only the record shows it. An event is never updated
     (a trigger aborts an `UPDATE`) or replaced (a different body under a held
@@ -966,6 +968,7 @@ nowhere is marked as such and belongs to review.
     `news_that_an_application_goes_on_is_recorded_at_once_and_is_no_outcome`,
     `news_under_a_waiting_outcomes_id_leaves_the_outcome_waiting`,
     `news_that_does_not_read_is_refused_whole`,
+    `an_ask_read_after_the_news_is_recorded_under_an_id_of_its_own_alone`,
     `an_outcome_that_does_not_read_is_refused_and_one_with_no_application_waits_for_it`,
     `waiting_outcomes_are_recorded_a_batch_a_pass`,
     `the_sweep_skips_a_held_outcome_it_no_longer_takes`,

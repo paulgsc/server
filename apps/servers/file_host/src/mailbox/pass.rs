@@ -71,7 +71,7 @@
 //! events as they are kept, one per message, and news that an application goes
 //! on, asking nothing (`some-ui.job-going-on/1`, paulgsc/some-ui#4607),
 //! recorded as a `going-on` event as it is kept. One message is one event but
-//! for the bookings: a second file of it is kept and never recorded, counted
+//! for the steps and the bookings: a second file of it is kept and never recorded, counted
 //! once, but for an application whose message's outcome still waits under its
 //! id, which is recorded, that outcome then never recorded and counted once.
 //! Nothing announces one: rejections are silent (the owner, 2026-12-08), so it
@@ -1928,10 +1928,11 @@ enum MailRead {
 /// its own name (`applied-<id>.json`), an outcome under its own
 /// (`outcome-<id>.json`), a reply waiting on the owner under its own
 /// (`waiting-<id>.json`), how a step settled under its own
-/// (`step-<outcomeId>.json`) or what a message says of an appointment under
-/// its own (`<id>.json`, the id being `booking-<outcomeId>-<message>`), and holds every rule the record holds. A
-/// step's file says no instant: its event is `at` home's `now`, when home
-/// kept it.
+/// (`step-<outcomeId>.json`), what a message says of an appointment under its
+/// own (`<id>.json`, the id being `booking-<outcomeId>-<message>`) or that an
+/// application goes on under its own (`going-on-<id>.json`), and holds every
+/// rule the record holds. A step's file says no instant: its event is `at`
+/// home's `now`, when home kept it.
 fn mail_read(name: &str, bytes: &[u8], now: &str) -> Option<MailRead> {
 	mail_application(name, bytes)
 		.map(MailRead::Application)
@@ -5057,6 +5058,32 @@ mod tests {
 		assert_eq!(failures(&snapshotter), [(String::from("read_body"), 1)], "the second file of one message, once");
 	}
 
+	/// An ask filed under the id news was recorded under is kept, never
+	/// recorded and counted once: the record's first event stands. Filed under
+	/// an id of its own, as the mail check files a later reading of a message,
+	/// it is recorded beside the news.
+	#[tokio::test]
+	async fn an_ask_read_after_the_news_is_recorded_under_an_id_of_its_own_alone() {
+		let recorder = metrics_util::debugging::DebuggingRecorder::new();
+		let snapshotter = recorder.snapshotter();
+		let _recorder = metrics::set_default_local_recorder(&recorder);
+		let (pool, fake) = (pool().await, Fake::default());
+		taken(&pool, "e-1", APPLIED).await;
+		let (name, file) = going_on("mail-76", APPLIED, "2027-01-20T18:04:11Z", "2027-01-20");
+		fake.add_outcome(1, &name, &file.to_string());
+		pass_at(&pool, &fake, "2027-01-20T19:00:00.000Z").await.unwrap();
+		let (name, body) = mail_outcome("mail-76", APPLIED, "screen");
+		fake.add_outcome(2, &name, &body);
+		assert_eq!(pass_at(&pool, &fake, "2027-01-21T19:00:00.000Z").await.unwrap().kept, 1);
+		assert!(outcomes(&pool).await.is_empty());
+		assert_eq!(failures(&snapshotter), [(String::from("read_body"), 1)]);
+		let (name, body) = mail_outcome("mail-76-a2", APPLIED, "screen");
+		fake.add_outcome(3, &name, &body);
+		assert_eq!(pass_at(&pool, &fake, "2027-01-22T19:00:00.000Z").await.unwrap().kept, 1);
+		assert_eq!(outcomes(&pool).await.len(), 1);
+		assert!(failures(&snapshotter).is_empty(), "and nothing more is counted");
+	}
+
 	/// One off the schema, in a key or a value, or not under its own name, is
 	/// refused whole, never kept.
 	#[tokio::test]
@@ -5221,6 +5248,15 @@ mod tests {
 			.bind(OWNER)
 			.bind(&name)
 			.bind(body.as_bytes())
+			.execute(&pool)
+			.await
+			.unwrap();
+		// So is news that an application goes on, held with no event.
+		let (name, file) = going_on("mail-92", APPLIED, "2026-12-08T18:04:11Z", "2026-12-08");
+		sqlx::query("INSERT INTO mailbox_item (subject_id, folder, name, seq, sha256, size, body, pulled_at) VALUES (?1, 'outcome', ?2, 4, 's', 0, ?3, 'now')")
+			.bind(OWNER)
+			.bind(&name)
+			.bind(file.to_string().as_bytes())
 			.execute(&pool)
 			.await
 			.unwrap();

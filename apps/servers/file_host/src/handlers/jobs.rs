@@ -77,14 +77,14 @@ fn refusal(err: JobsError) -> FileHostError {
 #[derive(Debug, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct RecordQuery {
-	/// `mail`: only what home recorded from the owner's mail (applications,
-	/// outcomes and replies waiting on them), the part of the record a phone holding the rest lacks
-	/// (paulgsc/some-ui#3789). Absent: the whole record.
+	/// `mail`: only what home recorded from the owner's mail
+	/// (`jobs_repo::from_mail`), the part of the record a phone holding the
+	/// rest lacks (paulgsc/some-ui#3789). Absent: the whole record.
 	source: Option<jobs_repo::Source>,
 }
 
 /// `GET /jobs`, or `GET /jobs?source=mail` for what home recorded from the
-/// owner's mail alone (applications, outcomes and replies waiting on them),
+/// owner's mail alone (`jobs_repo::from_mail`),
 /// in the same shape. An event this build of home can't read is left out,
 /// and `unread` names it by its id: with any, the record is not whole.
 ///

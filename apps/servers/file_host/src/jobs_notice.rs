@@ -1471,6 +1471,23 @@ mod tests {
 		assert!(replies_sent(&pool).await.is_empty());
 	}
 
+	/// paulgsc/some-ui#4607: news that an application goes on asks nothing of
+	/// the owner either: never told, and not recorded.
+	#[tokio::test]
+	async fn news_that_an_application_goes_on_is_never_told() {
+		let pool = pool().await;
+		let fake = Fake::default();
+		replies_phone(&pool, "phone-1", "2026-10-25T06:00:00.000Z").await;
+		let news = serde_json::json!({
+			"id": "mail-1", "at": "2026-10-26T13:00:00.000Z", "type": "going-on",
+			"fingerprint": "acme|analyst|remote", "on": "2026-10-26", "source": "mail",
+		});
+		event(&pool, "mail-1", &news, TAKEN).await;
+		assert_eq!(pass(&pool, &sender(&fake), now()).await, Outcome::default());
+		assert!(fake.took().is_empty());
+		assert!(replies_sent(&pool).await.is_empty());
+	}
+
 	/// An outcome the owner took back, or already answered, waits on them no
 	/// more, so it is not told.
 	#[tokio::test]

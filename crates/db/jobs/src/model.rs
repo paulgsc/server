@@ -496,8 +496,8 @@ pub enum Event {
 	/// News the Jobs routine read in the owner's mail that an application goes
 	/// on, asking nothing of them (paulgsc/some-ui#4607): the application, by
 	/// its fingerprint, and the day the message was sent. No outcome: it opens
-	/// no ask and closes none, no answer names it, and nothing counts it by
-	/// itself. Every one is kept, and the phone shows the newest as a dated
+	/// no ask and closes none, no answer names it, and it is in no count but
+	/// that of all a record holds. Every one is kept, and the phone shows the newest as a dated
 	/// fact (C3099). A later outcome never takes it down: a line that went
 	/// away with nothing new shown would tell of a rejection. It carries no
 	/// word of the email. Only `file_host`'s mailbox poller writes one.
