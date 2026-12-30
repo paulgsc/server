@@ -403,14 +403,16 @@ groups:
 
       - alert: PhoneCaughtUp
         # PS1: the end of one, for ten minutes, since good news counts as red
-        # too (SR1). A pairing that ends takes what the phone told with it, so
-        # the words allow for it. Not told: one that ends as another begins, or
-        # while home is off.
+        # too (SR1). The words allow for what ends it with the thing still
+        # there: home refused it, the phone's screen for it wasn't opened so it
+        # can't be counted, or the pairing ended and took what the phone told
+        # with it. Not told: one that ends as another begins, or while home is
+        # off.
         expr: |
           max(max_over_time(phone:stuck:held[10m])) > sum(phones_stuck)
         labels:
           objective: PS1
-          says: "Fewer phones hold something stuck: what waited on one has gone home, or that phone was signed out. If something is stuck again within a day, you're told on Monday."
+          says: "Fewer phones hold something stuck: what waited on one has gone home or was deleted there; or home didn't take it, or the phone can't count it just now (Settings, Account says which); or that phone was signed out. If something is stuck again within a day, you're told on Monday."
 
       - alert: CallWeeksStale
         # CW2 (some-ui#2635, server#684): the call weeks worker reads
