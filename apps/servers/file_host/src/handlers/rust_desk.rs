@@ -91,7 +91,8 @@ pub(crate) async fn get_week(desk: Desk, State(db): State<SqlitePool>, headers: 
 /// `{ id, week, ticket, exercise, at, seconds, runs, done }`.
 ///
 /// # Errors
-/// 401 without the desk's session, 403 from a browser page, 422 naming each
+/// 401 without the desk's session, 403 from a browser page, 404 for a week
+/// the subject does not hold, 422 naming each
 /// refused field, 409 for another stretch under its id or a full week, 500 for a storage
 /// failure.
 #[axum::debug_handler(state = crate::AppState)]
@@ -99,6 +100,11 @@ pub(crate) async fn get_week(desk: Desk, State(db): State<SqlitePool>, headers: 
 pub(crate) async fn post_stretch(desk: Desk, State(db): State<SqlitePool>, body: Bytes) -> Result<Response, FileHostError> {
 	let now = now();
 	let new = desk::read(&body, &now).map_err(FileHostError::unprocessable_entity)?;
+	let mut conn = db.acquire().await?;
+	if current_week(&mut conn, desk.subject(), &new.week).await.map_err(mailbox_failure)?.is_none() {
+		return Err(FileHostError::NotFound);
+	}
+	drop(conn);
 	let mut tx = db.begin_with("BEGIN IMMEDIATE").await?;
 	let (change, stretch) = match desk::keep(&mut tx, desk.subject(), &new, &now).await {
 		Ok(kept) => kept,
@@ -274,6 +280,12 @@ mod tests {
 		let mut other = stretch();
 		other["runs"] = json!(5);
 		assert_eq!(call(&app, Method::POST, "/rust-desk/stretches", &[&desk], &other).await.0, StatusCode::CONFLICT);
+		other["week"] = json!("2026-w46");
+		assert_eq!(
+			call(&app, Method::POST, "/rust-desk/stretches", &[&desk], &other).await.0,
+			StatusCode::NOT_FOUND,
+			"a week home doesn't hold"
+		);
 		let (_, spans) = call(&app, Method::GET, "/rust-work-spans?week=2026-w47", &[&phone], &Value::Null).await;
 		assert_eq!((&spans["spans"], &spans["desk"]), (&json!([]), &json!([kept["stretch"]])));
 	}

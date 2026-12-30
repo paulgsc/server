@@ -44,6 +44,8 @@ END;
 --                 compiled and exited 0.
 --   kept_at    -- ISO-8601 UTC, when it reached home.
 --
+-- How large each may be is policy, so the code holds it, not a CHECK.
+--
 -- Never what was typed, a file's contents or the machine's name.
 --
 -- Subject-scoped, and leaves with the account (docs/identity.md invariants 12
@@ -53,10 +55,10 @@ CREATE TABLE rust_desk_stretch (
     stretch_id TEXT    NOT NULL,
     week_id    TEXT    NOT NULL,
     ticket     TEXT    NOT NULL,
-    exercise   INTEGER NOT NULL CHECK (exercise BETWEEN 1 AND 8),
+    exercise   INTEGER NOT NULL CHECK (exercise >= 1),
     at         TEXT    NOT NULL,
     seconds    INTEGER NOT NULL CHECK (seconds BETWEEN 0 AND 86400),
-    runs       INTEGER NOT NULL CHECK (runs BETWEEN 0 AND 10000),
+    runs       INTEGER NOT NULL CHECK (runs >= 0),
     done       INTEGER NOT NULL CHECK (done IN (0, 1)),
     kept_at    TEXT    NOT NULL,
     PRIMARY KEY (subject_id, stretch_id)

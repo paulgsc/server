@@ -128,6 +128,7 @@ impl PairingStore {
 			Err(poisoned) => poisoned,
 		};
 		tracing::error!("a request panicked while it held the pairing codes");
+		self.open.clear_poison(); // said once
 		poisoned.into_inner()
 	}
 

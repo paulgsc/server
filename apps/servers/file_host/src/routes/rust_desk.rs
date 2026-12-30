@@ -6,7 +6,8 @@
 //!                              with an ETag, `304` on `If-None-Match`, or a JSON 404
 //! POST /rust-desk/stretches  → { change, stretch }: the body is a stretch of work,
 //!                              `{ id, week, ticket, exercise, at, seconds, runs, done }`;
-//!                              201 added, 200 the same again, 409 another under its id, 422 why
+//!                              201 added, 200 the same again, 409 another under its id or a week
+//!                              that holds its most, 404 no such week, 422 why
 //! ```
 //!
 //! No CORS: the desk is a program, and `subject::Desk` refuses a page.

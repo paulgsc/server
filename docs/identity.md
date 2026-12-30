@@ -473,8 +473,9 @@ it once this build is back.
 **What a stolen one could do.** The token is in a file of the owner's on the
 desk, and the exercises compile and run there as the owner, so an exercise's
 program could read it. With it, until it is unpaired, someone who can reach
-home could read the weeks and add false stretches of work. They could read no
-take, no answer sent, and nothing the phone holds.
+home could read the weeks and add false stretches of work to them, up to the
+most a week holds, after which the owner's own for that week are refused. They
+could read no take, no answer sent, and nothing the phone holds.
 
 *Enforced by* `auth::cookie`'s `a_desks_token_is_no_session_to_any_other_route`
 and `handlers::rust_desk`'s `the_desks_session_and_every_other_are_apart` and
@@ -2826,7 +2827,7 @@ nowhere is marked as such and belongs to review.
     `rust_desk_stretch` keeps each stretch once (`POST /rust-desk/stretches`):
     the week, ticket and exercise, when it began, for how many seconds, how
     many times its program ran and whether a changed one passed, each within
-    bounds, and at most 1,000 a week. Any other field is refused, so nothing typed at the desk, no file and no name of the
+    bounds, only for a week home holds, and at most 1,000 to each. Any other field is refused, so nothing typed at the desk, no file and no name of the
     machine can reach home by it. The desk reads the week without what a
     ticket's own program does (`expect`, `ran`), by a list of what may leave.
     A stretch may overlap a span the phone's tracker kept: both stay as they

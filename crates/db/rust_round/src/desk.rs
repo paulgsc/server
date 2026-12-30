@@ -14,7 +14,7 @@
 //! adds them up counts an overlap once.
 
 use crate::round::Problem;
-use crate::sent::{is_ahead, is_instant, json_object};
+use crate::sent::{is_instant, json_object, SKEW_MINUTES};
 use crate::week::{is_ticket_key, is_week_id, ACADEMY_MAX, WEEK_SCHEMA_V2};
 use crate::work_span::is_span_id;
 use crate::Change;
@@ -304,13 +304,14 @@ pub fn read(body: &[u8], now: &str) -> Result<NewStretch, Vec<Problem>> {
 }
 
 /// Whether `new` ends more than a few minutes past `now`: one is sent only
-/// once it has ended.
+/// once it has ended. By how long ago it began, since a sum of the two could
+/// pass the last year an instant is written with.
 fn ends_ahead(new: &NewStretch, now: &str) -> bool {
-	let Ok(at) = chrono::DateTime::parse_from_rfc3339(&new.at) else {
+	let (Ok(at), Ok(now)) = (chrono::DateTime::parse_from_rfc3339(&new.at), chrono::DateTime::parse_from_rfc3339(now)) else {
 		return false;
 	};
 	let seconds = chrono::Duration::seconds(new.seconds.clamp(0, MOST_SECONDS));
-	is_ahead(&(at + seconds).to_rfc3339(), now)
+	now.signed_duration_since(at) + chrono::Duration::minutes(SKEW_MINUTES) < seconds
 }
 
 const COLUMNS: &str = "SELECT stretch_id AS id, week_id AS week, ticket, exercise, at, seconds, runs, done, kept_at FROM rust_desk_stretch WHERE subject_id = ?1";
@@ -466,6 +467,7 @@ mod tests {
 			("at", json!("2027-01-12T10:00:00.0000000001234567890Z")),
 			// Begun before home's clock, and not over by it.
 			("at", json!("2027-01-12T11:59:00Z")),
+			("at", json!("9999-12-31T23:59:59Z")),
 		] {
 			let mut wrong = stretch();
 			wrong[field] = value;
