@@ -1,6 +1,8 @@
-//! Home's bookkeeping for Quickfire's routine (paulgsc/some-ui#4472): the
-//! record of each set the owner picked in or whose week is over, put in the mailbox's `index` folder after each pass,
-//! as [`super::interview`] puts the interview weeks'.
+//! Home's bookkeeping for Quickfire's routine (paulgsc/some-ui#4472).
+//!
+//! The record of each set the owner picked in or whose week is over, put in
+//! the mailbox's `index` folder after each pass, as [`super::interview`] puts
+//! the interview weeks'.
 //!
 //! `{"schema":"some-ui.routine-index/1","routine":"quickfire","asOf","sets":[…]}`:
 //! `sets` is every set of the last [`WEEKS`] weeks that is past its `due` or
