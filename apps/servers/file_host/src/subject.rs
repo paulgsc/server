@@ -232,6 +232,10 @@ pub const SUBJECT_SCOPED_TABLES: &[(&str, &str)] = &[
 		"each stretch of work the owner's desk measured on an exercise of a week of Rust Rounds (paulgsc/some-ui#4660, RR43): the week, ticket and exercise, when it began, for how many seconds, how many times its program was run and whether a changed one passed, and when it reached home; never what was typed. See docs/identity.md invariant 28",
 	),
 	(
+		"reading_mark",
+		"each time the owner marked one of the readings home's web app lists as read, or as unread again (paulgsc/some-ui#4684, RR46): the reading's name, which of the two, and when. See docs/identity.md invariant 48",
+	),
+	(
 		"desk_session",
 		"the account's paired desk, if any (paulgsc/some-ui#4659, RR42): the hash of its token and when it expires. See docs/identity.md, \"Pairing the desk\"",
 	),

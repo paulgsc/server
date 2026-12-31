@@ -29,6 +29,7 @@ pub mod previews;
 pub mod push;
 pub mod quickfire_sets;
 pub mod readiness;
+pub mod readings;
 pub mod renders;
 pub mod routine;
 pub mod rust_desk;
