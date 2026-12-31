@@ -202,6 +202,7 @@ const TABLE_LIFECYCLE: &[(&str, Lifecycle, &str)] = &[
 		"a browser's push endpoint: keys and counters rewritten on resubscribe and each send, deleted on 410 Gone or unsubscribe",
 	),
 	("quickfire_pick", AppendOnly, "each pick the owner made on a Quickfire card (paulgsc/some-ui#4472); deleted only with its account"),
+	("reading_mark", AppendOnly, "each time the owner marked a reading read or unread (paulgsc/some-ui#4684); deleted only with its account"),
 	("report_video_deletion", AppendOnly, "a receipt per step of an engagement report video going (ENG12); deleted only with its account"),
 	("report_video_link", AppendOnly, "each engagement report video's YouTube link (ENG12)"),
 	("report_week", AppendOnly, "each week's engagement report as home first wrote it (ENG12)"),

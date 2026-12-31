@@ -1810,6 +1810,7 @@ mod tests {
 		"INSERT INTO interview_essay_video_deletion (subject_id, week_id, step, cause, youtube_id, note_id, size, deleted_at) VALUES (?1, '2026-w47', 'video', 'let-go', 'dQw4w9WgXcQ', NULL, 1, 'now')",
 		"INSERT INTO rust_round_log (subject_id, session_id, revision, started_at, body, sha256, written_at) VALUES (?1, 's', 1, 'now', '{}', 'h', 'now')",
 		"INSERT INTO rust_desk_stretch (subject_id, stretch_id, week_id, ticket, exercise, at, seconds, runs, done, kept_at) VALUES (?1, 's', '2027-w02', 'TB-101', 1, 'now', 60, 1, 0, 'now')",
+		"INSERT INTO reading_mark (subject_id, name, is_read, marked_at) VALUES (?1, 'quickfire', 1, 'now')",
 		"INSERT INTO desk_session (subject_id, token_hash, expires_at) VALUES (?1, CAST(?1 AS BLOB), 1)",
 		"INSERT INTO rust_work_span_event (subject_id, span_id, kind, at, week_id, ticket, step, exercise, points, device, kept_at) VALUES (?1, 's', 'started', 'now', '2026-w47', 'TB-101', 'read', NULL, '[1]', 'd', 'now')",
 		"INSERT INTO quickfire_pick (subject_id, set_id, card, at, choice, received_at) VALUES (?1, '2027-w02-react', 'q1', 'then', 'A', 'now')",

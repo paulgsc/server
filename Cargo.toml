@@ -32,6 +32,7 @@ members = [
   "crates/db/korean",
   "crates/db/session_note",
   "crates/db/study_note",
+  "crates/db/reading_mark",
   "crates/db/mailbox",
   "crates/db/notice",
   "crates/db/storage",
@@ -190,6 +191,7 @@ jobs_repo = { path = "crates/db/jobs" }
 korean_repo = { path = "crates/db/korean" }
 session_note_repo = { path = "crates/db/session_note" }
 study_note_repo = { path = "crates/db/study_note" }
+reading_mark_repo = { path = "crates/db/reading_mark" }
 mailbox_kit = { path = "crates/mailbox_kit" }
 notice_repo = { path = "crates/db/notice" }
 fcm_kit = { path = "crates/fcm_kit" }

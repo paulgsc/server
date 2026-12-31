@@ -229,6 +229,7 @@ above the button that deletes (invariant 22):
 | The account's paired desk | `desk_session` |
 | The interview week: what the owner sent of each week (or of a real job step's mock session, paulgsc/some-ui#3844), a draft until its deadline and final at it | `interview_week_draft`, `interview_week_final` |
 | Quickfire: every pick the owner made on a card (paulgsc/some-ui#4472) | `quickfire_pick` |
+| Each time the owner marked a reading on home's web app read or unread (paulgsc/some-ui#4684) | `reading_mark` |
 | Rust Rounds' essay videos: their links and what was let go (their files on the drive go too: invariant 23) | `rust_essay_video_link`, `rust_essay_video_deletion` |
 | A week of mock interview's essay videos: the same, for its essay (IW6; invariant 23) | `interview_essay_video_link`, `interview_essay_video_deletion` |
 | Cards essays withdrawn because a take their spoken cards played was deleted: which, and that take's id (a public essay and its link are no one's and stay; invariant 23) | `cards_essay_video_deletion` |
@@ -4065,6 +4066,26 @@ the way `CLAUDE.md`'s "Drift is loud" asks.
     figures count no `outcome` file, ring or pass
     (`one_reply_read_in_mail_or_many_leave_the_same_counts_and_lines` in
     `mailbox::pass`); one home can't read or record is counted as a failure.
+
+48. **What home keeps of a reading is that it was read, never the reading or
+    what was thought of it.** Home's web app lists what there is to read at the
+    computer (paulgsc/some-ui#4684). `reading_mark` keeps a row each time the
+    owner marks one read, or unread again: the reading's name, which of the
+    two, and when home took it. A name is at most 64 lowercase letters, digits
+    and dashes (`reading_mark_repo::is_name`), and home doesn't check that such
+    a reading exists. A row is never rewritten and goes
+    only with the account; undoing a mark is another row. `GET /readings`
+    answers the names that stand as read, to a session of the subject's own;
+    a paired desk's key opens neither route (it is no session: "Pairing the
+    desk"). No line of the log names a reading.
+    *Enforced by* `reading_mark_repo`'s
+    `the_table_holds_exactly_its_described_columns`,
+    `a_name_is_short_lowercase_and_plain`,
+    `a_mark_and_its_undo_are_each_a_row_and_the_newest_counts` and
+    `a_mark_is_never_rewritten_and_goes_only_with_its_account`, and
+    `handlers::readings`'s `only_a_session_of_their_own_reads_or_marks`. That
+    `handlers::readings` stays the table's one writer, and that its spans skip
+    their arguments, are review's.
 
 ## What is still exposed
 
