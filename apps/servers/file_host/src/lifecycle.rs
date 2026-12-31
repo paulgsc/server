@@ -124,6 +124,7 @@ const TABLE_LIFECYCLE: &[(&str, Lifecycle, &str)] = &[
 		Corpus,
 		"one row per publication of corpus content (the nudge's epoch); only appended today, but no trigger holds it",
 	),
+	("desk_session", Ephemeral, "the account's paired desk (some-ui#4659): replaced when it pairs again, expires (slid on use), deleted when unpaired or signed out everywhere"),
 	("drama_prompt", AppendOnly, "each next-scene prompt the owner asked for (HF4), and each Rust Rounds ask (RR36)"),
 	(
 		"engagement_charge",
@@ -208,6 +209,7 @@ const TABLE_LIFECYCLE: &[(&str, Lifecycle, &str)] = &[
 	("rust_essay_video_link", AppendOnly, "each Rust Rounds essay video's YouTube link (RR16)"),
 	("rust_round", AppendOnly, "each Rust Rounds round as the phone put it; deleted only with its account"),
 	("rust_round_drop", AppendOnly, "each time the runner went away holding a program; never deleted"),
+	("rust_desk_stretch", AppendOnly, "each stretch of Rust Rounds work the desk measured (RR43); deleted only with its account"),
 	("rust_round_log", AppendOnly, "the card-era Rust Rounds log the phone kept before the weeks (RR14)"),
 	("rust_round_run", AppendOnly, "what rustc did with each program, per toolchain; never deleted"),
 	("rust_round_source", AppendOnly, "each distinct program, once by hash; never deleted"),

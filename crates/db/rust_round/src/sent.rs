@@ -62,7 +62,7 @@ pub const PASTE_CEILING: usize = PASTE_MAX_CHARS * 4 + 1024;
 
 /// How far ahead of home's clock a phone's moment may be: its clock may run
 /// a little fast, never a day.
-const SKEW_MINUTES: i64 = 5;
+pub(crate) const SKEW_MINUTES: i64 = 5;
 
 /// [`DraftError::Rewritten`]'s words, for the `409`.
 pub const SENT_TWICE: &str = "home holds another send of this week at this moment; a send is named by its moment, and the phone never reuses one";

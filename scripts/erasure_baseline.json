@@ -313,9 +313,6 @@
   },
   "apps/servers/file_host/src/auth/cookie.rs": {
     "clippy::disallowed_methods": {
-      "fn bearer": {
-        "let value = headers.get(AUTHORIZATION)?.to_str().ok()?;": 1
-      },
       "fn cookie_header": {
         "HeaderValue::from_str(&header).unwrap_or_else(|_| HeaderValue::from_static(\"__Host-session=; Path=/; Max-Age=0; HttpOnly; Secure; SameSite=Strict\"))": 1
       },
@@ -332,19 +329,6 @@
     "clippy::disallowed_methods": {
       "fn header": {
         "headers.get(name).and_then(|value| value.to_str().ok())": 1
-      }
-    }
-  },
-  "apps/servers/file_host/src/auth/pairing.rs": {
-    "clippy::disallowed_methods": {
-      "fn forget": {
-        "self.open.lock().unwrap_or_else(PoisonError::into_inner).retain(|_, (_, owner)| owner != subject);": 1
-      },
-      "fn open": {
-        "let mut open = self.open.lock().unwrap_or_else(PoisonError::into_inner);": 1
-      },
-      "fn take": {
-        "let (expires, subject) = self.open.lock().unwrap_or_else(PoisonError::into_inner).remove(&code.digest())?;": 1
       }
     }
   },

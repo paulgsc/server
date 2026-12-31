@@ -618,6 +618,71 @@ impl AuthRepository {
 		.await
 	}
 
+	/// Pair the subject's desk, in place of the one it had, if the subject
+	/// still has an account. Says whether it was paired.
+	///
+	/// # Errors
+	/// Propagates any `sqlx` failure.
+	pub async fn pair_desk(&self, subject_id: &str, token_hash: &[u8], expires_at: i64) -> Result<bool, sqlx::Error> {
+		let paired = sqlx::query(
+			"INSERT INTO desk_session (subject_id, token_hash, expires_at)
+			 SELECT ?1, ?2, ?3 WHERE EXISTS (SELECT 1 FROM account WHERE subject_id = ?1)
+			 ON CONFLICT (subject_id) DO UPDATE SET token_hash = excluded.token_hash, expires_at = excluded.expires_at",
+		)
+		.bind(subject_id)
+		.bind(token_hash)
+		.bind(expires_at)
+		.execute(&self.pool)
+		.await?;
+		Ok(paired.rows_affected() == 1)
+	}
+
+	/// The subject whose live desk session `token_hash` names, its expiry
+	/// moved to `slid` once that is a day or more later, so a request writes
+	/// at most once a day.
+	///
+	/// # Errors
+	/// Propagates any `sqlx` failure.
+	pub async fn live_desk(&self, token_hash: &[u8], now: i64, slid: i64) -> Result<Option<String>, sqlx::Error> {
+		let live: Option<(String, i64)> = sqlx::query_as("SELECT subject_id, expires_at FROM desk_session WHERE token_hash = ?1 AND expires_at > ?2")
+			.bind(token_hash)
+			.bind(now)
+			.fetch_optional(&self.pool)
+			.await?;
+		let Some((subject, expires_at)) = live else {
+			return Ok(None);
+		};
+		if slid - expires_at >= 86_400 {
+			sqlx::query("UPDATE desk_session SET expires_at = ?2 WHERE token_hash = ?1")
+				.bind(token_hash)
+				.bind(slid)
+				.execute(&self.pool)
+				.await?;
+		}
+		Ok(Some(subject))
+	}
+
+	/// When the subject's desk session expires, if it has a live one.
+	///
+	/// # Errors
+	/// Propagates any `sqlx` failure.
+	pub async fn desk_expiry(&self, subject_id: &str, now: i64) -> Result<Option<i64>, sqlx::Error> {
+		sqlx::query_scalar("SELECT expires_at FROM desk_session WHERE subject_id = ?1 AND expires_at > ?2")
+			.bind(subject_id)
+			.bind(now)
+			.fetch_optional(&self.pool)
+			.await
+	}
+
+	/// Unpair the subject's desk. Says whether it had one.
+	///
+	/// # Errors
+	/// Propagates any `sqlx` failure.
+	pub async fn end_desk(&self, subject_id: &str) -> Result<bool, sqlx::Error> {
+		let ended = sqlx::query("DELETE FROM desk_session WHERE subject_id = ?1").bind(subject_id).execute(&self.pool).await?;
+		Ok(ended.rows_affected() == 1)
+	}
+
 	/// Move a live session's expiry.
 	///
 	/// # Errors
@@ -638,13 +703,16 @@ impl AuthRepository {
 		Ok(())
 	}
 
-	/// End every session a subject holds, on every device.
+	/// End every session a subject holds, on every device, its desk's
+	/// included: all of them or, on a failure, none.
 	///
 	/// # Errors
 	/// Propagates any `sqlx` failure.
 	pub async fn end_all_sessions(&self, subject_id: &str) -> Result<(), sqlx::Error> {
-		sqlx::query!("DELETE FROM auth_session WHERE subject_id = ?1", subject_id).execute(&self.pool).await?;
-		Ok(())
+		let mut tx = self.pool.begin().await?;
+		sqlx::query!("DELETE FROM auth_session WHERE subject_id = ?1", subject_id).execute(&mut *tx).await?;
+		sqlx::query("DELETE FROM desk_session WHERE subject_id = ?1").bind(subject_id).execute(&mut *tx).await?;
+		tx.commit().await
 	}
 }
 

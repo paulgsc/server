@@ -130,6 +130,7 @@ sign-in failing with "Passkey sign-in isn't set up on this server yet".
 | Pairing scope | `account.pairing_scope` | 16 random bytes, set when the account's first phone pairs and never changed, answered on `/auth/pairing/finish` as `account` ("Pairing a phone"). Neither a time nor derived from the subject id or the user handle. |
 | Passkeys | `passkey` | Credential id, public key, signature counter and backup flags. At most 16 per account. |
 | Sessions | `auth_session` | SHA-256 of each session token (a paired phone's over a fixed prefix too), its subject, when it expires, and its `kind` (`browser` or `phone`). A phone's row also holds a random `pairing_id`, the UTC day it paired (`paired_on`), and the name the owner typed for it, if any (`label`). At most 32 browser sessions and 16 paired phones per account. |
+| Desk | `desk_session` | SHA-256 of the desk's token over a prefix of its own, its subject and when it expires. One per account. No day it paired, no last-used time and no name ("Pairing the desk"). |
 
 Nothing records when an account or a passkey was made or last used, or when
 any session was last used. The one creation time stored is the day a phone
@@ -224,7 +225,8 @@ above the button that deletes (invariant 22):
 | Hunches no Korean phrase did, as the owner typed or said them on KPLAY's shop | `phrase_hunch` |
 | Voice notes, game bites included | `voice_note`, `voice_note_audio`, `voice_transcript`, `voice_transcript_word`, `voice_transcript_verdict`, `voice_note_attention`, `voice_note_hear_again_supersedes`, `voice_note_meaning`, `game_bite`, `bite_match`, `bite_mapping`, `studio_take_on_drive`, `voice_note_set_aside`, `studio_take_move`, `voice_note_deletion`, `stage_want`, `voice_note_fast_track` |
 | What the phone noted beside a soundbite or a LeetType spoken answer | `study_note` |
-| Rust Rounds' rounds, weeks sent, card-era log and work spans | `rust_round`, `rust_week_sent`, `rust_week_draft`, `rust_week_final`, `rust_week_paste`, `rust_round_log`, `rust_work_span_event` |
+| Rust Rounds' rounds, weeks sent, card-era log, work spans and the work their desk measured | `rust_round`, `rust_week_sent`, `rust_week_draft`, `rust_week_final`, `rust_week_paste`, `rust_round_log`, `rust_work_span_event`, `rust_desk_stretch` |
+| The account's paired desk | `desk_session` |
 | The interview week: what the owner sent of each week (or of a real job step's mock session, paulgsc/some-ui#3844), a draft until its deadline and final at it | `interview_week_draft`, `interview_week_final` |
 | Quickfire: every pick the owner made on a card (paulgsc/some-ui#4472) | `quickfire_pick` |
 | Rust Rounds' essay videos: their links and what was let go (their files on the drive go too: invariant 23) | `rust_essay_video_link`, `rust_essay_video_deletion` |
@@ -437,6 +439,49 @@ passkey that outlives every session. Script on the app's origin is account
 takeover, pairing or not; keeping it off that origin is the app's job (its
 content security policy), not this route's.
 
+### Pairing the desk
+
+The owner works Rust Rounds' exercises on one machine of theirs, the desk
+(paulgsc/some-ui#4659, #4660). It reads the week from home and tells home
+what was worked, so it needs a session, and it gets one that does only that.
+
+1. A signed-in browser asks for a code (`POST /auth/desk/start`), as for a
+   phone. It pairs the desk and no phone, and a phone's pairs no desk: a
+   program running at the desk could read what is typed there, and must not
+   get a phone's session by it.
+2. The person types it at the desk, which sends it to
+   `POST /auth/desk/finish` and is answered `{ token, expiresAt }`. As with a
+   phone, a request from a page is refused and a code is taken once.
+3. The desk sends the token as `Authorization: Desk`.
+
+**What it opens** is `routes::rust_desk`: list the owner's weeks, read one as
+`rust_round_repo::desk::view` lists its fields, and add a stretch of work.
+**Nothing else opens to it,** by how it is carried and not by a list of
+refusals: every other route finds its session through
+`SessionToken::from_headers`, which reads a cookie or a bearer token and never
+this. Its digest has a prefix of its own and its row a table of its own, so the
+same token sent as a cookie or a bearer token finds no session either, on this
+build or an older one. `subject::Desk` is no `SubjectId`, and gives none.
+
+**One desk an account.** Pairing again replaces it. It ends when a signed-in
+browser unpairs it (`DELETE /auth/desk`), with `/auth/sign-out-everywhere`,
+with the account, or when it expires: a phone's term, slid at most once a day.
+The desk itself can't end it: `/auth/sign-out` finds no session in its token.
+A build from before the table signs out everywhere without ending it; unpair
+it once this build is back.
+
+**What a stolen one could do.** The token is in a file of the owner's on the
+desk, and the exercises compile and run there as the owner, so an exercise's
+program could read it. With it, until it is unpaired, someone who can reach
+home could read the weeks and add false stretches of work to them, up to the
+most a week holds, after which the owner's own for that week are refused. They
+could read no take, no answer sent, and nothing the phone holds.
+
+*Enforced by* `auth::cookie`'s `a_desks_token_is_no_session_to_any_other_route`
+and `handlers::rust_desk`'s `the_desks_session_and_every_other_are_apart` and
+`every_way_a_desks_session_ends`, and `auth::pairing`'s
+`a_code_pairs_only_what_it_was_asked_for`.
+
 ### Who can make an account
 
 The owner, once. Account creation is open while the box has no account and
@@ -562,7 +607,8 @@ nowhere is marked as such and belongs to review.
    ceremony with a software authenticator that sends `packed` attestation.
 
 8. **No secret is stored or logged in the clear.** The database holds a
-   session token's SHA-256 (a phone's, over a fixed prefix too), never the
+   session token's SHA-256 (a phone's and the desk's, each over a fixed prefix
+   of its own), never the
    token, and a pairing code is never
    stored at all: it lives in memory under its SHA-256 until it is taken or
    expires. No session token, pairing code, credential id or user handle
@@ -596,9 +642,10 @@ nowhere is marked as such and belongs to review.
      across a push delivery, so a deletion waits for writes, not for a pass.
      The claim and its log entry need no wrapper: they share a transaction
      with an `UPDATE engagement_gate … WHERE subject_id = ?`.
-   - redeeming a pairing code (`/auth/pairing/finish`), which acts for no
+   - redeeming a pairing code (`/auth/pairing/finish`, and the desk's
+     `/auth/desk/finish`), which acts for no
      `SubjectId` and so takes the hold itself, from taking the code to
-     making the phone's session; sign-out everywhere takes the exclusive
+     making the session; sign-out everywhere takes the exclusive
      hold too, so neither leaves a session or a code behind it.
    - the Jobs mailbox poller (`mailbox::pass`), which takes the lock around
      each file it keeps and each answer it records, and writes each in a
@@ -685,7 +732,8 @@ nowhere is marked as such and belongs to review.
    code does what it says.
 
 10. **The auth tables keep no timeline.** `account`, `passkey` and
-    `auth_session` hold exactly the columns listed under "What an account is":
+    `auth_session` (and `desk_session`) hold exactly the columns listed under
+    "What an account is":
     no last-seen or last-used time, and no creation time but one: the UTC
     day a phone paired (`auth_session.paired_on`), which the owner chose
     on 2026-11-17 ("yes, keep phone pairings past 32 and list them",
@@ -2775,7 +2823,22 @@ nowhere is marked as such and belongs to review.
     account, by the triggers and the sweep. They are not yet counted by
     `GET /subjects/me/kept` (invariant 33), whose kinds follow the phone's
     `KEPT_FOR_GOOD`.
-    *Enforced by* `rust_round_repo`'s `each_subject_reads_only_its_own_rounds`,
+    **The work the desk measured** (RR43, paulgsc/some-ui#4660) is theirs too:
+    `rust_desk_stretch` keeps each stretch once (`POST /rust-desk/stretches`):
+    the week, ticket and exercise, when it began, for how many seconds, how
+    many times its program ran and whether a changed one passed, each within
+    bounds, only for a week home holds, and at most 1,000 to each. Any other field is refused, so nothing typed at the desk, no file and no name of the
+    machine can reach home by it. The desk reads the week without what a
+    ticket's own program does (`expect`, `ran`), by a list of what may leave.
+    A stretch may overlap a span the phone's tracker kept: both stay as they
+    were recorded, the phone reads both (`GET /rust-work-spans?week=`'s
+    `desk`), and what adds them up counts an overlap once. Read only by its
+    own subject, never updated, and deleted only with the account. Not yet
+    counted by `GET /subjects/me/kept` either.
+    *Enforced by* `rust_round_repo::desk`'s
+    `the_desk_reads_only_what_is_listed`,
+    `a_stretch_holds_its_facts_and_nothing_else` and
+    `a_stretch_is_kept_once_beside_an_open_span`, `rust_round_repo`'s `each_subject_reads_only_its_own_rounds`,
     `a_later_send_replaces_the_draft`,
     `a_send_joined_over_another_draft_writes_nothing`,
     `the_draft_standing_at_the_deadline_is_final`,
