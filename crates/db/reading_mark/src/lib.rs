@@ -133,7 +133,7 @@ pub async fn mark(conn: &mut SqliteConnection, subject: &str, name: &str, kind: 
 	}
 	let kind = kind.as_str();
 	let stood = sqlx::query_scalar!(
-		r#"SELECT is_read AS "is_read: bool" FROM reading_mark WHERE subject_id = ?1 AND name = ?2 AND kind = ?3 ORDER BY mark_id DESC LIMIT 1"#,
+		r#"SELECT is_on AS "is_on: bool" FROM reading_mark WHERE subject_id = ?1 AND name = ?2 AND kind = ?3 ORDER BY mark_id DESC LIMIT 1"#,
 		subject,
 		name,
 		kind
@@ -144,7 +144,7 @@ pub async fn mark(conn: &mut SqliteConnection, subject: &str, name: &str, kind: 
 		return Ok(Change::Unchanged);
 	}
 	let added = sqlx::query!(
-		"INSERT INTO reading_mark (subject_id, name, is_read, marked_at, kind)
+		"INSERT INTO reading_mark (subject_id, name, is_on, marked_at, kind)
 		 SELECT ?1, ?2, ?3, ?4, ?6
 		 WHERE ?3 = 0 OR (SELECT COUNT(*) FROM reading_mark WHERE subject_id = ?1) < ?5",
 		subject,
@@ -172,7 +172,7 @@ pub async fn standing(conn: &mut SqliteConnection, subject: &str, kind: Kind) ->
 	sqlx::query_as!(
 		ReadMark,
 		"SELECT name, marked_at AS at FROM reading_mark AS newest
-		 WHERE subject_id = ?1 AND kind = ?2 AND is_read = 1
+		 WHERE subject_id = ?1 AND kind = ?2 AND is_on = 1
 		   AND mark_id = (SELECT MAX(mark_id) FROM reading_mark WHERE subject_id = ?1 AND name = newest.name AND kind = ?2)
 		 ORDER BY name",
 		subject,
@@ -274,7 +274,7 @@ mod tests {
 		for subject in [A, B] {
 			set(&pool, subject, "quickfire", true, "t1").await.unwrap();
 		}
-		for statement in ["UPDATE reading_mark SET is_read = 0", "DELETE FROM reading_mark"] {
+		for statement in ["UPDATE reading_mark SET is_on = 0", "DELETE FROM reading_mark"] {
 			assert!(sqlx::query(statement).execute(&pool).await.unwrap_err().to_string().contains("append-only"), "{statement}");
 		}
 		sqlx::query("DELETE FROM account WHERE subject_id = ?1").bind(A).execute(&pool).await.unwrap();
@@ -299,7 +299,7 @@ mod tests {
 		assert!(matches!(set(&pool, A, "No Name", true, "t1").await, Err(MarkError::NotAName)));
 		sqlx::query(
 			"WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < ?2)
-			 INSERT INTO reading_mark (subject_id, name, is_read, marked_at) SELECT ?1, 'r', i % 2 = 0, 't' FROM n",
+			 INSERT INTO reading_mark (subject_id, name, is_on, marked_at) SELECT ?1, 'r', i % 2 = 0, 't' FROM n",
 		)
 		.bind(A)
 		.bind(MARKS_MAX)
@@ -308,6 +308,8 @@ mod tests {
 		.unwrap();
 		assert!(matches!(set(&pool, A, "another", true, "t1").await, Err(MarkError::Full)));
 		assert_eq!(set(&pool, A, "r", false, "t1").await.unwrap(), Change::Added, "a mark can always be undone");
+		let saved = mark(&mut pool.acquire().await.unwrap(), A, "r", Kind::Saved, true, "t1").await;
+		assert!(matches!(saved, Err(MarkError::Full)), "the most is of both kinds together");
 		assert!(matches!(set(&pool, A, "r", true, "t1").await, Err(MarkError::Full)));
 		assert_eq!(set(&pool, B, "r", true, "t1").await.unwrap(), Change::Added, "one account's marks fill only its own");
 		assert_eq!(rows(&pool).await, MARKS_MAX + 2);
@@ -321,7 +323,7 @@ mod tests {
 			.fetch_all(&pool().await)
 			.await
 			.unwrap();
-		assert_eq!(columns, ["mark_id", "subject_id", "name", "is_read", "marked_at", "kind"]);
+		assert_eq!(columns, ["mark_id", "subject_id", "name", "is_on", "marked_at", "kind"]);
 	}
 
 	#[tokio::test]

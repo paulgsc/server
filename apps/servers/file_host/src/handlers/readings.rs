@@ -267,8 +267,9 @@ mod tests {
 			r#"{"read":"yes"}"#,
 		] {
 			let (status, _) = call(&app, Method::PUT, ONE, &browser, body).await;
-			assert!(status.is_client_error(), "{body}: {status}");
+			assert!([StatusCode::BAD_REQUEST, StatusCode::UNPROCESSABLE_ENTITY].contains(&status), "{body}: {status}");
 		}
-		assert_eq!(names(&app, &browser[0]).await, [""; 0]);
+		let held: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM reading_mark").fetch_one(&state.pool).await.unwrap();
+		assert_eq!(held, 0, "nothing refused was written");
 	}
 }

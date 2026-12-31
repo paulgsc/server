@@ -7,5 +7,6 @@ INSERT INTO reading_mark_is_all_read (n) SELECT COUNT(*) FROM reading_mark WHERE
 DROP TABLE reading_mark_is_all_read;
 
 DROP INDEX reading_mark_by_name;
+ALTER TABLE reading_mark RENAME COLUMN is_on TO is_read;
 ALTER TABLE reading_mark DROP COLUMN kind;
 CREATE INDEX reading_mark_by_name ON reading_mark (subject_id, name, mark_id);
