@@ -19,8 +19,11 @@ use sqlx::SqliteConnection;
 /// The longest name a reading may have.
 pub const NAME_MAX: usize = 64;
 
-/// The most rows an account may hold: a reading marked and unmarked by hand
-/// never gets near it, so a page that marks in a loop is what it stops.
+/// The most rows an account may hold before a reading can't be marked read.
+///
+/// By hand nobody gets near it, so a page that marks in a loop is what it stops.
+/// Marking one unread is still taken, since it undoes a mark that stands and so
+/// adds at most a row a reading.
 pub const MARKS_MAX: i64 = 10_000;
 
 /// Why a mark is refused at [`MARKS_MAX`].
@@ -99,7 +102,7 @@ pub fn is_name(name: &str) -> bool {
 /// the write see one snapshot.
 ///
 /// # Errors
-/// [`MarkError::NotAName`], [`MarkError::Full`] at [`MARKS_MAX`] rows, or
+/// [`MarkError::NotAName`], [`MarkError::Full`] for a read at [`MARKS_MAX`] rows, or
 /// [`MarkError::Storage`] for any `sqlx` failure; each writes nothing.
 pub async fn mark(conn: &mut SqliteConnection, subject: &str, name: &str, is_read: bool, now: &str) -> Result<Change, MarkError> {
 	if !is_name(name) {
@@ -118,7 +121,7 @@ pub async fn mark(conn: &mut SqliteConnection, subject: &str, name: &str, is_rea
 	let added = sqlx::query!(
 		"INSERT INTO reading_mark (subject_id, name, is_read, marked_at)
 		 SELECT ?1, ?2, ?3, ?4
-		 WHERE (SELECT COUNT(*) FROM reading_mark WHERE subject_id = ?1) < ?5",
+		 WHERE ?3 = 0 OR (SELECT COUNT(*) FROM reading_mark WHERE subject_id = ?1) < ?5",
 		subject,
 		name,
 		is_read,
@@ -232,21 +235,23 @@ mod tests {
 	}
 
 	#[tokio::test]
-	async fn a_name_that_is_none_and_one_too_many_write_nothing() {
+	async fn a_name_that_is_none_and_one_too_many_write_nothing_and_an_undo_is_always_taken() {
 		let pool = pool().await;
 		assert!(matches!(set(&pool, A, "No Name", true, "t1").await, Err(MarkError::NotAName)));
 		sqlx::query(
 			"WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < ?2)
-			 INSERT INTO reading_mark (subject_id, name, is_read, marked_at) SELECT ?1, 'r', i % 2, 't' FROM n",
+			 INSERT INTO reading_mark (subject_id, name, is_read, marked_at) SELECT ?1, 'r', i % 2 = 0, 't' FROM n",
 		)
 		.bind(A)
 		.bind(MARKS_MAX)
 		.execute(&pool)
 		.await
 		.unwrap();
+		assert!(matches!(set(&pool, A, "another", true, "t1").await, Err(MarkError::Full)));
+		assert_eq!(set(&pool, A, "r", false, "t1").await.unwrap(), Change::Added, "a mark can always be undone");
 		assert!(matches!(set(&pool, A, "r", true, "t1").await, Err(MarkError::Full)));
 		assert_eq!(set(&pool, B, "r", true, "t1").await.unwrap(), Change::Added, "one account's marks fill only its own");
-		assert_eq!(rows(&pool).await, MARKS_MAX + 1);
+		assert_eq!(rows(&pool).await, MARKS_MAX + 2);
 	}
 
 	/// The columns the migration describes and no others: a new one is a
