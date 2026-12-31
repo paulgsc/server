@@ -70,8 +70,8 @@ pub(crate) async fn get_read(subject: SubjectId, State(db): State<SqlitePool>) -
 ///
 /// # Errors
 /// 401 without a session, 403 from an untrusted origin, 422 for a name that
-/// is none or a body that isn't `{ read }`, 409 once home holds the most marks
-/// it may, 500 for a storage failure.
+/// is none or a body that isn't `{ read }`, 409 for marking one read once home
+/// holds the most marks it may, 500 for a storage failure.
 #[axum::debug_handler(state = crate::AppState)]
 #[instrument(name = "reading_mark", skip_all, fields(otel.kind = "server"))]
 pub(crate) async fn put_mark(
@@ -170,8 +170,10 @@ mod tests {
 		}
 		let response = app.clone().oneshot(request.body(Body::from(body.to_owned())).unwrap()).await.unwrap();
 		let status = response.status();
+		// axum's own refusal of a body is plain text.
+		let is_json = response.headers().get(CONTENT_TYPE).is_some_and(|kind| kind == "application/json");
 		let bytes = axum::body::to_bytes(response.into_body(), usize::MAX).await.unwrap();
-		(status, serde_json::from_slice(&bytes).unwrap_or(Value::Null))
+		(status, if is_json { serde_json::from_slice(&bytes).unwrap() } else { Value::Null })
 	}
 
 	async fn names(app: &Router, who: &Auth) -> Vec<String> {
