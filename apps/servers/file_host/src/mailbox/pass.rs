@@ -7533,10 +7533,10 @@ mod tests {
 	}
 
 	/// Quickfire's index (paulgsc/some-ui#4472) holds each closed set's
-	/// record as its route answers it: none before `due`, once after it, and
-	/// again when a late pick changes it.
+	/// record as its route answers it, once after its `due` and again when a
+	/// late pick changes it, and an open one's once it has a pick (#4696).
 	#[tokio::test]
-	async fn the_quickfire_index_puts_each_closed_sets_picks_and_takes() {
+	async fn the_quickfire_index_puts_the_picks_and_takes_of_each_set_closed_or_picked_in() {
 		use crate::handlers::quickfire_sets::{reads_as_named, set_record, tests::set_body};
 		let (pool, fake) = (pool().await, Fake::default());
 		let puts = |fake: &Fake| -> Vec<serde_json::Value> {
@@ -7551,6 +7551,7 @@ mod tests {
 			fake.add(seq, &rust_round_repo::quickfire::mailbox_name(id), &set_body(id).to_string());
 		}
 		pass_at(&pool, &fake, "2027-01-12T17:00:00.000Z").await.unwrap();
+		assert!(puts(&fake).is_empty(), "no set is due yet, and none has a pick");
 		let pick = |choice: &str, at: &str| rust_round_repo::quickfire::Pick {
 			card: String::from("q1"),
 			choice: choice.to_owned(),
@@ -7575,11 +7576,20 @@ mod tests {
 		.await
 		.unwrap();
 		pass_at(&pool, &fake, "2027-01-17T20:00:00.000Z").await.unwrap();
-		assert!(puts(&fake).is_empty(), "no set is due yet");
+		pass_at(&pool, &fake, "2027-01-17T21:00:00.000Z").await.unwrap();
+		let open = puts(&fake);
+		assert_eq!(open.len(), 1, "once while nothing moves");
+		assert_eq!(open[0]["asOf"], serde_json::json!("2027-01-12T18:00:01.000Z"), "no due still to come");
+		let sets = open[0]["sets"].as_array().unwrap();
+		assert_eq!(sets.len(), 1, "the one with a pick alone");
+		assert_eq!(
+			(&sets[0]["set"], &sets[0]["closed"], &sets[0]["cards"][0]["pick"]["choice"]),
+			(&serde_json::json!("2027-w02-react"), &serde_json::json!(false), &serde_json::json!("A"))
+		);
 
 		pass_at(&pool, &fake, "2027-01-18T08:15:00.000Z").await.unwrap();
 		pass_at(&pool, &fake, "2027-01-18T09:15:00.000Z").await.unwrap();
-		let first = puts(&fake);
+		let first = puts(&fake).split_off(1);
 		assert_eq!(first.len(), 1, "once while nothing moves");
 		assert_eq!(
 			(&first[0]["routine"], &first[0]["asOf"]),
@@ -7594,7 +7604,7 @@ mod tests {
 
 		put(pick("B", "2027-01-18T10:00:00.000Z")).await;
 		pass_at(&pool, &fake, "2027-01-18T10:15:00.000Z").await.unwrap();
-		let again = puts(&fake);
+		let again = puts(&fake).split_off(1);
 		assert_eq!(again.len(), 2, "a late pick is put");
 		assert_eq!(again[1]["sets"][0]["cards"][0]["pick"]["choice"], serde_json::json!("B"));
 
@@ -7607,17 +7617,17 @@ mod tests {
 		.await
 		.unwrap();
 		pass_at(&pool, &fake, "2027-01-18T10:30:00.000Z").await.unwrap();
-		let takes = &puts(&fake)[2]["sets"][0]["cards"][0]["takes"];
+		let takes = &puts(&fake)[3]["sets"][0]["cards"][0]["takes"];
 		assert_eq!(takes[1]["take"], serde_json::json!("more"), "and so is a late take");
 
 		sqlx::query("DELETE FROM voice_note WHERE note_id = 'why'").execute(&pool).await.unwrap();
 		pass_at(&pool, &fake, "2027-01-18T10:45:00.000Z").await.unwrap();
-		let takes = &puts(&fake)[3]["sets"][0]["cards"][0]["takes"];
+		let takes = &puts(&fake)[4]["sets"][0]["cards"][0]["takes"];
 		assert_eq!(takes.as_array().unwrap().len(), 1, "a take deleted from My data is listed no more: {takes}");
 		assert_eq!(takes[0]["take"], serde_json::json!("more"));
 	}
 
-	/// The index reaches back seventeen weeks of every topic and no further,
+	/// The index reaches back seventeen weeks, every round of them, and no further,
 	/// and one that would be over the mailbox's ceiling leaves out its oldest
 	/// sets and says so once, with the pass that puts it.
 	#[tokio::test]
@@ -7636,7 +7646,8 @@ mod tests {
 		let told = || captured.lines().iter().filter(|line| line.contains("its oldest sets were left out")).count();
 		let mut conn = pool.acquire().await.unwrap();
 		for week in 2..20 {
-			for (topic, seq) in rust_round_repo::quickfire::TOPICS.iter().zip(week * 10..) {
+			// A later round of a topic is a set beside the first (paulgsc/some-ui#4696).
+			for (topic, seq) in rust_round_repo::quickfire::TOPICS.iter().chain(&["react-2"]).zip(week * 10..) {
 				let id = [if week < 10 { "2027-w0" } else { "2027-w" }, &week.to_string(), "-", topic].concat();
 				let mut body = crate::handlers::quickfire_sets::tests::set_body(&id);
 				if *topic == "decisions" {
@@ -7656,11 +7667,11 @@ mod tests {
 			}
 		}
 		drop(conn);
-		pass_at(&pool, &fake, "2027-06-01T17:00:00.000Z").await.unwrap();
+		pass_at(&pool, &fake, "2027-05-17T17:00:00.000Z").await.unwrap();
 		let whole = sets(&fake);
-		assert_eq!(whole.len(), 85, "eighteen weeks are held, and all are closed");
-		assert!(!whole.iter().any(|set| set.starts_with("2027-w02")), "the eighteenth back is not there");
-		assert_eq!(whole.iter().filter(|set| set.starts_with("2027-w03")).count(), 5);
+		assert_eq!(whole.len(), 16 * 6, "eighteen weeks are held and closed, and the open one has none yet");
+		assert!(!whole.iter().any(|set| set.starts_with("2027-w03")), "the eighteenth back is not there");
+		assert_eq!(whole.iter().filter(|set| set.starts_with("2027-w04")).count(), 6);
 		assert_eq!(told(), 0);
 
 		// Late picks on two sets, each under the ceiling and the two over it: the
@@ -7668,19 +7679,19 @@ mod tests {
 		sqlx::query(
 			"WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 7000)
 			 INSERT INTO quickfire_pick (subject_id, set_id, card, choice, at, received_at)
-			 SELECT ?1, week.column1, 'q1', 'A', strftime('%Y-%m-%dT%H:%M:%S.000Z', '2027-05-20', '+' || i || ' seconds'), '2027-05-30T00:00:00.000Z'
+			 SELECT ?1, week.column1, 'q1', 'A', strftime('%Y-%m-%dT%H:%M:%S.000Z', '2027-05-10', '+' || i || ' seconds'), '2027-05-17T17:30:00.000Z'
 			 FROM n CROSS JOIN (VALUES ('2027-w19-react'), ('2027-w10-react')) AS week",
 		)
 		.bind(OWNER)
 		.execute(&pool)
 		.await
 		.unwrap();
-		pass_at(&pool, &fake, "2027-06-01T18:00:00.000Z").await.unwrap();
+		pass_at(&pool, &fake, "2027-05-17T18:00:00.000Z").await.unwrap();
 		let cut = sets(&fake);
 		let older = whole.iter().position(|set| set == "2027-w10-react").unwrap();
 		assert_eq!(cut, whole[..older], "the newest stay, as many as fit");
 		assert_eq!(told(), 1);
-		pass_at(&pool, &fake, "2027-06-01T19:00:00.000Z").await.unwrap();
+		pass_at(&pool, &fake, "2027-05-17T19:00:00.000Z").await.unwrap();
 		assert_eq!(told(), 1, "nothing moved, so nothing is put or said");
 	}
 

@@ -1,15 +1,20 @@
-//! Home's bookkeeping for Quickfire's routine (paulgsc/some-ui#4472): each
-//! closed set's record, put in the mailbox's `index` folder after each pass,
+//! Home's bookkeeping for Quickfire's routine (paulgsc/some-ui#4472): the
+//! record of each set the owner picked in or whose week is over, put in the mailbox's `index` folder after each pass,
 //! as [`super::interview`] puts the interview weeks'.
 //!
 //! `{"schema":"some-ui.routine-index/1","routine":"quickfire","asOf","sets":[…]}`:
-//! `sets` is every set past its `due` among the [`NEWEST_SETS`] newest home
-//! holds, newest week first, each exactly as `GET /quickfire-sets/:id/record`
+//! `sets` is every set of the last [`WEEKS`] weeks that is past its `due` or
+//! has a pick, newest week first, each exactly as `GET /quickfire-sets/:id/record`
 //! answers it (`handlers::quickfire_sets::SetRecord`, the same struct): every
 //! pick on each card and the voice notes said for it, by id. The routine
 //! reads what was said in the takes' transcripts, which the pass files as
-//! every take's. `asOf` is the latest of the listed sets' `due` and of when
-//! home took their picks.
+//! every take's. `asOf` is the latest of the closed sets' `due` and of when
+//! home took the listed ones' picks.
+//!
+//! **A set still open is there once it has a pick** (paulgsc/some-ui#4696),
+//! `closed` false: the routine writes a topic's next round once its last has
+//! a pick on every card, which only the picks tell. Whether a round is
+//! answered is the routine's to say, not home's.
 //!
 //! **Never whether a pick was right:** home never reads the key
 //! (`super::super::pass::ARCHIVES`); the routine marks the picks.
@@ -19,12 +24,12 @@
 //! a pick or a take that comes after `due` changes the bytes, and the next
 //! pass puts the index again.
 //!
-//! **Bounded per pass:** one read of the newest [`NEWEST_SETS`] sets off the
-//! key's range, and per closed set its picks and its takes, each a keyed
-//! range. It writes nothing. A body over the mailbox's ceiling drops its
-//! oldest sets until it fits, and the pass whose index the mailbox takes logs
-//! how many. So a pick or a take that comes after a set has left the newest is
-//! in its record and not here, and one made after the mailbox has archived the
+//! **Bounded per pass:** one read of the last [`WEEKS`] weeks' sets off the
+//! key's range, at most [`SETS_MOST`], and per set its picks and its takes,
+//! each a keyed range. It writes nothing. A body over the mailbox's ceiling
+//! drops its oldest sets until it fits, and the pass whose index the mailbox
+//! takes logs how many. So a pick or a take that comes after its set's week
+//! has left those weeks is in its record and not here, and one made after the mailbox has archived the
 //! set's key can't be marked.
 //!
 //! **What it carries:** the subject's own sets, and nothing beyond them
@@ -37,22 +42,31 @@ use sha2::{Digest, Sha256};
 use sqlx::SqlitePool;
 
 use super::{index_name, put_index, stamp_of, Computed, LastIndex, INDEX_SCHEMA};
-use crate::handlers::quickfire_sets::{is_closed, reads_as_named, set_record, SetRecord};
+use crate::handlers::quickfire_sets::{reads_as_named, set_record, SetRecord};
 use crate::mailbox::pass::{storage, Failure, Outcome, MAILBOX_BODY_CEILING};
 
 /// The routine this index is for, as its name and `routine` say.
 pub const QUICKFIRE: &str = "quickfire";
 
-/// How many of the newest sets a pass looks at: 17 weeks of every topic's,
-/// usually the open one and 16 closed.
+/// How many weeks back a pass looks, this one with them.
 ///
 /// More than the other weekly indexes, since the routine works out what to
 /// ask again from every closed set's picks, and reads them only here. It can
 /// mark only a set whose key is still in the mailbox, which home archives
 /// after `MAILBOX_ARCHIVE_DAYS` (90 by default), so its memory is about 12 to
 /// 13 weeks and not these 17.
+pub const WEEKS: u32 = 17;
+
+/// The most sets those weeks can hold: a round a day of every topic.
 #[allow(clippy::cast_possible_wrap)] // five topics
-pub const NEWEST_SETS: i64 = 17 * TOPICS.len() as i64;
+pub const SETS_MOST: i64 = WEEKS as i64 * 7 * TOPICS.len() as i64;
+
+/// The first of the [`WEEKS`] weeks a pass at `at` looks at, as a set's id
+/// writes one (`2027-w02`).
+fn first_week(at: &str) -> Result<String, chrono::ParseError> {
+	let first = chrono::DateTime::parse_from_rfc3339(at)?.with_timezone(&chrono_tz::America::Los_Angeles) - chrono::Days::new(7 * (u64::from(WEEKS) - 1));
+	Ok(first.format("%G-w%V").to_string())
+}
 
 #[derive(Serialize)]
 struct QuickfireIndex<'a> {
@@ -63,13 +77,14 @@ struct QuickfireIndex<'a> {
 	sets: &'a [SetRecord],
 }
 
-/// The latest of each set's `due` and of when home took its picks, as UTC to
-/// the millisecond.
+/// The latest of each closed set's `due` and of when home took each set's
+/// picks, as UTC to the millisecond.
 fn as_of(sets: &[SetRecord]) -> Result<Option<String>, chrono::ParseError> {
 	let mut latest = None;
 	for set in sets {
 		let picks = set.cards.iter().flat_map(|card| &card.picks);
-		for at in std::iter::once(set.due.as_str()).chain(picks.map(|pick| pick.received_at.as_str())) {
+		let due = set.closed.then_some(set.due.as_str());
+		for at in due.into_iter().chain(picks.map(|pick| pick.received_at.as_str())) {
 			latest = latest.max(Some(chrono::DateTime::parse_from_rfc3339(at)?));
 		}
 	}
@@ -99,7 +114,7 @@ fn quickfire_index(mut sets: Vec<SetRecord>) -> Result<(Vec<u8>, usize), sqlx::E
 }
 
 /// Puts the record of each of `subject`'s newest Quickfire sets past its
-/// `due`, when one changed since the last index the mailbox answered (the
+/// `due` or with a pick, when one changed since the last index the mailbox answered (the
 /// module doc). While none is, it puts none.
 ///
 /// # Errors
@@ -117,11 +132,15 @@ pub(in crate::mailbox) async fn put_quickfire_index<T: MailboxTransport>(
 	let Some(stamp) = stamp_of(&at) else {
 		return Ok(());
 	};
+	let since = first_week(&at).map_err(|err| Failure::Storage(sqlx::Error::Decode(Box::new(err))))?;
 	let mut conn = db.acquire().await.map_err(Failure::Storage)?;
-	let held = mailbox_repo::quickfire_sets(&mut conn, subject, NEWEST_SETS).await.map_err(storage)?;
+	let held = mailbox_repo::quickfire_sets(&mut conn, subject, &since, SETS_MOST).await.map_err(storage)?;
 	let mut sets = Vec::new();
-	for set in held.iter().filter_map(|file| reads_as_named(&file.id, &file.body)).filter(|set| is_closed(set, &at)) {
-		sets.push(set_record(&mut conn, subject, set, &at).await.map_err(Failure::Storage)?);
+	for set in held.iter().filter_map(|file| reads_as_named(&file.id, &file.body)) {
+		let record = set_record(&mut conn, subject, set, &at).await.map_err(Failure::Storage)?;
+		if record.closed || record.cards.iter().any(|card| card.pick.is_some()) {
+			sets.push(record);
+		}
 	}
 	drop(conn);
 	if sets.is_empty() {
@@ -155,7 +174,7 @@ fn say_dropped(dropped: usize, answers: Option<&[&'static str]>) {
 
 #[cfg(test)]
 mod tests {
-	use super::{quickfire_index, say_dropped};
+	use super::{first_week, quickfire_index, say_dropped};
 	use crate::handlers::quickfire_sets::{CardRecord, SetRecord};
 	use crate::mailbox::pass::MAILBOX_BODY_CEILING;
 	use rust_round_repo::quickfire::{Kind, StoredPick};
@@ -187,6 +206,23 @@ mod tests {
 		let sets = vec![set("2027-w02-react", "2027-01-19T00:00:00.000Z", String::from("A"))];
 		let index: Value = serde_json::from_slice(&quickfire_index(sets).unwrap().0).unwrap();
 		assert_eq!(index["asOf"], json!("2027-01-19T00:00:00.000Z"));
+	}
+
+	/// An open set's `due` is still to come, so it is no moment the index is of.
+	#[test]
+	fn as_of_never_names_an_open_sets_due() {
+		let mut open = set("2027-w02-react-2", "2027-01-13T00:00:00.000Z", String::from("A"));
+		open.closed = false;
+		let index: Value = serde_json::from_slice(&quickfire_index(vec![open]).unwrap().0).unwrap();
+		assert_eq!(index["asOf"], json!("2027-01-13T00:00:00.000Z"));
+	}
+
+	#[test]
+	fn the_first_week_is_sixteen_before_this_one_on_the_owners_clock() {
+		// 2026 has 53 weeks, and 2027-w01 starts on January 4, midnight Pacific.
+		assert_eq!(first_week("2027-01-04T07:59:59.000Z").unwrap(), "2026-w37");
+		assert_eq!(first_week("2027-01-04T08:00:00.000Z").unwrap(), "2026-w38");
+		assert_eq!(first_week("2027-06-01T17:00:00.000Z").unwrap(), "2027-w06");
 	}
 
 	#[test]

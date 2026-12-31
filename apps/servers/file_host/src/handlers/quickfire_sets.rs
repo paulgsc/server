@@ -39,7 +39,7 @@ use tracing::instrument;
 /// `GET /quickfire-sets`
 #[derive(Debug, Serialize)]
 pub(crate) struct SetList {
-	/// The sets home holds, newest week first, then by topic, at most
+	/// The sets home holds, newest week first, then by id, at most
 	/// [`LIST_LIMIT`].
 	pub sets: Vec<WeekEntry>,
 }
@@ -63,7 +63,7 @@ pub(crate) struct PickWritten {
 }
 
 /// `GET /quickfire-sets/:id/record`. The mailbox's Quickfire index carries
-/// each closed set in this shape.
+/// sets in this shape.
 #[derive(Debug, Serialize)]
 pub(crate) struct SetRecord {
 	pub set: String,
@@ -132,7 +132,7 @@ async fn held_set(conn: &mut SqliteConnection, subject: &str, id: &str) -> Resul
 }
 
 /// Whether home's clock, at `now`, is past `set`'s `due`.
-pub(crate) fn is_closed(set: &Set, now: &str) -> bool {
+fn is_closed(set: &Set, now: &str) -> bool {
 	instant_order(now, &set.window.due) == Some(Ordering::Greater)
 }
 
@@ -144,7 +144,7 @@ pub(crate) fn is_closed(set: &Set, now: &str) -> bool {
 #[instrument(name = "quickfire_sets", skip_all, fields(otel.kind = "server"))]
 pub(crate) async fn list_sets(paired: Paired, State(db): State<SqlitePool>) -> Result<Json<SetList>, FileHostError> {
 	let mut conn = db.acquire().await?;
-	let held = mailbox_repo::quickfire_sets(&mut conn, paired.subject.as_str(), LIST_LIMIT)
+	let held = mailbox_repo::quickfire_sets(&mut conn, paired.subject.as_str(), "", LIST_LIMIT)
 		.await
 		.map_err(mailbox_failure)?;
 	let sets = held
@@ -363,7 +363,8 @@ pub(crate) mod tests {
 	/// The set `id`: a knowledge card of four choices, then a decision, its
 	/// window the week its id names.
 	pub(crate) fn set_body(id: &str) -> Value {
-		let (week, topic) = id.rsplit_once('-').unwrap();
+		let first = id.strip_suffix("-2").unwrap_or(id);
+		let (week, topic) = first.rsplit_once('-').unwrap();
 		let (year, number) = week.split_once("-w").unwrap();
 		let monday = NaiveDate::from_isoywd_opt(year.parse().unwrap(), number.parse().unwrap(), Weekday::Mon).unwrap();
 		let at = |day: NaiveDate, (hour, minute): (u32, u32)| {
