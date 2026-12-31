@@ -8,7 +8,7 @@
 //!
 //! ```text
 //! GET /quickfire-sets          → { sets: [{ id, sha256, receivedAt }] }: the caller's, newest week
-//!                                first, then by topic
+//!                                first, then by id
 //! GET /quickfire-sets/:id      → { id, sha256, receivedAt, set }, with an ETag, `304` on
 //!                                `If-None-Match`, or a JSON 404
 //! PUT /quickfire-sets/:id/picks/:card/:at

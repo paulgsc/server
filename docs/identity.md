@@ -2922,8 +2922,8 @@ nowhere is marked as such and belongs to review.
     set's `due`; the latest stands. It is the subject's, read only by them
     (`GET /quickfire-sets/:id/record`, with the ids of the `quickfire` notes
     said for each card, but those set aside), append-only, and deleted only
-    with the account. The record of each closed set among the 85 newest (17 weeks when all
-    five topics have one; fewer if they would not fit its ceiling) reaches the subject's own mailbox as
+    with the account. The record of each set of the last 17 weeks that is closed or has
+    a pick (fewer if they would not fit its ceiling) reaches the subject's own mailbox as
     `index-quickfire-*` (`mailbox::index::quickfire`) under the same terms
     as `index-rust-*`. Not yet counted by `GET /subjects/me/kept` (#844).
     *Enforced by* `rust_round_repo::quickfire`'s
@@ -2938,7 +2938,7 @@ nowhere is marked as such and belongs to review.
     `a_key_held_back_or_missing_is_passed_over_and_asked_for_once`,
     `a_key_put_after_its_set_is_archived_once_it_is_old_enough`,
     `no_route_reads_the_archive_or_a_quickfire_key`,
-    `the_quickfire_index_puts_each_closed_sets_picks_and_takes` and
+    `the_quickfire_index_puts_the_picks_and_takes_of_each_set_closed_or_picked_in` and
     `the_quickfire_index_reaches_seventeen_weeks_and_says_what_a_full_one_leaves_out`, and the
     account-deletion test (invariant 12). *Not enforced:* that a set's own
     words (a question, who it is `by`) give no answer away; the routine

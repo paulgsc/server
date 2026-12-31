@@ -4,9 +4,11 @@
 //! Three things exist, and home holds two of them:
 //!
 //! - **The set**, `some-ui.quickfire-set/1`: the routine's questions and
-//!   choices, one per topic a week, put in the mailbox as
-//!   `quickfire-set-<id>.json` in `brief` ([`MAILBOX_PREFIX`]), as a week of
-//!   mock interview is (`crate::interview`).
+//!   choices, put in the mailbox as `quickfire-set-<id>.json` in `brief`
+//!   ([`MAILBOX_PREFIX`]), as a week of mock interview is
+//!   (`crate::interview`). A topic has one a week, then another round once
+//!   the last is answered (paulgsc/some-ui#4696), each a set of its own that
+//!   opens and is due with its week.
 //! - **The pick**: the owner's, sent by the phone and kept in
 //!   `quickfire_pick` ([`put_pick`], [`picks`]).
 //! - **The key**, which says which choice is right. It is in a mailbox folder
@@ -53,7 +55,7 @@ pub const SET_CEILING: usize = 64 * 1024;
 /// The most cards a set may hold.
 pub const MAX_CARDS: usize = 12;
 
-/// Every topic a set can be on, one set each a week.
+/// Every topic a set can be on.
 pub const TOPICS: [&str; 5] = ["rust", "typescript", "react", "nextjs", "decisions"];
 
 /// The letters a card's choices are named by, in order.
@@ -65,7 +67,11 @@ const PICK_CEILING: usize = 1024;
 /// [`RoundError::Rewritten`]'s words for a pick, for the `409`.
 pub const PICKED_TWICE: &str = "home holds another choice picked on this card at this moment; a pick is never rewritten, so send it at its own moment";
 
-/// Whether `id` names a set: `<week>-<topic>`, like `2027-w02-react`.
+/// The numbers a week's later rounds on a topic have, one a day at most; the first has none.
+const LATER_ROUNDS: [&str; 6] = ["2", "3", "4", "5", "6", "7"];
+
+/// Whether `id` names a set: `<week>-<topic>`, like `2027-w02-react`, then
+/// its round where it is not the week's first, like `2027-w02-react-2`.
 ///
 /// It holds no `:`, so it is the whole first part of a take's ref
 /// ([`parse_ref`]), and it is safe in a mailbox name.
@@ -76,7 +82,11 @@ pub fn is_set_id(id: &str) -> bool {
 
 /// The week and the topic of a set's id.
 fn parts(id: &str) -> Option<(&str, &str)> {
-	let (week, topic) = id.rsplit_once('-')?;
+	let first = match id.rsplit_once('-') {
+		Some((first, round)) if LATER_ROUNDS.contains(&round) => first,
+		_ => id,
+	};
+	let (week, topic) = first.rsplit_once('-')?;
 	(is_week_id(week) && TOPICS.contains(&topic)).then_some((week, topic))
 }
 
@@ -276,7 +286,7 @@ pub fn read(body: &[u8]) -> Result<Set, Vec<Problem>> {
 	if named.is_none_or(|(_, topic)| topic != set.topic) {
 		problems.push((
 			String::from("id"),
-			"must be an ISO year and week and the set's topic (rust, typescript, react, nextjs or decisions), like 2027-w02-react",
+			"must be an ISO year and week and the set's topic (rust, typescript, react, nextjs or decisions), like 2027-w02-react, then -2 to -7 for a later round",
 		));
 	}
 	if set.by.is_empty() {
@@ -552,6 +562,7 @@ mod tests {
 	fn a_ref_names_a_set_and_a_card_a_set_can_have() {
 		assert_eq!(parse_ref("2027-w02-react:q1"), Some(("2027-w02-react", "q1")));
 		assert_eq!(parse_ref("2027-w02-decisions:q12"), Some(("2027-w02-decisions", "q12")));
+		assert_eq!(parse_ref("2027-w02-react-2:q1"), Some(("2027-w02-react-2", "q1")));
 		for not in [
 			"2027-w02-react",
 			"2027-w02:q1",
@@ -564,6 +575,25 @@ mod tests {
 			assert_eq!(parse_ref(not), None, "{not}");
 		}
 		assert!(!is_set_id("2027-w54-react") && !is_set_id("react"));
+	}
+
+	/// A week's later rounds are numbered 2 to 7, each its own set in the same
+	/// window; the first keeps the id without a number.
+	#[test]
+	fn a_later_round_is_a_set_of_its_week() {
+		for id in ["2027-w02-react-2", "2027-w02-react-7"] {
+			let mut round = body();
+			round["id"] = json!(id);
+			let set = read(round.to_string().as_bytes()).unwrap();
+			assert_eq!((set.id.as_str(), set.window.opens.as_str()), (id, "2027-01-11T00:00:00-08:00"));
+			round["opens"] = json!("2027-01-13T00:00:00-08:00");
+			assert!(read(round.to_string().as_bytes()).is_err(), "{id} opens with its week");
+		}
+		for not in ["1", "8", "0", "02", "10", "r2", ""] {
+			assert_eq!(refused(|set| set["id"] = json!(String::from("2027-w02-react-") + not)), ["id"], "{not}");
+		}
+		assert_eq!(refused(|set| set["id"] = json!("2027-w02-react-2-2")), ["id"]);
+		assert_eq!(refused(|set| set["id"] = json!("2027-w02-rust-2")), ["id"], "another topic's");
 	}
 
 	/// What a pick is refused for is the set's and the clock's: every choice a

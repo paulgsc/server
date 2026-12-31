@@ -1911,10 +1911,12 @@ const QUICKFIRE_PREFIX: &str = "quickfire-set-";
 /// after `-`.
 const QUICKFIRE_PAST: &str = "quickfire-set.";
 
-/// The newest `limit` Quickfire sets `subject` holds.
+/// The newest `limit` Quickfire sets `subject` holds of the week `since`
+/// (`2027-w02`) and after; every week's for an empty `since`.
 ///
-/// Each a file under `quickfire-set-<week>-<topic>.json`, newest week first,
-/// then by topic; every one for a negative `limit`. A set is never revised,
+/// Each a file under `quickfire-set-<id>.json`, its id its week, its topic and
+/// a later round's number, newest week first, then by id; every one for a
+/// negative `limit`. A set is never revised,
 /// so each is one file. Whether the body says what its name does is the
 /// reader's to check.
 ///
@@ -1923,19 +1925,20 @@ const QUICKFIRE_PAST: &str = "quickfire-set.";
 ///
 /// # Errors
 /// Any `sqlx` failure.
-pub async fn quickfire_sets(conn: &mut SqliteConnection, subject: &str, limit: i64) -> Result<Vec<HeldWeek>, MailboxError> {
+pub async fn quickfire_sets(conn: &mut SqliteConnection, subject: &str, since: &str, limit: i64) -> Result<Vec<HeldWeek>, MailboxError> {
 	let mut sets = sqlx::query_as!(
 		HeldWeek,
 		r#"SELECT substr(name, length(?2) + 1, length(name) - length(?2) - 5) AS "id!: String", 1 AS "revision!: i64", sha256 AS "sha256!: String", pulled_at AS "pulled_at!: String", body AS "body!: Vec<u8>"
 		   FROM mailbox_item
-		   WHERE subject_id = ?1 AND folder = 'brief' AND name > ?2 AND name < ?3
+		   WHERE subject_id = ?1 AND folder = 'brief' AND name > ?2 || ?5 AND name < ?3
 		     AND name GLOB ?2 || '[0-9][0-9][0-9][0-9]-w[0-9][0-9]-?*.json'
 		   ORDER BY name DESC
 		   LIMIT ?4"#,
 		subject,
 		QUICKFIRE_PREFIX,
 		QUICKFIRE_PAST,
-		limit
+		limit,
+		since
 	)
 	.fetch_all(&mut *conn)
 	.await?;
@@ -1949,8 +1952,8 @@ pub async fn quickfire_sets(conn: &mut SqliteConnection, subject: &str, limit: i
 /// One for each set `subject` has held since `cutoff` or before whose key
 /// (`quickfire-key-<id>.json`, paulgsc/some-ui#4472) is not in
 /// `mailbox_archive`. Home reads only its own tables here, so with none due a
-/// pass makes no request for them (MI6): the range of set names, five a week,
-/// and one probe of the archive's key for each.
+/// pass makes no request for them (MI6): the range of set names, at most seven
+/// a topic a week, and one probe of the archive's key for each.
 ///
 /// # Errors
 /// Any `sqlx` failure.
