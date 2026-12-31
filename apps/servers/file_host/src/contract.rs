@@ -29,6 +29,9 @@
 
 /// This build's contract epoch. See the module doc for when it moves.
 ///
+/// 63 came with no route change: `PUT /readings/:name` takes `saved`, which it
+/// refused, and `GET /readings` answers it (paulgsc/some-ui#4692).
+///
 /// 60 came with no route change: `GET /jobs` serves a new kind of event,
 /// `going-on` (paulgsc/some-ui#4607), from a file the mail check may put only
 /// where this home, which reads it, is running.
@@ -45,7 +48,7 @@
 /// fraction of a millisecond, which it refused. A phone sends again what this
 /// home refused once this number moves, not once home is released (paulgsc/some-ui
 /// `apps/www/src/lib/home-link/sent.ts`, RFA1).
-pub const CONTRACT_EPOCH: u32 = 62;
+pub const CONTRACT_EPOCH: u32 = 63;
 
 /// The lowest epoch this build still serves. Raised when a client-breaking
 /// route change lands; at most [`CONTRACT_EPOCH`].

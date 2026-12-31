@@ -1,12 +1,15 @@
-//! Which readings the owner has read (paulgsc/some-ui#4684, RR46): home's web
-//! app lists what there is to read, and one marked read leaves the list.
+//! What the owner says of each reading (paulgsc/some-ui#4684, RR46; #4692,
+//! RR47): home's web app lists what there is to read. One marked read leaves
+//! the list, and one whose page they saved on their computer shows only the
+//! command that opens it.
 //!
-//! `20261231000100_create_reading_mark.up.sql` records the design; in short:
+//! `20261231000100_create_reading_mark.up.sql` and
+//! `20261231000200_add_kind_to_reading_mark.up.sql` record the design; in short:
 //!
 //! - **Append-only.** [`mark`] adds a row, or nothing when the reading stands
-//!   so already; the newest row of a name says how it stands, and none means
-//!   unread. Undoing a mark is another row. Rows go with the account alone.
-//! - **A name and a yes or no, nothing else.** What a reading is called and
+//!   so already; the newest row of a name and [`Kind`] says how it stands, and
+//!   none means it doesn't. Undoing a mark is another row. Rows go with the account alone.
+//! - **A name, a kind and a yes or no, nothing else.** What a reading is called and
 //!   says is the web app's: home checks a name's shape ([`is_name`]) and not
 //!   that such a reading exists.
 //! - **Per subject.** Every query takes the subject and filters on it.
@@ -19,11 +22,11 @@ use sqlx::SqliteConnection;
 /// The longest name a reading may have.
 pub const NAME_MAX: usize = 64;
 
-/// The most rows an account may hold before a reading can't be marked read.
+/// The most rows an account may hold before no reading takes another mark.
 ///
 /// By hand nobody gets near it, so a page that marks in a loop is what it stops.
-/// Marking one unread is still taken, since it undoes a mark that stands and so
-/// adds at most a row a reading.
+/// Undoing one is still taken, since it answers a mark that stands and so adds
+/// at most a row a reading and kind.
 pub const MARKS_MAX: i64 = 10_000;
 
 /// Why a mark is refused at [`MARKS_MAX`].
@@ -32,7 +35,27 @@ pub const FULL: &str = "home holds the most reading marks it may";
 /// Why a name is refused.
 pub const NOT_A_NAME: &str = "is 1 to 64 lowercase letters, digits and dashes, beginning with a letter or a digit";
 
-/// A reading that stands as read.
+/// What a mark says of a reading. The two stand apart: what one implies of
+/// the other is the web app's to say.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Kind {
+	/// They read it.
+	Read,
+	/// Its page is on their computer: they say so, since home can't see it.
+	Saved,
+}
+
+impl Kind {
+	/// As the table holds it.
+	const fn as_str(self) -> &'static str {
+		match self {
+			Self::Read => "read",
+			Self::Saved => "saved",
+		}
+	}
+}
+
+/// A reading a mark stands on.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct ReadMark {
 	pub name: String,
@@ -96,37 +119,40 @@ pub fn is_name(name: &str) -> bool {
 		&& name.bytes().all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-')
 }
 
-/// Marks `subject`'s reading `name` as read or unread, as of `now`.
+/// Marks `subject`'s reading `name` as `kind`, or takes that back, as of `now`.
 ///
 /// Run it in a `BEGIN IMMEDIATE` transaction, so the read that decides and
 /// the write see one snapshot.
 ///
 /// # Errors
-/// [`MarkError::NotAName`], [`MarkError::Full`] for a read at [`MARKS_MAX`] rows, or
+/// [`MarkError::NotAName`], [`MarkError::Full`] for a mark that isn't an undo at [`MARKS_MAX`] rows, or
 /// [`MarkError::Storage`] for any `sqlx` failure; each writes nothing.
-pub async fn mark(conn: &mut SqliteConnection, subject: &str, name: &str, is_read: bool, now: &str) -> Result<Change, MarkError> {
+pub async fn mark(conn: &mut SqliteConnection, subject: &str, name: &str, kind: Kind, stands: bool, now: &str) -> Result<Change, MarkError> {
 	if !is_name(name) {
 		return Err(MarkError::NotAName);
 	}
-	let stands = sqlx::query_scalar!(
-		r#"SELECT is_read AS "is_read: bool" FROM reading_mark WHERE subject_id = ?1 AND name = ?2 ORDER BY mark_id DESC LIMIT 1"#,
+	let kind = kind.as_str();
+	let stood = sqlx::query_scalar!(
+		r#"SELECT is_on AS "is_on: bool" FROM reading_mark WHERE subject_id = ?1 AND name = ?2 AND kind = ?3 ORDER BY mark_id DESC LIMIT 1"#,
 		subject,
-		name
+		name,
+		kind
 	)
 	.fetch_optional(&mut *conn)
 	.await?;
-	if stands.unwrap_or(false) == is_read {
+	if stood.unwrap_or(false) == stands {
 		return Ok(Change::Unchanged);
 	}
 	let added = sqlx::query!(
-		"INSERT INTO reading_mark (subject_id, name, is_read, marked_at)
-		 SELECT ?1, ?2, ?3, ?4
+		"INSERT INTO reading_mark (subject_id, name, is_on, marked_at, kind)
+		 SELECT ?1, ?2, ?3, ?4, ?6
 		 WHERE ?3 = 0 OR (SELECT COUNT(*) FROM reading_mark WHERE subject_id = ?1) < ?5",
 		subject,
 		name,
-		is_read,
+		stands,
 		now,
-		MARKS_MAX
+		MARKS_MAX,
+		kind
 	)
 	.execute(&mut *conn)
 	.await?
@@ -137,18 +163,20 @@ pub async fn mark(conn: &mut SqliteConnection, subject: &str, name: &str, is_rea
 	Ok(Change::Added)
 }
 
-/// `subject`'s readings that stand as read, by name.
+/// `subject`'s readings a mark of `kind` stands on, by name.
 ///
 /// # Errors
 /// Any `sqlx` failure.
-pub async fn read(conn: &mut SqliteConnection, subject: &str) -> Result<Vec<ReadMark>, sqlx::Error> {
+pub async fn standing(conn: &mut SqliteConnection, subject: &str, kind: Kind) -> Result<Vec<ReadMark>, sqlx::Error> {
+	let kind = kind.as_str();
 	sqlx::query_as!(
 		ReadMark,
 		"SELECT name, marked_at AS at FROM reading_mark AS newest
-		 WHERE subject_id = ?1 AND is_read = 1
-		   AND mark_id = (SELECT MAX(mark_id) FROM reading_mark WHERE subject_id = ?1 AND name = newest.name)
+		 WHERE subject_id = ?1 AND kind = ?2 AND is_on = 1
+		   AND mark_id = (SELECT MAX(mark_id) FROM reading_mark WHERE subject_id = ?1 AND name = newest.name AND kind = ?2)
 		 ORDER BY name",
-		subject
+		subject,
+		kind
 	)
 	.fetch_all(&mut *conn)
 	.await
@@ -156,12 +184,14 @@ pub async fn read(conn: &mut SqliteConnection, subject: &str) -> Result<Vec<Read
 
 #[cfg(test)]
 mod tests {
-	use super::{is_name, mark, read, Change, MarkError, MARKS_MAX};
+	use super::{is_name, mark, standing, Change, Kind, MarkError, MARKS_MAX};
 	use sqlx::{sqlite::SqlitePoolOptions, SqlitePool};
 
 	static MIGRATOR: sqlx::migrate::Migrator = sqlx::migrate!("../../../migrations");
 	/// The migration before `20261231000100_create_reading_mark`.
 	const PREVIOUS_MIGRATION: i64 = 20_261_230_000_200;
+	/// The migration before `20261231000200_add_kind_to_reading_mark`.
+	const BEFORE_KINDS: i64 = 20_261_231_000_100;
 	const A: &str = "subject-a";
 	const B: &str = "subject-b";
 
@@ -180,11 +210,11 @@ mod tests {
 	}
 
 	async fn set(pool: &SqlitePool, subject: &str, name: &str, is_read: bool, at: &str) -> Result<Change, MarkError> {
-		mark(&mut pool.acquire().await.unwrap(), subject, name, is_read, at).await
+		mark(&mut pool.acquire().await.unwrap(), subject, name, Kind::Read, is_read, at).await
 	}
 
 	async fn names(pool: &SqlitePool, subject: &str) -> Vec<(String, String)> {
-		let marks = read(&mut pool.acquire().await.unwrap(), subject).await.unwrap();
+		let marks = standing(&mut pool.acquire().await.unwrap(), subject, Kind::Read).await.unwrap();
 		marks.into_iter().map(|mark| (mark.name, mark.at)).collect()
 	}
 
@@ -209,13 +239,42 @@ mod tests {
 		assert_eq!(rows(&pool).await, 4, "every mark stays");
 	}
 
+	/// Each kind stands by its own newest row, and a row from before kinds is a
+	/// read, untouched by the migration that added them.
+	#[tokio::test]
+	async fn read_and_saved_stand_apart_and_an_older_row_is_a_read() {
+		let pool = pool().await;
+		MIGRATOR.undo(&pool, BEFORE_KINDS).await.unwrap();
+		sqlx::query("INSERT INTO reading_mark (subject_id, name, is_read, marked_at) VALUES (?1, 'quickfire', 1, 't0')")
+			.bind(A)
+			.execute(&pool)
+			.await
+			.unwrap();
+		MIGRATOR.run(&pool).await.unwrap();
+		let mut conn = pool.acquire().await.unwrap();
+		assert_eq!(mark(&mut conn, A, "desk", Kind::Saved, true, "t1").await.unwrap(), Change::Added);
+		assert_eq!(mark(&mut conn, A, "desk", Kind::Saved, true, "t2").await.unwrap(), Change::Unchanged);
+		let mut stand = Vec::new();
+		for kind in [Kind::Read, Kind::Saved] {
+			let marks = standing(&mut conn, A, kind).await.unwrap();
+			stand.push(marks.into_iter().map(|mark| (mark.name, mark.at)).collect::<Vec<_>>());
+		}
+		assert_eq!(stand, [vec![("quickfire".to_owned(), "t0".to_owned())], vec![("desk".to_owned(), "t1".to_owned())]]);
+		assert_eq!(mark(&mut conn, A, "desk", Kind::Read, true, "t3").await.unwrap(), Change::Added);
+		assert_eq!(mark(&mut conn, A, "desk", Kind::Read, false, "t4").await.unwrap(), Change::Added);
+		assert_eq!(standing(&mut conn, A, Kind::Saved).await.unwrap().len(), 1, "unread again is still saved");
+		drop(conn);
+		assert!(MIGRATOR.undo(&pool, BEFORE_KINDS).await.is_err(), "a saved page must not turn into a read one");
+		assert_eq!(rows(&pool).await, 4);
+	}
+
 	#[tokio::test]
 	async fn a_mark_is_never_rewritten_and_goes_only_with_its_account() {
 		let pool = pool().await;
 		for subject in [A, B] {
 			set(&pool, subject, "quickfire", true, "t1").await.unwrap();
 		}
-		for statement in ["UPDATE reading_mark SET is_read = 0", "DELETE FROM reading_mark"] {
+		for statement in ["UPDATE reading_mark SET is_on = 0", "DELETE FROM reading_mark"] {
 			assert!(sqlx::query(statement).execute(&pool).await.unwrap_err().to_string().contains("append-only"), "{statement}");
 		}
 		sqlx::query("DELETE FROM account WHERE subject_id = ?1").bind(A).execute(&pool).await.unwrap();
@@ -240,7 +299,7 @@ mod tests {
 		assert!(matches!(set(&pool, A, "No Name", true, "t1").await, Err(MarkError::NotAName)));
 		sqlx::query(
 			"WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < ?2)
-			 INSERT INTO reading_mark (subject_id, name, is_read, marked_at) SELECT ?1, 'r', i % 2 = 0, 't' FROM n",
+			 INSERT INTO reading_mark (subject_id, name, is_on, marked_at) SELECT ?1, 'r', i % 2 = 0, 't' FROM n",
 		)
 		.bind(A)
 		.bind(MARKS_MAX)
@@ -249,6 +308,8 @@ mod tests {
 		.unwrap();
 		assert!(matches!(set(&pool, A, "another", true, "t1").await, Err(MarkError::Full)));
 		assert_eq!(set(&pool, A, "r", false, "t1").await.unwrap(), Change::Added, "a mark can always be undone");
+		let saved = mark(&mut pool.acquire().await.unwrap(), A, "r", Kind::Saved, true, "t1").await;
+		assert!(matches!(saved, Err(MarkError::Full)), "the most is of both kinds together");
 		assert!(matches!(set(&pool, A, "r", true, "t1").await, Err(MarkError::Full)));
 		assert_eq!(set(&pool, B, "r", true, "t1").await.unwrap(), Change::Added, "one account's marks fill only its own");
 		assert_eq!(rows(&pool).await, MARKS_MAX + 2);
@@ -262,7 +323,7 @@ mod tests {
 			.fetch_all(&pool().await)
 			.await
 			.unwrap();
-		assert_eq!(columns, ["mark_id", "subject_id", "name", "is_read", "marked_at"]);
+		assert_eq!(columns, ["mark_id", "subject_id", "name", "is_on", "marked_at", "kind"]);
 	}
 
 	#[tokio::test]

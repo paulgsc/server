@@ -1,14 +1,16 @@
-//! `/api/v1/readings`: which readings the owner has read (paulgsc/some-ui#4684).
+//! `/api/v1/readings`: which readings the owner has read
+//! (paulgsc/some-ui#4684), and whose page they saved (#4692).
 //!
 //! ```text
-//! GET /readings        → { read: [{ name, at }] }: those that stand as read
-//! PUT /readings/:name  → { change, read }: body { read: true | false }
+//! GET /readings        → { read: [{ name, at }], saved: [{ name, at }] }: those that stand as each
+//! PUT /readings/:name  → { change, read } or { change, saved }: the body is
+//!                        { read: true | false } or { saved: true | false }
 //! ```
 //!
 //! **Trust model:** a subject route, as `routes::study_notes`: a request
 //! without a session is `401`, a write from an untrusted origin `403`.
 //!
-//! **Append-only.** A `PUT` adds a mark or changes nothing; `{ read: false }`
+//! **Append-only.** A `PUT` adds a mark or changes nothing; `false`
 //! undoes one by another. There is no `DELETE`. See `reading_mark_repo`.
 
 use crate::auth::AuthContext;
