@@ -63,8 +63,11 @@ pub const SETS_MOST: i64 = WEEKS as i64 * 7 * TOPICS.len() as i64;
 
 /// The first of the [`WEEKS`] weeks a pass at `at` looks at, as a set's id
 /// writes one (`2027-w02`).
+///
+/// Counted back by day, never as a moment: an hour a clock change skips or
+/// repeats is no moment to land on, and `DateTime - Days` panics there.
 fn first_week(at: &str) -> Result<String, chrono::ParseError> {
-	let first = chrono::DateTime::parse_from_rfc3339(at)?.with_timezone(&chrono_tz::America::Los_Angeles) - chrono::Days::new(7 * (u64::from(WEEKS) - 1));
+	let first = chrono::DateTime::parse_from_rfc3339(at)?.with_timezone(&chrono_tz::America::Los_Angeles).date_naive() - chrono::Days::new(7 * (u64::from(WEEKS) - 1));
 	Ok(first.format("%G-w%V").to_string())
 }
 
@@ -223,6 +226,9 @@ mod tests {
 		assert_eq!(first_week("2027-01-04T07:59:59.000Z").unwrap(), "2026-w37");
 		assert_eq!(first_week("2027-01-04T08:00:00.000Z").unwrap(), "2026-w38");
 		assert_eq!(first_week("2027-06-01T17:00:00.000Z").unwrap(), "2027-w06");
+		// Sixteen weeks before, 01:30 came twice and 02:30 never did.
+		assert_eq!(first_week("2027-02-21T09:30:00.000Z").unwrap(), "2026-w44");
+		assert_eq!(first_week("2027-07-04T09:30:00.000Z").unwrap(), "2027-w10");
 	}
 
 	#[test]

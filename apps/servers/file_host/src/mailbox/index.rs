@@ -91,8 +91,8 @@
 //! **The interview essay routine's index** is [`interview`]'s: each final
 //! interview week's record, built the same way (paulgsc/some-ui#2935, IW4).
 //!
-//! **Quickfire's index** is [`quickfire`]'s: each closed set's record, the
-//! owner's picks and spoken reasons (paulgsc/some-ui#4472).
+//! **Quickfire's index** is [`quickfire`]'s: the record of each set closed
+//! or picked in, the owner's picks and spoken reasons (paulgsc/some-ui#4472).
 //!
 //! **The phones' index** is [`phones`]'s, for no routine but the owner's
 //! sessions: each paired phone's build and counts of recordings

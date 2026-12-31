@@ -7547,7 +7547,7 @@ mod tests {
 				.map(|(_, body)| serde_json::from_str(body).unwrap())
 				.collect()
 		};
-		for (seq, id) in [(10, "2027-w02-rust"), (11, "2027-w02-react"), (12, "2027-w03-react")] {
+		for (seq, id) in [(10, "2027-w02-rust"), (11, "2027-w02-react"), (12, "2027-w03-react"), (13, "2027-w02-react-2")] {
 			fake.add(seq, &rust_round_repo::quickfire::mailbox_name(id), &set_body(id).to_string());
 		}
 		pass_at(&pool, &fake, "2027-01-12T17:00:00.000Z").await.unwrap();
@@ -7575,6 +7575,15 @@ mod tests {
 		.execute(&pool)
 		.await
 		.unwrap();
+		// Said for the next round, which has no pick: no reason to list it open, and none of the first's.
+		sqlx::query(
+			"INSERT INTO voice_note (subject_id, note_id, of_kind, of_ref, recorded_at, content_type, size, sha256, stored_at)
+			 VALUES (?1, 'next', 'quickfire', '2027-w02-react-2:q1', '2027-01-12T18:02:00.000Z', 'audio/webm', 1, 's', 'now')",
+		)
+		.bind(OWNER)
+		.execute(&pool)
+		.await
+		.unwrap();
 		pass_at(&pool, &fake, "2027-01-17T20:00:00.000Z").await.unwrap();
 		pass_at(&pool, &fake, "2027-01-17T21:00:00.000Z").await.unwrap();
 		let open = puts(&fake);
@@ -7596,11 +7605,19 @@ mod tests {
 			(&serde_json::json!("quickfire"), &serde_json::json!("2027-01-18T07:59:00.000Z"))
 		);
 		let sets: Vec<&serde_json::Value> = first[0]["sets"].as_array().unwrap().iter().map(|set| &set["set"]).collect();
-		assert_eq!(sets, ["2027-w02-react", "2027-w02-rust"], "the open week's is not there");
+		assert_eq!(sets, ["2027-w02-react", "2027-w02-react-2", "2027-w02-rust"], "the open week's is not there");
 		let set = reads_as_named("2027-w02-react", set_body("2027-w02-react").to_string().as_bytes()).unwrap();
 		let record = set_record(&mut pool.acquire().await.unwrap(), OWNER, set, "2027-01-18T08:15:00.000Z").await.unwrap();
 		assert_eq!(first[0]["sets"][0], serde_json::to_value(record).unwrap(), "as the route answers it");
-		assert_eq!(first[0]["sets"][0]["cards"][0]["takes"][0]["take"], serde_json::json!("why"));
+		let said = |at: usize| -> Vec<&str> {
+			first[0]["sets"][at]["cards"][0]["takes"]
+				.as_array()
+				.unwrap()
+				.iter()
+				.map(|take| take["take"].as_str().unwrap())
+				.collect()
+		};
+		assert_eq!((said(0), said(1)), (vec!["why"], vec!["next"]), "each round's own");
 
 		put(pick("B", "2027-01-18T10:00:00.000Z")).await;
 		pass_at(&pool, &fake, "2027-01-18T10:15:00.000Z").await.unwrap();
