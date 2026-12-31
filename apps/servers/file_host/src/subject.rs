@@ -233,7 +233,7 @@ pub const SUBJECT_SCOPED_TABLES: &[(&str, &str)] = &[
 	),
 	(
 		"reading_mark",
-		"each time the owner marked one of the readings home's web app lists as read, or as unread again (paulgsc/some-ui#4684, RR46): the reading's name, which of the two, and when. See docs/identity.md invariant 48",
+		"each time the owner marked one of the readings home's web app lists as read or as saved on their computer, or took that back (paulgsc/some-ui#4684, RR46; #4692, RR47): the reading's name, which mark, whether it stands, and when. See docs/identity.md invariant 48",
 	),
 	(
 		"desk_session",

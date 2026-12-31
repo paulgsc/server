@@ -17,7 +17,7 @@ use axum::{
 	Json,
 };
 use chrono::{SecondsFormat, Utc};
-use reading_mark_repo::{MarkError, ReadMark, FULL, NOT_A_NAME};
+use reading_mark_repo::{Kind, MarkError, ReadMark, FULL, NOT_A_NAME};
 use serde::{Deserialize, Serialize};
 use sqlx::SqlitePool;
 use tracing::instrument;
@@ -27,13 +27,17 @@ use tracing::instrument;
 pub(crate) struct Read {
 	/// Those that stand as read, by name.
 	pub read: Vec<ReadMark>,
+	/// Those whose page the owner says is saved on their computer, by name.
+	pub saved: Vec<ReadMark>,
 }
 
-/// What `PUT /readings/:name` takes.
-#[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub(crate) struct Mark {
-	pub read: bool,
+/// What `PUT /readings/:name` takes, and answers as it stands: one of
+/// `{ "read": bool }` and `{ "saved": bool }`, and nothing beside it.
+#[derive(Debug, Clone, Copy, Deserialize, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub(crate) enum Mark {
+	Read(bool),
+	Saved(bool),
 }
 
 /// `PUT /readings/:name`.
@@ -41,8 +45,9 @@ pub(crate) struct Mark {
 pub(crate) struct Marked {
 	/// `added` or `unchanged`.
 	pub change: &'static str,
-	/// How it stands now.
-	pub read: bool,
+	/// How it stands now, as it was sent.
+	#[serde(flatten)]
+	pub mark: Mark,
 }
 
 fn refusal(err: MarkError) -> FileHostError {
@@ -53,7 +58,7 @@ fn refusal(err: MarkError) -> FileHostError {
 	}
 }
 
-/// `GET /readings`: which readings the caller has read.
+/// `GET /readings`: which readings the caller has read, and which they saved.
 ///
 /// # Errors
 /// 401 without a session, 500 for a storage failure.
@@ -61,30 +66,31 @@ fn refusal(err: MarkError) -> FileHostError {
 #[instrument(name = "readings_read", skip_all, fields(otel.kind = "server"))]
 pub(crate) async fn get_read(subject: SubjectId, State(db): State<SqlitePool>) -> Result<Json<Read>, FileHostError> {
 	let mut conn = db.acquire().await?;
-	let read = reading_mark_repo::read(&mut conn, subject.as_str()).await?;
-	Ok(Json(Read { read }))
+	let read = reading_mark_repo::standing(&mut conn, subject.as_str(), Kind::Read).await?;
+	let saved = reading_mark_repo::standing(&mut conn, subject.as_str(), Kind::Saved).await?;
+	Ok(Json(Read { read, saved }))
 }
 
-/// `PUT /readings/:name`: marks one read or unread. `BEGIN IMMEDIATE`, so the
+/// `PUT /readings/:name`: marks one read or saved, or takes that back. `BEGIN IMMEDIATE`, so the
 /// read that decides and the write see one snapshot.
 ///
 /// # Errors
 /// 401 without a session, 403 from an untrusted origin, 422 for a name that
-/// is none or a body that isn't `{ read }`, 409 for marking one read once home
-/// holds the most marks it may, 500 for a storage failure.
+/// is none, axum's own 400 or 422 for a body that isn't one [`Mark`], 409 for a
+/// mark that isn't an undo once home holds the most marks it may, 500 for a
+/// storage failure.
 #[axum::debug_handler(state = crate::AppState)]
 #[instrument(name = "reading_mark", skip_all, fields(otel.kind = "server"))]
-pub(crate) async fn put_mark(
-	subject: SubjectId,
-	State(db): State<SqlitePool>,
-	Path(name): Path<String>,
-	Json(Mark { read }): Json<Mark>,
-) -> Result<Json<Marked>, FileHostError> {
+pub(crate) async fn put_mark(subject: SubjectId, State(db): State<SqlitePool>, Path(name): Path<String>, Json(mark): Json<Mark>) -> Result<Json<Marked>, FileHostError> {
+	let (kind, stands) = match mark {
+		Mark::Read(stands) => (Kind::Read, stands),
+		Mark::Saved(stands) => (Kind::Saved, stands),
+	};
 	let now = Utc::now().to_rfc3339_opts(SecondsFormat::Millis, true);
 	let mut tx = db.begin_with("BEGIN IMMEDIATE").await?;
-	let change = reading_mark_repo::mark(&mut tx, subject.as_str(), &name, read, &now).await.map_err(refusal)?;
+	let change = reading_mark_repo::mark(&mut tx, subject.as_str(), &name, kind, stands, &now).await.map_err(refusal)?;
 	tx.commit().await?;
-	Ok(Json(Marked { change: change.as_str(), read }))
+	Ok(Json(Marked { change: change.as_str(), mark }))
 }
 
 #[cfg(test)]
@@ -206,6 +212,22 @@ mod tests {
 		}
 	}
 
+	/// A page saved on the owner's computer is told of on its own, and says
+	/// nothing of whether it was read.
+	#[tokio::test]
+	async fn a_page_is_said_to_be_saved_apart_from_read() {
+		let (state, app) = state().await;
+		let browser = [session(&state, A, Carrier::Cookie).await];
+		for (saved, change) in [(true, "added"), (true, "unchanged"), (false, "added")] {
+			let body = json!({ "saved": saved });
+			let answer = call(&app, Method::PUT, ONE, &browser, &body.to_string()).await;
+			assert_eq!(answer, (StatusCode::OK, json!({ "change": change, "saved": saved })));
+			let (_, held) = call(&app, Method::GET, "/readings", &browser, "").await;
+			assert_eq!(held["read"], json!([]));
+			assert_eq!(held["saved"].as_array().unwrap().len(), usize::from(saved), "{held}");
+		}
+	}
+
 	#[tokio::test]
 	async fn only_a_session_of_their_own_reads_or_marks() {
 		const READ: &str = r#"{"read":true}"#;
@@ -237,8 +259,15 @@ mod tests {
 		assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{answer}");
 		assert!(answer["error"]["details"]["name"].is_array(), "{answer}");
 		assert!(!answer.to_string().contains("thought"), "a refusal never quotes the name");
-		for body in [r#"{"read":true,"note":"x"}"#, "{}", r#"{"read":"yes"}"#] {
-			assert_eq!(call(&app, Method::PUT, ONE, &browser, body).await.0, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+		for body in [
+			r#"{"read":true,"note":"x"}"#,
+			r#"{"read":true,"saved":true}"#,
+			"{}",
+			r#"{"opened":true}"#,
+			r#"{"read":"yes"}"#,
+		] {
+			let (status, _) = call(&app, Method::PUT, ONE, &browser, body).await;
+			assert!(status.is_client_error(), "{body}: {status}");
 		}
 		assert_eq!(names(&app, &browser[0]).await, [""; 0]);
 	}
