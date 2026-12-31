@@ -1202,7 +1202,9 @@ nowhere is marked as such and belongs to review.
       no route and counted once, `mailbox_repo::Routine`) and `GET /leetype/session-files`
       and `GET /leetype/session-files/:name` (`leetype`, invariant 27), and
       `GET /rust-weeks/:id/replies` (`brief`'s answers to the caller's
-      `reading` asks, invariant 31), each for its own subject, and by
+      `reading` asks, invariant 31), and `GET /readings/asked` and
+      `GET /readings/asked/:note` (`brief`'s answers to what the caller said in
+      Quickfire, invariant 48), each for its own subject, and by
       the arrival notice's pass (`jobs_notice`), which reads the same
       `run-jobs-*` records for the poller's subject (invariant 24), and by
       the poller's Jobs index (`mailbox::index`), which reads `brief`: its
@@ -1807,7 +1809,9 @@ nowhere is marked as such and belongs to review.
     paulgsc/some-ui#2931, 2026-11-13; IW6, paulgsc/some-ui#2937, #899).
     **A Quickfire reason is a voice note** too (paulgsc/some-ui#4472): said
     for `quickfire`, its `ref` the set and the card, `2027-w02-react:q1`
-    (`rust_round_repo::quickfire::parse_ref`; any other `ref` is a `422`),
+    (`rust_round_repo::quickfire::parse_ref`), or a reflection on the set,
+    `2027-w02-react:reflection` (paulgsc/some-ui#4697,
+    `voice_repo::quickfire::reflected_on`); any other `ref` is a `422`,
     with nothing beside it. It is heard as every other note is, not verbatim
     as an interview take, and filed for the mailbox and read back as one. Only
     a cards essay plays one, under the essay-render exception below: the
@@ -4067,8 +4071,9 @@ the way `CLAUDE.md`'s "Drift is loud" asks.
     (`one_reply_read_in_mail_or_many_leave_the_same_counts_and_lines` in
     `mailbox::pass`); one home can't read or record is counted as a failure.
 
-48. **What home keeps of a reading is that it was read, or that its page is
-    saved, never the reading or what was thought of it.** Home's web app lists
+48. **What home keeps of a reading on its Readings page is that it was read, or that its
+    page is saved, never what was thought of it; and it keeps a reading only when
+    the owner asked for it aloud.** Home's web app lists
     what there is to read at the computer (paulgsc/some-ui#4684, #4692).
     `reading_mark` keeps a row each time the owner marks one read or saved, or
     takes that back: the reading's name, which mark, whether it stands, and when
@@ -4088,6 +4093,18 @@ the way `CLAUDE.md`'s "Drift is loud" asks.
     `handlers::readings`'s `only_a_session_of_their_own_reads_or_marks`. That
     `handlers::readings` stays the table's one writer, and that its spans skip
     their arguments, are review's.
+
+    A reading asked for in Quickfire (paulgsc/some-ui#4697) is the routine's file
+    in the mailbox's `brief`, `reading-<note>.json`, kept as every file there is
+    and gone with the account. It answers one voice note: whether a reading was
+    asked for, a few words on what, and the reading, or why there is none; never
+    what was said. `GET /readings/asked` and `GET /readings/asked/:note` answer it
+    to a session of the subject's own, and no line of the log names a note, a
+    title or an ask. *Enforced by* `handlers::readings_asked`'s
+    `only_a_session_of_their_own_reads_one`. That the file holds nothing the owner
+    said is the routine's to keep (paulgsc/some-ui
+    `packages/ui/interview-week/QUICKFIRE-ROUTINE.md`), and that the spans skip
+    their arguments is review's.
 
 ## What is still exposed
 

@@ -45,7 +45,9 @@
 //!   nothing beside it. Its audio is read back as a Rust Rounds note's is.
 //! - **A Quickfire reason is a voice note** (paulgsc/some-ui#4472), said for
 //!   [`Of::Quickfire`], its `ref` the card it is about
-//!   (`rust_round_repo::quickfire::parse_ref`), and nothing beside it.
+//!   (`rust_round_repo::quickfire::parse_ref`), and nothing beside it. So is
+//!   a reflection on a set of cards (paulgsc/some-ui#4697), its `ref` the set
+//!   ([`quickfire::reflected_on`]).
 //! - **A spoken reason for letting an ask pass is a voice note**
 //!   (paulgsc/some-ui#4552), said for [`Of::JobsAnswer`], its `ref` the ask's
 //!   event id, and nothing beside it. No routine reads it: its transcript
@@ -230,7 +232,9 @@ kinds! {
 	/// The owner's reasoning for what they picked on a Quickfire card
 	/// (paulgsc/some-ui#4472). Its `ref` is the set and the card,
 	/// `2027-w02-react:q1` (`rust_round_repo::quickfire::parse_ref`), and a
-	/// card may have several.
+	/// card may have several. Or their reflection on the whole set
+	/// (paulgsc/some-ui#4697), `2027-w02-react:reflection`
+	/// ([`quickfire::reflected_on`]).
 	Quickfire => "quickfire",
 	/// Why the owner let an employer's ask pass, said aloud
 	/// (paulgsc/some-ui#4552). Its `ref` is the ask, by its event id in the
@@ -814,8 +818,8 @@ pub fn describe(id: &str, said: Said<'_>, body: &[u8]) -> Result<Note, Vec<Probl
 			problems.push(("ref", "not the day it is about: YYYY-MM-DD"));
 			None
 		}
-		(Some(Of::Quickfire), Some(of_ref)) if rust_round_repo::quickfire::parse_ref(of_ref).is_none() => {
-			problems.push(("ref", "not the Quickfire card it is about: <set>:<card>, like 2027-w02-react:q1"));
+		(Some(Of::Quickfire), Some(of_ref)) if !quickfire::is_ref(of_ref) => {
+			problems.push(("ref", "not the Quickfire card or set it is about: <set>:<card> or <set>:reflection, like 2027-w02-react:q1"));
 			None
 		}
 		(Some(Of::JobsAnswer), Some(of_ref)) if !is_ask_ref(of_ref) => {
@@ -1271,7 +1275,8 @@ fn is_ask_ref(of_ref: &str) -> bool {
 /// - [`Of::Day`]: as every other kind, under the same ruling: a day said
 ///   for Clock is a recording home keeps (paulgsc/some-ui#3712, CLK9).
 /// - [`Of::Quickfire`]: as every other kind, under the same ruling: a reason
-///   said for a pick is a recording home keeps (paulgsc/some-ui#4472).
+///   said for a pick, or a reflection on a set, is a recording home keeps
+///   (paulgsc/some-ui#4472, #4697).
 /// - [`Of::JobsAnswer`]: as every other kind, under the same ruling: a
 ///   reason said for letting an ask pass is a recording home keeps
 ///   (paulgsc/some-ui#4552).
@@ -3200,12 +3205,22 @@ mod tests {
 	}
 
 	/// A Quickfire reason names a set and a card a set can have
-	/// (paulgsc/some-ui#4472).
+	/// (paulgsc/some-ui#4472), and a reflection its set (paulgsc/some-ui#4697).
 	#[test]
-	fn a_quickfire_reason_names_its_card() {
-		let note = describe("w1", said_take("quickfire", "2027-w02-react:q1"), b"said").unwrap();
-		assert_eq!((note.of, note.of_ref.as_str()), (Of::Quickfire, "2027-w02-react:q1"));
-		for refused in ["2027-w02-react", "2027-w02-go:q1", "2027-w02-react:q13", "2027-w02-react:q1:B"] {
+	fn a_quickfire_note_names_its_card_or_its_set() {
+		for of_ref in ["2027-w02-react:q1", "2027-w02-react:reflection"] {
+			let note = describe("w1", said_take("quickfire", of_ref), b"said").unwrap();
+			assert_eq!((note.of, note.of_ref.as_str()), (Of::Quickfire, of_ref));
+		}
+		for refused in [
+			"2027-w02-react",
+			"2027-w02-go:q1",
+			"2027-w02-react:q13",
+			"2027-w02-react:q1:B",
+			"2027-w02-go:reflection",
+			"2027-w02-react:q1:reflection",
+			":reflection",
+		] {
 			let problems = describe("w1", said_take("quickfire", refused), b"said").unwrap_err();
 			assert_eq!(problems.iter().map(|(field, _)| *field).collect::<Vec<_>>(), ["ref"], "{refused}");
 		}

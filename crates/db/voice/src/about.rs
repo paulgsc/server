@@ -19,7 +19,9 @@
 
 use crate::{
 	bite_match::{Method, Reason},
-	day_of, is_interview_ref, How, Mode, Of, RustRef, VoiceError,
+	day_of, is_interview_ref,
+	quickfire::reflected_on,
+	How, Mode, Of, RustRef, VoiceError,
 };
 use game_scenarios::{Half, Phase, Scenario};
 use rust_round_repo::interview::{Rung, Sent};
@@ -72,8 +74,8 @@ pub enum Detail {
 	Hunch { hunch: String },
 	/// A day said for Clock: the day, `YYYY-MM-DD`.
 	Day { day: String },
-	/// A reason said for a Quickfire pick: the set and its card
-	/// (paulgsc/some-ui#4472).
+	/// Something said in Quickfire: the set, and the card a reason was said for
+	/// (paulgsc/some-ui#4472); a reflection on the set has none (#4697).
 	Quickfire { set: String, card: Option<String> },
 	/// Why an employer's ask was let pass: the ask, by its event id in the
 	/// Jobs record (paulgsc/some-ui#4552).
@@ -286,7 +288,7 @@ pub fn about(of: Of, of_ref: &str, idea: Option<(String, String)>) -> About {
 		Of::RustRound => rust_round(of_ref),
 		Of::Interview => interview(of_ref),
 		Of::Quickfire => {
-			let (set, card) = parse_ref(of_ref).map_or((of_ref, None), |(set, card)| (set, Some(card.to_owned())));
+			let (set, card) = parse_ref(of_ref).map_or_else(|| (reflected_on(of_ref).unwrap_or(of_ref), None), |(set, card)| (set, Some(card.to_owned())));
 			About {
 				key: key(of.as_str(), set),
 				detail: Detail::Quickfire { set: set.to_owned(), card },
@@ -727,6 +729,8 @@ mod tests {
 		);
 		let reason = about(Of::Quickfire, "2027-w02-react:q1", None);
 		assert_eq!(reason.key, "quickfire:2027-w02-react", "a set's reasons are found together");
+		let reflection = about(Of::Quickfire, "2027-w02-react:reflection", None);
+		assert_eq!(reflection.key, reason.key, "and its reflection with them");
 		assert_eq!(
 			reason.detail,
 			Detail::Quickfire {

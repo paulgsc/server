@@ -94,7 +94,7 @@ pub(crate) async fn put_mark(subject: SubjectId, State(db): State<SqlitePool>, P
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
 	//! Through the real router, with a browser's session, a phone's and a
 	//! paired desk's.
 
@@ -116,14 +116,14 @@ mod tests {
 	use tower::ServiceExt;
 
 	static MIGRATOR: sqlx::migrate::Migrator = sqlx::migrate!("../../../migrations");
-	const A: &str = "subject-a";
-	const B: &str = "subject-b";
+	pub(crate) const A: &str = "subject-a";
+	pub(crate) const B: &str = "subject-b";
 	const ONE: &str = "/readings/quickfire";
-	type Auth = (HeaderName, String);
+	pub(crate) type Auth = (HeaderName, String);
 
 	#[derive(Clone)]
-	struct TestState {
-		pool: SqlitePool,
+	pub(crate) struct TestState {
+		pub(crate) pool: SqlitePool,
 		auth: AuthContext,
 	}
 
@@ -139,7 +139,7 @@ mod tests {
 		}
 	}
 
-	async fn state() -> (TestState, Router) {
+	pub(crate) async fn state() -> (TestState, Router) {
 		let pool = SqlitePoolOptions::new().max_connections(1).connect("sqlite::memory:").await.unwrap();
 		MIGRATOR.run(&pool).await.unwrap();
 		let state = TestState {
@@ -153,7 +153,7 @@ mod tests {
 		(state, app)
 	}
 
-	async fn session(state: &TestState, subject: &str, carrier: Carrier) -> Auth {
+	pub(crate) async fn session(state: &TestState, subject: &str, carrier: Carrier) -> Auth {
 		sqlx::query("INSERT OR IGNORE INTO account (subject_id, user_handle) VALUES (?1, ?2)")
 			.bind(subject)
 			.bind(subject.as_bytes())
@@ -169,7 +169,7 @@ mod tests {
 		}
 	}
 
-	async fn call(app: &Router, method: Method, path: &str, headers: &[(HeaderName, String)], body: &str) -> (StatusCode, Value) {
+	pub(crate) async fn call(app: &Router, method: Method, path: &str, headers: &[(HeaderName, String)], body: &str) -> (StatusCode, Value) {
 		let mut request = Request::builder().method(method).uri(path).header(CONTENT_TYPE, "application/json");
 		for (name, value) in headers {
 			request = request.header(name, value);

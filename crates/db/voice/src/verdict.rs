@@ -130,7 +130,7 @@ pub struct Verdict {
 /// it compiles. A Rust Rounds answer, an interview take, a shop's hunch (the
 /// owner says in English what they want to say in Korean, paulgsc/server#1261),
 /// a day said for Clock (paulgsc/some-ui#3712) and a Quickfire reason
-/// (paulgsc/some-ui#4472) are English, and so is a Studio take of a script's scene (`<project>:<shot>:<take>`) or of a
+/// or reflection (paulgsc/some-ui#4472, #4697) are English, and so is a Studio take of a script's scene (`<project>:<shot>:<take>`) or of a
 /// spoken card's part (`spoken:<card>.<part>`): each is read or said for an
 /// English video (the owner, 2026-11-21, paulgsc/some-ui#3339, after a spoken
 /// card's take was heard as German). Every other kind, and a Studio idea's
