@@ -2001,6 +2001,44 @@ pub async fn rust_week(conn: &mut SqliteConnection, subject: &str, name: &str) -
 	Ok(week)
 }
 
+/// What the name of an answer to something said in Quickfire starts with
+/// (paulgsc/some-ui#4697): `reading-<note>.json` in `brief`.
+const READING_PREFIX: &str = "reading-";
+
+/// The first name past every [`READING_PREFIX`] name.
+const READING_PAST: &str = "reading.";
+
+/// Every answer `subject` holds to something said in Quickfire, as the
+/// mailbox held it, in the order of their names.
+///
+/// All of them, whole, since the list of readings leaves none out. It grows by
+/// a few a night, each a page of text. Whether one reads is the reader's to
+/// check.
+/// It walks the primary key's range of their names.
+///
+/// # Errors
+/// Any `sqlx` failure.
+pub async fn reading_answers(conn: &mut SqliteConnection, subject: &str) -> Result<Vec<Vec<u8>>, MailboxError> {
+	let answers = sqlx::query_scalar!(
+		"SELECT body FROM mailbox_item WHERE subject_id = ?1 AND folder = 'brief' AND name > ?2 AND name < ?3 ORDER BY name",
+		subject,
+		READING_PREFIX,
+		READING_PAST
+	)
+	.fetch_all(&mut *conn)
+	.await?;
+	Ok(answers)
+}
+
+/// `subject`'s answer to the note `note`, if home holds one.
+///
+/// # Errors
+/// Any `sqlx` failure.
+pub async fn reading_answer(conn: &mut SqliteConnection, subject: &str, note: &str) -> Result<Option<Vec<u8>>, MailboxError> {
+	let name = [READING_PREFIX, note, ".json"].concat();
+	Ok(rust_week(conn, subject, &name).await?.map(|file| file.body))
+}
+
 /// The folder home's `LeetType` session logs go to.
 pub const LEETYPE_LOG: &str = "leetype-log";
 
