@@ -8,36 +8,46 @@
 //!   until something looks true, and the test allows for how many there are.
 //! - **A pattern is found in the older weeks and must hold in the newest
 //!   third** of the last [`WINDOW_WEEKS`].
+//! - **The weeks have to agree.** Each week says by how much the kind did
+//!   better than chance, and the weeks are weighed against each other: a good
+//!   day with many of a kind in it is one good day, however many they were.
 //! - **Cases are compared at the same place in the day's list.** What is put
 //!   first is acted on more, whatever it is, so without this a pattern that
 //!   moves jobs up would prove itself.
+//! - **One habit, one pattern.** A kind that often comes with another is
+//!   compared among cases alike in that other.
 //! - **It is checked again each week,** and one that stops holding stops.
 //! - **Nothing of how an employer answered is a field here** (C1896). A case
 //!   that ended before the owner acted is left out whoever ended it
-//!   ([`End::Gone`]), and nothing counts those left out.
+//!   ([`End::Gone`]), and nothing handed back counts those left out. Where one
+//!   side lost far more that way, its others would look better than they are,
+//!   so it says nothing.
 //!
+//! It can't see why: a habit that always comes with a kind reads as the kind's.
 //! The limits are policy: they move as the owner's use shows what fits.
 
 use chrono::{Datelike, NaiveDate};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 
 #[cfg(test)]
 mod tests;
 
 /// How many weeks back it reads.
-const WINDOW_WEEKS: i32 = 12;
-/// The fewest weeks of cases it says anything from.
-const MIN_WEEKS: i32 = 4;
+const WINDOW_WEEKS: i32 = 26;
 /// The fewest cases of the kind, and of the rest, in the older weeks.
 const MIN_OLDER: u32 = 8;
 /// The gap a pattern needs, in the older weeks and in the newest third.
 const GAP: f64 = 0.25;
 /// The gap one that holds already keeps while the newest third shows it.
 const KEPT_GAP: f64 = 0.15;
-/// How often chance alone may show such a gap: in the older weeks over all the
-/// questions together, and in the newest third for the one found.
-const CHANCE_OLDER: f64 = 0.05;
-const CHANCE_NEWER: f64 = 0.1;
+/// How sure the older weeks must be, as a normal deviate: chance alone passes
+/// it, for any of the twelve questions, one time in twenty.
+const SURE_OLDER: f64 = 2.87;
+/// The same in the newest third, for the one found: one time in ten.
+const SURE_NEWER: f64 = 1.64;
+/// The least share of its cases one side may keep beside the other's. Cases
+/// left out can make a gap of at most what is missing here, under [`GAP`].
+const KEPT_ALIKE: f64 = 0.8;
 /// The least weight of cases at the same place that a comparison stands on: six
 /// of each at one place, or four of one beside twelve of the other.
 const MIN_COMPARED: f64 = 3.0;
@@ -72,6 +82,9 @@ pub enum Ask {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum About {
 	Job {
+		/// Its place in the day's list, from 0. Not known, it is compared with
+		/// none.
+		place: Option<u32>,
 		software: bool,
 		workplace: Option<Workplace>,
 		/// The fewest years of experience it asks for.
@@ -115,11 +128,11 @@ pub struct Case {
 	/// counts once that week is over: were one acted on counted at once, each
 	/// kind would look better the newer it is.
 	pub due: NaiveDate,
-	/// Its place in the day's list, from 0; 0 for a request, which has none.
-	pub place: u32,
 	pub about: About,
 	pub end: End,
 }
+
+type Beside = (u32, Vec<Option<bool>>);
 
 impl Case {
 	/// Whether the owner acted on it, or `None` where that says nothing.
@@ -129,6 +142,16 @@ impl Case {
 			End::LetPass | End::Lapsed { opened: true } => Some(false),
 			End::Lapsed { opened: false } | End::Gone => None,
 		}
+	}
+
+	/// What it is compared within: its place, and whether it is of each kind
+	/// in `given`. `None` for a job whose place isn't known.
+	fn beside(&self, given: &BTreeMap<Question, Leans>) -> Option<Beside> {
+		let place = match self.about {
+			About::Job { place, .. } => place?,
+			About::Request { .. } => 0,
+		};
+		Some((place, given.keys().map(|question| question.of(&self.about)).collect()))
 	}
 }
 
@@ -150,10 +173,8 @@ pub enum Question {
 }
 
 impl Question {
-	/// How many there are, which the test allows for.
-	const COUNT: u8 = 12;
-
-	pub const ALL: [Self; Self::COUNT as usize] = [
+	/// [`SURE_OLDER`] allows for how many there are.
+	const ALL: [Self; 12] = [
 		Self::SoftwareJob,
 		Self::RemoteJob,
 		Self::OnSiteJob,
@@ -179,6 +200,7 @@ impl Question {
 				years,
 				pay_shown,
 				by_email,
+				place: _,
 			} => match self {
 				Self::SoftwareJob => Some(software),
 				Self::RemoteJob => workplace.map(|workplace| workplace == Workplace::Remote),
@@ -247,7 +269,7 @@ pub struct Pattern<'a> {
 pub fn patterns(cases: &[Case], today: NaiveDate) -> Vec<Pattern<'_>> {
 	let now = week_of(today) - 1;
 	let mut weeks: BTreeMap<i32, Vec<&Case>> = BTreeMap::new();
-	for case in cases.iter().filter(|case| case.acted().is_some()) {
+	for case in cases {
 		weeks.entry(week_of(case.due)).or_default().push(case);
 	}
 	let Some((&first, _)) = weeks.first_key_value() else {
@@ -289,55 +311,82 @@ fn window<'a, 'w>(weeks: &'w BTreeMap<i32, Vec<&'a Case>>, week: i32) -> impl It
 
 /// The patterns that hold as `week` ends, `held` being those that held a week
 /// before.
+///
+/// The surest is taken first, those that held before any new one, and each
+/// next is compared among cases alike in those taken, so that a kind that only
+/// came with one of them has nothing left to show.
 fn check(weeks: &BTreeMap<i32, Vec<&Case>>, week: i32, held: &BTreeMap<Question, Leans>) -> BTreeMap<Question, Leans> {
-	Question::ALL
-		.into_iter()
-		.filter_map(|question| {
-			let (mut older, mut newer) = (Places::default(), Places::default());
-			let seen: BTreeSet<i32> = window(weeks, week)
-				.filter(|case| question.of(&case.about).is_some())
-				.map(|case| week_of(case.due))
-				.collect();
-			let span = week - seen.first()? + 1;
-			if span < MIN_WEEKS {
-				return None;
-			}
-			let cut = week - (span / 3).max(2);
-			for case in window(weeks, week) {
-				let (Some(of_kind), Some(acted)) = (question.of(&case.about), case.acted()) else {
-					continue;
-				};
-				let part = if week_of(case.due) <= cut { &mut older } else { &mut newer };
-				part.add(case.place, of_kind, acted);
-			}
-			let leans = match held.get(&question) {
-				Some(&leans) => still_holds(&older, &newer, leans).then_some(leans),
-				None => found(&older, &newer),
-			}?;
-			Some((question, leans))
-		})
-		.collect()
+	let mut taken = BTreeMap::new();
+	for of_old in [true, false] {
+		loop {
+			let next = Question::ALL
+				.into_iter()
+				.filter(|question| !taken.contains_key(question) && held.contains_key(question) == of_old)
+				.filter_map(|question| {
+					let (older, newer) = halves(weeks, week, question, &taken)?;
+					let leans = match held.get(&question) {
+						Some(&leans) => still_holds(&older, &newer, leans).then_some(leans),
+						None => found(&older, &newer),
+					}?;
+					Some((question, leans, older.sureness() * leans.sign()))
+				})
+				.max_by(|a, b| a.2.total_cmp(&b.2));
+			let Some((question, leans, _)) = next else {
+				break;
+			};
+			taken.insert(question, leans);
+		}
+	}
+	taken
+}
+
+/// What the older weeks and the newest third show of `question`, among cases
+/// alike in `given`; `None` with no case, or where one side lost far
+/// more of its cases than the other.
+fn halves(weeks: &BTreeMap<i32, Vec<&Case>>, week: i32, question: Question, given: &BTreeMap<Question, Leans>) -> Option<(Shown, Shown)> {
+	let (mut kind, mut rest) = ((0, 0), (0, 0));
+	let mut rows = Vec::new();
+	for case in window(weeks, week) {
+		let (Some(of_kind), Some(beside)) = (question.of(&case.about), case.beside(given)) else {
+			continue;
+		};
+		let (kept, all) = if of_kind { &mut kind } else { &mut rest };
+		*all += 1;
+		if let Some(acted) = case.acted() {
+			*kept += 1;
+			rows.push(Row {
+				week: week_of(case.due),
+				beside,
+				of_kind,
+				acted,
+			});
+		}
+	}
+	let share = |(kept, all): (u32, u32)| f64::from(kept) / f64::from(all);
+	let (kind, rest) = (share(kind), share(rest));
+	let span = week - rows.iter().map(|row| row.week).min()? + 1;
+	if kind.min(rest) < KEPT_ALIKE * kind.max(rest) {
+		return None;
+	}
+	let cut = week - (span / 3).max(2);
+	let (older, newer): (Vec<Row>, Vec<Row>) = rows.into_iter().partition(|row| row.week <= cut);
+	Some((Shown(older), Shown(newer)))
 }
 
 /// Which way the older weeks lean, if the newest third agrees.
-fn found(older: &Places, newer: &Places) -> Option<Leans> {
-	let (before, since) = (older.whole(), newer.whole());
-	if before.fewest() < MIN_OLDER {
-		return None;
-	}
-	let leans = if before.gap()? > 0.0 { Leans::More } else { Leans::Less };
-	let stands_out = |part: &Places, whole: &Table, chance: f64| {
-		let alike = part.gap().is_some_and(|gap| gap * leans.sign() >= GAP);
-		alike && whole.gap().is_some_and(|gap| gap * leans.sign() >= GAP) && whole.chance() <= chance
+fn found(older: &Shown, newer: &Shown) -> Option<Leans> {
+	let leans = if older.whole().gap()? > 0.0 { Leans::More } else { Leans::Less };
+	let stands_out = |part: &Shown, sure: f64| {
+		let wide = |gap: Option<f64>| gap.is_some_and(|gap| gap * leans.sign() >= GAP);
+		wide(part.whole().gap()) && wide(part.gap()) && part.sureness() * leans.sign() >= sure
 	};
-	let each = CHANCE_OLDER / f64::from(Question::COUNT);
-	(stands_out(older, &before, each) && stands_out(newer, &since, CHANCE_NEWER)).then_some(leans)
+	(older.whole().fewest() >= MIN_OLDER && stands_out(older, SURE_OLDER) && stands_out(newer, SURE_NEWER)).then_some(leans)
 }
 
 /// Whether one that leaned this way still does. With too few to compare it
 /// stops: one that put its kind first would otherwise stand for want of any
 /// case beside it.
-fn still_holds(older: &Places, newer: &Places, leans: Leans) -> bool {
+fn still_holds(older: &Shown, newer: &Shown, leans: Leans) -> bool {
 	let mut whole = older.whole();
 	whole.join(&newer.whole());
 	whole.fewest() >= MIN_OLDER && newer.gap().is_some_and(|gap| gap * leans.sign() >= KEPT_GAP)
@@ -369,65 +418,49 @@ impl Table {
 	fn gap(&self) -> Option<f64> {
 		(self.fewest() > 0).then(|| f64::from(self.acted) / f64::from(self.kind) - f64::from(self.rest_acted) / f64::from(self.rest))
 	}
-
-	/// How often chance alone would share out as many acted on at least this
-	/// unevenly, either way (Fisher's exact test, its smaller tail twice).
-	fn chance(&self) -> f64 {
-		let total = self.acted + self.rest_acted;
-		let (low, high) = (total.saturating_sub(self.rest), total.min(self.kind));
-		// Each way of sharing them out, by how likely it is beside the first.
-		let (mut ways, mut sum, mut below, mut above) = (1.0_f64, 0.0, 0.0, 0.0);
-		for of_kind in low..=high {
-			sum += ways;
-			if of_kind <= self.acted {
-				below += ways;
-			}
-			if of_kind >= self.acted {
-				above += ways;
-			}
-			ways *= f64::from(total - of_kind) * f64::from(self.kind - of_kind);
-			ways /= f64::from(of_kind + 1) * f64::from((self.rest + of_kind + 1).saturating_sub(total).max(1));
-		}
-		(2.0 * below.min(above) / sum).min(1.0)
-	}
 }
 
-/// The cases by their place in the day's list.
-#[derive(Debug, Default)]
-struct Places(BTreeMap<u32, Table>);
+/// One case, as far as one question goes.
+struct Row {
+	week: i32,
+	beside: Beside,
+	of_kind: bool,
+	acted: bool,
+}
 
-impl Places {
-	fn add(&mut self, place: u32, of_kind: bool, acted: bool) {
-		let (one, acted) = (1, u32::from(acted));
-		let table = if of_kind {
-			Table {
-				acted,
-				kind: one,
-				..Table::default()
-			}
-		} else {
-			Table {
-				rest_acted: acted,
-				rest: one,
-				..Table::default()
-			}
-		};
-		self.0.entry(place).or_default().join(&table);
+/// What some weeks show of one question.
+struct Shown(Vec<Row>);
+
+impl Shown {
+	/// The cases by what they are compared within.
+	fn tables(&self) -> BTreeMap<&Beside, Table> {
+		let mut tables: BTreeMap<&Beside, Table> = BTreeMap::new();
+		for row in &self.0 {
+			let acted = u32::from(row.acted);
+			let (kind, rest) = (u32::from(row.of_kind), u32::from(!row.of_kind));
+			tables.entry(&row.beside).or_default().join(&Table {
+				acted: acted * kind,
+				kind,
+				rest_acted: acted * rest,
+				rest,
+			});
+		}
+		tables
 	}
 
 	fn whole(&self) -> Table {
 		let mut whole = Table::default();
-		for table in self.0.values() {
+		for table in self.tables().values() {
 			whole.join(table);
 		}
 		whole
 	}
 
-	/// The gap between cases that stood at the same place: each place's own,
-	/// weighed by how much it can show. `None` where too few did.
+	/// The gap between cases alike: that of each table, weighed by how much it
+	/// can show. `None` where too few were.
 	fn gap(&self) -> Option<f64> {
 		let (mut sum, mut total) = (0.0, 0.0);
-		for table in self.0.values() {
+		for table in self.tables().values() {
 			if let Some(gap) = table.gap() {
 				let (kind, rest) = (f64::from(table.kind), f64::from(table.rest));
 				let weight = kind * rest / (kind + rest);
@@ -436,5 +469,34 @@ impl Places {
 			}
 		}
 		(total >= MIN_COMPARED).then(|| sum / total)
+	}
+
+	/// How sure the lean is, as a normal deviate, above 0 for more.
+	///
+	/// Each week gives one number: how far its cases of the kind were acted on
+	/// beyond what cases alike were. This is Student's t of those numbers, as
+	/// the deviate as unlikely (Wallace's approximation), so few weeks or weeks
+	/// at odds count for little, whatever the number of cases.
+	fn sureness(&self) -> f64 {
+		let tables = self.tables();
+		let mut weeks: BTreeMap<i32, f64> = BTreeMap::new();
+		for row in &self.0 {
+			let table = &tables[&row.beside];
+			let all = f64::from(table.kind + table.rest);
+			let of_kind = f64::from(u32::from(row.of_kind)) - f64::from(table.kind) / all;
+			let acted = f64::from(u32::from(row.acted)) - f64::from(table.acted + table.rest_acted) / all;
+			*weeks.entry(row.week).or_default() += of_kind * acted;
+		}
+		let count = weeks.values().fold(0.0, |count, _| count + 1.0);
+		let sum: f64 = weeks.values().sum();
+		let mean = sum / count;
+		let free = count - 1.0;
+		let spread = weeks.values().map(|week| (week - mean).powi(2)).sum::<f64>() / free;
+		if free < 1.0 || sum == 0.0 {
+			return 0.0;
+		}
+		// Weeks all alike leave no spread, and no doubt.
+		let t_squared = sum * sum / (count * spread.max(f64::EPSILON));
+		(free * (t_squared / free).ln_1p()).sqrt() * (free + 0.125) / (free + 0.375) * sum.signum()
 	}
 }
