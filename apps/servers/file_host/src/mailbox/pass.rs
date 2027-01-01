@@ -100,6 +100,9 @@
 //! only then does the mailbox drop its bytes, and only if they are still the
 //! ones home stored. A file home could not store stays live.
 //!
+//! A note said with Speak goes at any age once every run it is for has read it,
+//! by a walk of its own that is made only when one is owed ([`walk_spoken`]).
+//!
 //! A written reflection, a drama prompt, an episode's note or a pickup is archived the same way, but its folder is listed only once one home filed there is due
 //! ([`mailbox_repo::filed_due`], which reads home's own tables), and no ask
 //! for one is ever listed: the routine cannot ask any of them back
@@ -138,7 +141,8 @@ const MAIL_PER_PASS: u32 = ITEMS_PER_PASS * PAGES_PER_PASS;
 
 /// The folders archiving walks for files old enough to go home ([`days_live`]).
 ///
-/// Every folder but `index`, `outcome` and those `file_host` has no
+/// Every folder but `spoken`, which has a walk of its own ([`walk_spoken`]),
+/// `index`, `outcome` and those `file_host` has no
 /// part in or never archives (`snips`, the deploy relay's two). Its asks walk [`ASKS`].
 ///
 /// An outcome read in mail (paulgsc/some-ui#3789) is not archived yet: a few
@@ -204,13 +208,31 @@ const CLOCK_SLACK: std::time::Duration = std::time::Duration::from_secs(60 * 60)
 /// (paulgsc/server#1713).
 const fn days_live(folder: Folder, after_days: u64) -> u64 {
 	match folder {
-		Folder::Transcript | Folder::Reflection | Folder::Prompt | Folder::Pickup | Folder::Picked => WORDS_DAYS,
-		_ => after_days,
+		Folder::Transcript | Folder::Spoken | Folder::Reflection | Folder::Prompt | Folder::Pickup | Folder::Picked => WORDS_DAYS,
+		Folder::Brief
+		| Folder::Decisions
+		| Folder::Scout
+		| Folder::Scene
+		| Folder::Drama
+		| Folder::Run
+		| Folder::Opened
+		| Folder::Leetype
+		| Folder::LeetypeLog
+		| Folder::Feedback
+		| Folder::QuickfireKey
+		// Not in [`ARCHIVES`].
+		| Folder::Index
+		| Folder::Snips
+		| Folder::Deploy
+		| Folder::Deployed
+		| Folder::Outcome => after_days,
 	}
 }
 
 /// The folders whose asks a pass answers: every one it archives but
 /// `reflection`, `prompt`, `feedback`, `pickup`, `picked` and `quickfire-key`.
+///
+/// Those of `spoken` are answered by its own walk ([`walk_spoken`]).
 ///
 /// The routine cannot ask a written reflection, a drama prompt, an episode's
 /// note or a take made ready back (paulgsc/some-ui `apps/mailbox`,
@@ -460,7 +482,8 @@ pub struct Outcome {
 	/// A phase that moves files between home and the mailbox (reading,
 	/// filing, handing over) stopped at [`ITEMS_PER_PASS`], or its own most, with work left, so
 	/// the next pass should not wait the held bell's hour (MBP2). Archiving
-	/// is not counted: its files are a month old and wait for the backstop.
+	/// is not counted, its files a month old and able to wait for the
+	/// backstop, but for a walk of `spoken`, whose notes leave once read.
 	pub more: bool,
 }
 
@@ -694,20 +717,9 @@ pub async fn run_once<T: MailboxTransport>(
 		failure::open(Step::MailboxPutIndex, last_index.open());
 		jobs.and(reflections).and(call).and(rust).and(interview).and(quickfire).and(phones)
 	};
-	let asks = match archiving {
-		Some(archiving) if !outcome.no_account => answer_asks(db, archiving, subject, &mut outcome).await.inspect(|()| {
-			// Every ask listed was answered or found open: what is open now,
-			// up to the one page of asks a folder lists (`PAGE_LIMIT`).
-			failure::open(
-				Step::MailboxRestore,
-				outcome.restored.iter().filter(|answer| !matches!(**answer, "restored" | "unchanged")).count(),
-			);
-		}),
-		_ => Ok(()),
-	};
-	let old = match archiving {
-		Some(archiving) if !outcome.no_account => archive_old(db, archiving, subject, deletion, &last_index.keys_walked, now, &mut outcome).await,
-		_ => Ok(()),
+	let (asks, old) = match archiving {
+		Some(archiving) if !outcome.no_account => answer_and_archive(db, archiving, subject, deletion, last_index, now, &mut outcome).await,
+		_ => (Ok(()), Ok(())),
 	};
 	// Only once this pass went through every answer it found: one still
 	// waiting in the mailbox may be the take's. One home refused, as its bytes
@@ -1312,11 +1324,42 @@ fn leetype_log_body(held: &SessionEvents) -> Option<Vec<u8>> {
 	Some(body.to_string().into_bytes())
 }
 
+/// A pass's work with the archive token, as the two phases its failures are
+/// named by: the routine's asks, and archiving, the walk of `spoken` ([`walk_spoken`],
+/// its asks included) with the rest.
+async fn answer_and_archive<T: MailboxTransport>(
+	db: &SqlitePool,
+	archiving: &Archiving<'_, T>,
+	subject: &str,
+	deletion: &DeletionLock,
+	last_index: &super::index::LastIndexes,
+	now: &(impl Fn() -> String + Sync),
+	outcome: &mut Outcome,
+) -> (Result<(), Failure>, Result<(), Failure>) {
+	let spoken = walk_spoken(db, archiving, subject, deletion, &last_index.spoken_walked, now, outcome).await;
+	let of_spoken = outcome.restored.len();
+	let asks = answer_asks(db, archiving, subject, &ASKS, outcome).await;
+	if asks.is_ok() {
+		// Every ask listed was answered or found open: what is open now,
+		// up to the one page of asks a folder lists (`PAGE_LIMIT`), with
+		// those the last walk of `spoken` found, which this pass may not
+		// have listed.
+		let still = last_index.spoken_walked.lock().await.open;
+		failure::open(Step::MailboxRestore, still + unanswered(&outcome.restored[of_spoken..]));
+	}
+	let old = if outcome.no_account {
+		Ok(())
+	} else {
+		archive_old(db, archiving, subject, deletion, &last_index.keys_walked, now, outcome).await
+	};
+	(asks, spoken.and(old))
+}
+
 /// Puts back each archived file the routine asked for, from home's archive.
 /// The mailbox takes only the bytes it archived; an ask home holds nothing
 /// for (`missing`) stays open.
-async fn answer_asks<T: MailboxTransport>(db: &SqlitePool, archiving: &Archiving<'_, T>, subject: &str, outcome: &mut Outcome) -> Result<(), Failure> {
-	for folder in ASKS {
+async fn answer_asks<T: MailboxTransport>(db: &SqlitePool, archiving: &Archiving<'_, T>, subject: &str, folders: &[Folder], outcome: &mut Outcome) -> Result<(), Failure> {
+	for &folder in folders {
 		let asks = archiving.mailbox.wanted(folder, PAGE_LIMIT).await.map_err(Failure::Mailbox)?;
 		for ask in asks {
 			let body = {
@@ -1340,6 +1383,68 @@ async fn answer_asks<T: MailboxTransport>(db: &SqlitePool, archiving: &Archiving
 	Ok(())
 }
 
+/// Where the walks of `spoken` stand, in memory only. The folder is for the
+/// routines' runs, and home has no part in it until they have read a note, so
+/// an idle pass asks nothing of it (MI6).
+#[derive(Debug, Default)]
+pub struct SpokenWalked {
+	/// Whose notes; another's count as never walked.
+	subject: String,
+	/// The mailbox rang since the last whole walk.
+	rung: bool,
+	/// When the last whole walk began; `None` when none has ended since the
+	/// process started or the mailbox rang.
+	at: Option<String>,
+	/// Where a walk that stopped at its most goes on from; 0 for the start.
+	from: i64,
+	/// Whether it has left a file live.
+	left: bool,
+	/// How many asks it could not answer, which stay open.
+	open: usize,
+}
+
+/// How long a note can wait for a walk when nothing rings: the last run read
+/// it while the bell was down, or nobody did and its 30 days are up.
+const SPOKEN_WALK: std::time::Duration = std::time::Duration::from_secs(24 * 60 * 60);
+
+impl SpokenWalked {
+	/// The mailbox rang ([`super::bell::Cause::Ring`]): every run a note is
+	/// for may have read it, or a run asks for one back. The loop doesn't keep
+	/// which folder rang, so each such ring owes a walk, from the start.
+	///
+	/// An ask whose own ring was lost waits for the next one, which every
+	/// file a routine puts is, or for the process to start: a walk made for it
+	/// alone would be a request a day more than an idle day may make.
+	pub fn rang(&mut self) {
+		self.rung = true;
+		self.at = None;
+		self.from = 0;
+	}
+
+	#[cfg(test)]
+	pub(super) const fn is_rung(&self) -> bool {
+		self.rung
+	}
+
+	/// Whether this pass walks the folder: the mailbox rang, a walk stopped
+	/// short, none has been made yet and home has put a note there, or a day
+	/// has passed and the last left one there or home has put one since.
+	async fn due(&self, db: &SqlitePool, subject: &str, now: &str) -> Result<bool, Failure> {
+		if self.rung || self.from > 0 {
+			return Ok(true);
+		}
+		let since = match &self.at {
+			None => "",
+			// One later than now was written before the clock was set back.
+			Some(at) if at.as_str() <= now && before(now, SPOKEN_WALK).is_none_or(|day_ago| at.as_str() > day_ago.as_str()) => return Ok(false),
+			Some(_) if self.left => return Ok(true),
+			Some(at) => at,
+		};
+		let mut conn = db.acquire().await.map_err(Failure::Storage)?;
+		mailbox_repo::spoken_put_since(&mut conn, subject, since).await.map_err(storage)
+	}
+}
+
 /// What a whole walk of `quickfire-key` left, so an idle pass does not list
 /// the folder again for keys the mailbox lacks or holds back.
 #[derive(Debug, Default)]
@@ -1360,6 +1465,87 @@ impl KeysWalked {
 	pub fn worth_walking(&self, subject: &str, due: &[String], cutoff: &str) -> bool {
 		!due.is_empty() && (self.subject != subject || self.left != due || self.young.as_deref().is_some_and(|since| since <= cutoff))
 	}
+}
+
+/// A pass's part in `spoken`, the notes said with Speak (paulgsc/some-ui#4724),
+/// when one is due ([`SpokenWalked`]).
+///
+/// It puts back what a run asked for, then archives each note every run it is
+/// for has read, at any age, and each live for its [`days_live`] that somebody
+/// hasn't, as [`archive_old`] does: home's bytes first. It fetches at most
+/// [`ITEMS_PER_PASS`] and then stops, for the next pass to go on from there, so
+/// notes that stay live at the head never hold back those behind them.
+async fn walk_spoken<T: MailboxTransport>(
+	db: &SqlitePool,
+	archiving: &Archiving<'_, T>,
+	subject: &str,
+	deletion: &DeletionLock,
+	walked: &tokio::sync::Mutex<SpokenWalked>,
+	now: &(impl Fn() -> String + Sync),
+	outcome: &mut Outcome,
+) -> Result<(), Failure> {
+	let folder = Folder::Spoken;
+	let started = now();
+	// The one pass loop is the only caller, so this never waits.
+	let mut walked = walked.lock().await;
+	if walked.subject != subject {
+		*walked = SpokenWalked {
+			subject: subject.to_owned(),
+			rung: walked.rung,
+			..SpokenWalked::default()
+		};
+	}
+	if !walked.due(db, subject, &started).await? {
+		return Ok(());
+	}
+	answer_asks(db, archiving, subject, &[folder], outcome).await?;
+	walked.open = unanswered(&outcome.restored);
+	let live = std::time::Duration::from_secs(days_live(folder, archiving.after_days) * 24 * 60 * 60) + CLOCK_SLACK;
+	let Some(cutoff) = before(&started, live) else {
+		return Ok(());
+	};
+	let mut after = walked.from;
+	let mut left = after > 0 && walked.left;
+	let mut budget = ITEMS_PER_PASS;
+	let mut is_whole = false;
+	'walk: for _ in 0..PAGES_PER_PASS {
+		let items = archiving.mailbox.list(folder, after, PAGE_LIMIT).await.map_err(Failure::Mailbox)?;
+		for item in &items {
+			if item.read_at.is_none() && item.live_since() > cutoff.as_str() {
+				left = true;
+			} else if budget == 0 {
+				break 'walk;
+			} else {
+				let Some(answer) = archive_one(db, archiving, subject, deletion, now, folder, item).await? else {
+					outcome.no_account = true;
+					return Ok(());
+				};
+				let is_gone = matches!(answer, "archived" | "unchanged" | "gone");
+				left |= !is_gone;
+				outcome.archived.push(if is_gone && item.read_at.is_none() { "aged_unread" } else { answer });
+				// Only a file fetched spends the budget.
+				if answer != "rewritten" {
+					budget -= 1;
+				}
+			}
+			after = item.seq;
+		}
+		if items.len() < PAGE_LIMIT as usize {
+			is_whole = true;
+			break;
+		}
+	}
+	walked.rung = false;
+	walked.left = left;
+	walked.at = is_whole.then_some(started);
+	walked.from = if is_whole { 0 } else { after };
+	outcome.more |= !is_whole;
+	Ok(())
+}
+
+/// How many of `restored`'s asks stay open.
+fn unanswered(restored: &[&'static str]) -> usize {
+	restored.iter().filter(|answer| !matches!(**answer, "restored" | "unchanged")).count()
 }
 
 /// Archives the files live in the mailbox for their folder's [`days_live`], oldest
@@ -1399,6 +1585,7 @@ async fn archive_old<T: MailboxTransport>(
 					content_type: String::from("application/json"),
 					put_at: file.put_at,
 					live_since: None,
+					read_at: None,
 				};
 				outcome.archived.push(ask_archive(db, archiving, subject, deletion, now, folder, &item).await?);
 				budget -= 1;
@@ -5396,6 +5583,8 @@ mod tests {
 		archived: Mutex<Vec<(String, String, String)>>,
 		/// (folder, name)
 		wanted: Mutex<Vec<(String, String)>>,
+		/// The live copies every run they are for has read, by `seq`.
+		read: Mutex<Vec<i64>>,
 		/// (path, If-Match) of each archive asked for
 		deletes: Mutex<Vec<(String, Option<String>)>>,
 		/// An archive asked for fails to reach the mailbox (`Reach::Never`),
@@ -5521,11 +5710,17 @@ mod tests {
 						.iter()
 						.filter(|(f, seq, ..)| *f == folder && *seq > after)
 						.take(usize::try_from(limit).unwrap())
-						.map(|(_, seq, name, body, since)| {
-							serde_json::json!({
+						.map(|(f, seq, name, body, since)| {
+							let mut item = serde_json::json!({
 								"seq": seq, "name": name, "size": body.len(), "sha256": sha(body),
 								"contentType": "application/json", "putAt": "2026-01-01T00:00:00.000Z", "liveSince": since
-							})
+							});
+							if f == "spoken" {
+								let read = self.read.lock().unwrap().contains(seq).then_some("2026-10-23T14:00:00.000Z");
+								item["readBy"] = serde_json::json!([]);
+								item["readAt"] = serde_json::json!(read);
+							}
+							item
 						})
 						.collect();
 					Ok(answer(200, &serde_json::json!({ "items": listed }).to_string()))
@@ -5601,6 +5796,144 @@ mod tests {
 			.fetch_all(pool)
 			.await
 			.unwrap()
+	}
+
+	/// Home put `name` in the mailbox's `spoken` folder at `at`, and it is live there.
+	async fn put_spoken(pool: &SqlitePool, vault: &Vault, seq: i64, name: &str, at: &str) {
+		for sql in [
+			"INSERT INTO mailbox_outgoing (subject_id, folder, name, sha256, body, filed_at) VALUES (?1, 'spoken', ?2, 's', x'7b7d', ?3)",
+			"INSERT INTO mailbox_handed (subject_id, folder, name, answer, handed_at) VALUES (?1, 'spoken', ?2, 'added', ?3)",
+		] {
+			sqlx::query(sql).bind(OWNER).bind(name).bind(at).execute(pool).await.unwrap();
+		}
+		vault.add("spoken", seq, name, "{}", at);
+	}
+
+	/// How many requests the passes since the last call made for `spoken`.
+	fn asked_of_spoken(vault: &Vault) -> usize {
+		std::mem::take(&mut *vault.seen.lock().unwrap()).iter().filter(|seen| seen.contains("/v1/spoken/")).count()
+	}
+
+	/// paulgsc/some-ui#4724, C3223: a note said with Speak leaves as soon as
+	/// every run it is for has read it, wherever it is in the folder; one
+	/// somebody hasn't read after its 30 days, and is counted apart.
+	#[tokio::test]
+	async fn a_spoken_note_goes_home_once_it_is_read_and_an_unread_one_at_its_age() {
+		let (pool, vault) = (pool().await, Vault::default());
+		put_spoken(&pool, &vault, 1, "spoken-a-1.json", FORTY_DAYS).await;
+		put_spoken(&pool, &vault, 2, "spoken-b-1.json", YOUNG).await;
+		put_spoken(&pool, &vault, 3, "spoken-c-1.json", YOUNG).await;
+		vault.read.lock().unwrap().push(3);
+		let outcome = archive_pass(&pool, &vault).await;
+		assert_eq!(outcome.archived, ["aged_unread", "archived"]);
+		assert_eq!(vault.names(), ["spoken-b-1.json"], "nobody has read it, and it is young");
+		let home: Vec<_> = archived_home(&pool).await.into_iter().map(|(_, name, _)| name).collect();
+		assert_eq!(home, ["spoken-a-1.json", "spoken-c-1.json"], "their bytes are home's first");
+	}
+
+	/// MI6: an idle pass asks nothing of the folder. A walk is owed when the
+	/// process starts and when the mailbox rings, once home has put a note
+	/// there; else once a day, and only while one may be there.
+	#[tokio::test]
+	async fn the_spoken_folder_is_listed_only_when_a_note_may_be_ready_to_leave() {
+		let (pool, vault) = (pool().await, Vault::default());
+		let at = |now: &'static str| vault_pass_at(&pool, &vault, now);
+		at("2026-10-23T15:00:00.000Z").await.unwrap();
+		assert_eq!(asked_of_spoken(&vault), 0, "home has put none");
+
+		put_spoken(&pool, &vault, 1, "spoken-a-1.json", "2026-10-23T15:10:00.000Z").await;
+		at("2026-10-23T15:15:00.000Z").await.unwrap();
+		assert_eq!(asked_of_spoken(&vault), 2, "its asks and its files");
+		at("2026-10-24T15:00:00.000Z").await.unwrap();
+		assert_eq!(asked_of_spoken(&vault), 0, "within a day, and nothing rang");
+		at("2026-10-20T15:00:00.000Z").await.unwrap();
+		assert_eq!(asked_of_spoken(&vault), 2, "the clock was set back: the last walk says nothing of now");
+
+		vault.last_index.spoken_walked.lock().await.rang();
+		at("2026-10-24T15:05:00.000Z").await.unwrap();
+		assert_eq!(asked_of_spoken(&vault), 2, "it rang, though nobody has read it");
+		vault.read.lock().unwrap().push(1);
+		at("2026-10-25T15:05:00.000Z").await.unwrap();
+		assert_eq!(asked_of_spoken(&vault), 4, "a day on it is found read, fetched and let go");
+		assert!(vault.names().is_empty());
+
+		at("2026-10-30T15:00:00.000Z").await.unwrap();
+		assert_eq!(asked_of_spoken(&vault), 0, "none is there, however long it has been");
+		put_spoken(&pool, &vault, 2, "spoken-b-1.json", "2026-10-30T15:10:00.000Z").await;
+		at("2026-10-30T15:15:00.000Z").await.unwrap();
+		assert_eq!(asked_of_spoken(&vault), 2, "one put since is");
+	}
+
+	/// What stays live at the head, a file home holds other bytes of among
+	/// it, never holds back a read note behind it, however many there are: a
+	/// walk goes on from where the last one stopped.
+	#[tokio::test]
+	async fn read_notes_behind_many_that_stay_all_leave_over_a_few_passes() {
+		let (pool, vault) = (pool().await, Vault::default());
+		put_spoken(&pool, &vault, 1, "spoken-other-1.json", YOUNG).await;
+		sqlx::query(
+			"INSERT INTO mailbox_archive (subject_id, folder, name, seq, sha256, size, put_at, body, kept_at)
+			 VALUES (?1, 'spoken', 'spoken-other-1.json', 9, 'other', 2, 'then', x'7b7d', 'then')",
+		)
+		.bind(OWNER)
+		.execute(&pool)
+		.await
+		.unwrap();
+		for seq in 2..=(i64::from(super::PAGE_LIMIT) + 12) {
+			put_spoken(&pool, &vault, seq, &["spoken-young-", &seq.to_string(), ".json"].concat(), YOUNG).await;
+		}
+		for seq in 100..145 {
+			put_spoken(&pool, &vault, seq, &["spoken-read-", &seq.to_string(), ".json"].concat(), YOUNG).await;
+		}
+		vault.read.lock().unwrap().extend(std::iter::once(1).chain(100..145));
+		let mut passes = Vec::new();
+		for _ in 0..4 {
+			let outcome = archive_pass(&pool, &vault).await;
+			passes.push((outcome.archived.iter().filter(|answer| **answer == "archived").count(), outcome.more));
+		}
+		assert_eq!(passes, [(20, true), (20, true), (5, false), (0, false)]);
+		assert!(vault.names().iter().all(|name| !name.contains("read")));
+		asked_of_spoken(&vault);
+		archive_pass(&pool, &vault).await;
+		assert_eq!(asked_of_spoken(&vault), 0, "the walk has ended");
+	}
+
+	/// An ask home can't answer stays counted as open on the passes that don't
+	/// list it, so the owner hears of it as of any other folder's.
+	#[tokio::test]
+	async fn a_spoken_ask_home_cannot_answer_stays_open_between_walks() {
+		let (pool, vault) = (pool().await, Vault::default());
+		put_spoken(&pool, &vault, 1, "spoken-a-1.json", YOUNG).await;
+		vault.wanted.lock().unwrap().push((String::from("spoken"), String::from("spoken-lost-1.json")));
+		assert_eq!(archive_pass(&pool, &vault).await.restored, ["missing"]);
+		assert!(archive_pass(&pool, &vault).await.restored.is_empty());
+		assert_eq!(vault.last_index.spoken_walked.lock().await.open, 1);
+		vault.wanted.lock().unwrap().clear();
+		vault.last_index.spoken_walked.lock().await.rang();
+		archive_pass(&pool, &vault).await;
+		assert_eq!(vault.last_index.spoken_walked.lock().await.open, 0);
+	}
+
+	/// A walk that breaks off is owed again, and one asked back stays until it
+	/// is read again.
+	#[tokio::test]
+	async fn a_spoken_note_asked_back_returns_and_a_walk_cut_short_is_made_again() {
+		let (pool, vault) = (pool().await, Vault::default());
+		put_spoken(&pool, &vault, 1, "spoken-a-1.json", YOUNG).await;
+		vault.read.lock().unwrap().push(1);
+		*vault.deletes_reach.lock().unwrap() = Some(Reach::Never);
+		assert!(archive_pass_ending(&pool, &vault).await.is_err());
+		*vault.deletes_reach.lock().unwrap() = None;
+		assert_eq!(archive_pass(&pool, &vault).await.archived, ["archived"]);
+
+		vault.wanted.lock().unwrap().push((String::from("spoken"), String::from("spoken-a-1.json")));
+		assert!(archive_pass(&pool, &vault).await.restored.is_empty(), "nothing rang");
+		vault.last_index.spoken_walked.lock().await.rang();
+		let outcome = archive_pass(&pool, &vault).await;
+		assert_eq!((outcome.restored, outcome.archived), (vec!["restored"], vec![]));
+		vault.read.lock().unwrap().push(99);
+		vault.last_index.spoken_walked.lock().await.rang();
+		assert_eq!(archive_pass(&pool, &vault).await.archived, ["archived"]);
 	}
 
 	#[tokio::test]
@@ -7294,6 +7627,7 @@ mod tests {
 	/// The index is a view, never archived or asked for (owner, #509), a snip
 	/// list is never archived (C946), and the deploy relay's folders are
 	/// envctl's, not `file_host`'s (RELAY, #787).
+	/// Notes said with Speak are archived by a walk of their own.
 	#[test]
 	fn archiving_walks_every_folder_but_the_index_and_what_is_never_archived() {
 		let unwalked = [
@@ -7304,7 +7638,12 @@ mod tests {
 			mailbox_kit::Folder::Deployed,
 		];
 		assert!(unwalked.iter().all(|folder| !ARCHIVES.contains(folder)));
-		let mut walked: Vec<&str> = ARCHIVES.iter().chain(&unwalked).map(|folder| folder.as_str()).collect();
+		let mut walked: Vec<&str> = ARCHIVES
+			.iter()
+			.chain(&unwalked)
+			.chain(&[mailbox_kit::Folder::Spoken])
+			.map(|folder| folder.as_str())
+			.collect();
 		walked.sort_unstable();
 		let mut every: Vec<&str> = mailbox_kit::Folder::ALL.iter().map(|folder| folder.as_str()).collect();
 		every.sort_unstable();

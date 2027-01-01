@@ -803,6 +803,27 @@ pub async fn filed_due(conn: &mut SqliteConnection, subject: &str, folder: &str,
 	Ok(due)
 }
 
+/// Whether home put a note said with Speak in the mailbox after `since`.
+///
+/// Home reads only its own tables here, as [`filed_due`] does, and this
+/// decides whether a pass makes any request for the folder.
+///
+/// # Errors
+/// Any `sqlx` failure.
+pub async fn spoken_put_since(conn: &mut SqliteConnection, subject: &str, since: &str) -> Result<bool, MailboxError> {
+	let put = sqlx::query_scalar!(
+		r#"SELECT EXISTS (
+		     SELECT 1 FROM mailbox_handed
+		     WHERE subject_id = ?1 AND folder = 'spoken' AND answer IN ('added', 'unchanged') AND handed_at > ?2
+		   ) AS "put!: bool""#,
+		subject,
+		since
+	)
+	.fetch_one(&mut *conn)
+	.await?;
+	Ok(put)
+}
+
 /// Whether an answer to a take made ready is due to be archived.
 ///
 /// That is a `picked-<note>-<seq>.json` home read at `cutoff` or before and

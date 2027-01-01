@@ -903,6 +903,9 @@ pub struct LastIndexes {
 	/// What the last whole walk of the Quickfire keys' folder left
 	/// (`pass::archive_old`, paulgsc/some-ui#4472).
 	pub keys_walked: tokio::sync::Mutex<super::pass::KeysWalked>,
+	/// What the last whole walk of the notes said with Speak left
+	/// (`pass::archive_old`, paulgsc/some-ui#4724).
+	pub spoken_walked: tokio::sync::Mutex<super::pass::SpokenWalked>,
 }
 
 impl LastIndexes {

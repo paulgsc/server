@@ -25,6 +25,10 @@ pub enum Folder {
 	Opened,
 	/// What home heard in a voice note, `transcript-<note>-<n>.json`.
 	Transcript,
+	/// What home heard in a note said with Speak, `spoken-<note>-<n>.json`
+	/// (paulgsc/some-ui#4724): it leaves the mailbox once every run it is for
+	/// says it has read it ([`ItemMeta::read_at`]).
+	Spoken,
 	/// The routine's `LeetType` session files, `t<thread>-<NN>-<slug>.json`.
 	Leetype,
 	/// How each finished `LeetType` session went, as home holds it,
@@ -88,7 +92,7 @@ impl Folder {
 	/// [`Self::Outcome`], which it does not archive yet, [`Self::Snips`], which the mailbox never archives,
 	/// and the deploy relay's two, which envctl reads and puts, not
 	/// `file_host` (`file_host`'s `mailbox::pass::ARCHIVES`).
-	pub const ALL: [Self; 21] = [
+	pub const ALL: [Self; 22] = [
 		Self::Brief,
 		Self::Decisions,
 		Self::Scout,
@@ -97,6 +101,7 @@ impl Folder {
 		Self::Run,
 		Self::Opened,
 		Self::Transcript,
+		Self::Spoken,
 		Self::Leetype,
 		Self::LeetypeLog,
 		Self::Index,
@@ -124,6 +129,7 @@ impl Folder {
 			Self::Run => "run",
 			Self::Opened => "opened",
 			Self::Transcript => "transcript",
+			Self::Spoken => "spoken",
 			Self::Leetype => "leetype",
 			Self::LeetypeLog => "leetype-log",
 			Self::Index => "index",
@@ -156,6 +162,10 @@ pub struct ItemMeta {
 	/// When it was last put back from home, else `put_at`. A mailbox from
 	/// before archiving does not send it.
 	pub live_since: Option<String>,
+	/// When the last run it is for said it read this copy, in a folder whose
+	/// files leave once read; `None` while one hasn't, and in any other folder.
+	#[serde(default)]
+	pub read_at: Option<String>,
 }
 
 impl ItemMeta {
@@ -572,6 +582,7 @@ mod tests {
 			content_type: "application/json".to_owned(),
 			put_at: "2026-10-22T14:57:51.443Z".to_owned(),
 			live_since: None,
+			read_at: None,
 		}
 	}
 

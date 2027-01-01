@@ -60,8 +60,20 @@ pub const ANSWERS: [&str; 5] = ["added", "unchanged", "conflict", "refused", "un
 /// file home has not kept for the phone or an answer whose take is still live
 /// (`unread`), the mailbox refused it
 /// as too young (`refused`), it was gone (`gone`), or it is a Quickfire key
-/// the mailbox gives no one yet (`held`).
-pub const ARCHIVE_ANSWERS: [&str; 9] = ["archived", "unchanged", "mismatch", "bad_name", "rewritten", "unread", "refused", "gone", "held"];
+/// the mailbox gives no one yet (`held`). `aged_unread` is a note said with
+/// Speak that left after its 30 days, a run it was for never having read it.
+pub const ARCHIVE_ANSWERS: [&str; 10] = [
+	"archived",
+	"unchanged",
+	"mismatch",
+	"bad_name",
+	"rewritten",
+	"unread",
+	"refused",
+	"gone",
+	"held",
+	"aged_unread",
+];
 
 /// Every value `mailbox_poll_items_restored_total`'s `answer` label can take.
 ///

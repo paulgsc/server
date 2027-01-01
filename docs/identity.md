@@ -1572,19 +1572,27 @@ nowhere is marked as such and belongs to review.
     not the record (owner, 2026-10-23). With `MAILBOX_ARCHIVE_TOKEN` (the
     Worker's `archive` role, a token apart from `MAILBOX_TOKEN`), each pass
     of `file_host`'s `mailbox` poller takes the files live in any folder for
-    long enough, at most `ITEMS_PER_PASS` of them, in every folder but five
-    (`mailbox::pass::ARCHIVES`): `index`, a view home computes again; `outcome`,
+    long enough, at most `ITEMS_PER_PASS` of them, in every folder but six
+    (`mailbox::pass::ARCHIVES`): `spoken`, below; `index`, a view home computes again; `outcome`,
     read in mail, which stays live in the mailbox until archiving it is
     decided; `snips`, which home keeps no copy of (paulgsc/some-ui C946); and
     the deploy relay's `deploy` and `deployed`, which are envctl's, not
     `file_host`'s. Long
     enough is 30 days, the mailbox's own floor, for what the owner said or
-    wrote (`transcript`, `reflection`, `prompt`, `pickup` and
+    wrote (`transcript`, `spoken`, `reflection`, `prompt`, `pickup` and
     its answer in `picked`; the owner, 2026-12-23, paulgsc/server#850), and
     `MAILBOX_ARCHIVE_DAYS`, at least that, for the rest, a note on an episode
     among them while home can't tell whether the routine filed it (paulgsc/server#1713)
     (`mailbox::pass::days_live`), each with an hour more, so that a difference under
-    an hour between the two clocks has the mailbox refuse none for good. For each it reads the bytes, checks them
+    an hour between the two clocks has the mailbox refuse none for good. A note
+    said with Speak, in `spoken`, goes sooner: once every run it is for has
+    told the mailbox that it read it (`readAt` in the listing; the owner,
+    2027-01-01, paulgsc/some-ui C3223). That folder has a walk of its own
+    (`mailbox::pass::walk_spoken`), its asks included, of at most as many
+    files, made only when one is owed: the mailbox rang, the process started,
+    a walk stopped short, or a day has passed and a note may still be there
+    (`SpokenWalked`, in memory). One that leaves unread at its age is counted
+    apart (`aged_unread`). For each it reads the bytes, checks them
     against the listing's size and SHA-256, and stores them in
     `mailbox_archive`, committed, under the deletion hold. Only then does it
     ask the mailbox to archive the file, naming that SHA-256 in `If-Match`,
@@ -1641,6 +1649,10 @@ nowhere is marked as such and belongs to review.
     `archiving_walks_every_folder_but_the_index_and_what_is_never_archived`,
     `the_owners_words_leave_after_thirty_days_and_nothing_else_does`,
     `a_transcript_goes_after_thirty_days_while_a_digest_of_its_age_stays`,
+    `a_spoken_note_goes_home_once_it_is_read_and_an_unread_one_at_its_age`,
+    `the_spoken_folder_is_listed_only_when_a_note_may_be_ready_to_leave`,
+    `read_notes_behind_many_that_stay_all_leave_over_a_few_passes`,
+    `a_spoken_note_asked_back_returns_and_a_walk_cut_short_is_made_again`,
     `an_answer_is_archived_only_after_the_take_it_answers`,
     `an_answer_whose_take_is_still_live_stays_beside_one_that_goes`,
     `a_file_thirty_days_old_by_minutes_waits_for_the_clocks_to_agree`,
