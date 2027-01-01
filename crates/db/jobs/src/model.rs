@@ -509,6 +509,24 @@ pub enum Event {
 		on: String,
 		source: Source,
 	},
+	/// A job a board suggested to the owner by email, which they did not apply
+	/// to (paulgsc/some-ui#4721): the job as the email names it, its pay as
+	/// sums alone, and no link and no other word of the email. It is no
+	/// application: no outcome matches it, no answer names it, and it is in no
+	/// count but that of all a record holds. The Jobs routine reads its posting
+	/// where it may and answers it in a digest's `scouts`. Only `file_host`'s
+	/// mailbox poller writes one.
+	Suggested {
+		id: String,
+		at: String,
+		company: String,
+		title: String,
+		location: String,
+		pay: Option<String>,
+		board: Board,
+		on: String,
+		source: Source,
+	},
 	/// An outcome I said and take back, named by the phone's id for it: it
 	/// was a mistake, or it no longer stands. The outcome stays in the record.
 	#[serde(rename_all = "camelCase")]
@@ -601,6 +619,7 @@ impl Event {
 			| Self::StepSettled { id, .. }
 			| Self::StepBooking { id, .. }
 			| Self::GoingOn { id, .. }
+			| Self::Suggested { id, .. }
 			| Self::OutcomeWithdrawn { id, .. }
 			| Self::Answered { id, .. }
 			| Self::Disagree { id, .. }
@@ -628,6 +647,7 @@ impl Event {
 			| Self::StepSettled { at, .. }
 			| Self::StepBooking { at, .. }
 			| Self::GoingOn { at, .. }
+			| Self::Suggested { at, .. }
 			| Self::OutcomeWithdrawn { at, .. }
 			| Self::Answered { at, .. }
 			| Self::Disagree { at, .. }
@@ -836,6 +856,22 @@ fn mail_read_ok(problems: &mut Vec<Problem>, event: &Event) {
 			fingerprint_ok(problems, fingerprint);
 			on_ok(problems, on);
 		}
+		Event::Suggested {
+			company,
+			title,
+			location,
+			pay,
+			on,
+			..
+		} => {
+			for (field, part) in [("company", company), ("title", title), ("location", location)] {
+				posting_part_ok(problems, field, part);
+			}
+			if pay.as_deref().is_some_and(|pay| !is_pay(pay)) {
+				problems.push(("pay", "is a sum or a range in dollars and what it is for, and nothing else"));
+			}
+			on_ok(problems, on);
+		}
 		_ => {}
 	}
 }
@@ -912,6 +948,57 @@ fn applied_ok(problems: &mut Vec<Problem>, fingerprint: &str, [company, title, l
 	}
 	on_ok(problems, on);
 	mail_note_ok(problems, note);
+}
+
+/// The longest pay a suggested job carries (`JobSuggestionSchema`).
+const MAX_PAY_CHARS: usize = 60;
+
+/// Whether `text` is a pay as `@some-ui/job-desk`'s `SUGGESTED_PAY` takes it: a
+/// sum or a range in dollars, each with what it is for or not
+/// (`$120K–$150K a year`, `$60/hr`), and no other word of the email.
+fn is_pay(text: &str) -> bool {
+	let rest = text.strip_prefix("From ").or_else(|| text.strip_prefix("Up to ")).unwrap_or(text);
+	let Some(rest) = after_sum(rest).map(after_unit) else {
+		return false;
+	};
+	let range = rest.strip_prefix(" to ").or_else(|| {
+		let rest = rest.strip_prefix(' ').unwrap_or(rest);
+		let rest = rest.strip_prefix(['-', '\u{2013}', '\u{2014}'])?;
+		Some(rest.strip_prefix(' ').unwrap_or(rest))
+	});
+	!too_long(text, MAX_PAY_CHARS) && (rest.is_empty() || range.and_then(after_sum).map(after_unit) == Some(""))
+}
+
+/// What follows a sum at the start of `text` (`$120,000.50`, `$120K`); `None`
+/// when it starts with none.
+fn after_sum(text: &str) -> Option<&str> {
+	let digits = |text: &str| text.bytes().take_while(u8::is_ascii_digit).count();
+	let mut rest = text.strip_prefix('$')?;
+	let first = digits(rest);
+	rest = rest.get(first..).filter(|_| first > 0)?;
+	// Commas set off threes, and only after one to three digits; with none, any number stands.
+	while let Some(three) = rest.strip_prefix(',') {
+		if digits(three) != 3 || first > 3 {
+			return None;
+		}
+		rest = three.get(3..)?;
+	}
+	if let Some(cents) = rest.strip_prefix('.') {
+		let count = digits(cents);
+		rest = cents.get(count..).filter(|_| (1..=2).contains(&count))?;
+	}
+	Some(rest.strip_prefix(['K', 'k', 'M', 'm']).unwrap_or(rest))
+}
+
+/// What follows what a sum is for, at the start of `text`; `text` when it says none.
+fn after_unit(text: &str) -> &str {
+	const SHORT: [&str; 9] = ["/hour", "/hr", "/day", "/week", "/wk", "/month", "/mo", "/year", "/yr"];
+	const LONG: [&str; 5] = ["hour", "day", "week", "month", "year"];
+	let long = || {
+		let of = text.strip_prefix(" an ").or_else(|| text.strip_prefix(" a ")).or_else(|| text.strip_prefix(" per "))?;
+		LONG.iter().find_map(|unit| of.strip_prefix(unit))
+	};
+	SHORT.iter().find_map(|unit| text.strip_prefix(unit)).or_else(long).unwrap_or(text)
 }
 
 fn on_ok(problems: &mut Vec<Problem>, on: &str) {
@@ -1103,7 +1190,9 @@ fn payload(event: &Event, problems: &mut Vec<Problem>) {
 			on_ok(problems, on);
 			note_ok(problems, "note", note);
 		}
-		Event::Applied { .. } | Event::MailWaiting { .. } | Event::StepSettled { .. } | Event::StepBooking { .. } | Event::GoingOn { .. } => mail_read_ok(problems, event),
+		Event::Applied { .. } | Event::MailWaiting { .. } | Event::StepSettled { .. } | Event::StepBooking { .. } | Event::GoingOn { .. } | Event::Suggested { .. } => {
+			mail_read_ok(problems, event);
+		}
 		Event::OutcomeWithdrawn { outcome_id, .. } => {
 			if !is_event_id(outcome_id) {
 				problems.push(("outcomeId", "must be the phone's id for an outcome"));
@@ -1696,6 +1785,63 @@ mod tests {
 			let mut off = event.clone();
 			off.as_object_mut().unwrap().remove(key).unwrap();
 			assert_eq!(fields("mail-18f3-a2", &off), ["body"], "without {key}");
+		}
+	}
+
+	/// paulgsc/some-ui#4721: a job a board suggested reads and writes back as it
+	/// came, its pay `null` when the email gives none, and says nothing more.
+	#[test]
+	fn a_suggested_job_says_the_job_and_its_pay_alone() {
+		let id = "mail-18f4-a2";
+		let event = json!({
+			"id": id, "at": "2026-12-07T18:22:10Z", "type": "suggested", "company": "Quill Harbor",
+			"title": "Platform Engineer", "location": "Not stated", "pay": null, "board": "indeed",
+			"on": "2026-12-07", "source": "mail"
+		});
+		let with = |key: &str, value: Value| {
+			let mut event = event.clone();
+			event[key] = value;
+			event
+		};
+		for pay in [
+			Value::Null,
+			json!("$5,000"),
+			json!("$120000 a year"),
+			json!("$45.50 - $60 an hour"),
+			json!("$120K\u{2013}$150K a year"),
+			json!("$120K/yr - $150K/yr"),
+			json!("$60/hr"),
+			json!("$1.2M"),
+			json!("From $98,000 a year"),
+			json!("Up to $70 per hour"),
+			json!("$120,000 to $150,000 a year"),
+			json!("$120,000 \u{2014} $150,000 per year"),
+		] {
+			let event = with("pay", pay);
+			let read = parse_event(id, event.to_string().as_bytes()).unwrap();
+			assert!(matches!(read, Event::Suggested { .. }));
+			assert_eq!(serde_json::to_value(&read).unwrap(), event);
+		}
+		for (key, value, field) in [
+			("company", json!(""), "company"),
+			("title", json!("Engineer "), "title"),
+			("location", json!("a".repeat(201)), "location"),
+			("pay", json!(""), "pay"),
+			("pay", json!("Competitive"), "pay"),
+			("pay", json!("Dana $5"), "pay"),
+			("pay", json!("$5 plus a bonus"), "pay"),
+			("pay", json!("$120,000 - "), "pay"),
+			("pay", json!("$120,00"), "pay"),
+			("pay", json!("120000"), "pay"),
+			("pay", json!("$5\n"), "pay"),
+			("pay", json!(String::from("$1") + &",000".repeat(20)), "pay"),
+			("board", json!("monster"), "body"),
+			("on", json!("2026-02-30"), "on"),
+			("source", Value::Null, "body"),
+			("url", json!("https://jobs.example"), "body"),
+			("note", json!("Apply now"), "body"),
+		] {
+			assert_eq!(fields(id, &with(key, value.clone())), [field], "{key}: {value}");
 		}
 	}
 

@@ -68,9 +68,11 @@
 //! recorded as `step-settled` events as they are kept, one per step, and what
 //! each message says of an appointment an ask led to
 //! (`some-ui.job-booking/1`, paulgsc/some-ui#4550), recorded as `step-booking`
-//! events as they are kept, one per message, and news that an application goes
+//! events as they are kept, one per message, news that an application goes
 //! on, asking nothing (`some-ui.job-going-on/1`, paulgsc/some-ui#4607),
-//! recorded as a `going-on` event as it is kept. One message is one event but
+//! recorded as a `going-on` event as it is kept, and each job a board
+//! suggested (`some-ui.job-suggestion/1`, paulgsc/some-ui#4721), recorded as a
+//! `suggested` event as it is kept. One message is one event but
 //! for the steps and the bookings: a second file of it is kept and never recorded, counted
 //! once, but for an application whose message's outcome still waits under its
 //! id, which is recorded, that outcome then never recorded and counted once.
@@ -272,6 +274,10 @@ pub const BOOKING_SCHEMA: &str = mailbox_repo::BOOKING_SCHEMA;
 /// What news that an application goes on, asking nothing, is put as, in the
 /// `outcome` folder (paulgsc/some-ui#4607).
 pub const GOING_ON_SCHEMA: &str = mailbox_repo::GOING_ON_SCHEMA;
+
+/// What a job a board suggested by email is put as, in the `outcome` folder
+/// (paulgsc/some-ui#4721).
+pub const SUGGESTION_SCHEMA: &str = mailbox_repo::SUGGESTION_SCHEMA;
 
 /// The one note an application read in mail carries (`@some-ui/job-desk`).
 const APPLIED_NOTE: &str = "Applied, by email";
@@ -1876,6 +1882,31 @@ struct MailGoingOn {
 	sent: String,
 }
 
+/// A job a board suggested to the owner by email, `some-ui.job-suggestion/1`
+/// (paulgsc/some-ui `packages/job-desk`): the Jobs record's `suggested` event,
+/// under its id, with the schema it was put as.
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct MailSuggestion {
+	schema: String,
+	id: String,
+	company: String,
+	title: String,
+	location: String,
+	/// There always, `null` when the email gives none.
+	#[serde(deserialize_with = "nullable")]
+	pay: Option<String>,
+	board: String,
+	on: String,
+	/// When the message was sent: the event's `at`.
+	sent: String,
+}
+
+/// A field that is always there, `null` when it holds nothing.
+fn nullable<'de, D: serde::Deserializer<'de>, T: serde::Deserialize<'de>>(deserializer: D) -> Result<Option<T>, D::Error> {
+	serde::Deserialize::deserialize(deserializer)
+}
+
 /// A field that is left out when it does not apply: present, it holds a
 /// value, never `null`.
 fn present<'de, D: serde::Deserializer<'de>, T: serde::Deserialize<'de>>(deserializer: D) -> Result<Option<T>, D::Error> {
@@ -1922,6 +1953,9 @@ enum MailRead {
 	/// That an application goes on: the record's `going-on` event, recorded
 	/// as it is kept.
 	GoingOn(ToRecord),
+	/// A job a board suggested: the record's `suggested` event, recorded as it
+	/// is kept.
+	Suggestion(ToRecord),
 }
 
 /// `item` as what the mail pass read, if it reads as an application under
@@ -1929,8 +1963,9 @@ enum MailRead {
 /// (`outcome-<id>.json`), a reply waiting on the owner under its own
 /// (`waiting-<id>.json`), how a step settled under its own
 /// (`step-<outcomeId>.json`), what a message says of an appointment under its
-/// own (`<id>.json`, the id being `booking-<outcomeId>-<message>`) or that an
-/// application goes on under its own (`going-on-<id>.json`), and holds every
+/// own (`<id>.json`, the id being `booking-<outcomeId>-<message>`), that an
+/// application goes on under its own (`going-on-<id>.json`) or a job a board
+/// suggested under its own (`suggestion-<id>.json`), and holds every
 /// rule the record holds. A step's file says no instant: its event is `at`
 /// home's `now`, when home kept it.
 fn mail_read(name: &str, bytes: &[u8], now: &str) -> Option<MailRead> {
@@ -1941,6 +1976,38 @@ fn mail_read(name: &str, bytes: &[u8], now: &str) -> Option<MailRead> {
 		.or_else(|| mail_step(name, bytes, now).map(MailRead::Step))
 		.or_else(|| mail_booking(name, bytes).map(MailRead::Booking))
 		.or_else(|| mail_going_on(name, bytes).map(MailRead::GoingOn))
+		.or_else(|| mail_suggestion(name, bytes).map(MailRead::Suggestion))
+}
+
+/// `item` as the Jobs record's `suggested` event, if it reads as one under its
+/// own name and holds every rule the record holds.
+fn mail_suggestion(name: &str, bytes: &[u8]) -> Option<ToRecord> {
+	let Ok(file) = serde_json::from_slice::<MailSuggestion>(bytes) else {
+		return None;
+	};
+	let named = String::from("suggestion-") + &file.id + ".json";
+	if file.schema != SUGGESTION_SCHEMA || named != name || !is_sent(&file.sent) || !sent_on(&file.sent, &file.on) {
+		return None;
+	}
+	let body = serde_json::json!({
+		"id": &file.id,
+		"at": file.sent,
+		"type": "suggested",
+		"company": file.company,
+		"title": file.title,
+		"location": file.location,
+		"pay": file.pay,
+		"board": file.board,
+		"on": file.on,
+		"source": jobs_repo::Source::Mail,
+	});
+	let body = body.to_string().into_bytes();
+	jobs_repo::parse_event(&file.id, &body).is_ok().then_some(ToRecord {
+		id: file.id,
+		// It names no application, so none matches it.
+		fingerprint: String::new(),
+		body,
+	})
 }
 
 /// `item` as the Jobs record's `going-on` event, if it reads as one under
@@ -2150,9 +2217,10 @@ fn is_sent(text: &str) -> bool {
 /// event, what came of one as its `outcome` event, a reply that waits on
 /// the owner but matches no application as its `mail-waiting` event, how a
 /// step the owner left owed settled as its `step-settled` event, what a
-/// message says of an appointment as its `step-booking` event, and that an
-/// application goes on as its `going-on` event, each of the last four waiting
-/// on nothing. The last names its application, but is recorded whether or not
+/// message says of an appointment as its `step-booking` event, that an
+/// application goes on as its `going-on` event, and a job a board suggested as
+/// its `suggested` event, each of the last five waiting on nothing. News that
+/// one goes on names its application, but is recorded whether or not
 /// the record holds that yet: the routine matched it, and the phone shows it
 /// on the application's own page alone.
 ///
@@ -2176,7 +2244,8 @@ fn is_sent(text: &str) -> bool {
 /// reached home since, on the first pass of a later process.
 ///
 /// A second file of a message whose outcome was kept first and still waits
-/// under its id: a waiting reply, or news that the application goes on, is
+/// under its id: a waiting reply, news that the application goes on, or a job
+/// suggested, is
 /// kept and not recorded, so the outcome keeps waiting; an application is
 /// recorded, since the outcome may wait on it alone, and that outcome is then
 /// never recorded. Each is counted once.
@@ -2200,14 +2269,15 @@ async fn keep_mail_read(db: &SqlitePool, deletion: &DeletionLock, subject: &str,
 	// outcome keeps waiting. An application is recorded, since the outcome may
 	// wait on it alone, and the outcome under its id is then never recorded,
 	// counted once below.
-	let shadowed = matches!(read, MailRead::Application(_) | MailRead::Waiting(_) | MailRead::GoingOn(_)) && held_outcome_of(&mut tx, subject, &read).await?;
+	let shadowed =
+		matches!(read, MailRead::Application(_) | MailRead::Waiting(_) | MailRead::GoingOn(_) | MailRead::Suggestion(_)) && held_outcome_of(&mut tx, subject, &read).await?;
 	if shadowed && !matches!(read, MailRead::Application(_)) {
 		tx.commit().await?;
 		return Ok(Recorded::Unrecorded(change, SECOND_FILE));
 	}
 	let (event, application) = match read {
 		MailRead::Application(application) => (application, true),
-		MailRead::Waiting(event) | MailRead::Step(event) | MailRead::Booking(event) | MailRead::GoingOn(event) => (event, false),
+		MailRead::Waiting(event) | MailRead::Step(event) | MailRead::Booking(event) | MailRead::GoingOn(event) | MailRead::Suggestion(event) => (event, false),
 		MailRead::Outcome(outcome) => {
 			if !jobs_repo::applied_to(&mut tx, subject, &outcome.fingerprint).await? {
 				if jobs_repo::holds(&mut tx, subject, &outcome.id).await? {
@@ -2259,7 +2329,13 @@ const SHADOWED: &str = "an outcome kept to wait is never recorded: an applicatio
 /// still waiting: one the mail pass read first, under the same id, which the
 /// record holds no event under yet.
 async fn held_outcome_of(tx: &mut sqlx::SqliteConnection, subject: &str, read: &MailRead) -> Result<bool, mailbox_repo::MailboxError> {
-	let (MailRead::Application(file) | MailRead::Outcome(file) | MailRead::Waiting(file) | MailRead::Step(file) | MailRead::Booking(file) | MailRead::GoingOn(file)) = read;
+	let (MailRead::Application(file)
+	| MailRead::Outcome(file)
+	| MailRead::Waiting(file)
+	| MailRead::Step(file)
+	| MailRead::Booking(file)
+	| MailRead::GoingOn(file)
+	| MailRead::Suggestion(file)) = read;
 	let name = String::from("outcome-") + &file.id + ".json";
 	let held = mailbox_repo::held_sha256(tx, subject, Folder::Outcome.as_str(), &name).await?.is_some();
 	Ok(held && !jobs_repo::holds(tx, subject, &file.id).await?)
@@ -5184,6 +5260,89 @@ mod tests {
 		for (seq, (name, file)) in (1..).zip(&off) {
 			fake.add_outcome(seq, name, &file.to_string());
 			let outcome = pass_at(&pool, &fake, "2027-01-22T18:00:00.000Z").await.unwrap();
+			assert_eq!((outcome.kept, outcome.refused), (0, vec!["not_an_outcome"]), "{name}: {file}");
+			fake.outcomes.lock().unwrap().clear();
+		}
+	}
+
+	fn suggestion(id: &str) -> (String, serde_json::Value) {
+		let file = serde_json::json!({
+			"schema": "some-ui.job-suggestion/1", "id": id, "company": "Quill Harbor", "title": "Platform Engineer",
+			"location": "Not stated", "pay": null, "board": "indeed", "on": "2026-12-07", "sent": "2026-12-08T07:59:00Z"
+		});
+		(String::from("suggestion-") + id + ".json", file)
+	}
+
+	/// paulgsc/some-ui#4721: each job a board suggested is recorded at once as
+	/// an event of its own, as the file says it. It is no outcome: nothing waits
+	/// on it and nothing counts it. Read again, it writes nothing.
+	#[tokio::test]
+	async fn each_suggested_job_is_recorded_at_once_and_is_no_outcome() {
+		const SAMPLE: &str = include_str!("../../../../../crates/db/jobs/testdata/sample.suggestion.json");
+		let (pool, fake) = (pool().await, Fake::default());
+		fake.add_outcome(1, "suggestion-mail-18c2f0a9b3d4e5fa.json", SAMPLE);
+		let (name, file) = suggestion("mail-18c2f0a9b3d4e5fa-a2");
+		fake.add_outcome(2, &name, &file.to_string());
+		let outcome = pass_at(&pool, &fake, "2026-12-08T18:00:00.000Z").await.unwrap();
+		assert_eq!((outcome.kept, outcome.refused.len(), outcome.kept_to_say()), (2, 0, 0));
+		let mut conn = pool.acquire().await.unwrap();
+		let served: Vec<serde_json::Value> = jobs_repo::from_mail(&mut conn, OWNER)
+			.await
+			.unwrap()
+			.events
+			.iter()
+			.map(|event| serde_json::to_value(event).unwrap())
+			.collect();
+		assert_eq!(
+			served,
+			[
+				serde_json::json!({
+					"id": "mail-18c2f0a9b3d4e5fa", "at": "2026-12-07T18:22:10Z", "type": "suggested", "company": "Quill Harbor",
+					"title": "Platform Engineer", "location": "Oakland, CA", "pay": "$120,000 - $150,000 a year", "board": "indeed",
+					"on": "2026-12-07", "source": "mail"
+				}),
+				serde_json::json!({
+					"id": "mail-18c2f0a9b3d4e5fa-a2", "at": "2026-12-08T07:59:00Z", "type": "suggested", "company": "Quill Harbor",
+					"title": "Platform Engineer", "location": "Not stated", "pay": null, "board": "indeed",
+					"on": "2026-12-07", "source": "mail"
+				}),
+			]
+		);
+		assert_eq!(mailbox_repo::outcomes_unrecorded(&mut conn, OWNER).await.unwrap(), 0);
+		assert_eq!(mailbox_repo::jobs_inputs(&mut conn, OWNER).await.unwrap().suggestions.len(), 2);
+		assert_eq!(mailbox_repo::jobs_as_of(&mut conn, OWNER).await.unwrap().as_deref(), Some("2026-12-08T18:00:00.000Z"));
+		drop(conn);
+		assert_eq!(pass_at(&pool, &fake, "2026-12-08T18:15:00.000Z").await.unwrap().kept, 0);
+	}
+
+	/// One off the schema, in a key or a value, or not under its own name, is
+	/// refused whole, never kept.
+	#[tokio::test]
+	async fn a_suggested_job_that_does_not_read_is_refused_whole() {
+		let (pool, fake) = (pool().await, Fake::default());
+		let (name, good) = suggestion("mail-81");
+		let mut off = Vec::new();
+		for (key, value) in [
+			("schema", "some-ui.job-suggestion/2"),
+			("company", ""),
+			("pay", "Competitive"),
+			("board", "monster"),
+			("on", "2026-12-08"),
+			("sent", "2026-12-07T10:22:10-08:00"),
+			("url", "https://jobs.example"),
+			("id", "mail-82"),
+		] {
+			let mut file = good.clone();
+			file[key] = serde_json::json!(value);
+			off.push((name.clone(), file));
+		}
+		let mut unpaid = good.clone();
+		unpaid.as_object_mut().unwrap().remove("pay").unwrap();
+		off.push((name, unpaid));
+		off.push((String::from("applied-mail-81.json"), good));
+		for (seq, (name, file)) in (1..).zip(&off) {
+			fake.add_outcome(seq, name, &file.to_string());
+			let outcome = pass_at(&pool, &fake, "2026-12-09T18:00:00.000Z").await.unwrap();
 			assert_eq!((outcome.kept, outcome.refused), (0, vec!["not_an_outcome"]), "{name}: {file}");
 			fake.outcomes.lock().unwrap().clear();
 		}

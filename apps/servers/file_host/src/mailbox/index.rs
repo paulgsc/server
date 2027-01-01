@@ -116,6 +116,7 @@ pub mod phones;
 pub mod quickfire;
 pub mod reflections;
 pub mod rust;
+mod suggestions;
 
 pub(super) use call::put_call_index;
 pub(super) use interview::put_interview_index;
@@ -181,6 +182,11 @@ struct DigestQueue {
 struct Answered {
 	#[serde(rename = "scoutId")]
 	scout_id: String,
+	/// `agree` with no pick is a job worth applying to that found no free place.
+	#[serde(default)]
+	verdict: Option<String>,
+	#[serde(rename = "pickId", default)]
+	pick_id: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -433,6 +439,7 @@ struct JobsIndex<'a> {
 	notes: Vec<Note>,
 	picked: Vec<String>,
 	applications: applications::Applications,
+	suggestions: Vec<suggestions::Suggestion>,
 }
 
 /// `day` plus `days`, as `YYYY-MM-DD`; `None` for a day that does not read.
@@ -754,6 +761,7 @@ fn computed_index(inputs: &JobsInputs, day: &str, as_of: Option<&str>) -> (Vec<u
 		scouts,
 		transcripts: inputs.transcripts.clone(),
 		mail: inputs.mail.clone(),
+		suggestions: inputs.suggestions.clone(),
 		deleted: inputs.deleted.clone(),
 		..JobsInputs::default()
 	};
@@ -781,6 +789,7 @@ fn computed_index(inputs: &JobsInputs, day: &str, as_of: Option<&str>) -> (Vec<u
 		notes: waiting_notes(&read, &inputs.transcripts, &inputs.deleted),
 		picked: picked_of(&read),
 		applications: applications::applications_of(inputs, day),
+		suggestions: suggestions::unsettled(&inputs.suggestions, &digests, day),
 	};
 	let mut body = Vec::new();
 	// Writing these structs to a `Vec` cannot fail: every key is a string.
@@ -1502,7 +1511,8 @@ mod tests {
 				"new": { "decisions": [], "scout": [] }, "notes": [], "picked": [],
 				"applications": {
 					"since": "2026-06-03", "unread": [], "picks": [], "outcomes": [], "answers": [], "takenBack": [], "calibration": []
-				}
+				},
+				"suggestions": []
 			})
 		);
 	}
