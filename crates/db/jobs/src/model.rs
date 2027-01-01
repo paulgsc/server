@@ -670,6 +670,42 @@ impl Event {
 		}
 	}
 
+	/// Its kind, when a phone that doesn't know the kind may pass it over and
+	/// still have the whole record; `None` for any other
+	/// (paulgsc/some-ui#4720, its call C3181).
+	///
+	/// A kind is quiet only when missing it can't hide a request or a day
+	/// from the owner; a request may still be sorted otherwise. Every kind is named here, with no
+	/// default, so a new one doesn't build until that is decided. That an
+	/// application goes on isn't quiet: a phone without it may take the
+	/// silence for an answer.
+	#[must_use]
+	pub const fn quiet_kind(&self) -> Option<&'static str> {
+		match self {
+			Self::MailTies { .. } => Some("mail-ties"),
+			Self::Taken { .. }
+			| Self::Archived { .. }
+			| Self::Passed { .. }
+			| Self::FitNote { .. }
+			| Self::ResumeReady { .. }
+			| Self::ApplyOpened { .. }
+			| Self::Read { .. }
+			| Self::Debrief { .. }
+			| Self::Outcome { .. }
+			| Self::Applied { .. }
+			| Self::MailWaiting { .. }
+			| Self::StepSettled { .. }
+			| Self::StepBooking { .. }
+			| Self::GoingOn { .. }
+			| Self::OutcomeWithdrawn { .. }
+			| Self::Answered { .. }
+			| Self::Disagree { .. }
+			| Self::Scout { .. }
+			| Self::Shared { .. }
+			| Self::Arrived { .. } => None,
+		}
+	}
+
 	/// When the phone recorded it, as written.
 	#[must_use]
 	pub fn at(&self) -> &str {
