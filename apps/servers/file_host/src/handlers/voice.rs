@@ -658,6 +658,7 @@ pub(crate) struct SetAsideQuery {
 pub(crate) async fn put_set_aside(
 	subject: SubjectId,
 	State(db): State<SqlitePool>,
+	State(outbox): State<crate::mailbox::Outbox>,
 	Path(id): Path<String>,
 	Query(query): Query<SetAsideQuery>,
 ) -> Result<StatusCode, FileHostError> {
@@ -668,7 +669,13 @@ pub(crate) async fn put_set_aside(
 	let marked = voice_repo::set_aside::set_aside(&mut tx, subject.as_str(), &id, &at, &now()).await.map_err(refusal)?;
 	tx.commit().await?;
 	match marked {
-		SetAside::Marked | SetAside::AlreadyMarked => Ok(StatusCode::NO_CONTENT),
+		SetAside::Marked => {
+			// Words of it a routine could still read are taken back now, not at
+			// the backstop's hour.
+			outbox.filed();
+			Ok(StatusCode::NO_CONTENT)
+		}
+		SetAside::AlreadyMarked => Ok(StatusCode::NO_CONTENT),
 		SetAside::NotHeld => Err(FileHostError::NotFound),
 	}
 }
@@ -932,14 +939,23 @@ const KEPT_UNREAD: &str = "this voice note is of a kind this home can't read, so
 /// switched off, kept for good, or one this build doesn't know), and 500 for a storage failure.
 #[axum::debug_handler(state = crate::AppState)]
 #[instrument(name = "voice_note_delete", skip_all, fields(otel.kind = "server"))]
-pub(crate) async fn delete_note(paired: Paired, State(db): State<SqlitePool>, Path(id): Path<String>) -> Result<Json<NoteDeleted>, FileHostError> {
+pub(crate) async fn delete_note(
+	paired: Paired,
+	State(db): State<SqlitePool>,
+	State(outbox): State<crate::mailbox::Outbox>,
+	Path(id): Path<String>,
+) -> Result<Json<NoteDeleted>, FileHostError> {
 	let mut tx = db.begin_with("BEGIN IMMEDIATE").await?;
 	let deleted = voice_repo::delete::delete(&mut tx, paired.subject.as_str(), &id, SWITCHED_ON, &now())
 		.await
 		.map_err(refusal)?;
 	tx.commit().await?;
 	match deleted {
-		Deleted::Gone(receipt) => Ok(Json(NoteDeleted { receipt })),
+		Deleted::Gone(receipt) => {
+			// As for one let go of (`put_set_aside`).
+			outbox.filed();
+			Ok(Json(NoteDeleted { receipt }))
+		}
 		Deleted::Kept(deletion::Kept::SwitchedOff) => Err(FileHostError::Conflict(SWITCHED_OFF)),
 		Deleted::Kept(deletion::Kept::ForGood) => Err(FileHostError::Conflict(KEPT_FOR_GOOD)),
 		Deleted::Kept(deletion::Kept::Unread) => Err(FileHostError::Conflict(KEPT_UNREAD)),
@@ -2372,7 +2388,11 @@ mod tests {
 	#[tokio::test]
 	async fn the_phone_sets_its_own_note_aside_once_and_home_keeps_it() {
 		const SET_ASIDE: &str = "/voice-notes/n1/set-aside?at=2026-11-01T02:15:00-07:00";
-		let state = state().await;
+		let wake = std::sync::Arc::new(crate::mailbox::bell::Wake::default());
+		let state = TestState {
+			outbox: crate::mailbox::Outbox::waking(std::sync::Arc::clone(&wake)),
+			..state().await
+		};
 		let pool = state.pool.clone();
 		let phone = session(&state, A, Carrier::Bearer).await;
 		let other = session(&state, B, Carrier::Bearer).await;
@@ -2424,8 +2444,10 @@ mod tests {
 		});
 		assert_eq!(get(&app, "/voice-notes/n1/heard", Some(&phone)).await, (StatusCode::OK, heard.clone()));
 
+		assert_eq!(wake.take(), None);
 		let (status, body) = put(&app, SET_ASIDE, Some(&phone), "text/plain", b"").await;
 		assert_eq!((status, body), (StatusCode::NO_CONTENT, Value::Null));
+		assert_eq!(wake.take(), Some(crate::mailbox::bell::Cause::Local), "its words are taken back now");
 		let first = vec![(A.to_owned(), String::from("n1"), String::from("2026-11-01T09:15:00.000Z"))];
 		assert_eq!(marks().await, first);
 		let again = put(&app, "/voice-notes/n1/set-aside?at=2026-11-02T09:15:00Z", Some(&phone), "text/plain", b"").await;
@@ -2848,7 +2870,11 @@ mod tests {
 	#[tokio::test]
 	async fn a_paired_phone_deletes_a_take_and_home_keeps_every_other_kind() {
 		const STUDIO_TAKE: &str = "/voice-notes/t1?of=studio&ref=build-journal-ep04:s3:2&at=2026-11-02T18:20:00Z";
-		let state = state().await;
+		let wake = std::sync::Arc::new(crate::mailbox::bell::Wake::default());
+		let state = TestState {
+			outbox: crate::mailbox::Outbox::waking(std::sync::Arc::clone(&wake)),
+			..state().await
+		};
 		let pool = state.pool.clone();
 		let phone = session(&state, A, Carrier::Bearer).await;
 		let browser = session(&state, A, Carrier::Cookie).await;
@@ -2884,7 +2910,9 @@ mod tests {
 			StatusCode::CONFLICT,
 			"a reflection is kept for good"
 		);
+		assert_eq!(wake.take(), None);
 		let (status, body) = delete("/voice-notes/t1", Some(phone.clone())).await;
+		assert_eq!(wake.take(), Some(crate::mailbox::bell::Cause::Local), "its words are taken back now");
 		assert_eq!(status, StatusCode::OK, "Studio takes are switched on: {body}");
 		assert_eq!(body["receipt"]["id"], "t1");
 		assert_eq!(body["receipt"]["went"], json!(["recording"]));

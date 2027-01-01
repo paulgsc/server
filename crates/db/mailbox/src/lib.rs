@@ -23,12 +23,13 @@
 //!   `PUT /api/v1/routine/prompts/:stamp` the only
 //!   callers of [`file_outgoing`] besides it (which files transcripts,
 //!   `LeetType` logs and Studio takes' pickups);
-//!   `git grep -n 'mailbox_item\|mailbox_outgoing\|mailbox_handed\|mailbox_archive\|mailbox_transcript\|mailbox_leetype_log' -- '*.rs'`
+//!   `git grep -n 'mailbox_item\|mailbox_outgoing\|mailbox_handed\|mailbox_archive\|mailbox_transcript\|mailbox_spoken\|mailbox_leetype_log' -- '*.rs'`
 //!   shows no other.
 //! - **A transcript is filed once, under a number decided once.**
 //!   [`file_transcript`] records which of home's transcripts it filed, by note
 //!   and model, and the number its name carries, so a better model's goes
-//!   under a new name and none is filed twice
+//!   under a new name and none is filed twice, but for a note said with
+//!   Speak, filed again for what the owner says of it since ([`keep_spoken`])
 //!   (`20261026000100_create_mailbox_transcript.up.sql`).
 //! - **A `LeetType` session is decided once per arrival.**
 //!   [`file_leetype_log`] records each log it filed, its number and the
@@ -1020,7 +1021,8 @@ pub struct Heard {
 /// it is about the app. One said before home began to send any
 /// (`spoken_sent_from`) is one only once the owner has said what it is about,
 /// so none of those already kept goes unasked. What they say after it was filed files its newest
-/// transcript again. One whose words are to stay home after all is
+/// transcript again, where it isn't what the newest file says already, and also
+/// where home heard the note again since and found nothing in it. One whose words are to stay home after all is
 /// [`spoken_to_take_back`]'s. One home heard nothing in
 /// is for nobody and never one, and neither is a soundbite from before Speak. Nor is a
 /// note the owner set aside ([`set_aside_from_routines`]): it is out of what
@@ -1085,25 +1087,26 @@ pub async fn unfiled_transcripts(conn: &mut SqliteConnection, subject: &str, lim
 		       SELECT 1 FROM voice_note_set_aside AS aside
 		       WHERE aside.subject_id = heard.subject_id AND aside.note_id = heard.note_id
 		     ))
-		     AND NOT EXISTS (SELECT 1 FROM voice_note_superseded sup WHERE sup.subject_id = heard.subject_id AND sup.note_id = heard.note_id AND sup.model = heard.model)
-		     AND (NOT EXISTS (
+		     AND ((NOT EXISTS (SELECT 1 FROM voice_note_superseded sup WHERE sup.subject_id = heard.subject_id AND sup.note_id = heard.note_id AND sup.model = heard.model)
+		           AND NOT EXISTS (
 		            SELECT 1 FROM mailbox_transcript AS filed
 		            WHERE filed.subject_id = heard.subject_id AND filed.note_id = heard.note_id AND filed.model = heard.model
-		          )
+		          ))
 		          -- Filed, and the owner has said since what it is about: its newest
 		          -- transcript filed goes again, under the note's next number.
 		          OR (note.of_kind = 'soundbite'
 		              AND heard.model = (SELECT newest.model FROM mailbox_transcript AS newest
 		                             WHERE newest.subject_id = heard.subject_id AND newest.note_id = heard.note_id
 		                             ORDER BY newest.n DESC LIMIT 1)
-		              AND EXISTS (
-		                SELECT 1 FROM voice_note_about AS said
-		                WHERE said.subject_id = heard.subject_id AND said.note_id = heard.note_id
-		                  AND said.seq = (SELECT last.seq FROM voice_note_about AS last
-		                                  WHERE last.subject_id = said.subject_id AND last.note_id = said.note_id
-		                                  ORDER BY last.said_at DESC, last.seq DESC LIMIT 1)
-		                  AND NOT EXISTS (SELECT 1 FROM mailbox_spoken AS told
-		                                  WHERE told.subject_id = said.subject_id AND told.note_id = said.note_id AND told.about_seq = said.seq))))
+		              AND (SELECT last.about FROM voice_note_about AS last
+		                   WHERE last.subject_id = heard.subject_id AND last.note_id = heard.note_id
+		                   ORDER BY last.said_at DESC, last.seq DESC LIMIT 1)
+		                  -- What its newest file says (told_about).
+		                  IS NOT (SELECT said.about FROM mailbox_spoken AS told
+		                          LEFT JOIN voice_note_about AS said
+		                            ON said.subject_id = told.subject_id AND said.note_id = told.note_id AND said.seq = told.about_seq
+		                          WHERE told.subject_id = heard.subject_id AND told.note_id = heard.note_id
+		                          ORDER BY told.n DESC LIMIT 1)))
 		   ORDER BY heard.heard_at, heard.note_id, heard.model
 		   LIMIT ?2"#,
 		subject,
@@ -1219,22 +1222,23 @@ pub async fn transcript_filed(conn: &mut SqliteConnection, subject: &str, note_i
 	)
 }
 
-/// Whether the mailbox was told the owner's word `about_seq` on `subject`'s
-/// note `note_id`.
+/// What the newest file of `subject`'s note `note_id` in `spoken` says the
+/// owner said it is about, if it says.
 ///
 /// # Errors
 /// Any `sqlx` failure.
-pub async fn is_told(conn: &mut SqliteConnection, subject: &str, note_id: &str, about_seq: i64) -> Result<bool, MailboxError> {
-	Ok(
-		sqlx::query_scalar!(
-			r#"SELECT EXISTS (SELECT 1 FROM mailbox_spoken WHERE subject_id = ?1 AND note_id = ?2 AND about_seq = ?3) AS "told!: bool""#,
-			subject,
-			note_id,
-			about_seq
-		)
-		.fetch_one(&mut *conn)
-		.await?,
+pub async fn told_about(conn: &mut SqliteConnection, subject: &str, note_id: &str) -> Result<Option<String>, MailboxError> {
+	let told = sqlx::query_scalar!(
+		r#"SELECT said.about AS "about?: String" FROM mailbox_spoken AS told
+		   LEFT JOIN voice_note_about AS said ON said.subject_id = told.subject_id AND said.note_id = told.note_id AND said.seq = told.about_seq
+		   WHERE told.subject_id = ?1 AND told.note_id = ?2
+		   ORDER BY told.n DESC LIMIT 1"#,
+		subject,
+		note_id
 	)
+	.fetch_optional(&mut *conn)
+	.await?;
+	Ok(told.flatten())
 }
 
 /// What a file of the `spoken` folder is, as `mailbox_spoken` keeps it.

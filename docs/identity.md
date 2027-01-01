@@ -1561,7 +1561,7 @@ nowhere is marked as such and belongs to review.
     `handlers::episode_notes`'
     `a_note_is_kept_once_and_filed_once_for_the_mailbox`.
     *Not enforced:* that nothing else writes these tables, which a
-    `git grep -n 'mailbox_item\|mailbox_outgoing\|mailbox_handed\|mailbox_archive\|mailbox_transcript\|mailbox_leetype_log' -- '*.rs'`
+    `git grep -n 'mailbox_item\|mailbox_outgoing\|mailbox_handed\|mailbox_archive\|mailbox_transcript\|mailbox_spoken\|mailbox_leetype_log' -- '*.rs'`
     shows today and review keeps; and what a digest or a session file says,
     which is the routine's.
 
@@ -1630,7 +1630,8 @@ nowhere is marked as such and belongs to review.
     (`mailbox_repo::unanswered_archives`, home's own tables again), until
     the mailbox answers; one it had already dropped answers `unchanged`. When the routine asks for an archived file again, the poller puts
     back the bytes `mailbox_archive` holds for it, and the mailbox takes only
-    the bytes it archived. Nothing here deletes: an archived file's bytes
+    the bytes it archived. One kind it declines: words said with Speak that are
+    to stay home since (`kept_home`, invariant 23), whose ask stays open. Nothing here deletes: an archived file's bytes
     are home's, and the mailbox keeps a row about it for good. Deleting the
     account deletes `mailbox_archive` with the rest (invariant 12), and an
     archived file then exists nowhere: the mailbox kept only its row.
@@ -2320,7 +2321,8 @@ nowhere is marked as such and belongs to review.
     `PUT /voice-notes/:id/about?is=this|app&at=` alone writes it, a row each
     time, for a note the caller's subject holds that was said with Speak
     (any other is a `404`), and the one said last stands. Said after the
-    note was filed, its newest transcript is filed again with the new word,
+    note was filed, and other than what its newest file says, its newest
+    transcript is filed again with the new word,
     under the note's next number (`mailbox_spoken` keeps each file made). One
     of `self`'s kind filed with its words is filed once more with none, so
     the routine drops it, when they are to stay home after all: said since not
