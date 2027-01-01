@@ -30,7 +30,10 @@ interview take one said for `interview`, its `ref` the week's question
 reason is one said for `quickfire`, its `ref` the set and the card
 (`2027-w02-react:q1`), with nothing beside it. A reason for letting an
 employer's ask pass is one said for `jobs-answer`, its `ref` the ask's event
-id, and its transcript stays at home. A note the
+id, and its transcript stays at home. What the owner says a note said with
+Speak is about, its screen or the app, is `voice_note_about`'s, append-only,
+the one said last standing
+(`migrations/20270101000100_create_voice_note_about.up.sql`, `src/spoken.rs`). A note the
 owner let go of on the phone is set aside, never deleted: one mark per note
 in `voice_note_set_aside`, the first standing. The transcriber's queue, the
 transcripts home files for the mailbox and the reflections index skip it,

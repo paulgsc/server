@@ -48,7 +48,7 @@
 /// fraction of a millisecond, which it refused. A phone sends again what this
 /// home refused once this number moves, not once home is released (paulgsc/some-ui
 /// `apps/www/src/lib/home-link/sent.ts`, RFA1).
-pub const CONTRACT_EPOCH: u32 = 63;
+pub const CONTRACT_EPOCH: u32 = 64;
 
 /// The lowest epoch this build still serves. Raised when a client-breaking
 /// route change lands; at most [`CONTRACT_EPOCH`].
@@ -131,7 +131,7 @@ pub const BOUND_FOLDERS: [(&str, u32); 8] = [
 /// FNV-1a over the sorted `METHOD full_path` lines of every route this build
 /// serves, as [`route_fingerprint`] computes it. A route change fails `the_fingerprint_is_this_route_surface`,
 /// whose message names the new value, until this and the epoch are updated.
-pub const ROUTE_FINGERPRINT: &str = "321bddbd81045410";
+pub const ROUTE_FINGERPRINT: &str = "e003c16e779665a3";
 
 const FNV_OFFSET: u64 = 0xcbf2_9ce4_8422_2325;
 const FNV_PRIME: u64 = 0x0100_0000_01b3;

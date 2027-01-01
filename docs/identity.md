@@ -223,7 +223,7 @@ above the button that deletes (invariant 22):
 | Each YouTube link recorded for a conversation episode | `conversation_render_link` |
 | A receipt for each step of a conversation episode let go | `conversation_render_deletion` |
 | Hunches no Korean phrase did, as the owner typed or said them on KPLAY's shop | `phrase_hunch` |
-| Voice notes, game bites included | `voice_note`, `voice_note_audio`, `voice_transcript`, `voice_transcript_word`, `voice_transcript_verdict`, `voice_note_attention`, `voice_note_hear_again_supersedes`, `voice_note_meaning`, `game_bite`, `bite_match`, `bite_mapping`, `studio_take_on_drive`, `voice_note_set_aside`, `studio_take_move`, `voice_note_deletion`, `stage_want`, `voice_note_fast_track` |
+| Voice notes, game bites included | `voice_note`, `voice_note_audio`, `voice_transcript`, `voice_transcript_word`, `voice_transcript_verdict`, `voice_note_attention`, `voice_note_hear_again_supersedes`, `voice_note_meaning`, `game_bite`, `bite_match`, `bite_mapping`, `studio_take_on_drive`, `voice_note_set_aside`, `voice_note_about`, `studio_take_move`, `voice_note_deletion`, `stage_want`, `voice_note_fast_track` |
 | What the phone noted beside a soundbite or a LeetType spoken answer | `study_note` |
 | Rust Rounds' rounds, weeks sent, card-era log, work spans and the work their desk measured | `rust_round`, `rust_week_sent`, `rust_week_draft`, `rust_week_final`, `rust_week_paste`, `rust_round_log`, `rust_work_span_event`, `rust_desk_stretch` |
 | The account's paired desk | `desk_session` |
@@ -1772,7 +1772,9 @@ nowhere is marked as such and belongs to review.
     (paulgsc/some-ui#2180, HF5; owner's decision D1 on paulgsc/some-ui#2174:
     home is the record, and the phone lets go only what home has read back):
     said for `soundbite`, its `ref` how it came to be recorded (`direct`,
-    `sessions`, `reminder`, or the retired `capture` and `wrap`); for `lens`,
+    `sessions`, `reminder`, or the retired `capture` and `wrap`), or for a
+    note said with Speak what it is about, its wing first
+    (paulgsc/some-ui#4724; below); for `lens`,
     its `ref` the line read aloud; for `leetype`, its `ref` the session file
     and screen (`<file>:<screen>`). Each carries nothing beside it in these
     tables (`20261101000500_add_takes_to_voice_note`); what the phone wrote
@@ -2057,7 +2059,8 @@ nowhere is marked as such and belongs to review.
     withdraw by (docs/take-library.md, "What uses each take").
     Deleting one
     removes the note, its audio, every transcript of it and its words, its
-    vectors in the meaning index (invariant 35), its set-aside mark, its
+    vectors in the meaning index (invariant 35), its set-aside mark, what
+    the owner said it is about (`voice_note_about`), its
     moves along the conveyor (`studio_take_move`, below), the owner's
     fast-track acts on it (`voice_note_fast_track`) and what waits on it
     (`stage_want`) in one transaction, and keeps a copy of its words
@@ -2190,7 +2193,8 @@ nowhere is marked as such and belongs to review.
     conveyor, docs/conveyor.md), and its `about` (`voice_repo::about`: what
     its `ref` names; for a game bite, the game's name from its newest
     summary, the bite's described fields and its newest matched play; for an
-    interview answer, the rung its week's standing send gives it), how many
+    interview answer, the rung its week's standing send gives it; for a note
+    said with Speak, what the owner said it is about, `saidAbout`), how many
     takes the read holds, and with `q` (at most 200 characters) the takes it
     found and how many: nearest the asked words' meaning first, when the
     meaning index is on and holds every heard take listed (invariant 35), or
@@ -2293,6 +2297,19 @@ nowhere is marked as such and belongs to review.
     and filed, and the Jobs index is as it was, since a decisions or scouts
     file naming it is what puts it in front of the routine and a mark does
     not unname it. The table holds no audio and nothing said.
+
+    **What the owner said a note said with Speak is about is
+    `voice_note_about`, append-only** (paulgsc/some-ui#4724;
+    `voice_repo::spoken`). Such a note is a `soundbite` whose `ref` starts
+    with the wing it was begun in, or with Self or Clock where it was talked
+    on over one of them (`self:over:jobs:…`, C3206).
+    `PUT /voice-notes/:id/about?is=this|app&at=` alone writes it, a row each
+    time, for a note the caller's subject holds that was said with Speak
+    (any other is a `404`), and the one said last stands. A word over a minute
+    ahead of home's clock is a `422`, and the phone sends it again: kept, no
+    later one could take it back. Nothing of such a note leaves home yet.
+    *Enforced by* `handlers::voice`'s
+    `the_phone_says_what_its_own_spoken_note_is_about`.
 
     **What home heard in a note is `voice_transcript`, and when each word
     was said is `voice_transcript_word`, append-only too**
