@@ -2613,9 +2613,10 @@ pub(crate) async fn file_transcript(db: &SqlitePool, deletion: &DeletionLock, su
 			return Ok(None);
 		};
 		let last = mailbox_repo::last_spoken_words(&mut tx, subject, &heard.note_id).await?;
-		let Some(mut last) = last.and_then(|(body, _)| serde_json::from_slice::<serde_json::Value>(&body).ok()) else {
+		let Some((last, _)) = last else {
 			return Ok(None);
 		};
+		let mut last = read_back(&last)?;
 		last["about"] = about.as_str().into();
 		Some(last.to_string().into_bytes())
 	} else {
@@ -2668,12 +2669,10 @@ async fn take_back(db: &SqlitePool, deletion: &DeletionLock, subject: &str, note
 	let _hold = deletion.hold().await;
 	let mut tx = db.begin_with("BEGIN IMMEDIATE").await?;
 	let last = mailbox_repo::last_spoken_words(&mut tx, subject, note_id).await?;
-	let Some(mut file) = last
-		.filter(|(_, newest)| *newest)
-		.and_then(|(body, _)| serde_json::from_slice::<serde_json::Value>(&body).ok())
-	else {
+	let Some((file, _)) = last.filter(|(_, newest)| *newest) else {
 		return Ok(None);
 	};
+	let mut file = read_back(&file)?;
 	let of_ref = file["ref"].as_str().unwrap_or_default();
 	if !voice_repo::spoken::stays_home(&mut tx, subject, note_id, of_ref).await.map_err(unread_voice)? {
 		return Ok(None);
@@ -2698,6 +2697,11 @@ async fn take_back(db: &SqlitePool, deletion: &DeletionLock, subject: &str, note
 	mailbox_repo::keep_spoken(&mut tx, subject, file, now).await?;
 	tx.commit().await?;
 	Ok(Some(change))
+}
+
+/// A file of `spoken` home wrote, read back to be written again.
+fn read_back(body: &[u8]) -> Result<serde_json::Value, mailbox_repo::MailboxError> {
+	serde_json::from_slice(body).map_err(|err| mailbox_repo::MailboxError::Storage(sqlx::Error::Decode(Box::new(err))))
 }
 
 /// A note's own record that could not be read, as a failure of the filing.
