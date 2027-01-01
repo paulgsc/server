@@ -1566,6 +1566,13 @@ pub const BOOKING_SCHEMA: &str = "some-ui.job-booking/1";
 /// application as one does.
 pub const GOING_ON_SCHEMA: &str = "some-ui.job-going-on/1";
 
+/// The schema of what ties one job email to others, as codes.
+///
+/// Put to the same folder by the mail pass (paulgsc/some-ui#4720), one an
+/// email, recorded as it is kept, and never waits: never an outcome, and it
+/// names no application.
+pub const TIES_SCHEMA: &str = "some-ui.job-ties/1";
+
 /// The oldest `limit` held outcomes the mailbox poller can record now, of
 /// every posting, or of the one `fingerprint` names.
 ///
@@ -1619,8 +1626,8 @@ pub async fn waiting_outcomes(conn: &mut SqliteConnection, subject: &str, finger
 ///
 /// Those it holds in `outcome` that the Jobs record holds no event under the
 /// id of, whether waiting on their application or on a pass to record them.
-/// An application, a waiting reply, a step settled, a booking or news that an
-/// application goes on is never one: each is recorded as it is kept, or kept
+/// An application, a waiting reply, a step settled, a booking, news that an
+/// application goes on or what ties an email to others is never one: each is recorded as it is kept, or kept
 /// and never recorded.
 ///
 /// # Errors
@@ -1639,6 +1646,8 @@ pub async fn outcomes_unrecorded(conn: &mut SqliteConnection, subject: &str) -> 
 		       THEN json_extract(CAST(mailbox_item.body AS TEXT), '$.schema') END) IS NOT ?5
 		     AND (CASE WHEN json_valid(CAST(mailbox_item.body AS TEXT))
 		       THEN json_extract(CAST(mailbox_item.body AS TEXT), '$.schema') END) IS NOT ?6
+		     AND (CASE WHEN json_valid(CAST(mailbox_item.body AS TEXT))
+		       THEN json_extract(CAST(mailbox_item.body AS TEXT), '$.schema') END) IS NOT ?7
 		     AND NOT EXISTS (SELECT 1 FROM jobs_event
 		       WHERE jobs_event.subject_id = ?1
 		         AND jobs_event.event_id = CASE WHEN json_valid(CAST(mailbox_item.body AS TEXT))
@@ -1648,7 +1657,8 @@ pub async fn outcomes_unrecorded(conn: &mut SqliteConnection, subject: &str) -> 
 		WAITING_SCHEMA,
 		STEP_SCHEMA,
 		BOOKING_SCHEMA,
-		GOING_ON_SCHEMA
+		GOING_ON_SCHEMA,
+		TIES_SCHEMA
 	)
 	.fetch_one(&mut *conn)
 	.await?;

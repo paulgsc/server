@@ -47,10 +47,10 @@
 //!   (`voice_repo::conveyor::pick_up`), and, for a pickup no run answered
 //!   before it left the mailbox, the take's move back to `cooking`
 //!   (`voice_repo::conveyor::put_back`), and, for an application, an outcome,
-//!   a reply waiting on the owner, a step settled, a booking or news that an
-//!   application goes on the Jobs routine read in mail, the Jobs record's
-//!   `applied`, `outcome`, `mail-waiting`, `step-settled`, `step-booking` or
-//!   `going-on` event with
+//!   a reply waiting on the owner, a step settled, a booking, news that an
+//!   application goes on or what ties an email to others the Jobs routine read
+//!   in mail, the Jobs record's `applied`, `outcome`, `mail-waiting`,
+//!   `step-settled`, `step-booking`, `going-on` or `mail-ties` event with
 //!   `"source": "mail"` (`jobs_repo::put_event` as `Writer::Mail`,
 //!   invariant 16).
 //! - It puts only what is filed for the mailbox: the phone's decisions,
