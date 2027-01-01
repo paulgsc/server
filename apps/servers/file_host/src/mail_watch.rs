@@ -30,7 +30,9 @@
 //! reached, needing nothing done or trashed is their number (docs/identity.md,
 //! invariant 47; the owner's C1896). The records are served to no one:
 //! `GET /jobs/runs` and `GET /routine/files` ask for their own routines'
-//! alone. What each check settled (`run-mailseen-…`) is not read here at all.
+//! alone. One yes does leave them, to the owner's phone and nowhere else, no
+//! gauge or log line ([`asks_left`]): that an email which surely asks
+//! something of them couldn't be kept and is still in their inbox. What each check settled (`run-mailseen-…`) is not read here at all.
 
 use chrono::{DateTime, NaiveDate, TimeZone, Utc};
 use mailbox_repo::{Routine, RoutineFile};
@@ -201,6 +203,16 @@ struct Record {
 	#[serde(deserialize_with = "day")]
 	unread_since: Option<NaiveDate>,
 	trash: Trash,
+	/// Whether an email it is sure asks something of the owner, and couldn't
+	/// keep in full, is to be told of (paulgsc/some-ui C3221). The check
+	/// decides it, and never for anything that may turn the owner down. Left out by one that doesn't say.
+	#[serde(default, deserialize_with = "present")]
+	asks_left: Option<bool>,
+}
+
+/// A key that may be left out, and holds a value when it is there.
+fn present<'de, D: Deserializer<'de>, T: Deserialize<'de>>(deserializer: D) -> Result<Option<T>, D::Error> {
+	T::deserialize(deserializer).map(Some)
 }
 
 /// A key that must be there, `null` or not: without this, one left out reads
@@ -253,7 +265,7 @@ impl Record {
 			(Outcome::Done, None) => record.found == Some(record.reached) && record.unread_since.is_none(),
 			(Outcome::Partly, None | Some(Why::OutOfTime)) => record.found.is_some_and(|found| record.reached <= found) && record.unread_since.is_some_and(|day| day <= today),
 			(Outcome::Stopped, Some(Why::Off | Why::NoMail | Why::NoIndex | Why::WaitingFiles)) => {
-				record.found.is_none() && record.unread_since.is_none() && counts.iter().all(|count| *count == 0)
+				record.found.is_none() && record.unread_since.is_none() && record.asks_left.is_none() && counts.iter().all(|count| *count == 0)
 			}
 			(Outcome::Done | Outcome::Partly, Some(_)) | (Outcome::Stopped, None | Some(Why::OutOfTime)) => false,
 		};
@@ -301,17 +313,33 @@ fn stamp_of(name: &str) -> Option<DateTime<Utc>> {
 	Some(at.and_utc())
 }
 
-/// What `ends`, the newest records of checks that ended, and `starts`, the
-/// newest starts, say at `now`; `due` when home expects checks at all.
-fn read(ends: &[RoutineFile], starts: &[RoutineFile], due: bool, now: DateTime<Utc>) -> Said {
-	// One stamped later than now (a clock, a typo) would be the newest for
-	// good, so it is passed over.
-	let mut ended: Vec<(DateTime<Utc>, Option<Record>)> = ends
+/// A check that ended: when it started, and its record, `None` for one home
+/// can't read.
+type Ended = (DateTime<Utc>, Option<Record>);
+
+/// The checks of `ends` by `now`, newest first. One stamped later than now (a
+/// clock, a typo) would be the newest for good, so it is passed over.
+fn ended_by(ends: &[RoutineFile], now: DateTime<Utc>) -> Vec<Ended> {
+	let mut ended: Vec<Ended> = ends
 		.iter()
 		.filter_map(|file| stamp_of(&file.name).map(|at| (at, Record::read(at, &file.body))))
 		.filter(|(at, _)| *at <= now)
 		.collect();
 	ended.sort_by_key(|(at, _)| std::cmp::Reverse(*at));
+	ended
+}
+
+/// The newest of `ended` that read the mail, no older than a day at `now`,
+/// one home can't read standing in its way.
+fn newest_read(ended: &[Ended], now: DateTime<Utc>) -> Option<&Record> {
+	let (at, record) = ended.iter().find(|(_, record)| record.as_ref().is_none_or(|record| record.found.is_some()))?;
+	record.as_ref().filter(|_| now - *at <= LATE_AFTER)
+}
+
+/// What `ends`, the newest records of checks that ended, and `starts`, the
+/// newest starts, say at `now`; `due` when home expects checks at all.
+fn read(ends: &[RoutineFile], starts: &[RoutineFile], due: bool, now: DateTime<Utc>) -> Said {
+	let ended = ended_by(ends, now);
 	let began = starts.iter().filter_map(|file| stamp_of(&file.name)).filter(|at| *at <= now).max();
 	let newest = ended.first();
 	let unended = began.filter(|began| newest.is_none_or(|(ended, _)| ended < began));
@@ -337,14 +365,11 @@ fn read(ends: &[RoutineFile], starts: &[RoutineFile], due: bool, now: DateTime<U
 		.map(|(_, record)| record.as_ref())
 		.filter(|record| record.is_none_or(|record| record.state() != State::Off))
 		.collect();
-	// The newest that read the mail, no older than a day, one home can't read
-	// standing in its way.
-	let read = ended.iter().find(|(_, record)| record.as_ref().is_none_or(|record| record.found.is_some()));
 	Said {
 		state,
 		finished: finished.or_else(|| (due || started.is_some()).then_some(0)),
 		unread_since: unread(&looked).filter(|since| *since > 0 || !late),
-		left: read.filter(|(at, _)| now - *at <= LATE_AFTER).and_then(|(_, record)| record.as_ref()).map(Record::left),
+		left: newest_read(&ended, now).map(Record::left),
 		trash_fails: trash_fails(ended.iter().filter_map(|(_, record)| record.as_ref())),
 	}
 }
@@ -394,6 +419,25 @@ async fn held(db: &SqlitePool, subject: &str) -> Result<(Vec<RoutineFile>, Vec<R
 	let ends = mailbox_repo::runs(&mut conn, subject, Routine::Mail, RECORDS_READ).await?;
 	let starts = mailbox_repo::mail_starts(&mut conn, subject, RECORDS_READ).await?;
 	Ok((ends, starts))
+}
+
+/// Whether `subject`'s phone should say that an email asking something of
+/// them couldn't be kept and is still in their inbox (paulgsc/some-ui C3221):
+/// as the newest check that read the mail says, no older than a day, one home
+/// can't read standing in its way. So it ends by itself, with the check that
+/// no longer says it or with the checks.
+///
+/// # Errors
+/// Any failure to read the records.
+pub(crate) async fn asks_left(db: &SqlitePool, subject: &str, now: DateTime<Utc>) -> Result<bool, mailbox_repo::MailboxError> {
+	let mut conn = db.acquire().await.map_err(mailbox_repo::MailboxError::Storage)?;
+	let ends = mailbox_repo::runs(&mut conn, subject, Routine::Mail, RECORDS_READ).await?;
+	drop(conn);
+	Ok(says_asks_left(&ends, now))
+}
+
+fn says_asks_left(ends: &[RoutineFile], now: DateTime<Utc>) -> bool {
+	newest_read(&ended_by(ends, now), now).is_some_and(|record| record.asks_left == Some(true))
 }
 
 /// Nothing is known: there is no account, or none home can tell is the
@@ -745,6 +789,40 @@ mod tests {
 		assert_eq!(read(&[end(NOON, &json!({}))], &[], true, at("2026-12-29T21:03:59Z")).finished, Some(0));
 	}
 
+	/// paulgsc/some-ui C3221: one yes, only as the newest check that read the
+	/// mail says it, and gone with the next that doesn't, or a day after the
+	/// last.
+	#[test]
+	fn an_ask_left_in_the_inbox_is_a_yes_until_a_check_says_otherwise() {
+		let says = |ends: &[RoutineFile], now: &str| super::says_asks_left(ends, at(now));
+		let (yes, no, silent) = (json!({ "asksLeft": true }), json!({ "asksLeft": false }), json!({}));
+		assert!(says(&[end(MORNING, &yes)], AFTER_NOON));
+		assert!(says(&[partly(MORNING, &yes)], AFTER_NOON), "one that did a part says it too");
+		for said in [&no, &silent] {
+			assert!(!says(&[end(MORNING, said)], AFTER_NOON));
+			assert!(!says(&[end(MORNING, &yes), end(NOON, said)], AFTER_NOON), "the newer one stands");
+			assert!(says(&[end(NOON, &yes), end(MORNING, said)], AFTER_NOON));
+		}
+		for why in ["no-mail", "off"] {
+			assert!(says(&[end(MORNING, &yes), stopped(NOON, why)], AFTER_NOON), "{why} read nothing");
+		}
+		assert!(says(&[end(MORNING, &yes)], "2026-12-30T15:30:00Z"));
+		assert!(!says(&[end(MORNING, &yes)], "2026-12-30T15:30:01Z"), "a day on, it is old news");
+		assert!(!says(&[end(EVENING, &yes)], AFTER_NOON), "one still to come");
+		assert!(!says(&[], AFTER_NOON));
+		// One home can't read may have said otherwise.
+		for wrong in [json!({ "asksLeft": "yes" }), json!({ "asksLeft": null }), json!({ "asksLeft": true, "asks": 1 })] {
+			assert!(!says(&[end(MORNING, &yes), end(NOON, &wrong)], AFTER_NOON), "{wrong}");
+		}
+		for says in ["true", "false"] {
+			let mut off = stopped(NOON, "no-mail");
+			let key = String::from("{\"asksLeft\":") + says + ",";
+			off.body = String::from_utf8(off.body).unwrap().replacen('{', &key, 1).into_bytes();
+			let state = read(&[off], &[], true, at(AFTER_NOON)).state;
+			assert_eq!(state, Some(State::Unreadable), "a check that read nothing can't say it");
+		}
+	}
+
 	/// Every gauge set, by name and label.
 	fn gauges(snapshotter: &Snapshotter) -> Vec<(String, f64)> {
 		let mut gauges: Vec<(String, f64)> = snapshotter
@@ -796,7 +874,7 @@ mod tests {
 		]
 		.map(|(name, value)| (name.to_owned(), value));
 		let one = json!({ "finishedAt": "2026-12-29T15:31:00Z", "found": 1, "reached": 1, "classes": { "waits": 0, "nothing-to-do": 1 },
-			"trash": { "planned": 1, "held": 0, "tried": 1, "seen": 0, "refused": 1, "unknown": 0 } });
+			"trash": { "planned": 1, "held": 0, "tried": 1, "seen": 0, "refused": 1, "unknown": 0 }, "asksLeft": true });
 		let twenty = json!({ "finishedAt": "2026-12-29T16:30:00Z", "trash": { "planned": 18, "held": 0, "tried": 18, "seen": 1, "refused": 17, "unknown": 0 } });
 		for record in [one, twenty] {
 			crate::metrics::mail_run::record(&read(&[end(MORNING, &record)], &[], true, at("2026-12-29T17:00:00Z")));

@@ -16,8 +16,10 @@
 //!                          for those that arrived after it (the last one
 //!                          held), none for the first; on a 422, start over
 //!                          with no `after`
-//! GET /jobs/runs         → { runs }: the jobs routine's run records home
-//!                          holds, newest first, at most 7
+//! GET /jobs/runs         → { runs, asksLeft? }: the jobs routine's run
+//!                          records home holds, newest first, at most 7; and
+//!                          `true` when the mail check says an email asking
+//!                          something is still in the inbox, else left out
 //! PUT /jobs/notice       → { change }: tell this phone, through FCM, when a
 //!                          morning run's record arrives, or with `kind:
 //!                          "reply"` when a reply waits; `{ token, kind? }`
