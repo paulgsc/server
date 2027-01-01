@@ -106,6 +106,11 @@
 //! the reflections index skip it, unless it is a Jobs note: a decisions or
 //! scouts file naming it is what puts it in front of the routine, and a
 //! mark does not unname it.
+//!
+//! What the owner said a note from the phone's menu is about, and whose
+//! routine reads it, is [`spoken`]'s: `voice_note_about`, a row each time
+//! they say, written only by `file_host`'s `handlers::voice` (`PUT
+//! /api/v1/voice-notes/:id/about`; paulgsc/some-ui#4724).
 
 pub mod about;
 pub mod attention;
@@ -120,6 +125,7 @@ pub mod on_drive;
 pub mod quickfire;
 mod rust_ref;
 pub mod set_aside;
+pub mod spoken;
 pub mod takes;
 pub mod transcript;
 pub mod used;
@@ -192,11 +198,13 @@ kinds! {
 	/// every `ref` meets and checked no further, as no other kind's `ref` is.
 	/// A redo is a new take, so a new note: nothing is ever rewritten.
 	Studio => "studio",
-	/// A soundbite (paulgsc/some-ui#2180, HF5): something the owner said on
-	/// the phone's soundbites page. Its `ref` is how it came to be recorded
+	/// A soundbite: a note said with Speak, on any screen of the phone, its
+	/// `ref` what it is about, the wing first ([`spoken`];
+	/// paulgsc/some-ui#4724); or one from the page Speak replaced
+	/// (paulgsc/some-ui#2180, HF5), its `ref` how it came to be recorded
 	/// (`direct`, `sessions`, `reminder`, or the retired `capture` and
-	/// `wrap`), checked no further. What the phone noted around it is the
-	/// soundbite's `study_note`.
+	/// `wrap`), and what the phone noted around it its `study_note`. Checked
+	/// no further.
 	Soundbite => "soundbite",
 	/// The owner reading a grammar-lens line aloud after its reveal
 	/// (paulgsc/some-ui#2180, HF5). Its `ref` is the line, as the phone names

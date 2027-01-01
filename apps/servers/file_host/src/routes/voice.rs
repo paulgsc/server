@@ -26,6 +26,10 @@
 //!                                      note go; home sets it aside and
 //!                                      keeps it (idempotent, the first
 //!                                      mark stands)
+//! PUT /voice-notes/:id/about?is=&at=  → 204, no body: what the owner
+//!                                      said a note said with Speak is
+//!                                      about, `this` or `app`
+//!                                      (paulgsc/some-ui#4724)
 //! GET /voice-notes/:id/station        → { id, station, seq, labels,
 //!                                      history }:
 //!                                      where the take is on the conveyor
@@ -186,6 +190,7 @@ where
 		.get("/voice-notes/:id/heard", handlers::get_heard)
 		.get("/voice-notes/:id/day", handlers::get_day)
 		.put("/voice-notes/:id/set-aside", handlers::put_set_aside)
+		.put("/voice-notes/:id/about", handlers::put_about)
 		.get("/voice-notes/:id/station", handlers::get_station)
 		.post("/voice-notes/:id/station", handlers::post_station)
 		.get("/voice-notes/conveyor", handlers::get_conveyor)

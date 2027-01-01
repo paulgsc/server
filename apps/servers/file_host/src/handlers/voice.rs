@@ -83,6 +83,7 @@ use voice_repo::{
 	fast_track::{Act as FastAct, Acted as FastActed},
 	kept::{KindKept, NoteKept, WeekKept},
 	set_aside::SetAside,
+	spoken::SaidAbout,
 	takes::{Ask, Library},
 	transcript::{Hearing, Transcript},
 	Note, Of, Said, SaidBite, VoiceError, PLAYED_BACK, REWRITTEN,
@@ -669,6 +670,48 @@ pub(crate) async fn put_set_aside(
 	match marked {
 		SetAside::Marked | SetAside::AlreadyMarked => Ok(StatusCode::NO_CONTENT),
 		SetAside::NotHeld => Err(FileHostError::NotFound),
+	}
+}
+
+/// `PUT /voice-notes/:id/about`'s query: what the owner said, and when.
+#[derive(Debug, Deserialize)]
+pub(crate) struct AboutQuery {
+	is: Option<String>,
+	at: Option<String>,
+}
+
+/// `PUT /voice-notes/:id/about?is=this|app&at=`
+///
+/// The owner said what the caller's note `id`, said with Speak, is about:
+/// what was on the screen, or the app itself (paulgsc/some-ui#4724;
+/// `voice_repo::spoken`). The word said last stands, whatever order they
+/// reach home in; a repeat is a `204` that changes nothing. Home keeps
+/// it, and sends no such note anywhere yet. No body, in either direction.
+///
+/// # Errors
+/// 401 without a session, 403 from an untrusted origin, 422 naming `is` or
+/// `at` when it is missing or not one, or `at` when it is over a minute ahead
+/// of home's clock (kept, no later word could take it back), 404 for a note the caller's subject
+/// does not hold or that was not said with Speak, and 500 for a storage
+/// failure.
+#[axum::debug_handler(state = crate::AppState)]
+#[instrument(name = "voice_about_put", skip_all, fields(otel.kind = "server"))]
+pub(crate) async fn put_about(subject: SubjectId, State(db): State<SqlitePool>, Path(id): Path<String>, Query(query): Query<AboutQuery>) -> Result<StatusCode, FileHostError> {
+	let Some(about) = query.is.as_deref().and_then(SaidAbout::named) else {
+		return Err(FileHostError::unprocessable_entity([("is", "neither this nor app")]));
+	};
+	let Some(at) = query.at.as_deref().and_then(voice_repo::set_aside::when) else {
+		return Err(FileHostError::unprocessable_entity([("at", "not an RFC 3339 instant")]));
+	};
+	if voice_repo::spoken::is_ahead(&at, Utc::now()) {
+		return Err(FileHostError::unprocessable_entity([("at", "later than home's clock")]));
+	}
+	let mut tx = db.begin_with("BEGIN IMMEDIATE").await?;
+	let kept = voice_repo::spoken::say_about(&mut tx, subject.as_str(), &id, about, &at, &now()).await.map_err(refusal)?;
+	tx.commit().await?;
+	match kept {
+		voice_repo::spoken::Kept::Said => Ok(StatusCode::NO_CONTENT),
+		voice_repo::spoken::Kept::NotHeld => Err(FileHostError::NotFound),
 	}
 }
 
@@ -1306,7 +1349,7 @@ mod tests {
 		let state = state().await;
 		let phone = session(&state, A, Carrier::Bearer).await;
 		let app = app(state);
-		assert_eq!(module().descriptors().count(), 16);
+		assert_eq!(module().descriptors().count(), 17);
 		// A route named under `/voice-notes/` takes that name from the notes'
 		// ids, so `voice_repo` must refuse it as one (`ROUTE_NAMES`).
 		for route in module().descriptors() {
@@ -2238,6 +2281,69 @@ mod tests {
 		assert_eq!(filed, None);
 		let numbered: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM mailbox_transcript").fetch_one(&pool).await.unwrap();
 		assert_eq!(numbered, 0, "nothing for the mailbox");
+	}
+
+	/// paulgsc/some-ui#4724: the phone says what its own note said with Speak is
+	/// about, and the take library answers the word said last. Another
+	/// subject's note, a note of another kind and a soundbite from before Speak
+	/// are a 404; a missing or wrong `is` or `at` is a 422; and the route needs
+	/// a session.
+	#[tokio::test]
+	async fn the_phone_says_what_its_own_spoken_note_is_about() {
+		let state = state().await;
+		let phone = session(&state, A, Carrier::Bearer).await;
+		let other = session(&state, B, Carrier::Bearer).await;
+		let app = app(state);
+		let at = "&at=2026-10-31T02:15:00.000Z";
+		for (id, of, of_ref) in [("said", "soundbite", "self:history"), ("old", "soundbite", "direct"), ("pick", "jobs", "pick-1")] {
+			let path = ["/voice-notes/", id, "?of=", of, "&ref=", of_ref, at].concat();
+			assert_eq!(put(&app, &path, Some(&phone), "audio/webm", TAKE).await.0, StatusCode::OK, "{path}");
+		}
+		let say = |path: &str| [path, at].concat();
+		let status = |path: String, who: Option<(HeaderName, String)>| {
+			let app = app.clone();
+			async move { put(&app, &path, who.as_ref(), "text/plain", b"").await.0 }
+		};
+		assert_eq!(status(say("/voice-notes/said/about?is=app"), None).await, StatusCode::UNAUTHORIZED);
+		for id in ["old", "pick", "unknown"] {
+			assert_eq!(
+				status(say(&["/voice-notes/", id, "/about?is=app"].concat()), Some(phone.clone())).await,
+				StatusCode::NOT_FOUND,
+				"{id}"
+			);
+		}
+		assert_eq!(status(say("/voice-notes/said/about?is=app"), Some(other)).await, StatusCode::NOT_FOUND);
+		for bad in [
+			"/voice-notes/said/about?is=both",
+			"/voice-notes/said/about?is=app&at=soon",
+			"/voice-notes/said/about?is=app",
+		] {
+			assert_eq!(status(bad.to_owned(), Some(phone.clone())).await, StatusCode::UNPROCESSABLE_ENTITY, "{bad}");
+		}
+		assert_eq!(
+			status(String::from("/voice-notes/said/about?is=app&at=2026-10-31T03:00:00Z"), Some(phone.clone())).await,
+			StatusCode::NO_CONTENT
+		);
+		assert_eq!(
+			status(say("/voice-notes/said/about?is=this"), Some(phone.clone())).await,
+			StatusCode::NO_CONTENT,
+			"said before, sent after"
+		);
+		assert_eq!(
+			status(String::from("/voice-notes/said/about?is=this&at=2099-01-01T00:00:00Z"), Some(phone.clone())).await,
+			StatusCode::UNPROCESSABLE_ENTITY,
+			"from a clock far ahead: no later word could follow it"
+		);
+		let (status, library) = get(&app, "/voice-notes/takes?kind=soundbite", Some(&phone)).await;
+		assert_eq!(status, StatusCode::OK);
+		let said: std::collections::BTreeMap<&str, &Value> = library["takes"]
+			.as_array()
+			.unwrap()
+			.iter()
+			.map(|take| (take["id"].as_str().unwrap(), &take["about"]["saidAbout"]))
+			.collect();
+		assert_eq!(said["said"], "app", "the word said last, not the one that came last");
+		assert!(said["old"].is_null());
 	}
 
 	/// MIC2 (paulgsc/some-ui#2372, D3): Let go sets the caller's own note aside

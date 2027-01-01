@@ -32,7 +32,8 @@
 //!   transcript, its words and the take's vectors in the meaning index,
 //!   which are made from them), its set-aside mark, its moves along the
 //!   conveyor ([`crate::conveyor`]), the owner's fast-track acts on it
-//!   ([`crate::fast_track`]) and what waits on it (`stage_want`), in one
+//!   ([`crate::fast_track`]), what they said it is about
+//!   ([`crate::spoken`]) and what waits on it (`stage_want`), in one
 //!   transaction.
 //!   **What stays:** a copy of its words already filed for the Jobs mailbox
 //!   (the mailbox keeps a name's body for good), the record that Drive
@@ -273,17 +274,8 @@ pub async fn receipts(conn: &mut SqliteConnection, subject: &str) -> Result<(Vec
 	Ok((receipts, total))
 }
 
-/// Deletes `subject`'s note `note_id` and what goes with it, and says, in
-/// fixed words, what went and what stayed.
-async fn remove(conn: &mut SqliteConnection, subject: &str, note_id: &str, answers: bool) -> Result<(Vec<String>, Vec<String>), VoiceError> {
-	// Words went only if home heard some: a silent or failed attempt is no words.
-	let heard = sqlx::query_scalar!(
-		r#"SELECT EXISTS (SELECT 1 FROM voice_transcript WHERE subject_id = ?1 AND note_id = ?2 AND outcome = 'heard') AS "heard!: bool""#,
-		subject,
-		note_id
-	)
-	.fetch_one(&mut *conn)
-	.await?;
+/// Deletes what home heard in `subject`'s note `note_id`.
+async fn remove_words(conn: &mut SqliteConnection, subject: &str, note_id: &str) -> Result<(), sqlx::Error> {
 	// The take's meaning (docs/identity.md invariant 35) is made from its
 	// words, so it goes with them.
 	sqlx::query!("DELETE FROM voice_note_meaning WHERE subject_id = ?1 AND note_id = ?2", subject, note_id)
@@ -295,10 +287,29 @@ async fn remove(conn: &mut SqliteConnection, subject: &str, note_id: &str, answe
 	sqlx::query!("DELETE FROM voice_transcript WHERE subject_id = ?1 AND note_id = ?2", subject, note_id)
 		.execute(&mut *conn)
 		.await?;
+	Ok(())
+}
+
+/// Deletes `subject`'s note `note_id` and what goes with it, and says, in
+/// fixed words, what went and what stayed.
+async fn remove(conn: &mut SqliteConnection, subject: &str, note_id: &str, answers: bool) -> Result<(Vec<String>, Vec<String>), VoiceError> {
+	// Words went only if home heard some: a silent or failed attempt is no words.
+	let heard = sqlx::query_scalar!(
+		r#"SELECT EXISTS (SELECT 1 FROM voice_transcript WHERE subject_id = ?1 AND note_id = ?2 AND outcome = 'heard') AS "heard!: bool""#,
+		subject,
+		note_id
+	)
+	.fetch_one(&mut *conn)
+	.await?;
+	remove_words(conn, subject, note_id).await?;
 	let marked = sqlx::query!("DELETE FROM voice_note_set_aside WHERE subject_id = ?1 AND note_id = ?2", subject, note_id)
 		.execute(&mut *conn)
 		.await?
 		.rows_affected();
+	// What the owner said it is about goes with it too (paulgsc/some-ui#4724).
+	sqlx::query!("DELETE FROM voice_note_about WHERE subject_id = ?1 AND note_id = ?2", subject, note_id)
+		.execute(&mut *conn)
+		.await?;
 	// The owner's marks putting it first are about the take, so they go
 	// with it (paulgsc/server#1090).
 	sqlx::query!("DELETE FROM voice_note_fast_track WHERE subject_id = ?1 AND note_id = ?2", subject, note_id)
@@ -623,6 +634,7 @@ mod tests {
 			"INSERT INTO voice_note_meaning (subject_id, note_id, model, vector) VALUES (?1, ?2, 'm', zeroblob(1024))",
 			"INSERT INTO mailbox_transcript (subject_id, note_id, model, n, filed_at) VALUES (?1, ?2, 'm', 1, 'now')",
 			"INSERT INTO studio_take_on_drive (subject_id, note_id, listed_at, list_name, kept_at) VALUES (?1, ?2, 'then', 'drive-takes-20261101T000000Z.json', 'now')",
+			"INSERT INTO voice_note_about (subject_id, note_id, about, said_at, stored_at) VALUES (?1, ?2, 'app', 'then', 'now')",
 		] {
 			run(pool, statement, subject, id).await;
 		}
@@ -963,6 +975,7 @@ mod tests {
 			"voice_note_meaning",
 			"studio_take_move",
 			"voice_note_fast_track",
+			"voice_note_about",
 		] {
 			assert_eq!(rows(&pool, table, A, "take").await, 0, "{table}");
 		}

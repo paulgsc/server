@@ -64,7 +64,13 @@ pub enum Detail {
 		of_ref: String,
 	},
 	/// A soundbite: how it came to be recorded.
-	Soundbite { how: String },
+	Soundbite {
+		how: String,
+		/// What the owner said it is about, for a note said with Speak
+		/// ([`crate::spoken`]); null until they say. [`with_said`] fills it.
+		#[serde(rename = "saidAbout")]
+		said_about: Option<crate::spoken::SaidAbout>,
+	},
 	/// A grammar-lens line read aloud: the line.
 	Lens { line: String },
 	/// A hunch said on KPLAY's shop: the phone's name for it, the one its
@@ -259,7 +265,13 @@ pub fn about(of: Of, of_ref: &str, idea: Option<(String, String)>) -> About {
 		Of::Reflection => plain(of.as_str(), Detail::Reflection { session: of_ref.to_owned() }),
 		Of::Jobs => plain(of.as_str(), Detail::Jobs { pick: of_ref.to_owned() }),
 		Of::Scene => plain(of.as_str(), Detail::Scene { prompt: of_ref.to_owned() }),
-		Of::Soundbite => plain(of.as_str(), Detail::Soundbite { how: of_ref.to_owned() }),
+		Of::Soundbite => plain(
+			of.as_str(),
+			Detail::Soundbite {
+				how: of_ref.to_owned(),
+				said_about: None,
+			},
+		),
 		Of::Lens => plain(of.as_str(), Detail::Lens { line: of_ref.to_owned() }),
 		Of::Hunch => plain(of.as_str(), Detail::Hunch { hunch: of_ref.to_owned() }),
 		Of::Day => plain(of.as_str(), Detail::Day { day: of_ref.to_owned() }),
@@ -423,6 +435,18 @@ fn interview(of_ref: &str) -> About {
 		key: key(Of::Interview.as_str(), &week),
 		detail: Detail::Interview { week, question, card, rung: None },
 	}
+}
+
+/// Fills what the owner said a note said with Speak is about, from its rows;
+/// any other kind is left as it is.
+///
+/// # Errors
+/// As [`crate::spoken::said_about`].
+pub async fn with_said(conn: &mut SqliteConnection, subject: &str, note_id: &str, about: &mut About) -> Result<(), VoiceError> {
+	if let Detail::Soundbite { said_about, .. } = &mut about.detail {
+		*said_about = crate::spoken::said_about(conn, subject, note_id).await?.map(|(_, said)| said);
+	}
+	Ok(())
 }
 
 /// `about`, a game take's, with the game's name, its bite and its newest
