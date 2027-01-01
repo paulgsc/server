@@ -86,6 +86,8 @@ pub(crate) struct RecordQuery {
 /// owner's mail alone (`jobs_repo::from_mail`),
 /// in the same shape. An event this build of home can't read is left out,
 /// and `unread` names it by its id: with any, the record is not whole.
+/// `quiet`, when there, names the kinds a phone that doesn't know them may
+/// pass over and still have the whole record (`jobs_repo::Event::quiet_kind`).
 ///
 /// # Errors
 /// 400 for any other query, 401 without a session, and 500 for a storage

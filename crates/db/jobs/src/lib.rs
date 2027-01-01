@@ -47,6 +47,8 @@ pub use model::{
 	fingerprint, instant, parse_event, said, Answer, Board, DebriefResult, DeclineReason, Event, Evidence, Family, Friction, Outcome, PassReason, PostedOn, Problem, Readiness,
 	Says, Scout, Settled, ShareKind, Source, Tie, TieKind, TieSender, Track, Waiting, EVENT_BODY_CEILING,
 };
+use std::collections::BTreeSet;
+
 use serde::Serialize;
 use sqlx::SqliteConnection;
 
@@ -124,6 +126,11 @@ pub struct Record {
 	/// order: with any, `events` is not the whole record. By id, so a phone
 	/// can tell one it already has from one it lacks.
 	pub unread: Vec<String>,
+	/// The kinds among `events` that a phone which doesn't know them may pass
+	/// over and still have the whole record ([`Event::quiet_kind`]); left out
+	/// with none.
+	#[serde(skip_serializing_if = "BTreeSet::is_empty")]
+	pub quiet: BTreeSet<&'static str>,
 }
 
 impl Record {
@@ -136,7 +143,8 @@ impl Record {
 				None => unread.push(id),
 			}
 		}
-		Self { events, unread }
+		let quiet = events.iter().filter_map(Event::quiet_kind).collect();
+		Self { events, unread, quiet }
 	}
 }
 
@@ -825,7 +833,8 @@ mod tests {
 		let answered = put_event(&mut conn, Writer::Phone, A, "a1", answer.as_bytes(), NOW).await;
 		assert!(matches!(answered, Err(JobsError::Invalid(problems)) if problems.iter().any(|(field, _)| *field == "outcomeId")));
 		assert!(!super::applied_to(&mut conn, A, "acme|analyst|remote").await.unwrap());
-		assert_eq!(super::from_mail(&mut conn, A).await.unwrap().events.len(), 1);
+		let held = super::from_mail(&mut conn, A).await.unwrap();
+		assert_eq!((held.events.len(), held.quiet.len()), (1, 0), "a phone without the kind says it lacks one");
 	}
 
 	/// paulgsc/some-ui#4720: what ties an email to others is the mail writer's
@@ -846,7 +855,11 @@ mod tests {
 		let answer = json!({ "id": "a1", "at": "2027-01-21T10:00:00.000Z", "type": "answered", "outcomeId": "ties-7", "answer": "done" }).to_string();
 		let answered = put_event(&mut conn, Writer::Phone, A, "a1", answer.as_bytes(), NOW).await;
 		assert!(matches!(answered, Err(JobsError::Invalid(problems)) if problems.iter().any(|(field, _)| *field == "outcomeId")));
-		assert_eq!(super::from_mail(&mut conn, A).await.unwrap().events.len(), 1);
+		let held = super::from_mail(&mut conn, A).await.unwrap();
+		assert_eq!(held.events.len(), 1);
+		// Quiet by the very kind it is served as: a phone without it lacks nothing.
+		let served = serde_json::to_value(&held).unwrap();
+		assert_eq!(served["quiet"], json!([served["events"][0]["type"]]));
 	}
 
 	/// paulgsc/some-ui#4550: home keeps every `later` and every other answer

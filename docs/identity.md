@@ -991,7 +991,8 @@ nowhere is marked as such and belongs to review.
     (`jobs_repo::Writer`), readable only by its own subject (`GET /jobs`,
     and `GET /jobs?source=mail` for what mail said alone; an event this
     build of home can't read, as after a rollback, is left out of the answer,
-    named by its id in `unread`, and kept as it was), and deleted with
+    named by its id in `unread`, and kept as it was; `quiet` names the kinds
+    in it a phone that doesn't know them may pass over), and deleted with
     the account by both the sweep and the migration's trigger (invariant 12).
     The one figure that leaves it in aggregate is Applying's debrief friction
     (`jobs_repo::debrief_frictions`, 1 to 5 only): its count and median over
