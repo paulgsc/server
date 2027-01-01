@@ -1113,7 +1113,13 @@ async fn stays_home(db: &SqlitePool, subject: &str, body: &[u8]) -> Result<bool,
 		return Ok(false);
 	}
 	let mut conn = db.acquire().await?;
-	voice_repo::spoken::stays_home(&mut conn, subject, &filed.note, &filed.of_ref).await.map_err(unread_voice)
+	// Taken back, its words stay home until they are filed again, though the
+	// owner has said since that they are about the app: put back before that,
+	// they would follow the file that took them back.
+	Ok(
+		mailbox_repo::spoken_taken_back(&mut conn, subject, &filed.note).await?
+			|| voice_repo::spoken::stays_home(&mut conn, subject, &filed.note, &filed.of_ref).await.map_err(unread_voice)?,
+	)
 }
 
 /// Whether `file`, one of `spoken`, has been replaced by a newer file of its
@@ -4449,6 +4455,33 @@ mod tests {
 		say(&pool, "n", App, "2027-01-04T10:03:00.000Z", "now").await;
 		vault.last_index.spoken_walked.lock().await.rang();
 		assert_eq!(archive_pass(&pool, &vault).await.restored, ["restored"]);
+	}
+
+	/// Said again to be about the app, the words of one taken back aren't put
+	/// back before they are filed again, so none follow the file that took them
+	/// back with no newer one after it.
+	#[tokio::test]
+	async fn a_note_taken_back_is_put_back_only_once_its_words_are_filed_again() {
+		use voice_repo::spoken::SaidAbout::App;
+		let pool = pool().await;
+		let stays = || async {
+			let body = serde_json::json!({ "note": "n", "ref": "self", "text": "a made up thought" }).to_string();
+			super::stays_home(&pool, OWNER, body.as_bytes()).await.unwrap()
+		};
+		spoken(&pool, "n", "self").await;
+		say(&pool, "n", App, "2027-01-04T10:01:00.000Z", "now").await;
+		let mut went = vec![stays().await];
+		for (n, worded) in [(1, true), (2, false), (3, true)] {
+			let file = mailbox_repo::SpokenFile {
+				note_id: "n",
+				n,
+				about_seq: None,
+				worded,
+			};
+			mailbox_repo::keep_spoken(&mut pool.acquire().await.unwrap(), OWNER, file, "now").await.unwrap();
+			went.push(stays().await);
+		}
+		assert_eq!(went, [false, false, true, false]);
 	}
 
 	/// A `ref` no phone writes is filed for no one, and holds no one else up.

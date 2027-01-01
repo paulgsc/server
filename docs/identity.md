@@ -2338,7 +2338,7 @@ nowhere is marked as such and belongs to review.
     files, and the pass once more before each put, so words still waiting for
     the mailbox as they are taken back never go. Nor does home put an
     archived file of theirs back for a run that asks (`kept_home`, invariant
-    21). Both hold for the words of any note said with Speak that the owner
+    21), until its words are filed again. Both hold for the words of any note said with Speak that the owner
     has let go of or deleted since. A word over a minute
     ahead of home's clock is a `422`, and the phone sends it again: kept, no
     later one could take it back. *Enforced by* `mailbox::pass`'s

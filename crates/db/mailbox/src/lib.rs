@@ -1361,6 +1361,25 @@ pub async fn spoken_replaced(conn: &mut SqliteConnection, subject: &str, note_id
 	Ok(newest.is_some_and(|n| transcript_name(SPOKEN, note_id, n) != name))
 }
 
+/// Whether the newest file of `subject`'s note `note_id` in `spoken` is one
+/// that takes its words back: until its words are filed again, no earlier file
+/// with them may reach the mailbox.
+///
+/// # Errors
+/// Any `sqlx` failure.
+pub async fn spoken_taken_back(conn: &mut SqliteConnection, subject: &str, note_id: &str) -> Result<bool, MailboxError> {
+	Ok(
+		sqlx::query_scalar!(
+			r#"SELECT worded AS "worded!: bool" FROM mailbox_spoken WHERE subject_id = ?1 AND note_id = ?2 ORDER BY n DESC LIMIT 1"#,
+			subject,
+			note_id
+		)
+		.fetch_optional(&mut *conn)
+		.await?
+			== Some(false),
+	)
+}
+
 /// The newest file of `subject`'s note `note_id` in `spoken` that holds the
 /// note's words, and whether it is the note's newest file of all.
 ///
