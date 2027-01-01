@@ -238,6 +238,15 @@ pub enum Says {
 	Cancelled,
 }
 
+/// What the owner says of two emails or applications: that they are of one
+/// application of theirs, or of two (paulgsc/some-ui#4720).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Grouping {
+	Same,
+	Apart,
+}
+
 /// What in the owner's mail shows how a step settled: a `booking` or an
 /// `invite` for a scheduled one, `completed` for a done one.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -605,6 +614,15 @@ pub enum Event {
 		#[serde(default, deserialize_with = "present", skip_serializing_if = "Option::is_none")]
 		voice: Option<Vec<String>>,
 	},
+	/// What the owner says of two entries of their record, each by its event's
+	/// id: an application, or an outcome or a reply waiting on them. It changes neither;
+	/// the phone groups what it shows by it, and the newest of a pair stands.
+	Grouped {
+		id: String,
+		at: String,
+		says: Grouping,
+		entries: [String; 2],
+	},
 	Disagree {
 		id: String,
 		at: String,
@@ -663,6 +681,7 @@ impl Event {
 			| Self::MailTies { id, .. }
 			| Self::OutcomeWithdrawn { id, .. }
 			| Self::Answered { id, .. }
+			| Self::Grouped { id, .. }
 			| Self::Disagree { id, .. }
 			| Self::Scout { id, .. }
 			| Self::Shared { id, .. }
@@ -683,6 +702,7 @@ impl Event {
 	pub const fn quiet_kind(&self) -> Option<&'static str> {
 		match self {
 			Self::MailTies { .. } => Some("mail-ties"),
+			Self::Grouped { .. } => Some("grouped"),
 			Self::Taken { .. }
 			| Self::Archived { .. }
 			| Self::Passed { .. }
@@ -727,6 +747,7 @@ impl Event {
 			| Self::MailTies { at, .. }
 			| Self::OutcomeWithdrawn { at, .. }
 			| Self::Answered { at, .. }
+			| Self::Grouped { at, .. }
 			| Self::Disagree { at, .. }
 			| Self::Scout { at, .. }
 			| Self::Shared { at, .. }
@@ -1256,6 +1277,11 @@ fn payload(event: &Event, problems: &mut Vec<Problem>) {
 			}
 		}
 		Event::Answered { .. } => answered_ok(problems, event),
+		Event::Grouped { entries: [one, other], .. } => {
+			if one == other || !is_event_id(one) || !is_event_id(other) {
+				problems.push(("entries", "must be the ids of two different events"));
+			}
+		}
 		Event::Disagree { day, fingerprint, note, .. } => {
 			if !is_day(day) {
 				problems.push(("day", "must be a calendar day, YYYY-MM-DD"));
@@ -1354,6 +1380,7 @@ mod tests {
 			unsaid,
 			json!({ "id": "e1", "at": "2026-10-18T22:10:00.000Z", "type": "outcome", "fingerprint": "a|b|c", "event": "no-reply-30d", "on": "2026-11-17", "note": "" }),
 			json!({ "id": "e1", "at": "2026-10-18T22:10:00.000Z", "type": "outcome-withdrawn", "outcomeId": "e0" }),
+			json!({ "id": "e1", "at": "2026-10-18T22:10:00.000Z", "type": "grouped", "says": "apart", "entries": ["mail-1", "mail-2"] }),
 			json!({ "id": "e1", "at": "2026-10-18T22:10:00.000Z", "type": "disagree", "day": "2026-10-18", "fingerprint": "a|b|c", "note": "I'd take it" }),
 			json!({ "id": "e1", "at": "2026-10-18T22:10:00.000Z", "type": "scout", "voice": [], "scout": {
 				"id": "sc-a1b2c3d4", "url": "https://www.indeed.com/viewjob?jk=0123", "title": "SDET · Second Dinner",

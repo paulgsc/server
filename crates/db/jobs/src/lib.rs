@@ -44,8 +44,8 @@ mod model;
 
 pub use ask::{Appointment, Mode, When};
 pub use model::{
-	fingerprint, instant, parse_event, said, Answer, Board, DebriefResult, DeclineReason, Event, Evidence, Family, Friction, Outcome, PassReason, PostedOn, Problem, Readiness,
-	Says, Scout, Settled, ShareKind, Source, Tie, TieKind, TieSender, Track, Waiting, EVENT_BODY_CEILING,
+	fingerprint, instant, parse_event, said, Answer, Board, DebriefResult, DeclineReason, Event, Evidence, Family, Friction, Grouping, Outcome, PassReason, PostedOn, Problem,
+	Readiness, Says, Scout, Settled, ShareKind, Source, Tie, TieKind, TieSender, Track, Waiting, EVENT_BODY_CEILING,
 };
 use std::collections::BTreeSet;
 
@@ -227,7 +227,7 @@ impl Writer {
 /// `source` when `writer` may not write a new event ([`Writer`]; the same
 /// event, held already, is `unchanged` from either), or `outcomeId` for an
 /// answer to an outcome, or a reply waiting on the owner, the record does
-/// not hold,
+/// not hold, or `entries` for a grouping of what it does not hold,
 /// [`JobsError::Rewritten`] when `id` already holds a different event,
 /// [`JobsError::Unreadable`] when it holds one this build can't read, and
 /// [`JobsError::Storage`] for any `sqlx` failure. A refusal is decided before
@@ -256,6 +256,16 @@ pub async fn put_event(conn: &mut SqliteConnection, writer: Writer, subject: &st
 				"outcomeId",
 				"must name an outcome, or a reply waiting on the owner, the record holds",
 			)]));
+		}
+	}
+	if let Event::Grouped { entries, .. } = &event {
+		for entry in entries {
+			if !holds_entry(conn, subject, entry).await? {
+				return Err(JobsError::Invalid(vec![(
+					"entries",
+					"must name two applications, outcomes or waiting replies the record holds",
+				)]));
+			}
 		}
 	}
 	let at = instant(event.at()).ok_or(JobsError::Unreadable)?;
@@ -425,6 +435,20 @@ async fn holds_outcome(conn: &mut SqliteConnection, subject: &str, id: &str) -> 
 	sqlx::query_scalar!(
 		r#"SELECT EXISTS (SELECT 1 FROM jobs_event
 			WHERE subject_id = ?1 AND event_id = ?2 AND json_extract(body, '$.type') IN ('outcome', 'mail-waiting')) AS "held!: bool""#,
+		subject,
+		id
+	)
+	.fetch_one(&mut *conn)
+	.await
+}
+
+/// Whether `subject`'s record holds under `id` an application, or an outcome
+/// or a reply waiting on them, whatever became of it: what the owner may say
+/// belongs together or apart (paulgsc/some-ui#4720).
+async fn holds_entry(conn: &mut SqliteConnection, subject: &str, id: &str) -> Result<bool, sqlx::Error> {
+	sqlx::query_scalar!(
+		r#"SELECT EXISTS (SELECT 1 FROM jobs_event
+			WHERE subject_id = ?1 AND event_id = ?2 AND json_extract(body, '$.type') IN ('taken', 'applied', 'outcome', 'mail-waiting')) AS "held!: bool""#,
 		subject,
 		id
 	)
@@ -705,6 +729,50 @@ mod tests {
 		assert!(matches!(mail, Err(JobsError::Invalid(_))), "home's mail pass never answers");
 		drop(conn);
 		assert_eq!(rows(&pool).await, 4);
+	}
+
+	/// paulgsc/some-ui#4720: what the owner says belongs together or apart
+	/// names two applications or requests of their own record, is the phone's
+	/// alone to say, and changes neither.
+	#[tokio::test]
+	async fn a_grouping_names_two_entries_the_record_holds_and_changes_neither() {
+		let pool = pool().await;
+		let outcome = |id: &str| json!({ "id": id, "at": "2026-12-08T14:00:00Z", "type": "outcome", "fingerprint": "a|b|c", "event": "screen", "on": "2026-12-08", "note": "" });
+		let grouped = |id: &str, one: &str, other: &str| json!({ "id": id, "at": "2026-12-09T10:00:00.000Z", "type": "grouped", "says": "same", "entries": [one, other] });
+		let refused = |result: Result<Change, JobsError>| matches!(result, Err(JobsError::Invalid(problems)) if problems.iter().any(|(field, _)| *field == "entries"));
+		put(&pool, A, &taken("t1", "2026-10-18T22:10:00.000Z")).await.unwrap();
+		put(&pool, A, &outcome("o1")).await.unwrap();
+		put(&pool, B, &outcome("o2")).await.unwrap();
+		assert!(refused(put(&pool, A, &grouped("g1", "o1", "o1")).await), "one is no pair");
+		assert!(refused(put(&pool, A, &grouped("g1", "o1", "o2")).await), "B's is not A's");
+		assert!(refused(put(&pool, A, &grouped("g1", "o2", "o1")).await), "whichever is named first");
+		assert_eq!(put(&pool, A, &grouped("g1", "o1", "t1")).await.unwrap(), Change::Added);
+		assert_eq!(put(&pool, A, &grouped("g1", "o1", "t1")).await.unwrap(), Change::Unchanged);
+		assert!(refused(put(&pool, A, &grouped("g2", "o1", "g1")).await), "a grouping is neither");
+		let mut conn = pool.acquire().await.unwrap();
+		let applied = json!({
+			"id": "mail-2", "at": "2026-12-08T14:00:00Z", "type": "applied", "fingerprint": "acme|analyst|remote",
+			"company": "Acme", "title": "Analyst", "location": "Remote", "board": "indeed", "on": "2026-12-08", "note": "", "source": "mail"
+		});
+		let waiting = json!({
+			"id": "mail-3", "at": "2026-12-08T14:00:00Z", "type": "mail-waiting", "company": "Acme",
+			"event": "interview", "on": "2026-12-08", "note": "An interview asked for by email", "source": "mail"
+		});
+		for (id, event) in [("mail-2", &applied), ("mail-3", &waiting)] {
+			put_event(&mut conn, Writer::Mail, A, id, event.to_string().as_bytes(), NOW).await.unwrap();
+		}
+		drop(conn);
+		assert_eq!(put(&pool, A, &grouped("g4", "mail-3", "mail-2")).await.unwrap(), Change::Added, "two read in mail");
+		let mut conn = pool.acquire().await.unwrap();
+		let body = grouped("g3", "o1", "t1").to_string();
+		assert!(
+			matches!(put_event(&mut conn, Writer::Mail, A, "g3", body.as_bytes(), NOW).await, Err(JobsError::Invalid(_))),
+			"home's mail pass never says one"
+		);
+		let held = serde_json::to_value(record(&mut conn, A).await.unwrap()).unwrap();
+		assert_eq!(held["events"].as_array().unwrap().len(), 6);
+		assert!(held["events"].as_array().unwrap().contains(&outcome("o1")));
+		assert_eq!(held["quiet"], json!(["grouped"]));
 	}
 
 	/// Only home's mailbox poller writes an application read in mail, and it
