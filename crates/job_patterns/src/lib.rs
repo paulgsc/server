@@ -14,16 +14,18 @@
 //! - **Cases are compared at the same place in the day's list.** What is put
 //!   first is acted on more, whatever it is, so without this a pattern that
 //!   moves jobs up would prove itself.
-//! - **One habit, one pattern.** A kind that often comes with another is
-//!   compared among cases alike in that other.
+//! - **One habit, one pattern.** Of kinds that often come together the surest
+//!   is taken, and the others are compared among cases alike in it. Of two
+//!   that nearly always do, it can be the wrong one.
 //! - **It is checked again each week,** and one that stops holding stops.
 //! - **Nothing of how an employer answered is a field here** (C1896). A case
 //!   that ended before the owner acted is left out whoever ended it
-//!   ([`End::Gone`]), and nothing handed back counts those left out. Where one
-//!   side lost far more that way, its others would look better than they are,
-//!   so it says nothing.
+//!   ([`End::Gone`]), and nothing handed back counts those left out. Leaving
+//!   them out flatters a kind that often ends early, and counting them as not
+//!   acted on slights it, so a pattern has to show both ways.
 //!
-//! It can't see why: a habit that always comes with a kind reads as the kind's.
+//! It can't see why: a habit that always comes with a kind reads as the kind's,
+//! and so may a mood that lasts for months.
 //! The limits are policy: they move as the owner's use shows what fits.
 
 use chrono::{Datelike, NaiveDate};
@@ -45,9 +47,6 @@ const KEPT_GAP: f64 = 0.15;
 const SURE_OLDER: f64 = 2.87;
 /// The same in the newest third, for the one found: one time in ten.
 const SURE_NEWER: f64 = 1.64;
-/// The least share of its cases one side may keep beside the other's. Cases
-/// left out can make a gap of at most what is missing here, under [`GAP`].
-const KEPT_ALIKE: f64 = 0.8;
 /// The least weight of cases at the same place that a comparison stands on: six
 /// of each at one place, or four of one beside twelve of the other.
 const MIN_COMPARED: f64 = 3.0;
@@ -263,6 +262,8 @@ pub struct Pattern<'a> {
 
 /// The patterns `cases` hold on `today`, the same until the next Monday.
 ///
+/// Give it every case kept, not the window's alone: what held before counts.
+///
 /// Each week since the first case is checked in turn, since one that
 /// holds already needs less to go on than one to be found.
 #[must_use]
@@ -312,65 +313,48 @@ fn window<'a, 'w>(weeks: &'w BTreeMap<i32, Vec<&'a Case>>, week: i32) -> impl It
 /// The patterns that hold as `week` ends, `held` being those that held a week
 /// before.
 ///
-/// The surest is taken first, those that held before any new one, and each
-/// next is compared among cases alike in those taken, so that a kind that only
-/// came with one of them has nothing left to show.
+/// The surest is taken first, and each next is compared among cases alike in
+/// those taken, so that a kind that only came with one of them has nothing
+/// left to show.
 fn check(weeks: &BTreeMap<i32, Vec<&Case>>, week: i32, held: &BTreeMap<Question, Leans>) -> BTreeMap<Question, Leans> {
 	let mut taken = BTreeMap::new();
-	for of_old in [true, false] {
-		loop {
-			let next = Question::ALL
-				.into_iter()
-				.filter(|question| !taken.contains_key(question) && held.contains_key(question) == of_old)
-				.filter_map(|question| {
-					let (older, newer) = halves(weeks, week, question, &taken)?;
-					let leans = match held.get(&question) {
-						Some(&leans) => still_holds(&older, &newer, leans).then_some(leans),
-						None => found(&older, &newer),
-					}?;
-					Some((question, leans, older.sureness() * leans.sign()))
-				})
-				.max_by(|a, b| a.2.total_cmp(&b.2));
-			let Some((question, leans, _)) = next else {
-				break;
-			};
-			taken.insert(question, leans);
-		}
+	loop {
+		let next = Question::ALL
+			.into_iter()
+			.filter(|question| !taken.contains_key(question))
+			.filter_map(|question| {
+				let (older, newer) = halves(weeks, week, question, &taken)?;
+				let leans = match held.get(&question) {
+					Some(&leans) => still_holds(&older, &newer, leans).then_some(leans),
+					None => found(&older, &newer),
+				}?;
+				Some((question, leans, older.sureness() * leans.sign()))
+			})
+			.max_by(|a, b| a.2.total_cmp(&b.2));
+		let Some((question, leans, _)) = next else {
+			return taken;
+		};
+		taken.insert(question, leans);
 	}
-	taken
 }
 
 /// What the older weeks and the newest third show of `question`, among cases
-/// alike in `given`; `None` with no case, or where one side lost far
-/// more of its cases than the other.
+/// alike in `given`; `None` with no case.
 fn halves(weeks: &BTreeMap<i32, Vec<&Case>>, week: i32, question: Question, given: &BTreeMap<Question, Leans>) -> Option<(Shown, Shown)> {
-	let (mut kind, mut rest) = ((0, 0), (0, 0));
-	let mut rows = Vec::new();
-	for case in window(weeks, week) {
-		let (Some(of_kind), Some(beside)) = (question.of(&case.about), case.beside(given)) else {
-			continue;
-		};
-		let (kept, all) = if of_kind { &mut kind } else { &mut rest };
-		*all += 1;
-		if let Some(acted) = case.acted() {
-			*kept += 1;
-			rows.push(Row {
+	let rows: Vec<Row> = window(weeks, week)
+		.filter_map(|case| {
+			Some(Row {
 				week: week_of(case.due),
-				beside,
-				of_kind,
-				acted,
-			});
-		}
-	}
-	let share = |(kept, all): (u32, u32)| f64::from(kept) / f64::from(all);
-	let (kind, rest) = (share(kind), share(rest));
+				beside: case.beside(given)?,
+				of_kind: question.of(&case.about)?,
+				acted: case.acted(),
+			})
+		})
+		.collect();
 	let span = week - rows.iter().map(|row| row.week).min()? + 1;
-	if kind.min(rest) < KEPT_ALIKE * kind.max(rest) {
-		return None;
-	}
 	let cut = week - (span / 3).max(2);
 	let (older, newer): (Vec<Row>, Vec<Row>) = rows.into_iter().partition(|row| row.week <= cut);
-	Some((Shown(older), Shown(newer)))
+	Some((Shown::new(older), Shown::new(newer)))
 }
 
 /// Which way the older weeks lean, if the newest third agrees.
@@ -378,7 +362,7 @@ fn found(older: &Shown, newer: &Shown) -> Option<Leans> {
 	let leans = if older.whole().gap()? > 0.0 { Leans::More } else { Leans::Less };
 	let stands_out = |part: &Shown, sure: f64| {
 		let wide = |gap: Option<f64>| gap.is_some_and(|gap| gap * leans.sign() >= GAP);
-		wide(part.whole().gap()) && wide(part.gap()) && part.sureness() * leans.sign() >= sure
+		wide(part.whole().gap()) && wide(part.gap()) && wide(part.gap_with_left_out()) && part.sureness() * leans.sign() >= sure
 	};
 	(older.whole().fewest() >= MIN_OLDER && stands_out(older, SURE_OLDER) && stands_out(newer, SURE_NEWER)).then_some(leans)
 }
@@ -389,7 +373,8 @@ fn found(older: &Shown, newer: &Shown) -> Option<Leans> {
 fn still_holds(older: &Shown, newer: &Shown, leans: Leans) -> bool {
 	let mut whole = older.whole();
 	whole.join(&newer.whole());
-	whole.fewest() >= MIN_OLDER && newer.gap().is_some_and(|gap| gap * leans.sign() >= KEPT_GAP)
+	let wide = |gap: Option<f64>| gap.is_some_and(|gap| gap * leans.sign() >= KEPT_GAP);
+	whole.fewest() >= MIN_OLDER && wide(newer.gap()) && wide(newer.gap_with_left_out())
 }
 
 /// How many of the kind, and of the rest, were acted on.
@@ -425,27 +410,26 @@ struct Row {
 	week: i32,
 	beside: Beside,
 	of_kind: bool,
-	acted: bool,
+	/// As [`Case::acted`] has it.
+	acted: Option<bool>,
 }
 
 /// What some weeks show of one question.
-struct Shown(Vec<Row>);
+struct Shown {
+	/// The cases that say something of the owner.
+	counted: Vec<Row>,
+	left_out: Vec<Row>,
+}
 
 impl Shown {
-	/// The cases by what they are compared within.
+	fn new(rows: Vec<Row>) -> Self {
+		let (counted, left_out) = rows.into_iter().partition(|row| row.acted.is_some());
+		Self { counted, left_out }
+	}
+
+	/// The cases counted, by what they are compared within.
 	fn tables(&self) -> BTreeMap<&Beside, Table> {
-		let mut tables: BTreeMap<&Beside, Table> = BTreeMap::new();
-		for row in &self.0 {
-			let acted = u32::from(row.acted);
-			let (kind, rest) = (u32::from(row.of_kind), u32::from(!row.of_kind));
-			tables.entry(&row.beside).or_default().join(&Table {
-				acted: acted * kind,
-				kind,
-				rest_acted: acted * rest,
-				rest,
-			});
-		}
-		tables
+		tables(self.counted.iter())
 	}
 
 	fn whole(&self) -> Table {
@@ -456,19 +440,14 @@ impl Shown {
 		whole
 	}
 
-	/// The gap between cases alike: that of each table, weighed by how much it
-	/// can show. `None` where too few were.
+	/// The gap between cases alike.
 	fn gap(&self) -> Option<f64> {
-		let (mut sum, mut total) = (0.0, 0.0);
-		for table in self.tables().values() {
-			if let Some(gap) = table.gap() {
-				let (kind, rest) = (f64::from(table.kind), f64::from(table.rest));
-				let weight = kind * rest / (kind + rest);
-				sum += weight * gap;
-				total += weight;
-			}
-		}
-		(total >= MIN_COMPARED).then(|| sum / total)
+		gap(&self.tables())
+	}
+
+	/// The same were each case left out one not acted on.
+	fn gap_with_left_out(&self) -> Option<f64> {
+		gap(&tables(self.counted.iter().chain(&self.left_out)))
 	}
 
 	/// How sure the lean is, as a normal deviate, above 0 for more.
@@ -480,11 +459,11 @@ impl Shown {
 	fn sureness(&self) -> f64 {
 		let tables = self.tables();
 		let mut weeks: BTreeMap<i32, f64> = BTreeMap::new();
-		for row in &self.0 {
+		for row in &self.counted {
 			let table = &tables[&row.beside];
 			let all = f64::from(table.kind + table.rest);
 			let of_kind = f64::from(u32::from(row.of_kind)) - f64::from(table.kind) / all;
-			let acted = f64::from(u32::from(row.acted)) - f64::from(table.acted + table.rest_acted) / all;
+			let acted = f64::from(u32::from(row.acted == Some(true))) - f64::from(table.acted + table.rest_acted) / all;
 			*weeks.entry(row.week).or_default() += of_kind * acted;
 		}
 		let count = weeks.values().fold(0.0, |count, _| count + 1.0);
@@ -499,4 +478,35 @@ impl Shown {
 		let t_squared = sum * sum / (count * spread.max(f64::EPSILON));
 		(free * (t_squared / free).ln_1p()).sqrt() * (free + 0.125) / (free + 0.375) * sum.signum()
 	}
+}
+
+/// `rows` by what they are compared within.
+fn tables<'a>(rows: impl Iterator<Item = &'a Row>) -> BTreeMap<&'a Beside, Table> {
+	let mut tables: BTreeMap<&Beside, Table> = BTreeMap::new();
+	for row in rows {
+		let acted = u32::from(row.acted == Some(true));
+		let (kind, rest) = (u32::from(row.of_kind), u32::from(!row.of_kind));
+		tables.entry(&row.beside).or_default().join(&Table {
+			acted: acted * kind,
+			kind,
+			rest_acted: acted * rest,
+			rest,
+		});
+	}
+	tables
+}
+
+/// The gap within each table, weighed by how much it can show. `None` where
+/// too few cases were alike.
+fn gap(tables: &BTreeMap<&Beside, Table>) -> Option<f64> {
+	let (mut sum, mut total) = (0.0, 0.0);
+	for table in tables.values() {
+		if let Some(gap) = table.gap() {
+			let (kind, rest) = (f64::from(table.kind), f64::from(table.rest));
+			let weight = kind * rest / (kind + rest);
+			sum += weight * gap;
+			total += weight;
+		}
+	}
+	(total >= MIN_COMPARED).then(|| sum / total)
 }

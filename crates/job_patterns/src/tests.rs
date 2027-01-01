@@ -74,7 +74,8 @@ struct World {
 	/// How much likelier the first of a day's jobs is acted on than the last.
 	first: f64,
 	mood: Option<Mood>,
-	/// How often a remote job, and any other, ends before its last day.
+	/// How often a remote job, and any other, ends before the owner acts, of
+	/// those they would never have acted on.
 	ends_early: [f64; 2],
 	/// Remote jobs are mostly software ones.
 	remote_is_software: bool,
@@ -120,11 +121,10 @@ impl World {
 		let acts = draw.chance(self.first.mul_add(0.5 - place, 0.35 + of_kind + mood));
 		let [remote, other] = self.ends_early;
 		let early = if Question::RemoteJob.of(about) == Some(true) { remote } else { other };
-		// One that ended early is kept only if they had acted by then.
-		if draw.chance(early) && !(acts && draw.chance(0.5)) {
-			End::Gone
-		} else if acts {
+		if acts {
 			End::Acted
+		} else if draw.chance(early) {
+			End::Gone
 		} else {
 			End::LetPass
 		}
@@ -312,7 +312,9 @@ fn a_history_with_nothing_in_it_claims_nothing() {
 fn a_clear_pattern_is_found() {
 	let more = |held: &Held, question| held.get(&question) == Some(&Leans::More);
 	let found = ever(REMOTE, 3, |held| more(held, Question::RemoteJob));
-	let beside = ever(REMOTE, 3, |held| held.iter().any(|(question, _)| *question != Question::RemoteJob));
+	// On site may be named for a while before remote is: it is acted on less
+	// than the rest, since the rest is mostly remote.
+	let beside = ever(REMOTE, 3, |held| held.keys().any(|question| !matches!(question, Question::RemoteJob | Question::OnSiteJob)));
 	assert!(found >= 0.95 && beside <= 0.05, "{found}, with another {beside}");
 
 	// Few cases a week find it later, and that is the price of claiming nothing false.
@@ -428,7 +430,7 @@ fn what_says_nothing_of_the_owner_is_left_out() {
 	let with = |each_week: u64, remote_alone: bool| {
 		let mut cases = before.clone();
 		for (at, end) in [End::Gone, End::Lapsed { opened: false }].into_iter().cycle().take(40 * 20).enumerate() {
-			let about = at_place(Draw(at as u64).job(), Some(0));
+			let about = at_place(Draw(at as u64).job(), Some(u32::try_from(at % 5).unwrap()));
 			if at as u64 % 20 < each_week && (!remote_alone || Question::RemoteJob.of(&about) == Some(true)) {
 				cases.push(case(START + Days::new(7 * (at as u64 / 20)), about, end));
 			}
@@ -446,7 +448,7 @@ fn what_says_nothing_of_the_owner_is_left_out() {
 		found.iter().any(|each| each.question == Question::RemoteJob)
 	};
 	assert_eq!(patterns(&with(1, false), today), patterns(&before, today), "a few");
-	assert!(says(&with(20, false)), "many, of every kind alike");
+	assert!(says(&with(5, false)), "some, of every kind alike");
 	assert!(!says(&with(20, true)), "many, and remote alone");
 }
 
@@ -511,12 +513,12 @@ fn shown(weeks: &[&[(u32, [u32; 4])]]) -> Shown {
 					week,
 					beside: (place, Vec::new()),
 					of_kind,
-					acted: at < acted,
+					acted: Some(at < acted),
 				}));
 			}
 		}
 	}
-	Shown(rows)
+	Shown::new(rows)
 }
 
 /// Each limit alone is enough to say no.
@@ -565,6 +567,22 @@ fn every_limit_says_no_alone() {
 	assert!(!stands(clear, &[&[(0, [5, 9, 4, 9])]]));
 	assert!(!stands(clear, apart), "nothing to compare");
 	assert!(!stands(&[&[(0, [1, 1, 4, 20])]], &[&[(0, [6, 6, 0, 9])]]), "seven of the kind in all");
+
+	// The newest weeks hold only if they do with those left out counted too.
+	let stands_with = |of_kind: bool, leans: Leans, rest_acted: u32| {
+		let mut newer = shown(&[&[(0, [6, 10, rest_acted, 10])]]);
+		let gone = || Row {
+			week: 0,
+			beside: (0, Vec::new()),
+			of_kind,
+			acted: None,
+		};
+		newer.left_out.extend((0..10).map(|_| gone()));
+		super::still_holds(&shown(clear), &newer, leans)
+	};
+	assert!(!stands_with(true, Leans::More, 3), "60% against 30%, or 30% against 30%");
+	assert!(!stands_with(true, Leans::Less, 6), "60% of both, and 30% only by what was left out");
+	assert!(stands_with(false, Leans::More, 3), "more either way");
 }
 
 /// How sure the weeks are, against Student's t worked out by hand.
