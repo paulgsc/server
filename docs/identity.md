@@ -955,7 +955,11 @@ nowhere is marked as such and belongs to review.
     digits of a hash and is no secret: who suspects one exact link or domain can
     confirm it. Of the email it holds the job's name alone. It is no outcome: it
     opens no ask and closes none, tells no phone anything, and is in no index
-    and no count but that of all a record holds. Each outcome is recorded only against an application the record
+    and no count but that of all a record holds. What the owner says of two
+    entries of the record, that they are of one application of theirs or of two,
+    is a `grouped` event the phone alone writes (paulgsc/some-ui#4720): the ids
+    of two applications, outcomes or waiting replies the record holds, and `same`
+    or `apart`, which changes neither entry. Each outcome is recorded only against an application the record
     holds (a `taken` event with its fingerprint, or an `applied` one,
     `jobs_repo::applied_to`), never matched to another (one
     whose application has not reached home yet is kept and waits for it,
@@ -1019,6 +1023,7 @@ nowhere is marked as such and belongs to review.
     `a_booking_is_the_mail_writers_alone`,
     `a_going_on_says_its_application_and_its_day_alone`,
     `a_going_on_is_the_mail_writers_alone_and_asks_nothing`,
+    `a_grouping_names_two_entries_the_record_holds_and_changes_neither`,
     `what_ties_an_email_is_its_job_and_codes_alone`,
     `what_ties_an_email_is_the_mail_writers_alone_and_asks_nothing`,
     `a_shares_untouched_days_are_kept_as_sent`,
