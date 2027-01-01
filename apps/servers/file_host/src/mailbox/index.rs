@@ -1499,6 +1499,27 @@ mod tests {
 		);
 	}
 
+	/// paulgsc/some-ui#4721: the jobs boards suggested reach it, but for those a
+	/// digest has settled.
+	#[test]
+	fn suggestions_are_those_no_digest_has_settled() {
+		let (name, mut body) = sample();
+		body["scouts"] = json!([{ "scoutId": "mail-1", "verdict": "disagree", "note": "No.", "pickId": null }]);
+		let mut held_inputs = inputs(&[(name, body)], &[]);
+		held_inputs.suggestions = ["mail-1", "mail-2"]
+			.map(|id| {
+				let file = json!({
+					"schema": "some-ui.job-suggestion/1", "id": id, "company": "Quill Harbor", "title": "Platform Engineer",
+					"location": "Oakland, CA", "pay": null, "board": "indeed", "on": "2026-10-17", "sent": "2026-10-17T18:22:10Z"
+				});
+				held(&(String::from("suggestion-") + id + ".json"), &file)
+			})
+			.to_vec();
+		let value = index(&held_inputs, "2026-10-19");
+		let listed: Vec<&Value> = value["suggestions"].as_array().unwrap().iter().map(|job| &job["id"]).collect();
+		assert_eq!(listed, ["mail-2"]);
+	}
+
 	#[test]
 	fn an_empty_home_has_an_empty_index() {
 		let value: Value = serde_json::from_slice(&jobs_index(&JobsInputs::default(), "2026-10-31", None)).unwrap();

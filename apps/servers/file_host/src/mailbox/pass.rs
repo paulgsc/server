@@ -1979,6 +1979,19 @@ fn mail_read(name: &str, bytes: &[u8], now: &str) -> Option<MailRead> {
 		.or_else(|| mail_suggestion(name, bytes).map(MailRead::Suggestion))
 }
 
+/// `mail-`, the message's id, and `-a2` to `-a9` for its others. The mailbox
+/// holds the index's `suggestions` to it, so one more loosely named would keep
+/// the whole index from being taken.
+fn is_suggestion_id(id: &str) -> bool {
+	let Some(rest) = id.strip_prefix("mail-") else {
+		return false;
+	};
+	let message = rest
+		.rsplit_once("-a")
+		.map_or(rest, |(message, nth)| if matches!(nth.as_bytes(), [b'2'..=b'9']) { message } else { rest });
+	(1..=32).contains(&message.len()) && message.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+}
+
 /// `item` as the Jobs record's `suggested` event, if it reads as one under its
 /// own name and holds every rule the record holds.
 fn mail_suggestion(name: &str, bytes: &[u8]) -> Option<ToRecord> {
@@ -1986,7 +1999,7 @@ fn mail_suggestion(name: &str, bytes: &[u8]) -> Option<ToRecord> {
 		return None;
 	};
 	let named = String::from("suggestion-") + &file.id + ".json";
-	if file.schema != SUGGESTION_SCHEMA || named != name || !is_sent(&file.sent) || !sent_on(&file.sent, &file.on) {
+	if file.schema != SUGGESTION_SCHEMA || !is_suggestion_id(&file.id) || named != name || !is_sent(&file.sent) || !sent_on(&file.sent, &file.on) {
 		return None;
 	}
 	let body = serde_json::json!({
@@ -5346,6 +5359,50 @@ mod tests {
 			assert_eq!((outcome.kept, outcome.refused), (0, vec!["not_an_outcome"]), "{name}: {file}");
 			fake.outcomes.lock().unwrap().clear();
 		}
+	}
+
+	/// `@some-ui/job-desk`'s `suggestions.json` table, which the mailbox's own
+	/// tests run too, copied into `jobs_repo`'s testdata: home takes what they
+	/// take, and refuses what they refuse.
+	#[test]
+	fn a_suggested_job_is_taken_as_the_mailbox_takes_it() {
+		const CASES: &str = include_str!("../../../../../crates/db/jobs/testdata/suggestions.cases.json");
+		const SAMPLE: &str = include_str!("../../../../../crates/db/jobs/testdata/sample.suggestion.json");
+		let cases: serde_json::Value = serde_json::from_str(CASES).unwrap();
+		for (list, takes) in [("takes", true), ("refuses", false)] {
+			let all = cases[list].as_array().unwrap();
+			assert!(all.len() > 20);
+			for case in all {
+				let mut file: serde_json::Value = serde_json::from_str(SAMPLE).unwrap();
+				for (key, value) in case.as_object().unwrap() {
+					file[key] = value.clone();
+				}
+				let name = String::from("suggestion-") + file["id"].as_str().unwrap() + ".json";
+				assert_eq!(super::mail_suggestion(&name, file.to_string().as_bytes()).is_some(), takes, "{case}");
+			}
+		}
+	}
+
+	/// A suggestion filed under the id an outcome waits under is kept, never
+	/// recorded, counted once, and the outcome is recorded when its application
+	/// comes.
+	#[tokio::test]
+	async fn a_suggestion_under_a_waiting_outcomes_id_leaves_the_outcome_waiting() {
+		let recorder = metrics_util::debugging::DebuggingRecorder::new();
+		let snapshotter = recorder.snapshotter();
+		let _recorder = metrics::set_default_local_recorder(&recorder);
+		let (pool, fake) = (pool().await, Fake::default());
+		let (name, body) = mail_outcome("mail-83", APPLIED, "screen");
+		fake.add_outcome(1, &name, &body);
+		let (name, file) = suggestion("mail-83");
+		fake.add_outcome(2, &name, &file.to_string());
+		pass_at(&pool, &fake, "2027-01-22T18:00:00.000Z").await.unwrap();
+		assert!(outcomes(&pool).await.is_empty());
+		taken(&pool, "e-1", APPLIED).await;
+		let restarted = Fake::default();
+		assert!(!pass_at(&pool, &restarted, "2027-01-22T18:15:00.000Z").await.unwrap().more);
+		assert_eq!(outcomes(&pool).await.len(), 1);
+		assert_eq!(failures(&snapshotter), [(String::from("read_body"), 1)], "the second file of one message, once");
 	}
 
 	/// `@some-ui/job-desk`'s `src/sample.bookings.json`, copied into

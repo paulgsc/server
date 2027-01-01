@@ -317,6 +317,10 @@ pub struct Scout {
 	/// When its page says it went up.
 	#[serde(default, skip_serializing_if = "PostedOn::is_unsaid")]
 	pub posted_on: PostedOn,
+	/// The suggested job whose posting this is, by its event's id; left out for
+	/// one the owner found (paulgsc/some-ui#4721).
+	#[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "present_string")]
+	pub suggestion_id: Option<String>,
 }
 
 /// One line of the phone's Jobs log.
@@ -773,6 +777,9 @@ fn scout_ok(problems: &mut Vec<Problem>, scout: &Scout) {
 	if matches!(&scout.posted_on, PostedOn::On(day) if !is_day(day)) {
 		problems.push(("scout.postedOn", "must be a calendar day, YYYY-MM-DD, null when the page shows none, or left out"));
 	}
+	if scout.suggestion_id.as_deref().is_some_and(|id| !is_event_id(id)) {
+		problems.push(("scout.suggestionId", "must be the id of a suggested job's event, or left out"));
+	}
 	if (scout.track == Track::Adjacent) != scout.family.is_some() {
 		problems.push(("scout.family", "an adjacent scout names its family; a software scout has none"));
 	}
@@ -976,12 +983,10 @@ fn after_sum(text: &str) -> Option<&str> {
 	let mut rest = text.strip_prefix('$')?;
 	let first = digits(rest);
 	rest = rest.get(first..).filter(|_| first > 0)?;
-	// Commas set off threes, and only after one to three digits; with none, any number stands.
-	while let Some(three) = rest.strip_prefix(',') {
-		if digits(three) != 3 || first > 3 {
-			return None;
-		}
-		rest = three.get(3..)?;
+	// Each comma may be left out on its own, so what follows one is threes.
+	while let Some(threes) = rest.strip_prefix(',') {
+		let count = digits(threes);
+		rest = threes.get(count..).filter(|_| count > 0 && count % 3 == 0)?;
 	}
 	if let Some(cents) = rest.strip_prefix('.') {
 		let count = digits(cents);
@@ -1440,6 +1445,20 @@ mod tests {
 			Ok(other) => panic!("not a scout: {other:?}"),
 			Err(problems) => panic!("{value}: {problems:?}"),
 		}
+	}
+
+	/// paulgsc/some-ui#4721: a scout of a suggested job's posting names it, by
+	/// the id of its event, and reads and writes back as it came.
+	#[test]
+	fn a_scout_may_name_the_suggested_job_it_is_of() {
+		let event = scout(&json!({ "suggestionId": "mail-18f4-a2" }));
+		assert_eq!(scout_of(&event).suggestion_id.as_deref(), Some("mail-18f4-a2"));
+		assert_eq!(serde_json::to_value(parse_event("e1", event.to_string().as_bytes()).unwrap()).unwrap(), event);
+		assert_eq!(scout_of(&scout(&json!({}))).suggestion_id, None);
+		for wrong in [json!(""), json!("a b"), json!("x".repeat(200))] {
+			assert_eq!(fields("e1", &scout(&json!({ "suggestionId": wrong }))), ["scout.suggestionId"]);
+		}
+		assert_eq!(fields("e1", &scout(&json!({ "suggestionId": null }))), ["body"]);
 	}
 
 	#[test]

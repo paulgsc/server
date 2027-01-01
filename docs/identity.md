@@ -956,7 +956,8 @@ nowhere is marked as such and belongs to review.
     names them, its pay as sums and what they are for alone or `null`, the
     board, and the day and instant the email was sent, with no link and no
     other word of it. It is no application: no outcome matches it, it tells no
-    phone anything, and it is in no count but that of all a record holds.
+    phone anything, and it is in no count but that of all a record holds. A
+    scout of its posting, which the owner pastes, names it by its id.
     Each outcome is recorded only against an application the record
     holds (a `taken` event with its fingerprint, or an `applied` one,
     `jobs_repo::applied_to`), never matched to another (one
@@ -1390,7 +1391,9 @@ nowhere is marked as such and belongs to review.
       of it), each outcome recorded on the phone and the answer that stands
       for each next step; for good, the id of each outcome read from mail that
       was taken back; and how the scores did, as counts by track and tenth,
-      with no job named. No file's body beyond those fields, no note's words,
+      with no job named; and `suggestions` (paulgsc/some-ui#4721), for 30
+      days from its email, each suggested job no digest has settled: its id,
+      company, title, place, pay, board and day. No file's body beyond those fields, no note's words,
       no reason for a no, and nothing that is or
       points at audio; the mailbox refuses a body that carries audio or a
       Drive link. It is put only when something it counts has arrived, the

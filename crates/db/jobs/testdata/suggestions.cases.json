@@ -1,0 +1,264 @@
+{
+  "takes": [
+    {
+      "id": "mail-1"
+    },
+    {
+      "id": "mail-18c2f0a9b3d4e5fa-a9"
+    },
+    {
+      "company": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+    },
+    {
+      "title": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+    },
+    {
+      "location": "Not stated"
+    },
+    {
+      "pay": null
+    },
+    {
+      "board": "linkedin"
+    },
+    {
+      "sent": "2026-12-07T18:22:10.5Z"
+    },
+    {
+      "pay": "$5,000"
+    },
+    {
+      "pay": "$45.50 - $60 an hour"
+    },
+    {
+      "pay": "$120K–$150K a year"
+    },
+    {
+      "pay": "$120K/yr - $150K/yr"
+    },
+    {
+      "pay": "$60/hr"
+    },
+    {
+      "pay": "$1.2M"
+    },
+    {
+      "pay": "From $98,000 a year"
+    },
+    {
+      "pay": "Up to $70 per hour"
+    },
+    {
+      "pay": "$120,000 to $150,000 a year"
+    },
+    {
+      "pay": "$700 a day"
+    },
+    {
+      "pay": "$2,000 a week"
+    },
+    {
+      "pay": "$9,000 a month"
+    },
+    {
+      "pay": "$120,000 — $150,000 per year"
+    },
+    {
+      "pay": "$120k"
+    },
+    {
+      "pay": "$1.2m"
+    },
+    {
+      "pay": "$20/hour"
+    },
+    {
+      "pay": "$900/wk"
+    },
+    {
+      "pay": "$9,000/mo"
+    },
+    {
+      "pay": "$700/day"
+    },
+    {
+      "pay": "$90,000/year"
+    },
+    {
+      "pay": "$1234,567 a year"
+    },
+    {
+      "pay": "$1,234567"
+    },
+    {
+      "pay": "$120000,000 - $1,500"
+    },
+    {
+      "pay": "$9,000/month"
+    },
+    {
+      "pay": "$700/week"
+    },
+    {
+      "pay": "$1.2"
+    },
+    {
+      "pay": "$1,000,000 a year to $2,000,000 a year"
+    }
+  ],
+  "refuses": [
+    {
+      "id": "mail-18C2"
+    },
+    {
+      "id": "mail_1"
+    },
+    {
+      "id": "x"
+    },
+    {
+      "id": "ev-9"
+    },
+    {
+      "id": "mail-1-a1"
+    },
+    {
+      "id": "mail-1-b2"
+    },
+    {
+      "id": "mail-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+    },
+    {
+      "id": "Dana_said"
+    },
+    {
+      "company": ""
+    },
+    {
+      "company": " Acme"
+    },
+    {
+      "company": "Acme\t"
+    },
+    {
+      "company": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+    },
+    {
+      "company": 7
+    },
+    {
+      "title": ""
+    },
+    {
+      "title": "Analyst "
+    },
+    {
+      "title": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+    },
+    {
+      "title": null
+    },
+    {
+      "location": ""
+    },
+    {
+      "location": " Remote"
+    },
+    {
+      "location": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+    },
+    {
+      "location": null
+    },
+    {
+      "pay": ""
+    },
+    {
+      "pay": "Competitive"
+    },
+    {
+      "pay": "Dana $5"
+    },
+    {
+      "pay": "$5 plus a bonus"
+    },
+    {
+      "pay": "$120,000 - "
+    },
+    {
+      "pay": "120000"
+    },
+    {
+      "pay": "$5\n"
+    },
+    {
+      "pay": "$5 a fortnight"
+    },
+    {
+      "pay": "$1,000,000,000,000,000,000,000,000,000,000,000,000,000,000,000,000,000,000,000,000"
+    },
+    {
+      "pay": 5
+    },
+    {
+      "board": "monster"
+    },
+    {
+      "on": "2026-02-30"
+    },
+    {
+      "on": "soon"
+    },
+    {
+      "sent": "soon"
+    },
+    {
+      "sent": "2026-12-07T10:22:10-08:00"
+    },
+    {
+      "note": ""
+    },
+    {
+      "url": "https://jobs.example"
+    },
+    {
+      "pay": "$5 each hour"
+    },
+    {
+      "pay": "$1 - $2 - $3"
+    },
+    {
+      "pay": "$5/fortnight"
+    },
+    {
+      "pay": "$1,23"
+    },
+    {
+      "pay": "$1,"
+    },
+    {
+      "pay": "$1,2345"
+    },
+    {
+      "pay": "$5.123"
+    },
+    {
+      "pay": "$5."
+    },
+    {
+      "pay": "$1.5,000"
+    },
+    {
+      "pay": "$"
+    },
+    {
+      "pay": "$5KK"
+    },
+    {
+      "pay": "Up to From $5"
+    },
+    {
+      "pay": "$100,000.00 a year - $200,000.00 a year and a bonus of more"
+    }
+  ]
+}

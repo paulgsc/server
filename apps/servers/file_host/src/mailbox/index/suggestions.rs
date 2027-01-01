@@ -118,6 +118,25 @@ mod tests {
 		assert_eq!(ids(&files, &[later, first], "2026-12-10"), ["mail-5"]);
 	}
 
+	/// Each end a suggested job can come to (`SUGGESTION_ENDS`, some-ui
+	/// `packages/job-desk/src/digest.ts`), as the digest's checker holds its
+	/// verdict and pick: all but `waits` leave the list.
+	#[test]
+	fn every_end_but_waits_leaves_the_list() {
+		for (end, verdict, pick, stays) in [
+			("picked", "agree", json!("qui-7f2a"), false),
+			("waits", "agree", Value::Null, true),
+			("poor", "disagree", Value::Null, false),
+			("unread", "not-found", Value::Null, false),
+			("closed", "disagree", Value::Null, false),
+			("had", "disagree", Value::Null, false),
+		] {
+			let said = json!([{ "scoutId": "mail-1", "verdict": verdict, "pickId": pick, "suggested": { "end": end, "read": null } }]);
+			let listed = ids(&[file("mail-1", "2026-12-07")], &[digest("2026-12-08", &said)], "2026-12-09");
+			assert_eq!(!listed.is_empty(), stays, "{end}");
+		}
+	}
+
 	#[test]
 	fn one_that_waits_still_does_after_a_day_it_could_not_be_read() {
 		let files = [file("mail-1", "2026-12-07")];
@@ -130,9 +149,9 @@ mod tests {
 
 	#[test]
 	fn one_is_listed_for_thirty_days_from_its_email_oldest_first() {
-		let files = [file("mail-2", "2026-12-08"), file("mail-1", "2026-12-07")];
-		assert_eq!(ids(&files, &[], "2027-01-06"), ["mail-1", "mail-2"]);
-		assert_eq!(ids(&files, &[], "2027-01-07"), ["mail-2"]);
+		let files = [file("mail-1", "2026-12-08"), file("mail-3", "2026-12-07"), file("mail-2", "2026-12-07")];
+		assert_eq!(ids(&files, &[], "2027-01-06"), ["mail-2", "mail-3", "mail-1"]);
+		assert_eq!(ids(&files, &[], "2027-01-07"), ["mail-1"]);
 		assert!(ids(&files, &[], "2027-01-08").is_empty());
 	}
 
