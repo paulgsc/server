@@ -467,6 +467,7 @@ pub async fn library(conn: &mut SqliteConnection, subject: &str, keys: Option<cr
 		if let Some(about) = take.about.as_mut() {
 			about::with_game(conn, subject, &take.id, about, &mut labels).await?;
 			about::with_rung(conn, subject, &take.id, about, &mut sends).await?;
+			about::with_said(conn, subject, &take.id, about).await?;
 		}
 	}
 	Ok(Some(library))
