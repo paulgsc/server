@@ -18,16 +18,20 @@ pub type Problem = (&'static str, &'static str);
 
 /// The most bytes one event's body may hold.
 ///
-/// A scout is the largest: its posting text, title, link, note and location
-/// come to at most 24,548 characters, and JSON spends at most 6 bytes on one (a
-/// control character as `\u001f`; a character outside the BMP is 4 bytes of
-/// UTF-8), so about 147 KB. Every other event is far smaller, usually
-/// a few hundred bytes.
+/// A scout is the largest as the phone writes one: its posting text, title,
+/// link, note and location come to at most 24,548 characters, and JSON spends at
+/// most 6 bytes on one (a control character as `\u001f`; a character outside the
+/// BMP is 4 bytes of UTF-8), so about 147 KB; the message of a `message-read` is
+/// next, about 120 KB at most. Every other event is far smaller, usually a few
+/// hundred bytes.
 pub const EVENT_BODY_CEILING: usize = 256 * 1024;
 
 const MAX_ID_CHARS: usize = 64;
 const MAX_NOTE_CHARS: usize = 2_000;
 const MAX_ANSWER_NOTE_CHARS: usize = 500;
+/// The most of an employer's message the owner pastes ([`Event::MessageRead`]),
+/// as `MessageReadSchema` in `@some-ui/job-desk` has it.
+const MAX_ASKS_CHARS: usize = 20_000;
 /// The longest fingerprint, in code points: three parts of an application
 /// read in mail at their longest ([`MAX_POSTING_PART_CHARS`]), each code
 /// point of which [`fingerprint`] may make as many as
@@ -546,6 +550,22 @@ pub enum Event {
 		#[serde(default, deserialize_with = "present", skip_serializing_if = "Option::is_none")]
 		voice: Option<Vec<String>>,
 	},
+	/// A message the owner read where no mail says it, behind a job board's
+	/// login, named by the outcome or waiting reply that told of it, and what
+	/// it asks, as they pasted it; `null` when it asks for nothing, always
+	/// said (paulgsc/some-ui#4715). The newest of a request stands. `asks` is
+	/// what an employer wrote: home serves it to the owner's own sessions, and no
+	/// log line, error, metric or label has it. The phone may also put it in a
+	/// decisions file, for the daily run to draft an answer to.
+	#[serde(rename_all = "camelCase")]
+	MessageRead {
+		id: String,
+		at: String,
+		outcome_id: String,
+		// Not `default`: left out, it would read as a message that asks nothing.
+		#[serde(deserialize_with = "crate::brief::nullable")]
+		asks: Option<String>,
+	},
 	Disagree {
 		id: String,
 		at: String,
@@ -603,6 +623,7 @@ impl Event {
 			| Self::GoingOn { id, .. }
 			| Self::OutcomeWithdrawn { id, .. }
 			| Self::Answered { id, .. }
+			| Self::MessageRead { id, .. }
 			| Self::Disagree { id, .. }
 			| Self::Scout { id, .. }
 			| Self::Shared { id, .. }
@@ -630,6 +651,7 @@ impl Event {
 			| Self::GoingOn { at, .. }
 			| Self::OutcomeWithdrawn { at, .. }
 			| Self::Answered { at, .. }
+			| Self::MessageRead { at, .. }
 			| Self::Disagree { at, .. }
 			| Self::Scout { at, .. }
 			| Self::Shared { at, .. }
@@ -1110,6 +1132,14 @@ fn payload(event: &Event, problems: &mut Vec<Problem>) {
 			}
 		}
 		Event::Answered { .. } => answered_ok(problems, event),
+		Event::MessageRead { outcome_id, asks, .. } => {
+			if !is_event_id(outcome_id) {
+				problems.push(("outcomeId", "must be the id of an outcome"));
+			}
+			if asks.as_deref().is_some_and(|asks| asks.trim().is_empty() || too_long(asks, MAX_ASKS_CHARS)) {
+				problems.push(("asks", "is 1 to 20,000 characters, or null when the message asks for nothing"));
+			}
+		}
 		Event::Disagree { day, fingerprint, note, .. } => {
 			if !is_day(day) {
 				problems.push(("day", "must be a calendar day, YYYY-MM-DD"));
@@ -1170,6 +1200,34 @@ mod tests {
 		fields
 	}
 
+	/// paulgsc/some-ui#4715: what a message asks is said or said to be nothing,
+	/// never left out, and no refusal repeats a word of it.
+	#[test]
+	fn a_message_read_says_what_it_asks_or_that_it_asks_nothing() {
+		let read = |asks: Value| json!({ "id": "e1", "at": "2026-12-09T10:00:00.000Z", "type": "message-read", "outcomeId": "mail-1", "asks": asks });
+		let longest = "😀".repeat(20_000);
+		for asks in [json!(longest), json!(" When? "), Value::Null] {
+			let sent = read(asks);
+			let kept = parse_event("e1", sent.to_string().as_bytes()).unwrap();
+			assert_eq!(serde_json::to_value(kept).unwrap(), sent, "kept as it was pasted");
+		}
+		for asks in [json!(""), json!(" \n\u{a0}"), json!(longest + "a"), json!(" ".repeat(20_000) + "a")] {
+			assert_eq!(fields("e1", &read(asks)), ["asks"]);
+		}
+		let mut wrong = read(json!("Quillon asks when"));
+		wrong["outcomeId"] = json!("no id!");
+		assert_eq!(fields("e1", &wrong), ["outcomeId"]);
+		for (name, value) in [("asks", None), ("outcomeId", None), ("asks", Some(json!(["Quillon"]))), ("type", Some(json!("Quillon")))] {
+			let mut shape = read(json!("Quillon asks when"));
+			match value {
+				Some(value) => shape[name] = value,
+				None => drop(shape.as_object_mut().unwrap().remove(name)),
+			}
+			let problems = parse_event("e1", shape.to_string().as_bytes()).unwrap_err();
+			assert_eq!(problems, [("body", "is not the shape this record holds")]);
+		}
+	}
+
 	fn debrief() -> Value {
 		json!({
 			"id": "e1", "at": "2026-10-18T22:10:00.000Z", "type": "debrief",
@@ -1208,6 +1266,8 @@ mod tests {
 			unsaid,
 			json!({ "id": "e1", "at": "2026-10-18T22:10:00.000Z", "type": "outcome", "fingerprint": "a|b|c", "event": "no-reply-30d", "on": "2026-11-17", "note": "" }),
 			json!({ "id": "e1", "at": "2026-10-18T22:10:00.000Z", "type": "outcome-withdrawn", "outcomeId": "e0" }),
+			json!({ "id": "e1", "at": "2026-10-18T22:10:00.000Z", "type": "message-read", "outcomeId": "mail-1", "asks": "When could you start?\n\nAnd where?" }),
+			json!({ "id": "e1", "at": "2026-10-18T22:10:00.000Z", "type": "message-read", "outcomeId": "mail-1", "asks": null }),
 			json!({ "id": "e1", "at": "2026-10-18T22:10:00.000Z", "type": "disagree", "day": "2026-10-18", "fingerprint": "a|b|c", "note": "I'd take it" }),
 			json!({ "id": "e1", "at": "2026-10-18T22:10:00.000Z", "type": "scout", "voice": [], "scout": {
 				"id": "sc-a1b2c3d4", "url": "https://www.indeed.com/viewjob?jk=0123", "title": "SDET · Second Dinner",

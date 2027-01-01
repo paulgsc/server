@@ -1488,6 +1488,25 @@ mod tests {
 		assert!(replies_sent(&pool).await.is_empty());
 	}
 
+	/// A message the owner read is no answer: the reply it names still waits
+	/// on them, so it is told, once, and the message is not
+	/// (paulgsc/some-ui#4715).
+	#[tokio::test]
+	async fn a_reply_whose_message_was_read_still_waits_and_is_told() {
+		let pool = pool().await;
+		let fake = Fake::default();
+		replies_phone(&pool, "phone-1", "2026-10-25T06:00:00.000Z").await;
+		outcome(&pool, "mail-1", "reply", TAKEN).await;
+		let read = serde_json::json!({
+			"id": "r1", "at": "2026-10-26T13:30:00.000Z", "type": "message-read", "outcomeId": "mail-1", "asks": "When could you start?",
+		});
+		event(&pool, "r1", &read, TAKEN).await;
+		pass(&pool, &sender(&fake), now()).await;
+		assert_eq!(fake.took().len(), 1);
+		let told: Vec<String> = replies_sent(&pool).await.into_iter().map(|(id, _, _)| id).collect();
+		assert_eq!(told, ["mail-1"]);
+	}
+
 	/// An outcome the owner took back, or already answered, waits on them no
 	/// more, so it is not told.
 	#[tokio::test]

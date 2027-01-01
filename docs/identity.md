@@ -946,7 +946,14 @@ nowhere is marked as such and belongs to review.
     ask and closes none, tells no phone anything, and is in no index and no
     count but that of all a record holds. It is recorded as it is kept, its
     application home or not, and the phone shows it on that application's own
-    page alone. Each outcome is recorded only against an application the record
+    page alone. What a message says that no mail does, behind a job board's
+    login, is the owner's to paste on the phone (paulgsc/some-ui#4715): a
+    `message-read` event the phone alone writes, naming an outcome or a
+    waiting reply the record holds, with what it asks (`asks`, 1 to 20,000
+    characters) or `null` when it asks for nothing. `asks` is an employer's
+    words: home serves it to the owner's own sessions and has it in no log line,
+    error, metric or label. It leaves home one other way, when the phone puts it
+    in a decisions file for the daily run to draft an answer to (invariant 19). Each outcome is recorded only against an application the record
     holds (a `taken` event with its fingerprint, or an `applied` one,
     `jobs_repo::applied_to`), never matched to another (one
     whose application has not reached home yet is kept and waits for it,
@@ -1002,6 +1009,8 @@ nowhere is marked as such and belongs to review.
     `a_reply_waiting_from_mail_is_the_mail_writers_and_can_be_answered`,
     `an_answer_says_why_with_a_no_go_and_how_ready_only_with_a_go`,
     `an_answer_names_an_outcome_the_record_holds`,
+    `a_message_read_says_what_it_asks_or_that_it_asks_nothing`,
+    `a_message_read_names_an_outcome_the_record_holds_and_is_never_said_again`,
     `a_later_says_nothing_more_and_only_a_no_go_is_said_aloud`,
     `a_later_is_kept_beside_any_other_answer_in_either_order`,
     `a_booking_carries_its_whole_appointment_or_none`,
@@ -4138,7 +4147,9 @@ the way `CLAUDE.md`'s "Drift is loud" asks.
   for a posting found by hand, where it is and when it went up as its page
   shows. Voice
   notes are not: an event names them by id, and their audio is the next
-  item's. Deleting the account removes it; nothing else does.
+  item's. It also holds what others wrote: the message of an employer, up to
+  20,000 characters, that the owner pasted from behind a job board's login.
+  Deleting the account removes it; nothing else does.
 - **What is noted around a study session, and its times.** The stops say when
   the owner broke off a session, for how long and which reason they picked
   (a break, a person, a call); the answers say how hard it was and how they

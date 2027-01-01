@@ -214,8 +214,8 @@ impl Writer {
 /// [`JobsError::Invalid`] naming every problem [`parse_event`] finds, or
 /// `source` when `writer` may not write a new event ([`Writer`]; the same
 /// event, held already, is `unchanged` from either), or `outcomeId` for an
-/// answer to an outcome, or a reply waiting on the owner, the record does
-/// not hold,
+/// answer to, or a message read of, an outcome or a reply waiting on the
+/// owner the record does not hold,
 /// [`JobsError::Rewritten`] when `id` already holds a different event,
 /// [`JobsError::Unreadable`] when it holds one this build can't read, and
 /// [`JobsError::Storage`] for any `sqlx` failure. A refusal is decided before
@@ -238,7 +238,7 @@ pub async fn put_event(conn: &mut SqliteConnection, writer: Writer, subject: &st
 	if !writer.may_write(&event) {
 		return Err(JobsError::Invalid(vec![("source", "is said only of what the Jobs routine read in mail, by home")]));
 	}
-	if let Event::Answered { outcome_id, .. } = &event {
+	if let Event::Answered { outcome_id, .. } | Event::MessageRead { outcome_id, .. } = &event {
 		if !holds_outcome(conn, subject, outcome_id).await? {
 			return Err(JobsError::Invalid(vec![(
 				"outcomeId",
@@ -408,7 +408,7 @@ pub async fn holds(conn: &mut SqliteConnection, subject: &str, id: &str) -> Resu
 }
 
 /// Whether `subject`'s record holds an `outcome` event under `id`, or a
-/// `mail-waiting` one: what an answer may name (C1955).
+/// `mail-waiting` one: what an answer (C1955) or a message read may name.
 async fn holds_outcome(conn: &mut SqliteConnection, subject: &str, id: &str) -> Result<bool, sqlx::Error> {
 	sqlx::query_scalar!(
 		r#"SELECT EXISTS (SELECT 1 FROM jobs_event
@@ -693,6 +693,50 @@ mod tests {
 		assert!(matches!(mail, Err(JobsError::Invalid(_))), "home's mail pass never answers");
 		drop(conn);
 		assert_eq!(rows(&pool).await, 4);
+	}
+
+	/// paulgsc/some-ui#4715: a message the owner read names a request of their
+	/// own record, is the phone's alone to say, is kept beside an earlier one
+	/// and any answer, and no refusal repeats what it asks.
+	#[tokio::test]
+	async fn a_message_read_names_an_outcome_the_record_holds_and_is_never_said_again() {
+		let pool = pool().await;
+		let read = |id: &str, outcome: &str, asks: &str| json!({ "id": id, "at": "2026-12-09T10:00:00.000Z", "type": "message-read", "outcomeId": outcome, "asks": asks });
+		let refused = |result: Result<Change, JobsError>| match result {
+			Err(JobsError::Invalid(problems)) => {
+				assert!(!JobsError::Invalid(problems.clone()).to_string().contains("Quillon"));
+				problems.iter().any(|(field, _)| *field == "outcomeId")
+			}
+			_ => false,
+		};
+		let outcome = json!({ "id": "o1", "at": "2026-12-08T14:00:00Z", "type": "outcome", "fingerprint": "a|b|c", "event": "reply", "on": "2026-12-08", "note": "" });
+		put(&pool, B, &outcome).await.unwrap();
+		put(&pool, A, &taken("t1", "2026-10-18T22:10:00.000Z")).await.unwrap();
+		assert!(refused(put(&pool, A, &read("r1", "o1", "Quillon asks when")).await), "B's outcome is not A's");
+		assert!(refused(put(&pool, A, &read("r1", "t1", "Quillon asks when")).await), "a pick is no request");
+		put(&pool, A, &outcome).await.unwrap();
+		assert_eq!(put(&pool, A, &read("r1", "o1", "Quillon asks when")).await.unwrap(), Change::Added);
+		assert_eq!(put(&pool, A, &read("r1", "o1", "Quillon asks when")).await.unwrap(), Change::Unchanged);
+		let other = put(&pool, A, &read("r1", "o1", "Quillon asks where")).await.unwrap_err();
+		assert!(matches!(other, JobsError::Rewritten));
+		assert!(!other.to_string().contains("Quillon"));
+		assert_eq!(put(&pool, A, &read("r2", "o1", "And where?")).await.unwrap(), Change::Added);
+		let waiting = json!({
+			"id": "mail-3", "at": "2026-12-08T14:00:00Z", "type": "mail-waiting", "company": "Acme",
+			"event": "reply", "on": "2026-12-08", "note": "A reply by email that waits on you", "source": "mail"
+		});
+		let mut conn = pool.acquire().await.unwrap();
+		put_event(&mut conn, Writer::Mail, A, "mail-3", waiting.to_string().as_bytes(), NOW).await.unwrap();
+		let said = read("r3", "mail-3", "When?").to_string();
+		assert!(
+			matches!(put_event(&mut conn, Writer::Mail, A, "r3", said.as_bytes(), NOW).await, Err(JobsError::Invalid(_))),
+			"home's mail pass never says one"
+		);
+		assert_eq!(put_event(&mut conn, Writer::Phone, A, "r3", said.as_bytes(), NOW).await.unwrap().0, Change::Added);
+		let held = serde_json::to_value(record(&mut conn, A).await.unwrap()).unwrap();
+		assert!(held["events"].as_array().unwrap().contains(&read("r1", "o1", "Quillon asks when")));
+		let mail = super::from_mail(&mut conn, A).await.unwrap();
+		assert_eq!(mail.events.len(), 1, "it came from no mail");
 	}
 
 	/// Only home's mailbox poller writes an application read in mail, and it
