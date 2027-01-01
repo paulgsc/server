@@ -2843,6 +2843,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "job_patterns"
+version = "0.0.0"
+dependencies = [
+ "chrono",
+]
+
+[[package]]
 name = "jobs_repo"
 version = "0.0.0"
 dependencies = [
