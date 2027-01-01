@@ -946,7 +946,19 @@ nowhere is marked as such and belongs to review.
     ask and closes none, tells no phone anything, and is in no index and no
     count but that of all a record holds. It is recorded as it is kept, its
     application home or not, and the phone shows it on that application's own
-    page alone. Each outcome is recorded only against an application the record
+    page alone. And, only as `suggested` events, also `"source": "mail"`, each
+    job a board suggested to the owner by email, which they did not apply to
+    (paulgsc/some-ui#4721, call C3188; asked "Want me to let your online
+    mailbox carry the company, title, place, pay range, job board and email
+    date for each suggested job?", the owner answered "yes for the
+    questions"): put to the same folder as `some-ui.job-suggestion/1`,
+    `suggestion-<id>.json`, the job's company, title and place as the email
+    names them, its pay as sums and what they are for alone or `null`, the
+    board, and the day and instant the email was sent, with no link and no
+    other word of it. It is no application: no outcome matches it, it tells no
+    phone anything, and it is in no count but that of all a record holds. A
+    scout of its posting, which the owner pastes, names it by its id.
+    Each outcome is recorded only against an application the record
     holds (a `taken` event with its fingerprint, or an `applied` one,
     `jobs_repo::applied_to`), never matched to another (one
     whose application has not reached home yet is kept and waits for it,
@@ -977,7 +989,7 @@ nowhere is marked as such and belongs to review.
     already, sent back unchanged, is `unchanged`), and by the
     `mailbox` poller (`mailbox::pass`, its `keep_mail_read` and
     `record_waiting_outcomes`) for a mail application, outcome, waiting
-    reply, step settled, booking or application going on alone
+    reply, step settled, booking, application going on or suggested job alone
     (`jobs_repo::Writer`), readable only by its own subject (`GET /jobs`,
     and `GET /jobs?source=mail` for what mail said alone; an event this
     build of home can't read, as after a rollback, is left out of the answer,
@@ -1008,6 +1020,8 @@ nowhere is marked as such and belongs to review.
     `a_booking_is_the_mail_writers_alone`,
     `a_going_on_says_its_application_and_its_day_alone`,
     `a_going_on_is_the_mail_writers_alone_and_asks_nothing`,
+    `a_suggested_job_says_the_job_and_its_pay_alone`,
+    `a_suggested_job_is_the_mail_writers_alone_and_no_application`,
     `a_shares_untouched_days_are_kept_as_sent`,
     `handlers::jobs`'s `refusals_name_their_fields_and_records_stay_apart`
     and `the_phone_reads_what_home_recorded_from_mail_and_cannot_write_it`,
@@ -1155,7 +1169,9 @@ nowhere is marked as such and belongs to review.
     message was sent, and the appointment or that it is off;
     paulgsc/some-ui#4550); and that an application goes on,
     `some-ui.job-going-on/1` (the posting's fingerprint, and the day and
-    instant the message was sent; paulgsc/some-ui#4607);
+    instant the message was sent; paulgsc/some-ui#4607); and a job a board
+    suggested, `some-ui.job-suggestion/1` (its company, title, place, pay and
+    board, and the day and instant the email was sent; paulgsc/some-ui#4721);
     paulgsc/some-ui#3789, invariant 16),
     `mailbox::pass::READS`, and puts only to
     `decisions`, `scout`, `opened`, `transcript` (what home heard in a voice
@@ -1235,8 +1251,9 @@ nowhere is marked as such and belongs to review.
       `mailbox_item` and recorded (`ITEMS_PER_PASS` of them). A reply waiting
       on the owner is read the same way and recorded as a `mail-waiting`
       event at once, how a step settled as a `step-settled` event, what a
-      message says of an appointment as a `step-booking` event, and that an
-      application goes on as a `going-on` event. An outcome read
+      message says of an appointment as a `step-booking` event, that an
+      application goes on as a `going-on` event, and a job a board suggested
+      as a `suggested` event. An outcome read
       in mail is read the same way: it is recorded in `jobs_event` as an
       `outcome` event with `"source": "mail"` when the record holds its
       application. Otherwise it waits, kept, until an application read in
@@ -1349,7 +1366,8 @@ nowhere is marked as such and belongs to review.
       files only Drive held that the routine put back in `brief` once
       (`mailbox_item`; the mailbox's MB2 backfill, which it takes only under a
       name dated before 2026-11-04, paulgsc/some-ui#2393), and the outcomes and
-      applications the mail pass read (`mailbox_item`, folder `outcome`). The index is a view of those records, not a record
+      applications the mail pass read and the jobs a board suggested
+      (`mailbox_item`, folder `outcome`). The index is a view of those records, not a record
       (owner, 2026-10-31,
       https://github.com/paulgsc/server/issues/509#issuecomment-6547096403):
       no table here holds it, not `mailbox_outgoing`, `mailbox_handed` or
@@ -1373,7 +1391,9 @@ nowhere is marked as such and belongs to review.
       of it), each outcome recorded on the phone and the answer that stands
       for each next step; for good, the id of each outcome read from mail that
       was taken back; and how the scores did, as counts by track and tenth,
-      with no job named. No file's body beyond those fields, no note's words,
+      with no job named; and `suggestions` (paulgsc/some-ui#4721), for 30
+      days from its email, each suggested job no digest has settled: its id,
+      company, title, place, pay, board and day. No file's body beyond those fields, no note's words,
       no reason for a no, and nothing that is or
       points at audio; the mailbox refuses a body that carries audio or a
       Drive link. It is put only when something it counts has arrived, the

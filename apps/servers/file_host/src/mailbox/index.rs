@@ -116,6 +116,7 @@ pub mod phones;
 pub mod quickfire;
 pub mod reflections;
 pub mod rust;
+mod suggestions;
 
 pub(super) use call::put_call_index;
 pub(super) use interview::put_interview_index;
@@ -181,6 +182,11 @@ struct DigestQueue {
 struct Answered {
 	#[serde(rename = "scoutId")]
 	scout_id: String,
+	/// `agree` with no pick is a job worth applying to that found no free place.
+	#[serde(default)]
+	verdict: Option<String>,
+	#[serde(rename = "pickId", default)]
+	pick_id: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -433,6 +439,7 @@ struct JobsIndex<'a> {
 	notes: Vec<Note>,
 	picked: Vec<String>,
 	applications: applications::Applications,
+	suggestions: Vec<suggestions::Suggestion>,
 }
 
 /// `day` plus `days`, as `YYYY-MM-DD`; `None` for a day that does not read.
@@ -754,6 +761,7 @@ fn computed_index(inputs: &JobsInputs, day: &str, as_of: Option<&str>) -> (Vec<u
 		scouts,
 		transcripts: inputs.transcripts.clone(),
 		mail: inputs.mail.clone(),
+		suggestions: inputs.suggestions.clone(),
 		deleted: inputs.deleted.clone(),
 		..JobsInputs::default()
 	};
@@ -781,6 +789,7 @@ fn computed_index(inputs: &JobsInputs, day: &str, as_of: Option<&str>) -> (Vec<u
 		notes: waiting_notes(&read, &inputs.transcripts, &inputs.deleted),
 		picked: picked_of(&read),
 		applications: applications::applications_of(inputs, day),
+		suggestions: suggestions::unsettled(&inputs.suggestions, &digests, day),
 	};
 	let mut body = Vec::new();
 	// Writing these structs to a `Vec` cannot fail: every key is a string.
@@ -1490,6 +1499,27 @@ mod tests {
 		);
 	}
 
+	/// paulgsc/some-ui#4721: the jobs boards suggested reach it, but for those a
+	/// digest has settled.
+	#[test]
+	fn suggestions_are_those_no_digest_has_settled() {
+		let (name, mut body) = sample();
+		body["scouts"] = json!([{ "scoutId": "mail-1", "verdict": "disagree", "note": "No.", "pickId": null }]);
+		let mut held_inputs = inputs(&[(name, body)], &[]);
+		held_inputs.suggestions = ["mail-1", "mail-2"]
+			.map(|id| {
+				let file = json!({
+					"schema": "some-ui.job-suggestion/1", "id": id, "company": "Quill Harbor", "title": "Platform Engineer",
+					"location": "Oakland, CA", "pay": null, "board": "indeed", "on": "2026-10-17", "sent": "2026-10-17T18:22:10Z"
+				});
+				held(&(String::from("suggestion-") + id + ".json"), &file)
+			})
+			.to_vec();
+		let value = index(&held_inputs, "2026-10-19");
+		let listed: Vec<&Value> = value["suggestions"].as_array().unwrap().iter().map(|job| &job["id"]).collect();
+		assert_eq!(listed, ["mail-2"]);
+	}
+
 	#[test]
 	fn an_empty_home_has_an_empty_index() {
 		let value: Value = serde_json::from_slice(&jobs_index(&JobsInputs::default(), "2026-10-31", None)).unwrap();
@@ -1502,7 +1532,8 @@ mod tests {
 				"new": { "decisions": [], "scout": [] }, "notes": [], "picked": [],
 				"applications": {
 					"since": "2026-06-03", "unread": [], "picks": [], "outcomes": [], "answers": [], "takenBack": [], "calibration": []
-				}
+				},
+				"suggestions": []
 			})
 		);
 	}

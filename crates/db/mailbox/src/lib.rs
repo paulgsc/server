@@ -1566,6 +1566,12 @@ pub const BOOKING_SCHEMA: &str = "some-ui.job-booking/1";
 /// application as one does.
 pub const GOING_ON_SCHEMA: &str = "some-ui.job-going-on/1";
 
+/// The schema of a job a board suggested by email, not applied to.
+///
+/// Put to the same folder by the mail pass (paulgsc/some-ui#4721), one a job,
+/// recorded as it is kept, and never waits: never an outcome.
+pub const SUGGESTION_SCHEMA: &str = "some-ui.job-suggestion/1";
+
 /// The oldest `limit` held outcomes the mailbox poller can record now, of
 /// every posting, or of the one `fingerprint` names.
 ///
@@ -1619,8 +1625,8 @@ pub async fn waiting_outcomes(conn: &mut SqliteConnection, subject: &str, finger
 ///
 /// Those it holds in `outcome` that the Jobs record holds no event under the
 /// id of, whether waiting on their application or on a pass to record them.
-/// An application, a waiting reply, a step settled, a booking or news that an
-/// application goes on is never one: each is recorded as it is kept, or kept
+/// An application, a waiting reply, a step settled, a booking, news that an
+/// application goes on or a job a board suggested is never one: each is recorded as it is kept, or kept
 /// and never recorded.
 ///
 /// # Errors
@@ -1639,6 +1645,8 @@ pub async fn outcomes_unrecorded(conn: &mut SqliteConnection, subject: &str) -> 
 		       THEN json_extract(CAST(mailbox_item.body AS TEXT), '$.schema') END) IS NOT ?5
 		     AND (CASE WHEN json_valid(CAST(mailbox_item.body AS TEXT))
 		       THEN json_extract(CAST(mailbox_item.body AS TEXT), '$.schema') END) IS NOT ?6
+		     AND (CASE WHEN json_valid(CAST(mailbox_item.body AS TEXT))
+		       THEN json_extract(CAST(mailbox_item.body AS TEXT), '$.schema') END) IS NOT ?7
 		     AND NOT EXISTS (SELECT 1 FROM jobs_event
 		       WHERE jobs_event.subject_id = ?1
 		         AND jobs_event.event_id = CASE WHEN json_valid(CAST(mailbox_item.body AS TEXT))
@@ -1648,7 +1656,8 @@ pub async fn outcomes_unrecorded(conn: &mut SqliteConnection, subject: &str) -> 
 		WAITING_SCHEMA,
 		STEP_SCHEMA,
 		BOOKING_SCHEMA,
-		GOING_ON_SCHEMA
+		GOING_ON_SCHEMA,
+		SUGGESTION_SCHEMA
 	)
 	.fetch_one(&mut *conn)
 	.await?;
@@ -2184,6 +2193,9 @@ pub struct JobsInputs {
 	/// Every outcome and application the mail pass read that home kept from
 	/// `outcome` (`outcome-*.json`, `applied-*.json`).
 	pub mail: Vec<HeldFile>,
+	/// Every job a board suggested by email that home kept from `outcome`
+	/// (`suggestion-*.json`, paulgsc/some-ui#4721).
+	pub suggestions: Vec<HeldFile>,
 	/// Every Jobs voice note the owner deleted, by its id: a transcript not
 	/// filed before that never will be (paulgsc/server#1702).
 	pub deleted: Vec<String>,
@@ -2201,6 +2213,7 @@ pub async fn jobs_inputs(conn: &mut SqliteConnection, subject: &str) -> Result<J
 	let backfill_scouts = kept_items(conn, subject, "brief", "scouts-").await?;
 	let mut mail = kept_items(conn, subject, "outcome", "applied-").await?;
 	mail.extend(kept_items(conn, subject, "outcome", "outcome-").await?);
+	let suggestions = kept_items(conn, subject, "outcome", "suggestion-").await?;
 	let decisions = taken_files(conn, subject, "decisions").await?;
 	let scouts = taken_files(conn, subject, "scout").await?;
 	// `CROSS JOIN` holds SQLite to reading the transcripts first, then each
@@ -2243,6 +2256,7 @@ pub async fn jobs_inputs(conn: &mut SqliteConnection, subject: &str) -> Result<J
 		backfill_decisions,
 		backfill_scouts,
 		mail,
+		suggestions,
 		deleted,
 	})
 }
@@ -2304,7 +2318,7 @@ pub async fn jobs_as_of(conn: &mut SqliteConnection, subject: &str) -> Result<Op
 		       AND (substr(name, 1, 7) = 'digest-' OR substr(name, 1, 10) = 'decisions-' OR substr(name, 1, 7) = 'scouts-')
 		     UNION ALL
 		     SELECT pulled_at AS at FROM mailbox_item WHERE subject_id = ?1 AND folder = 'outcome'
-		       AND (substr(name, 1, 8) = 'outcome-' OR substr(name, 1, 8) = 'applied-')
+		       AND (substr(name, 1, 8) = 'outcome-' OR substr(name, 1, 8) = 'applied-' OR substr(name, 1, 11) = 'suggestion-')
 		     UNION ALL
 		     SELECT handed_at AS at FROM mailbox_handed
 		     WHERE subject_id = ?1 AND folder IN ('decisions', 'scout') AND answer IN ('added', 'unchanged')

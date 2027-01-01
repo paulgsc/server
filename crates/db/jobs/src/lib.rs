@@ -32,8 +32,9 @@
 //!   came of one, as an `outcome` event, a reply that waits on the owner
 //!   but matches no application, as a `mail-waiting` event, how a next
 //!   step the owner left owed settled, as a `step-settled` event, what a
-//!   message says of an appointment, as a `step-booking` event, and that an
-//!   application goes on, as a `going-on` event
+//!   message says of an appointment, as a `step-booking` event, that an
+//!   application goes on, as a `going-on` event, and a job a board suggested,
+//!   as a `suggested` event
 //!   (docs/identity.md invariant 16, paulgsc/some-ui#3789). A `git grep -n put_event -- '*.rs'` shows no
 //!   other writer.
 
@@ -173,7 +174,8 @@ pub enum Writer {
 	/// `outcome`, a reply that waits on the owner and matches no application
 	/// (`mail-waiting`), how a next step the owner left owed settled
 	/// (`step-settled`), what a message says of an appointment
-	/// (`step-booking`), or that an application goes on (`going-on`), each read in their mail by their Jobs routine,
+	/// (`step-booking`), that an application goes on (`going-on`), or a job a
+	/// board suggested (`suggested`), each read in their mail by their Jobs routine,
 	/// saying so, and nothing else (docs/identity.md invariant 16).
 	Mail,
 }
@@ -190,6 +192,7 @@ impl Writer {
 					| Event::StepSettled { .. }
 					| Event::StepBooking { .. }
 					| Event::GoingOn { .. }
+					| Event::Suggested { .. }
 			),
 			Self::Mail => matches!(
 				event,
@@ -199,6 +202,7 @@ impl Writer {
 					| Event::StepSettled { source: Source::Mail, .. }
 					| Event::StepBooking { source: Source::Mail, .. }
 					| Event::GoingOn { source: Source::Mail, .. }
+					| Event::Suggested { source: Source::Mail, .. }
 			),
 		}
 	}
@@ -279,8 +283,8 @@ pub async fn record(conn: &mut SqliteConnection, subject: &str) -> Result<Record
 /// `subject`'s events from mail, in the order [`record`] serves them.
 ///
 /// Those with `"source": "mail"` (the applications, the outcomes, the
-/// replies waiting on the owner, the steps settled, the bookings and the
-/// applications going on the Jobs routine read in mail), which `file_host`'s
+/// replies waiting on the owner, the steps settled, the bookings, the
+/// applications going on and the jobs suggested the Jobs routine read in mail), which `file_host`'s
 /// mailbox poller alone writes: the part of the record the phone did not
 /// write, so a phone that holds the rest reads only these
 /// (`GET /jobs?source=mail`, paulgsc/some-ui#3789).
@@ -818,6 +822,28 @@ mod tests {
 		assert_eq!(put_event(&mut conn, Writer::Mail, A, "mail-7", body.as_bytes(), NOW).await.unwrap().0, Change::Added);
 		assert_eq!(put_event(&mut conn, Writer::Phone, A, "mail-7", body.as_bytes(), NOW).await.unwrap().0, Change::Unchanged);
 		let answer = json!({ "id": "a1", "at": "2027-01-21T10:00:00.000Z", "type": "answered", "outcomeId": "mail-7", "answer": "done" }).to_string();
+		let answered = put_event(&mut conn, Writer::Phone, A, "a1", answer.as_bytes(), NOW).await;
+		assert!(matches!(answered, Err(JobsError::Invalid(problems)) if problems.iter().any(|(field, _)| *field == "outcomeId")));
+		assert!(!super::applied_to(&mut conn, A, "acme|analyst|remote").await.unwrap());
+		assert_eq!(super::from_mail(&mut conn, A).await.unwrap().events.len(), 1);
+	}
+
+	/// paulgsc/some-ui#4721: a job a board suggested is the mail writer's
+	/// alone, no reply an answer may name, and no application.
+	#[tokio::test]
+	async fn a_suggested_job_is_the_mail_writers_alone_and_no_application() {
+		let pool = pool().await;
+		let body = json!({
+			"id": "mail-8", "at": "2026-12-07T18:22:10Z", "type": "suggested", "company": "Acme", "title": "Analyst",
+			"location": "Remote", "pay": "$60/hr", "board": "indeed", "on": "2026-12-07", "source": "mail"
+		})
+		.to_string();
+		let mut conn = pool.acquire().await.unwrap();
+		let phone = put_event(&mut conn, Writer::Phone, A, "mail-8", body.as_bytes(), NOW).await;
+		assert!(matches!(phone, Err(JobsError::Invalid(problems)) if problems.iter().any(|(field, _)| *field == "source")));
+		assert_eq!(put_event(&mut conn, Writer::Mail, A, "mail-8", body.as_bytes(), NOW).await.unwrap().0, Change::Added);
+		assert_eq!(put_event(&mut conn, Writer::Phone, A, "mail-8", body.as_bytes(), NOW).await.unwrap().0, Change::Unchanged);
+		let answer = json!({ "id": "a1", "at": "2026-12-08T10:00:00.000Z", "type": "answered", "outcomeId": "mail-8", "answer": "done" }).to_string();
 		let answered = put_event(&mut conn, Writer::Phone, A, "a1", answer.as_bytes(), NOW).await;
 		assert!(matches!(answered, Err(JobsError::Invalid(problems)) if problems.iter().any(|(field, _)| *field == "outcomeId")));
 		assert!(!super::applied_to(&mut conn, A, "acme|analyst|remote").await.unwrap());
