@@ -16,9 +16,8 @@
 //!
 //! **One other writer.** [`put_event`] and a batch's events
 //! (`handlers::sync`) are the phone's callers of `jobs_repo::put_event`; the
-//! only other is the `mailbox` poller, for an application, an outcome or a
-//! reply waiting on the owner that their Jobs routine read in their mail,
-//! and nothing else
+//! only other is the `mailbox` poller, for what their Jobs routine read in
+//! their mail (`jobs_repo`'s own doc lists each), and nothing else
 //! (`mailbox::pass`, docs/identity.md invariant 16).
 //!
 //! **Digests come from the mailbox copy.** [`get_digests`] serves the daily

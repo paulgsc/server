@@ -946,7 +946,16 @@ nowhere is marked as such and belongs to review.
     ask and closes none, tells no phone anything, and is in no index and no
     count but that of all a record holds. It is recorded as it is kept, its
     application home or not, and the phone shows it on that application's own
-    page alone. Each outcome is recorded only against an application the record
+    page alone. And, only as `mail-ties` events, also `"source": "mail"`, what
+    ties one job email to others (paulgsc/some-ui#4720, call C3178): put to the
+    same folder as `some-ui.job-ties/1`, `ties-<message id>.json`, holding the day
+    and instant the message was sent, the job it names, a code of its thread,
+    its meeting, its scheduling link, its posting and its sender's domain, and
+    whether that domain reads like the company's name. A code is the first 16
+    digits of a hash and is no secret: who suspects one exact link or domain can
+    confirm it. Of the email it holds the job's name alone. It is no outcome: it
+    opens no ask and closes none, tells no phone anything, and is in no index
+    and no count but that of all a record holds. Each outcome is recorded only against an application the record
     holds (a `taken` event with its fingerprint, or an `applied` one,
     `jobs_repo::applied_to`), never matched to another (one
     whose application has not reached home yet is kept and waits for it,
@@ -977,7 +986,8 @@ nowhere is marked as such and belongs to review.
     already, sent back unchanged, is `unchanged`), and by the
     `mailbox` poller (`mailbox::pass`, its `keep_mail_read` and
     `record_waiting_outcomes`) for a mail application, outcome, waiting
-    reply, step settled, booking or application going on alone
+    reply, step settled, booking, application going on or what ties an email
+    to others alone
     (`jobs_repo::Writer`), readable only by its own subject (`GET /jobs`,
     and `GET /jobs?source=mail` for what mail said alone; an event this
     build of home can't read, as after a rollback, is left out of the answer,
@@ -1008,6 +1018,8 @@ nowhere is marked as such and belongs to review.
     `a_booking_is_the_mail_writers_alone`,
     `a_going_on_says_its_application_and_its_day_alone`,
     `a_going_on_is_the_mail_writers_alone_and_asks_nothing`,
+    `what_ties_an_email_is_its_job_and_codes_alone`,
+    `what_ties_an_email_is_the_mail_writers_alone_and_asks_nothing`,
     `a_shares_untouched_days_are_kept_as_sent`,
     `handlers::jobs`'s `refusals_name_their_fields_and_records_stay_apart`
     and `the_phone_reads_what_home_recorded_from_mail_and_cannot_write_it`,
@@ -1019,6 +1031,8 @@ nowhere is marked as such and belongs to review.
     `news_under_a_waiting_outcomes_id_leaves_the_outcome_waiting`,
     `news_that_does_not_read_is_refused_whole`,
     `an_ask_read_after_the_news_is_recorded_under_an_id_of_its_own_alone`,
+    `the_shared_sample_of_ties_is_recorded_beside_its_message`,
+    `ties_that_do_not_read_are_refused_whole`,
     `an_outcome_that_does_not_read_is_refused_and_one_with_no_application_waits_for_it`,
     `waiting_outcomes_are_recorded_a_batch_a_pass`,
     `the_sweep_skips_a_held_outcome_it_no_longer_takes`,
@@ -1155,7 +1169,9 @@ nowhere is marked as such and belongs to review.
     message was sent, and the appointment or that it is off;
     paulgsc/some-ui#4550); and that an application goes on,
     `some-ui.job-going-on/1` (the posting's fingerprint, and the day and
-    instant the message was sent; paulgsc/some-ui#4607);
+    instant the message was sent; paulgsc/some-ui#4607); and what ties an
+    email to others, `some-ui.job-ties/1` (the day and instant it was sent, the
+    job it names, and codes; paulgsc/some-ui#4720);
     paulgsc/some-ui#3789, invariant 16),
     `mailbox::pass::READS`, and puts only to
     `decisions`, `scout`, `opened`, `transcript` (what home heard in a voice
@@ -1235,8 +1251,9 @@ nowhere is marked as such and belongs to review.
       `mailbox_item` and recorded (`ITEMS_PER_PASS` of them). A reply waiting
       on the owner is read the same way and recorded as a `mail-waiting`
       event at once, how a step settled as a `step-settled` event, what a
-      message says of an appointment as a `step-booking` event, and that an
-      application goes on as a `going-on` event. An outcome read
+      message says of an appointment as a `step-booking` event, that an
+      application goes on as a `going-on` event, and what ties an email to
+      others as a `mail-ties` event. An outcome read
       in mail is read the same way: it is recorded in `jobs_event` as an
       `outcome` event with `"source": "mail"` when the record holds its
       application. Otherwise it waits, kept, until an application read in

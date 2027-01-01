@@ -70,10 +70,12 @@ pub enum Folder {
 	/// (`some-ui.job-waiting/1`), how a next step the owner left owed
 	/// settled, `step-<outcomeId>.json` (`some-ui.job-step/1`), what a
 	/// message says of an appointment, `booking-<outcomeId>-<message>.json`
-	/// (`some-ui.job-booking/1`), and that an application goes on,
-	/// `going-on-<id>.json` (`some-ui.job-going-on/1`). Read by `file_host`,
+	/// (`some-ui.job-booking/1`), that an application goes on,
+	/// `going-on-<id>.json` (`some-ui.job-going-on/1`), and what ties an email
+	/// to others, `ties-<message>.json` (`some-ui.job-ties/1`). Read by `file_host`,
 	/// which records each as the Jobs record's `applied`, `outcome`,
-	/// `mail-waiting`, `step-settled`, `step-booking` or `going-on` event.
+	/// `mail-waiting`, `step-settled`, `step-booking`, `going-on` or
+	/// `mail-ties` event.
 	/// Named for the outcomes it held first.
 	Outcome,
 	/// Which choice of a Quickfire set's cards is right (paulgsc/some-ui#4472),

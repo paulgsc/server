@@ -189,6 +189,44 @@ pub enum Settled {
 	Lapsed,
 }
 
+/// What two emails may share that says they go together
+/// (`some-ui.job-ties/1`, paulgsc/some-ui#4720).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum TieKind {
+	Thread,
+	Meeting,
+	/// A scheduling link.
+	Link,
+	Posting,
+}
+
+/// One of them, as its code.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Tie {
+	pub is: TieKind,
+	pub code: String,
+}
+
+/// The domain an email came from, as its code.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct TieSender {
+	pub site: String,
+	/// Whether the domain reads like the company's name.
+	pub is_like_name: bool,
+}
+
+/// A field that is always said, `null` when there is none: left out, the
+/// whole does not read.
+///
+/// # Errors
+/// Whatever `T` refuses.
+pub fn said<'de, D: Deserializer<'de>, T: Deserialize<'de>>(deserializer: D) -> Result<Option<T>, D::Error> {
+	Option::deserialize(deserializer)
+}
+
 /// What one message says of an appointment an ask led to
 /// (`some-ui.job-booking/1`, paulgsc/some-ui#4550).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -509,6 +547,27 @@ pub enum Event {
 		on: String,
 		source: Source,
 	},
+	/// What ties one job email to others, as the Jobs routine read it
+	/// (paulgsc/some-ui#4720): the job it names, and a code of each thing two
+	/// emails may share, so the phone can tell which are one company's. No
+	/// outcome, and nothing waits on it, answers it or counts it. Of the
+	/// email it holds the job's name alone. Only `file_host`'s mailbox poller
+	/// writes one.
+	MailTies {
+		id: String,
+		at: String,
+		on: String,
+		/// The job the email names; always said, `null` with none.
+		#[serde(deserialize_with = "said")]
+		role: Option<String>,
+		/// How each value was cleaned before its code was made.
+		cleaned: u32,
+		/// The sender's domain; always said, `null` when it is no company's own.
+		#[serde(deserialize_with = "said")]
+		sender: Option<TieSender>,
+		ties: Vec<Tie>,
+		source: Source,
+	},
 	/// An outcome I said and take back, named by the phone's id for it: it
 	/// was a mistake, or it no longer stands. The outcome stays in the record.
 	#[serde(rename_all = "camelCase")]
@@ -601,6 +660,7 @@ impl Event {
 			| Self::StepSettled { id, .. }
 			| Self::StepBooking { id, .. }
 			| Self::GoingOn { id, .. }
+			| Self::MailTies { id, .. }
 			| Self::OutcomeWithdrawn { id, .. }
 			| Self::Answered { id, .. }
 			| Self::Disagree { id, .. }
@@ -628,6 +688,7 @@ impl Event {
 			| Self::StepSettled { at, .. }
 			| Self::StepBooking { at, .. }
 			| Self::GoingOn { at, .. }
+			| Self::MailTies { at, .. }
 			| Self::OutcomeWithdrawn { at, .. }
 			| Self::Answered { at, .. }
 			| Self::Disagree { at, .. }
@@ -798,7 +859,8 @@ fn untouched_ok(problems: &mut Vec<Problem>, kind: ShareKind, days: &[String]) {
 
 /// Problems with what the Jobs routine read in mail and the record names by
 /// itself: an application, a reply waiting on the owner, how a step it asked
-/// settled, what it says of an appointment, or that an application goes on.
+/// settled, what it says of an appointment, that an application goes on, or
+/// what ties an email to others.
 fn mail_read_ok(problems: &mut Vec<Problem>, event: &Event) {
 	match event {
 		Event::Applied {
@@ -835,6 +897,18 @@ fn mail_read_ok(problems: &mut Vec<Problem>, event: &Event) {
 		Event::GoingOn { fingerprint, on, .. } => {
 			fingerprint_ok(problems, fingerprint);
 			on_ok(problems, on);
+		}
+		Event::MailTies {
+			id,
+			on,
+			role,
+			cleaned,
+			sender,
+			ties,
+			..
+		} => {
+			on_ok(problems, on);
+			mail_ties_ok(problems, id, role.as_deref(), *cleaned, sender.as_ref(), ties);
 		}
 		_ => {}
 	}
@@ -899,6 +973,40 @@ fn step_booking_ok(problems: &mut Vec<Problem>, id: &str, at: &str, outcome_id: 
 	}
 }
 
+/// The most ties one email gives (`MAX_TIES` in `@some-ui/job-desk`).
+const MAX_TIES: usize = 12;
+
+/// Whether `code` is the first 16 lower-case hex digits of a hash.
+fn is_code(code: &str) -> bool {
+	code.len() == 16 && is_hex(code)
+}
+
+/// Whether `text` is lower-case hex digits alone.
+fn is_hex(text: &str) -> bool {
+	text.bytes().all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
+}
+
+/// Problems with what ties an email to others: its id, which is `ties-` and
+/// the Gmail message's, the job it names, and each code (`JobTiesSchema`,
+/// exactly).
+fn mail_ties_ok(problems: &mut Vec<Problem>, id: &str, role: Option<&str>, cleaned: u32, sender: Option<&TieSender>, ties: &[Tie]) {
+	if !id.strip_prefix("ties-").is_some_and(|message| (1..=32).contains(&message.len()) && is_hex(message)) {
+		problems.push(("id", "must be ties- and the Gmail message's id"));
+	}
+	if let Some(role) = role {
+		posting_part_ok(problems, "role", role);
+	}
+	if cleaned != 1 {
+		problems.push(("cleaned", "must be 1, the one way home knows"));
+	}
+	if sender.is_some_and(|sender| !is_code(&sender.site)) {
+		problems.push(("sender", "must be its domain's code"));
+	}
+	if ties.len() > MAX_TIES || !ties.iter().all(|tie| is_code(&tie.code)) {
+		problems.push(("ties", "must be at most 12, each a kind and its code"));
+	}
+}
+
 /// Problems with an application read in mail: its fingerprint, which must
 /// be its company's, title's and place's, each of those, its day and its
 /// note.
@@ -920,7 +1028,7 @@ fn on_ok(problems: &mut Vec<Problem>, on: &str) {
 	}
 }
 
-/// A company, title or place as the mail pass read it: 1 to 200
+/// A company, title, place or role as the mail pass read it: 1 to 200
 /// characters, as written, with no control character (U+0000 to U+001F,
 /// U+007F to U+009F) and no white space at either end (Unicode
 /// `White_Space`, as `str::trim` knows it: U+FEFF is not one). Refused, never
@@ -1103,7 +1211,9 @@ fn payload(event: &Event, problems: &mut Vec<Problem>) {
 			on_ok(problems, on);
 			note_ok(problems, "note", note);
 		}
-		Event::Applied { .. } | Event::MailWaiting { .. } | Event::StepSettled { .. } | Event::StepBooking { .. } | Event::GoingOn { .. } => mail_read_ok(problems, event),
+		Event::Applied { .. } | Event::MailWaiting { .. } | Event::StepSettled { .. } | Event::StepBooking { .. } | Event::GoingOn { .. } | Event::MailTies { .. } => {
+			mail_read_ok(problems, event);
+		}
 		Event::OutcomeWithdrawn { outcome_id, .. } => {
 			if !is_event_id(outcome_id) {
 				problems.push(("outcomeId", "must be the phone's id for an outcome"));
@@ -1666,6 +1776,57 @@ mod tests {
 			let mut off = settled(json!({ "settled": "lapsed" }));
 			off[key] = value;
 			assert_eq!(fields("step-mail-1", &off), ["body"], "{key}");
+		}
+	}
+
+	/// paulgsc/some-ui#4720: what ties an email to others reads and writes
+	/// back as it came, and holds the job it names, codes, and nothing more.
+	#[test]
+	fn what_ties_an_email_is_its_job_and_codes_alone() {
+		let event = json!({
+			"id": "ties-18f3a", "at": "2027-01-20T18:04:11Z", "type": "mail-ties", "on": "2027-01-20",
+			"role": "Analyst", "cleaned": 1, "sender": { "site": "4f2a9c01d7be3386", "isLikeName": true },
+			"ties": [{ "is": "thread", "code": "0b7d52e19ac4f863" }], "source": "mail"
+		});
+		let read = parse_event("ties-18f3a", event.to_string().as_bytes()).unwrap();
+		assert!(matches!(read, Event::MailTies { .. }));
+		assert_eq!(serde_json::to_value(&read).unwrap(), event);
+		for (key, value) in [("role", Value::Null), ("sender", Value::Null), ("ties", json!([]))] {
+			let mut less = event.clone();
+			less[key] = value;
+			let read = parse_event("ties-18f3a", less.to_string().as_bytes()).unwrap();
+			assert_eq!(serde_json::to_value(&read).unwrap(), less, "{key}");
+		}
+		let thirteen = vec![json!({ "is": "link", "code": "0b7d52e19ac4f863" }); 13];
+		for (key, value, field) in [
+			("on", json!("2027-02-30"), "on"),
+			("role", json!("Data\nAnalyst"), "role"),
+			("cleaned", json!(2), "cleaned"),
+			("sender", json!({ "site": "acme.example", "isLikeName": true }), "sender"),
+			("sender", json!({ "site": "4f2a9c01d7be3386" }), "body"),
+			("sender", json!({ "site": "4f2a9c01d7be3386", "isLikeName": true, "from": "sam@acme.example" }), "body"),
+			("ties", json!([{ "is": "link", "code": "https://cal.example/sam" }]), "ties"),
+			("ties", json!([{ "is": "link", "code": "4F2A9C01D7BE3386" }]), "ties"),
+			("ties", json!([{ "is": "subject", "code": "0b7d52e19ac4f863" }]), "body"),
+			("ties", json!([{ "is": "link", "code": "0b7d52e19ac4f863", "url": "x.example" }]), "body"),
+			("ties", json!(thirteen), "ties"),
+			("company", json!("Acme"), "body"),
+			("outcome", json!("rejected"), "body"),
+			("source", Value::Null, "body"),
+		] {
+			let mut off = event.clone();
+			off[key] = value;
+			assert_eq!(fields("ties-18f3a", &off), [field], "{key}: {}", off[key]);
+		}
+		for key in ["on", "role", "cleaned", "sender", "ties", "source"] {
+			let mut off = event.clone();
+			off.as_object_mut().unwrap().remove(key).unwrap();
+			assert_eq!(fields("ties-18f3a", &off), ["body"], "without {key}");
+		}
+		for id in ["ties-", "ties-18F3", "ties-18f3-a2", "mail-18f3", "ties-111111111111111111111111111111111"] {
+			let mut off = event.clone();
+			off["id"] = json!(id);
+			assert_eq!(fields(id, &off), ["id"], "{id}");
 		}
 	}
 
