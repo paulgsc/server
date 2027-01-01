@@ -706,7 +706,9 @@ pub const REFUSED_TRIES: i64 = 7;
 /// hands no refused file again. A file with words said in Self or Clock is not
 /// due while the owner's last word isn't that they are about the app, nor is
 /// one with what was said in a note the owner let go of or deleted since
-/// (`voice_repo::spoken::stays_home`).
+/// (`voice_repo::spoken::stays_home`). Of a note's files in `spoken` only the
+/// newest is ever due ([`spoken_replaced`]): an older one could reach the
+/// mailbox after the one that takes its words back.
 ///
 /// # Errors
 /// Any `sqlx` failure.
@@ -741,6 +743,11 @@ pub async fn pending_outgoing(conn: &mut SqliteConnection, subject: &str, refuse
 		       AND (SELECT said.about FROM voice_note_about AS said
 		            WHERE said.subject_id = ?1 AND said.note_id = json_extract(CAST(body AS TEXT), '$.note')
 		            ORDER BY said.said_at DESC, said.seq DESC LIMIT 1) IS NOT 'app')))
+		     -- As spoken_replaced has it, which the pass asks again before each put.
+		     AND NOT (folder = 'spoken' AND json_valid(CAST(body AS TEXT))
+		       AND name <> COALESCE('spoken-' || json_extract(CAST(body AS TEXT), '$.note') || '-'
+		         || (SELECT MAX(made.n) FROM mailbox_spoken AS made
+		             WHERE made.subject_id = ?1 AND made.note_id = json_extract(CAST(body AS TEXT), '$.note')) || '.json', name))
 		   ORDER BY answers > 0, filed_at, filed_row
 		   LIMIT ?4"#,
 		subject,
@@ -1093,11 +1100,19 @@ pub async fn unfiled_transcripts(conn: &mut SqliteConnection, subject: &str, lim
 		            WHERE filed.subject_id = heard.subject_id AND filed.note_id = heard.note_id AND filed.model = heard.model
 		          ))
 		          -- Filed, and the owner has said since what it is about: its newest
-		          -- transcript filed goes again, under the note's next number.
+		          -- transcript filed goes again, under the note's next number, unless
+		          -- words heard since wait to be filed: those go with it instead.
 		          OR (note.of_kind = 'soundbite'
 		              AND heard.model = (SELECT newest.model FROM mailbox_transcript AS newest
 		                             WHERE newest.subject_id = heard.subject_id AND newest.note_id = heard.note_id
 		                             ORDER BY newest.n DESC LIMIT 1)
+		              AND NOT EXISTS (
+		                SELECT 1 FROM voice_transcript AS fresh
+		                WHERE fresh.subject_id = heard.subject_id AND fresh.note_id = heard.note_id
+		                  AND fresh.outcome = 'heard' AND trim(fresh.text, char(9, 10, 11, 12, 13, 32, 133, 160, 5760, 8192, 8193, 8194, 8195, 8196, 8197, 8198, 8199, 8200, 8201, 8202, 8232, 8233, 8239, 8287, 12288)) <> ''
+		                  AND NOT EXISTS (SELECT 1 FROM voice_note_superseded sup WHERE sup.subject_id = fresh.subject_id AND sup.note_id = fresh.note_id AND sup.model = fresh.model)
+		                  AND NOT EXISTS (SELECT 1 FROM mailbox_transcript AS filed
+		                                  WHERE filed.subject_id = fresh.subject_id AND filed.note_id = fresh.note_id AND filed.model = fresh.model))
 		              AND (SELECT last.about FROM voice_note_about AS last
 		                   WHERE last.subject_id = heard.subject_id AND last.note_id = heard.note_id
 		                   ORDER BY last.said_at DESC, last.seq DESC LIMIT 1)
@@ -1334,32 +1349,44 @@ pub async fn spoken_to_take_back(conn: &mut SqliteConnection, subject: &str, lim
 	)
 }
 
-/// The newest file of `subject`'s note `note_id` in `spoken`, where it holds
-/// the note's words.
+/// Whether a newer file of `subject`'s note `note_id` was made in `spoken`
+/// than the one named `name`, which then never goes.
 ///
 /// # Errors
 /// Any `sqlx` failure.
-pub async fn newest_spoken_words(conn: &mut SqliteConnection, subject: &str, note_id: &str) -> Result<Option<Vec<u8>>, MailboxError> {
-	let newest = sqlx::query!(
-		r#"SELECT n AS "n!: i64", worded AS "worded!: bool" FROM mailbox_spoken WHERE subject_id = ?1 AND note_id = ?2 ORDER BY n DESC LIMIT 1"#,
+pub async fn spoken_replaced(conn: &mut SqliteConnection, subject: &str, note_id: &str, name: &str) -> Result<bool, MailboxError> {
+	let newest = sqlx::query_scalar!(r#"SELECT MAX(n) AS "n?: i64" FROM mailbox_spoken WHERE subject_id = ?1 AND note_id = ?2"#, subject, note_id)
+		.fetch_one(&mut *conn)
+		.await?;
+	Ok(newest.is_some_and(|n| transcript_name(SPOKEN, note_id, n) != name))
+}
+
+/// The newest file of `subject`'s note `note_id` in `spoken` that holds the
+/// note's words, and whether it is the note's newest file of all.
+///
+/// # Errors
+/// Any `sqlx` failure.
+pub async fn last_spoken_words(conn: &mut SqliteConnection, subject: &str, note_id: &str) -> Result<Option<(Vec<u8>, bool)>, MailboxError> {
+	let last = sqlx::query!(
+		r#"SELECT n AS "n!: i64", n = (SELECT MAX(n) FROM mailbox_spoken WHERE subject_id = ?1 AND note_id = ?2) AS "newest!: bool"
+		   FROM mailbox_spoken WHERE subject_id = ?1 AND note_id = ?2 AND worded = 1 ORDER BY n DESC LIMIT 1"#,
 		subject,
 		note_id
 	)
 	.fetch_optional(&mut *conn)
 	.await?;
-	let Some(newest) = newest.filter(|newest| newest.worded) else {
+	let Some(last) = last else {
 		return Ok(None);
 	};
-	let name = transcript_name(SPOKEN, note_id, newest.n);
-	Ok(
-		sqlx::query_scalar!(
-			r#"SELECT body AS "body!: Vec<u8>" FROM mailbox_outgoing WHERE subject_id = ?1 AND folder = 'spoken' AND name = ?2"#,
-			subject,
-			name
-		)
-		.fetch_optional(&mut *conn)
-		.await?,
+	let name = transcript_name(SPOKEN, note_id, last.n);
+	let body = sqlx::query_scalar!(
+		r#"SELECT body AS "body!: Vec<u8>" FROM mailbox_outgoing WHERE subject_id = ?1 AND folder = 'spoken' AND name = ?2"#,
+		subject,
+		name
 	)
+	.fetch_optional(&mut *conn)
+	.await?;
+	Ok(body.map(|body| (body, last.newest)))
 }
 
 /// The folder home files a Studio take ready for pickup in.

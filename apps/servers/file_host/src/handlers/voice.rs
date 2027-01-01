@@ -177,6 +177,7 @@ fn refusal(err: VoiceError) -> FileHostError {
 pub(crate) async fn put_note(
 	subject: SubjectId,
 	State(db): State<SqlitePool>,
+	State(outbox): State<crate::mailbox::Outbox>,
 	headers: HeaderMap,
 	Path(id): Path<String>,
 	Query(query): Query<NoteQuery>,
@@ -224,10 +225,15 @@ pub(crate) async fn put_note(
 	}
 	let now = now();
 	let change = voice_repo::put_note(&mut tx, subject.as_str(), &note, &body, &now).await.map_err(refusal)?;
-	if let Some(at) = aside {
-		voice_repo::set_aside::set_aside(&mut tx, subject.as_str(), &note.id, &at, &now).await.map_err(refusal)?;
-	}
+	let marked = match aside {
+		Some(at) => Some(voice_repo::set_aside::set_aside(&mut tx, subject.as_str(), &note.id, &at, &now).await.map_err(refusal)?),
+		None => None,
+	};
 	tx.commit().await?;
+	// As `put_set_aside` does, for a note home held already.
+	if marked == Some(SetAside::Marked) {
+		outbox.filed();
+	}
 	Ok(Json(NoteWritten { change: change.as_str(), note }))
 }
 
@@ -2169,7 +2175,11 @@ mod tests {
 	/// the first mark stands.
 	#[tokio::test]
 	async fn a_note_let_go_before_it_reached_home_comes_set_aside() {
-		let state = state().await;
+		let wake = std::sync::Arc::new(crate::mailbox::bell::Wake::default());
+		let state = TestState {
+			outbox: crate::mailbox::Outbox::waking(std::sync::Arc::clone(&wake)),
+			..state().await
+		};
 		let pool = state.pool.clone();
 		let phone = session(&state, A, Carrier::Bearer).await;
 		let app = app(state);
@@ -2219,7 +2229,9 @@ mod tests {
 		let n2_aside = [n2, "&aside=2026-11-12T18:21:00Z"].concat();
 		assert_eq!(put(&app, &n2_aside, Some(&phone), "audio/webm", b"other bytes").await.0, StatusCode::CONFLICT);
 		assert_eq!(marks(&pool).await, first, "another note under a held id marks nothing");
+		wake.take();
 		assert_eq!(put(&app, &n2_aside, Some(&phone), "audio/webm", TAKE).await.1["change"], json!("unchanged"));
+		assert_eq!(wake.take(), Some(crate::mailbox::bell::Cause::Local), "its words are taken back now");
 		assert_eq!(marks(&pool).await.get(1), Some(&mark("n2", "2026-11-12T18:21:00.000Z")));
 	}
 

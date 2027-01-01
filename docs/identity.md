@@ -2323,7 +2323,12 @@ nowhere is marked as such and belongs to review.
     (any other is a `404`), and the one said last stands. Said after the
     note was filed, and other than what its newest file says, its newest
     transcript is filed again with the new word,
-    under the note's next number (`mailbox_spoken` keeps each file made). One
+    under the note's next number (`mailbox_spoken` keeps each file made),
+    unless words heard since wait to be filed, which carry it instead. Of a
+    note's files only the newest is ever sent, so words never reach the
+    mailbox after the file that takes them back (held by
+    `mailbox::pass`'s
+    `words_never_reach_the_mailbox_after_the_file_that_takes_them_back`). One
     of `self`'s kind filed with its words is filed once more with none, so
     the routine drops it, when they are to stay home after all: said since not
     to be about the app, let go of or deleted
