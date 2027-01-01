@@ -196,7 +196,7 @@ pub(crate) async fn hand_off(conn: &mut SqliteConnection, subject: &str, ask: As
 			language: heard.language,
 			heard_at: heard.heard_at,
 		};
-		Some(crate::mailbox::pass::transcript_body(&filed, &said, verdict.as_ref()))
+		Some(crate::mailbox::pass::transcript_body(&filed, &said, verdict.as_ref(), None))
 	} else {
 		None
 	};

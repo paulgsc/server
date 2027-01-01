@@ -1574,7 +1574,7 @@ mod tests {
 			(include_str!("meaning.rs"), "pub async fn unindexed(", 1),
 			(include_str!("interview.rs"), "async fn held(", 1),
 			(include_str!("attention.rs"), "pub async fn needing(", 4),
-			(mailbox, "pub async fn unfiled_transcripts(", 3),
+			(mailbox, "pub async fn unfiled_transcripts(", 4),
 			(mailbox, "pub async fn unfiled_pickups(", 1),
 		];
 		for (source, signature, readers) in readers {

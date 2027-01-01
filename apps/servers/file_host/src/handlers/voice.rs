@@ -83,6 +83,7 @@ use voice_repo::{
 	fast_track::{Act as FastAct, Acted as FastActed},
 	kept::{KindKept, NoteKept, WeekKept},
 	set_aside::SetAside,
+	spoken::SaidAbout,
 	takes::{Ask, Library},
 	transcript::{Hearing, Transcript},
 	Note, Of, Said, SaidBite, VoiceError, PLAYED_BACK, REWRITTEN,
@@ -176,6 +177,7 @@ fn refusal(err: VoiceError) -> FileHostError {
 pub(crate) async fn put_note(
 	subject: SubjectId,
 	State(db): State<SqlitePool>,
+	State(outbox): State<crate::mailbox::Outbox>,
 	headers: HeaderMap,
 	Path(id): Path<String>,
 	Query(query): Query<NoteQuery>,
@@ -223,10 +225,15 @@ pub(crate) async fn put_note(
 	}
 	let now = now();
 	let change = voice_repo::put_note(&mut tx, subject.as_str(), &note, &body, &now).await.map_err(refusal)?;
-	if let Some(at) = aside {
-		voice_repo::set_aside::set_aside(&mut tx, subject.as_str(), &note.id, &at, &now).await.map_err(refusal)?;
-	}
+	let marked = match aside {
+		Some(at) => Some(voice_repo::set_aside::set_aside(&mut tx, subject.as_str(), &note.id, &at, &now).await.map_err(refusal)?),
+		None => None,
+	};
 	tx.commit().await?;
+	// As `put_set_aside` does, for a note home held already.
+	if marked == Some(SetAside::Marked) {
+		outbox.filed();
+	}
 	Ok(Json(NoteWritten { change: change.as_str(), note }))
 }
 
@@ -657,6 +664,7 @@ pub(crate) struct SetAsideQuery {
 pub(crate) async fn put_set_aside(
 	subject: SubjectId,
 	State(db): State<SqlitePool>,
+	State(outbox): State<crate::mailbox::Outbox>,
 	Path(id): Path<String>,
 	Query(query): Query<SetAsideQuery>,
 ) -> Result<StatusCode, FileHostError> {
@@ -667,8 +675,69 @@ pub(crate) async fn put_set_aside(
 	let marked = voice_repo::set_aside::set_aside(&mut tx, subject.as_str(), &id, &at, &now()).await.map_err(refusal)?;
 	tx.commit().await?;
 	match marked {
-		SetAside::Marked | SetAside::AlreadyMarked => Ok(StatusCode::NO_CONTENT),
+		SetAside::Marked => {
+			// Words of it a routine could still read are taken back now, not at
+			// the backstop's hour.
+			outbox.filed();
+			Ok(StatusCode::NO_CONTENT)
+		}
+		SetAside::AlreadyMarked => Ok(StatusCode::NO_CONTENT),
 		SetAside::NotHeld => Err(FileHostError::NotFound),
+	}
+}
+
+/// `PUT /voice-notes/:id/about`'s query: what the owner said, and when.
+#[derive(Debug, Deserialize)]
+pub(crate) struct AboutQuery {
+	is: Option<String>,
+	at: Option<String>,
+}
+
+/// `PUT /voice-notes/:id/about?is=this|app&at=`
+///
+/// The owner said what the caller's note `id`, said with Speak, is about:
+/// what was on the screen, or the app itself (paulgsc/some-ui#4724;
+/// `voice_repo::spoken`). The word said last stands, whatever order they
+/// reach home in; a repeat is a `204` that changes nothing. It decides
+/// whether a note said in Self or Clock leaves home at all, and the routine
+/// is told it with the note's words (`mailbox_repo::unfiled_transcripts`).
+/// No body, in either direction.
+///
+/// # Errors
+/// 401 without a session, 403 from an untrusted origin, 422 naming `is` or
+/// `at` when it is missing or not one, or `at` when it is over a minute ahead
+/// of home's clock (kept, no later word could take it back), 404 for a note the caller's subject
+/// does not hold or that was not said with Speak, and 500 for a storage
+/// failure.
+#[axum::debug_handler(state = crate::AppState)]
+#[instrument(name = "voice_about_put", skip_all, fields(otel.kind = "server"))]
+pub(crate) async fn put_about(
+	subject: SubjectId,
+	State(db): State<SqlitePool>,
+	State(outbox): State<crate::mailbox::Outbox>,
+	Path(id): Path<String>,
+	Query(query): Query<AboutQuery>,
+) -> Result<StatusCode, FileHostError> {
+	let Some(about) = query.is.as_deref().and_then(SaidAbout::named) else {
+		return Err(FileHostError::unprocessable_entity([("is", "neither this nor app")]));
+	};
+	let Some(at) = query.at.as_deref().and_then(voice_repo::set_aside::when) else {
+		return Err(FileHostError::unprocessable_entity([("at", "not an RFC 3339 instant")]));
+	};
+	if voice_repo::spoken::is_ahead(&at, Utc::now()) {
+		return Err(FileHostError::unprocessable_entity([("at", "later than home's clock")]));
+	}
+	let mut tx = db.begin_with("BEGIN IMMEDIATE").await?;
+	let kept = voice_repo::spoken::say_about(&mut tx, subject.as_str(), &id, about, &at, &now()).await.map_err(refusal)?;
+	tx.commit().await?;
+	match kept {
+		voice_repo::spoken::Kept::Said => {
+			// What may leave home, or is taken back, is the mailbox's next
+			// pass's: run it now, not at the backstop's hour.
+			outbox.filed();
+			Ok(StatusCode::NO_CONTENT)
+		}
+		voice_repo::spoken::Kept::NotHeld => Err(FileHostError::NotFound),
 	}
 }
 
@@ -876,14 +945,23 @@ const KEPT_UNREAD: &str = "this voice note is of a kind this home can't read, so
 /// switched off, kept for good, or one this build doesn't know), and 500 for a storage failure.
 #[axum::debug_handler(state = crate::AppState)]
 #[instrument(name = "voice_note_delete", skip_all, fields(otel.kind = "server"))]
-pub(crate) async fn delete_note(paired: Paired, State(db): State<SqlitePool>, Path(id): Path<String>) -> Result<Json<NoteDeleted>, FileHostError> {
+pub(crate) async fn delete_note(
+	paired: Paired,
+	State(db): State<SqlitePool>,
+	State(outbox): State<crate::mailbox::Outbox>,
+	Path(id): Path<String>,
+) -> Result<Json<NoteDeleted>, FileHostError> {
 	let mut tx = db.begin_with("BEGIN IMMEDIATE").await?;
 	let deleted = voice_repo::delete::delete(&mut tx, paired.subject.as_str(), &id, SWITCHED_ON, &now())
 		.await
 		.map_err(refusal)?;
 	tx.commit().await?;
 	match deleted {
-		Deleted::Gone(receipt) => Ok(Json(NoteDeleted { receipt })),
+		Deleted::Gone(receipt) => {
+			// As for one let go of (`put_set_aside`).
+			outbox.filed();
+			Ok(Json(NoteDeleted { receipt }))
+		}
 		Deleted::Kept(deletion::Kept::SwitchedOff) => Err(FileHostError::Conflict(SWITCHED_OFF)),
 		Deleted::Kept(deletion::Kept::ForGood) => Err(FileHostError::Conflict(KEPT_FOR_GOOD)),
 		Deleted::Kept(deletion::Kept::Unread) => Err(FileHostError::Conflict(KEPT_UNREAD)),
@@ -1306,7 +1384,7 @@ mod tests {
 		let state = state().await;
 		let phone = session(&state, A, Carrier::Bearer).await;
 		let app = app(state);
-		assert_eq!(module().descriptors().count(), 16);
+		assert_eq!(module().descriptors().count(), 17);
 		// A route named under `/voice-notes/` takes that name from the notes'
 		// ids, so `voice_repo` must refuse it as one (`ROUTE_NAMES`).
 		for route in module().descriptors() {
@@ -2097,7 +2175,11 @@ mod tests {
 	/// the first mark stands.
 	#[tokio::test]
 	async fn a_note_let_go_before_it_reached_home_comes_set_aside() {
-		let state = state().await;
+		let wake = std::sync::Arc::new(crate::mailbox::bell::Wake::default());
+		let state = TestState {
+			outbox: crate::mailbox::Outbox::waking(std::sync::Arc::clone(&wake)),
+			..state().await
+		};
 		let pool = state.pool.clone();
 		let phone = session(&state, A, Carrier::Bearer).await;
 		let app = app(state);
@@ -2147,7 +2229,9 @@ mod tests {
 		let n2_aside = [n2, "&aside=2026-11-12T18:21:00Z"].concat();
 		assert_eq!(put(&app, &n2_aside, Some(&phone), "audio/webm", b"other bytes").await.0, StatusCode::CONFLICT);
 		assert_eq!(marks(&pool).await, first, "another note under a held id marks nothing");
+		wake.take();
 		assert_eq!(put(&app, &n2_aside, Some(&phone), "audio/webm", TAKE).await.1["change"], json!("unchanged"));
+		assert_eq!(wake.take(), Some(crate::mailbox::bell::Cause::Local), "its words are taken back now");
 		assert_eq!(marks(&pool).await.get(1), Some(&mark("n2", "2026-11-12T18:21:00.000Z")));
 	}
 
@@ -2240,6 +2324,75 @@ mod tests {
 		assert_eq!(numbered, 0, "nothing for the mailbox");
 	}
 
+	/// paulgsc/some-ui#4724: the phone says what its own note said with Speak is
+	/// about, and the take library answers the word said last. Another
+	/// subject's note, a note of another kind and a soundbite from before Speak
+	/// are a 404; a missing or wrong `is` or `at` is a 422; and the route needs
+	/// a session.
+	#[tokio::test]
+	async fn the_phone_says_what_its_own_spoken_note_is_about() {
+		let wake = std::sync::Arc::new(crate::mailbox::bell::Wake::default());
+		let state = TestState {
+			outbox: crate::mailbox::Outbox::waking(std::sync::Arc::clone(&wake)),
+			..state().await
+		};
+		let phone = session(&state, A, Carrier::Bearer).await;
+		let other = session(&state, B, Carrier::Bearer).await;
+		let app = app(state);
+		let at = "&at=2026-10-31T02:15:00.000Z";
+		for (id, of, of_ref) in [("said", "soundbite", "self:history"), ("old", "soundbite", "direct"), ("pick", "jobs", "pick-1")] {
+			let path = ["/voice-notes/", id, "?of=", of, "&ref=", of_ref, at].concat();
+			assert_eq!(put(&app, &path, Some(&phone), "audio/webm", TAKE).await.0, StatusCode::OK, "{path}");
+		}
+		let say = |path: &str| [path, at].concat();
+		let status = |path: String, who: Option<(HeaderName, String)>| {
+			let app = app.clone();
+			async move { put(&app, &path, who.as_ref(), "text/plain", b"").await.0 }
+		};
+		assert_eq!(status(say("/voice-notes/said/about?is=app"), None).await, StatusCode::UNAUTHORIZED);
+		for id in ["old", "pick", "unknown"] {
+			assert_eq!(
+				status(say(&["/voice-notes/", id, "/about?is=app"].concat()), Some(phone.clone())).await,
+				StatusCode::NOT_FOUND,
+				"{id}"
+			);
+		}
+		assert_eq!(status(say("/voice-notes/said/about?is=app"), Some(other)).await, StatusCode::NOT_FOUND);
+		for bad in [
+			"/voice-notes/said/about?is=both",
+			"/voice-notes/said/about?is=app&at=soon",
+			"/voice-notes/said/about?is=app",
+		] {
+			assert_eq!(status(bad.to_owned(), Some(phone.clone())).await, StatusCode::UNPROCESSABLE_ENTITY, "{bad}");
+		}
+		assert_eq!(
+			status(String::from("/voice-notes/said/about?is=app&at=2026-10-31T03:00:00Z"), Some(phone.clone())).await,
+			StatusCode::NO_CONTENT
+		);
+		assert_eq!(
+			status(say("/voice-notes/said/about?is=this"), Some(phone.clone())).await,
+			StatusCode::NO_CONTENT,
+			"said before, sent after"
+		);
+		assert_eq!(wake.take(), Some(crate::mailbox::bell::Cause::Local), "the mailbox's next pass is now");
+		assert_eq!(
+			status(String::from("/voice-notes/said/about?is=this&at=2099-01-01T00:00:00Z"), Some(phone.clone())).await,
+			StatusCode::UNPROCESSABLE_ENTITY,
+			"from a clock far ahead: no later word could follow it"
+		);
+		assert_eq!(wake.take(), None);
+		let (status, library) = get(&app, "/voice-notes/takes?kind=soundbite", Some(&phone)).await;
+		assert_eq!(status, StatusCode::OK);
+		let said: std::collections::BTreeMap<&str, &Value> = library["takes"]
+			.as_array()
+			.unwrap()
+			.iter()
+			.map(|take| (take["id"].as_str().unwrap(), &take["about"]["saidAbout"]))
+			.collect();
+		assert_eq!(said["said"], "app", "the word said last, not the one that came last");
+		assert!(said["old"].is_null());
+	}
+
 	/// MIC2 (paulgsc/some-ui#2372, D3): Let go sets the caller's own note aside
 	/// and keeps it. A repeat is a 204 that leaves the first mark's time; an
 	/// unknown note and another subject's are a 404; a missing or wrong `at`
@@ -2247,7 +2400,11 @@ mod tests {
 	#[tokio::test]
 	async fn the_phone_sets_its_own_note_aside_once_and_home_keeps_it() {
 		const SET_ASIDE: &str = "/voice-notes/n1/set-aside?at=2026-11-01T02:15:00-07:00";
-		let state = state().await;
+		let wake = std::sync::Arc::new(crate::mailbox::bell::Wake::default());
+		let state = TestState {
+			outbox: crate::mailbox::Outbox::waking(std::sync::Arc::clone(&wake)),
+			..state().await
+		};
 		let pool = state.pool.clone();
 		let phone = session(&state, A, Carrier::Bearer).await;
 		let other = session(&state, B, Carrier::Bearer).await;
@@ -2299,8 +2456,10 @@ mod tests {
 		});
 		assert_eq!(get(&app, "/voice-notes/n1/heard", Some(&phone)).await, (StatusCode::OK, heard.clone()));
 
+		assert_eq!(wake.take(), None);
 		let (status, body) = put(&app, SET_ASIDE, Some(&phone), "text/plain", b"").await;
 		assert_eq!((status, body), (StatusCode::NO_CONTENT, Value::Null));
+		assert_eq!(wake.take(), Some(crate::mailbox::bell::Cause::Local), "its words are taken back now");
 		let first = vec![(A.to_owned(), String::from("n1"), String::from("2026-11-01T09:15:00.000Z"))];
 		assert_eq!(marks().await, first);
 		let again = put(&app, "/voice-notes/n1/set-aside?at=2026-11-02T09:15:00Z", Some(&phone), "text/plain", b"").await;
@@ -2723,7 +2882,11 @@ mod tests {
 	#[tokio::test]
 	async fn a_paired_phone_deletes_a_take_and_home_keeps_every_other_kind() {
 		const STUDIO_TAKE: &str = "/voice-notes/t1?of=studio&ref=build-journal-ep04:s3:2&at=2026-11-02T18:20:00Z";
-		let state = state().await;
+		let wake = std::sync::Arc::new(crate::mailbox::bell::Wake::default());
+		let state = TestState {
+			outbox: crate::mailbox::Outbox::waking(std::sync::Arc::clone(&wake)),
+			..state().await
+		};
 		let pool = state.pool.clone();
 		let phone = session(&state, A, Carrier::Bearer).await;
 		let browser = session(&state, A, Carrier::Cookie).await;
@@ -2759,7 +2922,9 @@ mod tests {
 			StatusCode::CONFLICT,
 			"a reflection is kept for good"
 		);
+		assert_eq!(wake.take(), None);
 		let (status, body) = delete("/voice-notes/t1", Some(phone.clone())).await;
+		assert_eq!(wake.take(), Some(crate::mailbox::bell::Cause::Local), "its words are taken back now");
 		assert_eq!(status, StatusCode::OK, "Studio takes are switched on: {body}");
 		assert_eq!(body["receipt"]["id"], "t1");
 		assert_eq!(body["receipt"]["went"], json!(["recording"]));

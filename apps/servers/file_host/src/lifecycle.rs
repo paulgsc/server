@@ -178,6 +178,8 @@ const TABLE_LIFECYCLE: &[(&str, Lifecycle, &str)] = &[
 	("mailbox_handed", AppendOnly, "each answer the mailbox gave a hand-off"),
 	("mailbox_item", AppendOnly, "every file home read from the Jobs mailbox"),
 	("mailbox_leetype_log", AppendOnly, "each decision on a finished LeetType session"),
+	("spoken_sent_from", AppendOnly, "when home began to send notes said with Speak to the routines, once (some-ui#4724)"),
+	("mailbox_spoken", AppendOnly, "each spoken note home filed for the mailbox, and which of the owner's words on it that told (some-ui#4724)"),
 	("mailbox_outgoing", AppendOnly, "every file filed with home for the mailbox"),
 	("mailbox_transcript", AppendOnly, "which transcripts home filed for the mailbox, those with nothing heard included"),
 	(
@@ -247,6 +249,7 @@ const TABLE_LIFECYCLE: &[(&str, Lifecycle, &str)] = &[
 	("voice_note_attention", AppendOnly, "each act the owner took on a take home could not hear (HEARD3)"),
 	("voice_note_audio", AppendOnly, "each voice note's audio bytes"),
 	("voice_note_hear_again_supersedes", AppendOnly, "per request to hear a take again, each key it found and may supersede once answered (some-ui#3339)"),
+	("voice_note_about", AppendOnly, "each time the owner said what a spoken note is about (some-ui#4724); the one said last stands"),
 	("voice_note_deletion", AppendOnly, "a receipt for each voice note deleted for good from My data (MD3)"),
 	("voice_note_fast_track", AppendOnly, "each fast-track or cancel the owner took on a take (#1090); the newest act decides"),
 	("voice_note_meaning", Corpus, "a take's meaning vector, derived from its chosen words and replaced when they change; deleted with its take (ST32)"),
@@ -375,6 +378,13 @@ const APPEND_ONLY_REWRITES: &[(&str, &str, &str, usize, &str)] = &[
 		"voice_note_audio",
 		2,
 		"My data's delete of a take (MD3): a discard site paulgsc/some-ui's docs/discard-sites.md lists with the owner's ruling (some-ui#2474, #2473, #3076); a receipt stays in voice_note_deletion; and let_go_audio's retakes (IW8, some-ui#3175, C560), the same list",
+	),
+	(
+		"crates/db/voice/src/delete.rs",
+		"DELETE",
+		"voice_note_about",
+		1,
+		"My data's delete of a take (MD3) takes what the owner said it is about with it (some-ui#4724): the site paulgsc/some-ui's docs/discard-sites.md lists for the take, whose row names this table",
 	),
 	(
 		"crates/db/voice/src/delete.rs",

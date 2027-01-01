@@ -100,6 +100,9 @@
 //! only then does the mailbox drop its bytes, and only if they are still the
 //! ones home stored. A file home could not store stays live.
 //!
+//! A note said with Speak goes at any age once every run it is for has read it,
+//! by a walk of its own that is made only when one is owed ([`walk_spoken`]).
+//!
 //! A written reflection, a drama prompt, an episode's note or a pickup is archived the same way, but its folder is listed only once one home filed there is due
 //! ([`mailbox_repo::filed_due`], which reads home's own tables), and no ask
 //! for one is ever listed: the routine cannot ask any of them back
@@ -138,7 +141,8 @@ const MAIL_PER_PASS: u32 = ITEMS_PER_PASS * PAGES_PER_PASS;
 
 /// The folders archiving walks for files old enough to go home ([`days_live`]).
 ///
-/// Every folder but `index`, `outcome` and those `file_host` has no
+/// Every folder but `spoken`, which has a walk of its own ([`walk_spoken`]),
+/// `index`, `outcome` and those `file_host` has no
 /// part in or never archives (`snips`, the deploy relay's two). Its asks walk [`ASKS`].
 ///
 /// An outcome read in mail (paulgsc/some-ui#3789) is not archived yet: a few
@@ -204,13 +208,31 @@ const CLOCK_SLACK: std::time::Duration = std::time::Duration::from_secs(60 * 60)
 /// (paulgsc/server#1713).
 const fn days_live(folder: Folder, after_days: u64) -> u64 {
 	match folder {
-		Folder::Transcript | Folder::Reflection | Folder::Prompt | Folder::Pickup | Folder::Picked => WORDS_DAYS,
-		_ => after_days,
+		Folder::Transcript | Folder::Spoken | Folder::Reflection | Folder::Prompt | Folder::Pickup | Folder::Picked => WORDS_DAYS,
+		Folder::Brief
+		| Folder::Decisions
+		| Folder::Scout
+		| Folder::Scene
+		| Folder::Drama
+		| Folder::Run
+		| Folder::Opened
+		| Folder::Leetype
+		| Folder::LeetypeLog
+		| Folder::Feedback
+		| Folder::QuickfireKey
+		// Not in [`ARCHIVES`].
+		| Folder::Index
+		| Folder::Snips
+		| Folder::Deploy
+		| Folder::Deployed
+		| Folder::Outcome => after_days,
 	}
 }
 
 /// The folders whose asks a pass answers: every one it archives but
 /// `reflection`, `prompt`, `feedback`, `pickup`, `picked` and `quickfire-key`.
+///
+/// Those of `spoken` are answered by its own walk ([`walk_spoken`]).
 ///
 /// The routine cannot ask a written reflection, a drama prompt, an episode's
 /// note or a take made ready back (paulgsc/some-ui `apps/mailbox`,
@@ -460,7 +482,8 @@ pub struct Outcome {
 	/// A phase that moves files between home and the mailbox (reading,
 	/// filing, handing over) stopped at [`ITEMS_PER_PASS`], or its own most, with work left, so
 	/// the next pass should not wait the held bell's hour (MBP2). Archiving
-	/// is not counted: its files are a month old and wait for the backstop.
+	/// is not counted, its files a month old and able to wait for the
+	/// backstop, but for a walk of `spoken`, whose notes leave once read.
 	pub more: bool,
 }
 
@@ -661,6 +684,11 @@ pub async fn run_once<T: MailboxTransport>(
 		Ok(())
 	} else {
 		let transcripts = file_transcripts(db, subject, deletion, now, &mut outcome).await;
+		let back = if outcome.no_account {
+			Ok(())
+		} else {
+			take_back_spoken(db, subject, deletion, now, &mut outcome).await
+		};
 		let pickups = if outcome.no_account {
 			Ok(())
 		} else {
@@ -671,7 +699,7 @@ pub async fn run_once<T: MailboxTransport>(
 		} else {
 			file_leetype_logs(db, subject, deletion, settle, now, &mut outcome).await
 		};
-		transcripts.and(pickups).and(logs)
+		transcripts.and(back).and(pickups).and(logs)
 	};
 	let outbound = if outcome.no_account {
 		Ok(())
@@ -694,20 +722,9 @@ pub async fn run_once<T: MailboxTransport>(
 		failure::open(Step::MailboxPutIndex, last_index.open());
 		jobs.and(reflections).and(call).and(rust).and(interview).and(quickfire).and(phones)
 	};
-	let asks = match archiving {
-		Some(archiving) if !outcome.no_account => answer_asks(db, archiving, subject, &mut outcome).await.inspect(|()| {
-			// Every ask listed was answered or found open: what is open now,
-			// up to the one page of asks a folder lists (`PAGE_LIMIT`).
-			failure::open(
-				Step::MailboxRestore,
-				outcome.restored.iter().filter(|answer| !matches!(**answer, "restored" | "unchanged")).count(),
-			);
-		}),
-		_ => Ok(()),
-	};
-	let old = match archiving {
-		Some(archiving) if !outcome.no_account => archive_old(db, archiving, subject, deletion, &last_index.keys_walked, now, &mut outcome).await,
-		_ => Ok(()),
+	let (asks, old) = match archiving {
+		Some(archiving) if !outcome.no_account => answer_and_archive(db, archiving, subject, deletion, last_index, now, &mut outcome).await,
+		_ => (Ok(()), Ok(())),
 	};
 	// Only once this pass went through every answer it found: one still
 	// waiting in the mailbox may be the take's. One home refused, as its bytes
@@ -1043,6 +1060,7 @@ async fn hand_over<T: MailboxTransport>(
 			"scout" => Folder::Scout,
 			"opened" => Folder::Opened,
 			"transcript" => Folder::Transcript,
+			"spoken" => Folder::Spoken,
 			"leetype-log" => Folder::LeetypeLog,
 			"reflection" => Folder::Reflection,
 			"prompt" => Folder::Prompt,
@@ -1054,6 +1072,11 @@ async fn hand_over<T: MailboxTransport>(
 			// `file_pickups` and `file_leetype_logs` file only these.
 			_ => continue,
 		};
+		// Read again here, since the owner may have said so since the file was
+		// made or read above, or while the mailbox couldn't be reached.
+		if folder == Folder::Spoken && (stays_home(db, subject, &file.body).await.map_err(storage)? || replaced(db, subject, &file).await.map_err(storage)?) {
+			continue;
+		}
 		let handing = match mailbox.put(folder, &file.name, file.body).await {
 			Ok(Put::Added { .. }) => Handing::Added,
 			Ok(Put::Unchanged { .. }) => Handing::Unchanged,
@@ -1077,6 +1100,46 @@ async fn hand_over<T: MailboxTransport>(
 		}
 	}
 	Ok(())
+}
+
+/// Whether `body`, a file of `spoken`, holds words that stay home now
+/// (`voice_repo::spoken::stays_home`). One that takes them back holds none, and
+/// goes.
+async fn stays_home(db: &SqlitePool, subject: &str, body: &[u8]) -> Result<bool, mailbox_repo::MailboxError> {
+	let Ok(filed) = serde_json::from_slice::<FiledNote>(body) else {
+		return Ok(false);
+	};
+	if filed.text.is_empty() {
+		return Ok(false);
+	}
+	let mut conn = db.acquire().await?;
+	// Taken back, its words stay home until they are filed again, though the
+	// owner has said since that they are about the app: put back before that,
+	// they would follow the file that took them back.
+	Ok(
+		mailbox_repo::spoken_taken_back(&mut conn, subject, &filed.note).await?
+			|| voice_repo::spoken::stays_home(&mut conn, subject, &filed.note, &filed.of_ref).await.map_err(unread_voice)?,
+	)
+}
+
+/// Whether `file`, one of `spoken`, has been replaced by a newer file of its
+/// note, made since it was read, perhaps to take its words back.
+async fn replaced(db: &SqlitePool, subject: &str, file: &mailbox_repo::Outgoing) -> Result<bool, mailbox_repo::MailboxError> {
+	let Ok(filed) = serde_json::from_slice::<FiledNote>(&file.body) else {
+		return Ok(false);
+	};
+	let mut conn = db.acquire().await?;
+	mailbox_repo::spoken_replaced(&mut conn, subject, &filed.note, &file.name).await
+}
+
+/// A file of `spoken`, as read back. Home writes every one in this shape; a
+/// body that isn't is no note's.
+#[derive(serde::Deserialize)]
+struct FiledNote {
+	note: String,
+	#[serde(rename = "ref")]
+	of_ref: String,
+	text: String,
 }
 
 /// What came of handing a file, as the pass carries it to the store. A
@@ -1118,6 +1181,28 @@ impl Handing {
 		);
 		answer
 	}
+}
+
+/// Takes back the words of each note said with Speak that are to stay home
+/// after all ([`take_back`]), at most [`ITEMS_PER_PASS`]; the next pass takes
+/// back more.
+async fn take_back_spoken(db: &SqlitePool, subject: &str, deletion: &DeletionLock, now: &(impl Fn() -> String + Sync), outcome: &mut Outcome) -> Result<(), Failure> {
+	let notes = {
+		let mut conn = db.acquire().await.map_err(Failure::Storage)?;
+		mailbox_repo::spoken_to_take_back(&mut conn, subject, i64::from(ITEMS_PER_PASS)).await.map_err(storage)?
+	};
+	outcome.more |= notes.len() >= ITEMS_PER_PASS as usize;
+	for note in &notes {
+		match take_back(db, deletion, subject, note, &now()).await.map_err(storage)? {
+			None => {}
+			Some(Change::NoAccount) => {
+				outcome.no_account = true;
+				return Ok(());
+			}
+			Some(Change::Added | Change::Unchanged) => outcome.filed += 1,
+		}
+	}
+	Ok(())
 }
 
 /// Files a transcript of each note home is done with and has not filed, its
@@ -1209,8 +1294,14 @@ struct FiledWord<'a> {
 /// A transcript as the mailbox takes it: text, its words with their times
 /// and how sure the model was of each, what home made of it (HEARD1,
 /// `voice_repo::verdict::Verdict`, null for words kept before verdicts
-/// were), and nothing that points at audio.
-pub(crate) fn transcript_body(heard: &Heard, words: &[voice_repo::transcript::Word], verdict: Option<&voice_repo::verdict::Verdict>) -> Vec<u8> {
+/// were), and nothing that points at audio. `said` is what the owner said a
+/// note said with Speak is about, its key left out while they haven't.
+pub(crate) fn transcript_body(
+	heard: &Heard,
+	words: &[voice_repo::transcript::Word],
+	verdict: Option<&voice_repo::verdict::Verdict>,
+	said: Option<voice_repo::spoken::SaidAbout>,
+) -> Vec<u8> {
 	// No text is a silence, a blank hearing among them (paulgsc/server#913):
 	// filed with no words, so it reads as one whole.
 	let words = if heard.text.is_empty() { &[][..] } else { words };
@@ -1224,7 +1315,7 @@ pub(crate) fn transcript_body(heard: &Heard, words: &[voice_repo::transcript::Wo
 			language: word.language.as_deref(),
 		})
 		.collect();
-	serde_json::json!({
+	let mut body = serde_json::json!({
 		"schema": TRANSCRIPT_SCHEMA,
 		"note": heard.note_id,
 		"of": heard.of_kind,
@@ -1236,9 +1327,11 @@ pub(crate) fn transcript_body(heard: &Heard, words: &[voice_repo::transcript::Wo
 		"heardAt": heard.heard_at,
 		"words": words,
 		"verdict": verdict,
-	})
-	.to_string()
-	.into_bytes()
+	});
+	if let Some(said) = said {
+		body["about"] = said.as_str().into();
+	}
+	body.to_string().into_bytes()
 }
 
 /// Files the log of each `LeetType` session with events that arrived after
@@ -1312,11 +1405,42 @@ fn leetype_log_body(held: &SessionEvents) -> Option<Vec<u8>> {
 	Some(body.to_string().into_bytes())
 }
 
+/// A pass's work with the archive token, as the two phases its failures are
+/// named by: the routine's asks, and archiving, the walk of `spoken` ([`walk_spoken`],
+/// its asks included) with the rest.
+async fn answer_and_archive<T: MailboxTransport>(
+	db: &SqlitePool,
+	archiving: &Archiving<'_, T>,
+	subject: &str,
+	deletion: &DeletionLock,
+	last_index: &super::index::LastIndexes,
+	now: &(impl Fn() -> String + Sync),
+	outcome: &mut Outcome,
+) -> (Result<(), Failure>, Result<(), Failure>) {
+	let spoken = walk_spoken(db, archiving, subject, deletion, &last_index.spoken_walked, now, outcome).await;
+	let of_spoken = outcome.restored.len();
+	let asks = answer_asks(db, archiving, subject, &ASKS, outcome).await;
+	if asks.is_ok() {
+		// Every ask listed was answered or found open: what is open now,
+		// up to the one page of asks a folder lists (`PAGE_LIMIT`), with
+		// those the last walk of `spoken` found, which this pass may not
+		// have listed.
+		let still = last_index.spoken_walked.lock().await.open;
+		failure::open(Step::MailboxRestore, still + unanswered(&outcome.restored[of_spoken..]));
+	}
+	let old = if outcome.no_account {
+		Ok(())
+	} else {
+		archive_old(db, archiving, subject, deletion, &last_index.keys_walked, now, outcome).await
+	};
+	(asks, spoken.and(old))
+}
+
 /// Puts back each archived file the routine asked for, from home's archive.
 /// The mailbox takes only the bytes it archived; an ask home holds nothing
 /// for (`missing`) stays open.
-async fn answer_asks<T: MailboxTransport>(db: &SqlitePool, archiving: &Archiving<'_, T>, subject: &str, outcome: &mut Outcome) -> Result<(), Failure> {
-	for folder in ASKS {
+async fn answer_asks<T: MailboxTransport>(db: &SqlitePool, archiving: &Archiving<'_, T>, subject: &str, folders: &[Folder], outcome: &mut Outcome) -> Result<(), Failure> {
+	for &folder in folders {
 		let asks = archiving.mailbox.wanted(folder, PAGE_LIMIT).await.map_err(Failure::Mailbox)?;
 		for ask in asks {
 			let body = {
@@ -1327,6 +1451,13 @@ async fn answer_asks<T: MailboxTransport>(db: &SqlitePool, archiving: &Archiving
 				outcome.restored.push("missing");
 				continue;
 			};
+			// Asked back, the words of one taken back since stay home, whoever
+			// asks and whenever they did; the ask stays open, and is asked again.
+			// Enough of them to fill the one page read would hide a later ask.
+			if folder == Folder::Spoken && stays_home(db, subject, &body).await.map_err(storage)? {
+				outcome.restored.push("kept_home");
+				continue;
+			}
 			let answer = match archiving.mailbox.restore(folder, &ask.name, body).await {
 				Ok(Restore::Restored { .. }) => "restored",
 				Ok(Restore::Unchanged { .. }) => "unchanged",
@@ -1338,6 +1469,68 @@ async fn answer_asks<T: MailboxTransport>(db: &SqlitePool, archiving: &Archiving
 		}
 	}
 	Ok(())
+}
+
+/// Where the walks of `spoken` stand, in memory only. The folder is for the
+/// routines' runs, and home has no part in it until they have read a note, so
+/// an idle pass asks nothing of it (MI6).
+#[derive(Debug, Default)]
+pub struct SpokenWalked {
+	/// Whose notes; another's count as never walked.
+	subject: String,
+	/// The mailbox rang since the last whole walk.
+	rung: bool,
+	/// When the last whole walk began; `None` when none has ended since the
+	/// process started or the mailbox rang.
+	at: Option<String>,
+	/// Where a walk that stopped at its most goes on from; 0 for the start.
+	from: i64,
+	/// Whether it has left a file live.
+	left: bool,
+	/// How many asks it could not answer, which stay open.
+	open: usize,
+}
+
+/// How long a note can wait for a walk when nothing rings: the last run read
+/// it while the bell was down, or nobody did and its 30 days are up.
+const SPOKEN_WALK: std::time::Duration = std::time::Duration::from_secs(24 * 60 * 60);
+
+impl SpokenWalked {
+	/// The mailbox rang ([`super::bell::Cause::Ring`]): every run a note is
+	/// for may have read it, or a run asks for one back. The loop doesn't keep
+	/// which folder rang, so each such ring owes a walk, from the start.
+	///
+	/// An ask whose own ring was lost waits for the next one, which every
+	/// file a routine puts is, or for the process to start: a walk made for it
+	/// alone would be a request a day more than an idle day may make.
+	pub fn rang(&mut self) {
+		self.rung = true;
+		self.at = None;
+		self.from = 0;
+	}
+
+	#[cfg(test)]
+	pub(super) const fn is_rung(&self) -> bool {
+		self.rung
+	}
+
+	/// Whether this pass walks the folder: the mailbox rang, a walk stopped
+	/// short, none has been made yet and home has put a note there, or a day
+	/// has passed and the last left one there or home has put one since.
+	async fn due(&self, db: &SqlitePool, subject: &str, now: &str) -> Result<bool, Failure> {
+		if self.rung || self.from > 0 {
+			return Ok(true);
+		}
+		let since = match &self.at {
+			None => "",
+			// One later than now was written before the clock was set back.
+			Some(at) if at.as_str() <= now && before(now, SPOKEN_WALK).is_none_or(|day_ago| at.as_str() > day_ago.as_str()) => return Ok(false),
+			Some(_) if self.left => return Ok(true),
+			Some(at) => at,
+		};
+		let mut conn = db.acquire().await.map_err(Failure::Storage)?;
+		mailbox_repo::spoken_put_since(&mut conn, subject, since).await.map_err(storage)
+	}
 }
 
 /// What a whole walk of `quickfire-key` left, so an idle pass does not list
@@ -1360,6 +1553,88 @@ impl KeysWalked {
 	pub fn worth_walking(&self, subject: &str, due: &[String], cutoff: &str) -> bool {
 		!due.is_empty() && (self.subject != subject || self.left != due || self.young.as_deref().is_some_and(|since| since <= cutoff))
 	}
+}
+
+/// A pass's part in `spoken`, the notes said with Speak (paulgsc/some-ui#4724),
+/// when one is due ([`SpokenWalked`]).
+///
+/// It puts back what a run asked for, then archives each note every run it is
+/// for has read, at any age, and each live for its [`days_live`] that somebody
+/// hasn't, as [`archive_old`] does: home's bytes first. It fetches at most
+/// [`ITEMS_PER_PASS`] and then stops, for the next pass to go on from there, so
+/// notes that stay live at the head never hold back those behind them.
+async fn walk_spoken<T: MailboxTransport>(
+	db: &SqlitePool,
+	archiving: &Archiving<'_, T>,
+	subject: &str,
+	deletion: &DeletionLock,
+	walked: &tokio::sync::Mutex<SpokenWalked>,
+	now: &(impl Fn() -> String + Sync),
+	outcome: &mut Outcome,
+) -> Result<(), Failure> {
+	let folder = Folder::Spoken;
+	let started = now();
+	// The one pass loop is the only caller, so this never waits.
+	let mut walked = walked.lock().await;
+	if walked.subject != subject {
+		*walked = SpokenWalked {
+			subject: subject.to_owned(),
+			rung: walked.rung,
+			..SpokenWalked::default()
+		};
+	}
+	if !walked.due(db, subject, &started).await? {
+		return Ok(());
+	}
+	answer_asks(db, archiving, subject, &[folder], outcome).await?;
+	walked.open = unanswered(&outcome.restored);
+	let live = std::time::Duration::from_secs(days_live(folder, archiving.after_days) * 24 * 60 * 60) + CLOCK_SLACK;
+	let Some(cutoff) = before(&started, live) else {
+		return Ok(());
+	};
+	let mut after = walked.from;
+	let mut left = after > 0 && walked.left;
+	let mut budget = ITEMS_PER_PASS;
+	let mut is_whole = false;
+	'walk: for _ in 0..PAGES_PER_PASS {
+		let items = archiving.mailbox.list(folder, after, PAGE_LIMIT).await.map_err(Failure::Mailbox)?;
+		for item in &items {
+			if item.read_at.is_none() && item.live_since() > cutoff.as_str() {
+				left = true;
+			} else if budget == 0 {
+				break 'walk;
+			} else {
+				let Some(answer) = archive_one(db, archiving, subject, deletion, now, folder, item).await? else {
+					outcome.no_account = true;
+					return Ok(());
+				};
+				let is_gone = matches!(answer, "archived" | "unchanged" | "gone");
+				left |= !is_gone;
+				outcome.archived.push(if is_gone && item.read_at.is_none() { "aged_unread" } else { answer });
+				// Only a file fetched spends the budget.
+				if answer != "rewritten" {
+					budget -= 1;
+				}
+			}
+			after = item.seq;
+		}
+		if items.len() < PAGE_LIMIT as usize {
+			is_whole = true;
+			break;
+		}
+	}
+	walked.rung = false;
+	walked.left = left;
+	walked.at = is_whole.then_some(started);
+	walked.from = if is_whole { 0 } else { after };
+	outcome.more |= !is_whole;
+	Ok(())
+}
+
+/// How many of `restored`'s asks stay open for want of something: one home
+/// declines, its words taken back, is answered as it should be.
+fn unanswered(restored: &[&'static str]) -> usize {
+	restored.iter().filter(|answer| !matches!(**answer, "restored" | "unchanged" | "kept_home")).count()
 }
 
 /// Archives the files live in the mailbox for their folder's [`days_live`], oldest
@@ -1399,6 +1674,7 @@ async fn archive_old<T: MailboxTransport>(
 					content_type: String::from("application/json"),
 					put_at: file.put_at,
 					live_since: None,
+					read_at: None,
 				};
 				outcome.archived.push(ask_archive(db, archiving, subject, deletion, now, folder, &item).await?);
 				budget -= 1;
@@ -2300,39 +2576,140 @@ pub(crate) async fn file_transcript(db: &SqlitePool, deletion: &DeletionLock, su
 	let _hold = deletion.hold().await;
 	let mut tx = db.begin_with("BEGIN IMMEDIATE").await?;
 	let held = voice_repo::holds(&mut tx, subject, &heard.note_id).await.map_err(mailbox_repo::MailboxError::Storage)?;
-	if !held || mailbox_repo::set_aside_from_routines(&mut tx, subject, &heard.note_id).await? {
+	if !held {
 		return Ok(None);
 	}
+	let aside = mailbox_repo::set_aside_from_routines(&mut tx, subject, &heard.note_id).await?;
+	let filed = mailbox_repo::transcript_filed(&mut tx, subject, &heard.note_id, &heard.model).await?;
 	// Superseded since it was read above: the owner asked home to hear the
-	// note again (some-ui#3339), and its fresh key is filed in its turn.
-	if voice_repo::transcript::superseded(&mut tx, subject, &heard.note_id, &heard.model)
-		.await
-		.map_err(mailbox_repo::MailboxError::Storage)?
+	// note again (some-ui#3339), and its fresh key is filed in its turn. One
+	// filed already may still go again, for what the owner has said since.
+	if !filed
+		&& voice_repo::transcript::superseded(&mut tx, subject, &heard.note_id, &heard.model)
+			.await
+			.map_err(mailbox_repo::MailboxError::Storage)?
 	{
 		return Ok(None);
 	}
-	let words = voice_repo::transcript::words_heard_by(&mut tx, subject, &heard.note_id, &heard.model)
-		.await
-		.map_err(mailbox_repo::MailboxError::Storage)?;
-	let verdict = voice_repo::verdict::of_ending(&mut tx, subject, &heard.note_id, &heard.model)
-		.await
-		.map_err(|err| match err {
-			voice_repo::VoiceError::Storage(err) => mailbox_repo::MailboxError::Storage(err),
-			other => mailbox_repo::MailboxError::Storage(sqlx::Error::Protocol(other.to_string())),
-		})?;
-	// A silence kept before verdicts were has none, and the mailbox takes no
-	// text only beside one: judged here as any silence is, for the file alone
-	// (#1669). Stored, it would ask for the owner's attention.
-	let verdict = verdict.or_else(|| {
-		let silence = heard.text.is_empty().then_some(voice_repo::transcript::Outcome::Silent)?;
-		crate::transcribe::verdict::judge(&silence, None, None, true)
-	});
-	let body = transcript_body(heard, &words, verdict.as_ref());
+	let spoken = heard.of_kind == voice_repo::Of::Soundbite.as_str();
+	if aside
+		|| (spoken
+			&& voice_repo::spoken::stays_home(&mut tx, subject, &heard.note_id, &heard.of_ref)
+				.await
+				.map_err(unread_voice)?)
+	{
+		return Ok(None);
+	}
+	let said = if spoken {
+		voice_repo::spoken::said_about(&mut tx, subject, &heard.note_id).await.map_err(unread_voice)?
+	} else {
+		None
+	};
+	// Filed already, it goes again only for a word its newest file doesn't say,
+	// as it went last but for that word.
+	let again = if filed {
+		let told = mailbox_repo::told_about(&mut tx, subject, &heard.note_id).await?;
+		let Some((_, about)) = said.filter(|(_, about)| told.as_deref() != Some(about.as_str())) else {
+			return Ok(None);
+		};
+		let last = mailbox_repo::last_spoken_words(&mut tx, subject, &heard.note_id).await?;
+		let Some((last, _)) = last else {
+			return Ok(None);
+		};
+		let mut last = read_back(&last)?;
+		last["about"] = about.as_str().into();
+		Some(last.to_string().into_bytes())
+	} else {
+		None
+	};
+	let body = if let Some(again) = again {
+		again
+	} else {
+		let words = voice_repo::transcript::words_heard_by(&mut tx, subject, &heard.note_id, &heard.model)
+			.await
+			.map_err(mailbox_repo::MailboxError::Storage)?;
+		let verdict = voice_repo::verdict::of_ending(&mut tx, subject, &heard.note_id, &heard.model).await.map_err(unread_voice)?;
+		// A silence kept before verdicts were has none, and the mailbox takes no
+		// text only beside one: judged here as any silence is, for the file alone
+		// (#1669). Stored, it would ask for the owner's attention.
+		let verdict = verdict.or_else(|| {
+			let silence = heard.text.is_empty().then_some(voice_repo::transcript::Outcome::Silent)?;
+			crate::transcribe::verdict::judge(&silence, None, None, true)
+		});
+		transcript_body(heard, &words, verdict.as_ref(), said.map(|(_, about)| about))
+	};
 	let sha256 = hex::encode(Sha256::digest(&body));
 	let n = mailbox_repo::next_transcript_number(&mut tx, subject, &heard.note_id).await?;
-	let change = mailbox_repo::file_transcript(&mut tx, subject, (&heard.note_id, &heard.model, n), (&sha256, &body), now).await?;
+	let folder = if spoken { mailbox_repo::SPOKEN } else { mailbox_repo::TRANSCRIPT };
+	let change = if filed {
+		mailbox_repo::file_spoken_again(&mut tx, subject, (&heard.note_id, n), (&sha256, &body), now).await?
+	} else {
+		mailbox_repo::file_transcript(&mut tx, subject, folder, (&heard.note_id, &heard.model, n), (&sha256, &body), now).await?
+	};
+	if spoken {
+		let file = mailbox_repo::SpokenFile {
+			note_id: &heard.note_id,
+			n,
+			about_seq: said.map(|(seq, _)| seq),
+			worded: true,
+		};
+		mailbox_repo::keep_spoken(&mut tx, subject, file, now).await?;
+	}
 	tx.commit().await?;
 	Ok(Some(change))
+}
+
+/// As [`file_transcript`], for a note said with Speak whose words the mailbox
+/// was handed and are to stay home now (`mailbox_repo::spoken_to_take_back`).
+///
+/// Filed once more with no words, so the routine drops what it was told.
+/// `None` where they may stay there after all: the owner said again that it is
+/// about the app, or another pass took them back.
+async fn take_back(db: &SqlitePool, deletion: &DeletionLock, subject: &str, note_id: &str, now: &str) -> Result<Option<Change>, mailbox_repo::MailboxError> {
+	let _hold = deletion.hold().await;
+	let mut tx = db.begin_with("BEGIN IMMEDIATE").await?;
+	let last = mailbox_repo::last_spoken_words(&mut tx, subject, note_id).await?;
+	let Some((file, _)) = last.filter(|(_, newest)| *newest) else {
+		return Ok(None);
+	};
+	let mut file = read_back(&file)?;
+	let of_ref = file["ref"].as_str().unwrap_or_default();
+	if !voice_repo::spoken::stays_home(&mut tx, subject, note_id, of_ref).await.map_err(unread_voice)? {
+		return Ok(None);
+	}
+	let said = voice_repo::spoken::said_about(&mut tx, subject, note_id).await.map_err(unread_voice)?;
+	// The one shape the mailbox takes without words (some-ui's `spoken-shapes.ts`).
+	file["text"] = "".into();
+	file["language"] = serde_json::Value::Null;
+	file["words"] = serde_json::json!([]);
+	file["verdict"] = serde_json::Value::Null;
+	file["about"] = voice_repo::spoken::SaidAbout::This.as_str().into();
+	let body = file.to_string().into_bytes();
+	let sha256 = hex::encode(Sha256::digest(&body));
+	let n = mailbox_repo::next_transcript_number(&mut tx, subject, note_id).await?;
+	let change = mailbox_repo::file_spoken_again(&mut tx, subject, (note_id, n), (&sha256, &body), now).await?;
+	let file = mailbox_repo::SpokenFile {
+		note_id,
+		n,
+		about_seq: said.map(|(seq, _)| seq),
+		worded: false,
+	};
+	mailbox_repo::keep_spoken(&mut tx, subject, file, now).await?;
+	tx.commit().await?;
+	Ok(Some(change))
+}
+
+/// A file of `spoken` home wrote, read back to be written again.
+fn read_back(body: &[u8]) -> Result<serde_json::Value, mailbox_repo::MailboxError> {
+	serde_json::from_slice(body).map_err(|err| mailbox_repo::MailboxError::Storage(sqlx::Error::Decode(Box::new(err))))
+}
+
+/// A note's own record that could not be read, as a failure of the filing.
+fn unread_voice(err: voice_repo::VoiceError) -> mailbox_repo::MailboxError {
+	match err {
+		voice_repo::VoiceError::Storage(err) => mailbox_repo::MailboxError::Storage(err),
+		other => mailbox_repo::MailboxError::Storage(sqlx::Error::Protocol(other.to_string())),
+	}
 }
 
 /// As [`keep`], for a Studio take's pickup, built and filed in one
@@ -2466,6 +2843,8 @@ mod tests {
 		put_answers: Mutex<Vec<(u16, &'static str)>>,
 		puts_fail: Mutex<bool>,
 		puts: Mutex<Vec<String>>,
+		/// Run on home's database as the next put arrives.
+		at_put: Mutex<Option<(SqlitePool, &'static str)>>,
 		/// The body of each put, in `puts` order.
 		put_bodies: Mutex<Vec<String>>,
 		/// The body of each `LeetType` session log put.
@@ -2533,7 +2912,7 @@ mod tests {
 						"/v1/decisions/items/",
 						"/v1/scout/items/",
 						"/v1/opened/items/",
-						"/v1/transcript/items/",
+						"/v1/spoken/items/", "/v1/transcript/items/",
 						"/v1/leetype-log/items/",
 						"/v1/reflection/items/",
 						"/v1/prompt/items/",
@@ -2546,6 +2925,10 @@ mod tests {
 				);
 				if *self.puts_fail.lock().unwrap() {
 					return Err("connection refused");
+				}
+				let at_put = self.at_put.lock().unwrap().take();
+				if let Some((pool, sql)) = at_put {
+					sqlx::query(sql).execute(&pool).await.unwrap();
 				}
 				let body = String::from_utf8_lossy(request.body.as_deref().unwrap_or_default()).into_owned();
 				if path.starts_with("/v1/leetype-log/items/") {
@@ -2613,6 +2996,8 @@ mod tests {
 			.execute(&pool)
 			.await
 			.unwrap();
+		// Before every note these tests say, whatever day they run.
+		sends_from(&pool, "2026-01-01T00:00:00.000Z").await;
 		pool
 	}
 
@@ -3540,7 +3925,7 @@ mod tests {
 	}
 
 	async fn outgoing_transcripts(pool: &SqlitePool) -> Vec<String> {
-		sqlx::query_scalar("SELECT name FROM mailbox_outgoing WHERE folder = 'transcript' ORDER BY rowid")
+		sqlx::query_scalar("SELECT name FROM mailbox_outgoing WHERE folder IN ('transcript', 'spoken') ORDER BY rowid")
 			.fetch_all(pool)
 			.await
 			.unwrap()
@@ -3603,6 +3988,693 @@ mod tests {
 		assert_eq!(outgoing_transcripts(&pool).await, ["transcript-n1-1.json", "transcript-n1-2.json"]);
 		pass(&pool, &fake).await.unwrap();
 		assert_eq!(fake.puts.lock().unwrap().len(), 2, "a conflict is final: not filed or handed again");
+	}
+
+	/// paulgsc/some-ui#4724, C3205: a note said with Speak is filed by the wing
+	/// it was begun in and by the owner's last word on it. One of Self's, of
+	/// Clock's, of the start page or of Settings leaves only as about the app;
+	/// a word said after the note was filed files it once more, and one of
+	/// theirs taken back goes with nothing said in it. One from before Speak
+	/// never goes.
+	#[tokio::test]
+	async fn a_spoken_note_goes_by_its_wing_and_by_what_the_owner_said() {
+		use voice_repo::spoken::{goes, say_about, Goes, Kept, SaidAbout};
+		const REFS: [&str; 16] = [
+			"practice",
+			"practice:session:s1",
+			"studio:ideas",
+			"jobs",
+			"jobs:company:ask-1",
+			"cast:look",
+			"self",
+			"self:history",
+			"self:over:jobs:company:ask-1",
+			"clock:week",
+			"start",
+			"settings:home",
+			"direct",
+			"sessions",
+			"jobsy",
+			"selfie:x",
+		];
+		let (pool, fake) = (pool().await, Fake::default());
+		for (at, of_ref) in REFS.into_iter().enumerate() {
+			let note = String::from("n") + &at.to_string();
+			sqlx::query(
+				"INSERT INTO voice_note (subject_id, note_id, of_kind, of_ref, recorded_at, content_type, size, sha256, stored_at)
+				 VALUES (?1, ?2, 'soundbite', ?3, '2027-01-04T10:00:00.000Z', 'audio/webm', 1, 's', 'now')",
+			)
+			.bind(OWNER)
+			.bind(&note)
+			.bind(of_ref)
+			.execute(&pool)
+			.await
+			.unwrap();
+			heard(&pool, &note, "m", "a made up thought").await;
+		}
+		let id = |of_ref: &str| String::from("n") + &REFS.into_iter().position(|each| each == of_ref).unwrap().to_string();
+		let say = |of_ref: &'static str, about: SaidAbout, at: &'static str| {
+			let (pool, note) = (pool.clone(), id(of_ref));
+			async move { say_about(&mut pool.acquire().await.unwrap(), OWNER, &note, about, at, "now").await.unwrap() }
+		};
+		// What a pass files, each as its name, its `about` and its words' count.
+		let filed = || {
+			let (pool, fake) = (pool.clone(), &fake);
+			async move {
+				let before = fake.puts.lock().unwrap().len();
+				while pass(&pool, fake).await.unwrap() != Outcome::default() {}
+				let names = fake.puts.lock().unwrap()[before..].to_vec();
+				let bodies = fake.put_bodies.lock().unwrap()[before..].to_vec();
+				let mut went: Vec<(String, serde_json::Value, usize)> = names
+					.iter()
+					.zip(&bodies)
+					.map(|(name, body)| {
+						let body: serde_json::Value = serde_json::from_str(body).unwrap();
+						let said = body["text"].as_str().unwrap().split_whitespace().count();
+						assert_eq!(body["words"].as_array().unwrap().len(), said);
+						(
+							name.rsplit_once('/').unwrap().1.to_owned(),
+							body.get("about").cloned().unwrap_or_else(|| serde_json::json!("unsaid")),
+							said,
+						)
+					})
+					.collect();
+				went.sort_by(|a, b| a.0.cmp(&b.0));
+				went
+			}
+		};
+		let file = |of_ref: &str, n: i64, about: &str, words: usize| (mailbox_repo::transcript_name(mailbox_repo::SPOKEN, &id(of_ref), n), serde_json::json!(about), words);
+
+		let mut by_wing: Vec<_> = REFS
+			.into_iter()
+			.filter(|each| goes(each) == Some(Goes::ToARoutine))
+			.map(|each| file(each, 1, "unsaid", 4))
+			.collect();
+		by_wing.sort_by(|a, b| a.0.cmp(&b.0));
+		assert_eq!(by_wing.len(), 6);
+		assert_eq!(filed().await, by_wing, "by wing, and nothing of Self's or Clock's");
+
+		assert_eq!(say("direct", SaidAbout::App, "2027-01-04T10:01:00.000Z").await, Kept::NotHeld, "one from before Speak");
+		assert_eq!(say("self:history", SaidAbout::This, "2027-01-04T10:01:00.000Z").await, Kept::Said);
+		assert!(filed().await.is_empty(), "said to be about what was on Self: it stays");
+
+		say("self:history", SaidAbout::App, "2027-01-04T10:03:00.000Z").await;
+		say("jobs", SaidAbout::App, "2027-01-04T10:03:00.000Z").await;
+		// A phone away from home sends an earlier word late: it changes nothing.
+		say("jobs", SaidAbout::This, "2027-01-04T10:02:00.000Z").await;
+		let mut two = [file("self:history", 1, "app", 4), file("jobs", 2, "app", 4)];
+		two.sort_by(|a, b| a.0.cmp(&b.0));
+		assert_eq!(filed().await, two);
+
+		say("self:history", SaidAbout::This, "2027-01-04T10:04:00.000Z").await;
+		assert_eq!(filed().await, [file("self:history", 2, "this", 0)], "taken back, with no words");
+		let taken_back: serde_json::Value = serde_json::from_str(fake.put_bodies.lock().unwrap().last().unwrap()).unwrap();
+		assert_eq!((&taken_back["language"], &taken_back["verdict"]), (&serde_json::Value::Null, &serde_json::Value::Null));
+		assert!(filed().await.is_empty(), "each word once");
+
+		// A better model's words go with the owner's last word, and no second time.
+		heard(&pool, &id("jobs"), "m2", "a better made up thought").await;
+		assert_eq!(filed().await, [file("jobs", 3, "app", 5)]);
+		heard(&pool, &id("self:history"), "m2", "a better made up thought").await;
+		assert!(filed().await.is_empty(), "taken back still, and said once");
+		say("self:history", SaidAbout::App, "2027-01-04T10:05:00.000Z").await;
+		assert_eq!(filed().await, [file("self:history", 3, "app", 5)], "about the app again: the better words alone");
+	}
+
+	/// The owner's word moves between the read and the filing: what is filed is
+	/// what they said last, so nothing of Self's leaves on an old one.
+	#[tokio::test]
+	async fn a_spoken_note_taken_back_as_it_is_filed_never_goes() {
+		use voice_repo::spoken::{say_about, SaidAbout};
+		let pool = pool().await;
+		sqlx::query(
+			"INSERT INTO voice_note (subject_id, note_id, of_kind, of_ref, recorded_at, content_type, size, sha256, stored_at)
+			 VALUES (?1, 'n', 'soundbite', 'self', '2027-01-04T10:00:00.000Z', 'audio/webm', 1, 's', 'now')",
+		)
+		.bind(OWNER)
+		.execute(&pool)
+		.await
+		.unwrap();
+		heard(&pool, "n", "m", "a made up thought").await;
+		let mut conn = pool.acquire().await.unwrap();
+		say_about(&mut conn, OWNER, "n", SaidAbout::App, "2027-01-04T10:01:00.000Z", "now").await.unwrap();
+		let read = mailbox_repo::unfiled_transcripts(&mut conn, OWNER, 10).await.unwrap();
+		assert_eq!(read.len(), 1);
+		say_about(&mut conn, OWNER, "n", SaidAbout::This, "2027-01-04T10:02:00.000Z", "now").await.unwrap();
+		drop(conn);
+		let lock = crate::auth::DeletionLock::default();
+		assert_eq!(super::file_transcript(&pool, &lock, OWNER, &read[0], "now").await.unwrap(), None);
+		assert!(outgoing_transcripts(&pool).await.is_empty());
+	}
+
+	/// A note said with Speak, heard, `of_ref` what it is about.
+	async fn spoken(pool: &SqlitePool, note: &str, of_ref: &str) {
+		sqlx::query(
+			"INSERT INTO voice_note (subject_id, note_id, of_kind, of_ref, recorded_at, content_type, size, sha256, stored_at)
+			 VALUES (?1, ?2, 'soundbite', ?3, '2027-01-04T10:00:00.000Z', 'audio/webm', 1, 's', 'now')",
+		)
+		.bind(OWNER)
+		.bind(note)
+		.bind(of_ref)
+		.execute(pool)
+		.await
+		.unwrap();
+		heard(pool, note, "m", "a made up thought").await;
+	}
+
+	async fn say(pool: &SqlitePool, note: &str, about: voice_repo::spoken::SaidAbout, at: &str, now: &str) {
+		let kept = voice_repo::spoken::say_about(&mut pool.acquire().await.unwrap(), OWNER, note, about, at, now)
+			.await
+			.unwrap();
+		assert_eq!(kept, voice_repo::spoken::Kept::Said);
+	}
+
+	/// The words of every transcript the mailbox was put, blank ones left out.
+	fn words_put(fake: &Fake) -> usize {
+		let bodies = fake.put_bodies.lock().unwrap();
+		bodies.iter().filter(|body| serde_json::from_str::<serde_json::Value>(body).unwrap()["text"] != "").count()
+	}
+
+	/// The owner takes it back while the mailbox can't be reached: the file
+	/// made while they said it is about the app never goes, then or later, and
+	/// holds no other file up. Said again to be, it goes.
+	#[tokio::test]
+	async fn words_waiting_for_the_mailbox_never_go_once_the_owner_takes_them_back() {
+		use voice_repo::spoken::SaidAbout::{App, This};
+		let (pool, fake) = (pool().await, Fake::default());
+		for note in 0..=ITEMS_PER_PASS {
+			let note = String::from("n") + &note.to_string();
+			spoken(&pool, &note, "self:history").await;
+			say(&pool, &note, App, "2027-01-04T10:01:00.000Z", "now").await;
+		}
+		*fake.puts_fail.lock().unwrap() = true;
+		for _ in 0..3 {
+			assert!(pass(&pool, &fake).await.is_err(), "the mailbox can't be reached");
+		}
+		for note in 0..=ITEMS_PER_PASS {
+			say(&pool, &(String::from("n") + &note.to_string()), This, "2027-01-04T10:02:00.000Z", "now").await;
+		}
+		spoken(&pool, "jobs-note", "jobs").await;
+		*fake.puts_fail.lock().unwrap() = false;
+		fake.puts.lock().unwrap().clear();
+		fake.put_bodies.lock().unwrap().clear();
+		for _ in 0..6 {
+			pass(&pool, &fake).await.unwrap();
+		}
+		assert_eq!(pass(&pool, &fake).await.unwrap(), Outcome::default(), "settled");
+		assert_eq!(words_put(&fake), 1, "the Jobs note's alone");
+		assert!(fake.puts.lock().unwrap().iter().any(|put| put.contains("/spoken/items/spoken-jobs-note-1")));
+
+		say(&pool, "n0", App, "2027-01-04T10:03:00.000Z", "now").await;
+		while pass(&pool, &fake).await.unwrap() != Outcome::default() {}
+		assert!(words_put(&fake) > 1);
+	}
+
+	/// Just before each put the owner's word is read once more, by the rule
+	/// that decides what is filed.
+	#[tokio::test]
+	async fn what_stays_home_is_asked_again_before_each_put() {
+		use voice_repo::spoken::SaidAbout::{App, This};
+		let pool = pool().await;
+		let body = |of_ref: &str, text: &str| serde_json::json!({ "note": "n", "ref": of_ref, "text": text }).to_string();
+		let stays = |body: String| {
+			let pool = pool.clone();
+			async move { super::stays_home(&pool, OWNER, body.as_bytes()).await.unwrap() }
+		};
+		assert!(stays(body("jobs", "w")).await, "home holds no such note: it was deleted");
+		spoken(&pool, "n", "self").await;
+		say(&pool, "n", App, "2027-01-04T10:01:00.000Z", "now").await;
+		assert!(!stays(body("self", "w")).await);
+		say(&pool, "n", This, "2027-01-04T10:02:00.000Z", "now").await;
+		assert!(stays(body("self", "w")).await);
+		assert!(!stays(body("self", "")).await, "one taken back goes");
+		assert!(!stays(body("jobs", "w")).await);
+		voice_repo::set_aside::set_aside(&mut pool.acquire().await.unwrap(), OWNER, "n", "then", "now")
+			.await
+			.unwrap();
+		assert!(stays(body("jobs", "w")).await, "let go of");
+		assert!(!stays(String::from("not a transcript")).await);
+	}
+
+	/// The owner lets one note go while the one before it is being put: its
+	/// words, read with the first's, stay home.
+	#[tokio::test]
+	async fn a_note_let_go_of_during_another_put_never_goes() {
+		let (pool, fake) = (pool().await, Fake::default());
+		for note in ["a", "b"] {
+			spoken(&pool, note, "jobs").await;
+		}
+		*fake.at_put.lock().unwrap() = Some((
+			pool.clone(),
+			"INSERT INTO voice_note_set_aside (subject_id, note_id, set_aside_at, stored_at) SELECT subject_id, note_id, 'then', 'now' FROM voice_note WHERE note_id = 'b'",
+		));
+		while pass(&pool, &fake).await.unwrap() != Outcome::default() {}
+		assert_eq!(*fake.puts.lock().unwrap(), ["/v1/spoken/items/spoken-a-1.json"]);
+	}
+
+	/// What the owner says once a note is filed goes with its newest words
+	/// alone, though home heard it again since and found nothing; the same said
+	/// again files nothing.
+	#[tokio::test]
+	async fn a_word_said_later_goes_once_with_the_newest_words() {
+		use voice_repo::spoken::SaidAbout::{App, This};
+		for silent in [false, true] {
+			let (pool, fake) = (pool().await, Fake::default());
+			spoken(&pool, "n-1", "jobs").await;
+			heard(&pool, "n-1", "m1", "a better made up thought").await;
+			sqlx::query(
+				"INSERT INTO voice_transcript_verdict (subject_id, note_id, model, attempt, rule, verdict, reasons, speech_ms, judged_at)
+				 VALUES (?1, 'n-1', 'm1', 1, 'heard-1', 'garbled', 'sparse', 900, 'now')",
+			)
+			.bind(OWNER)
+			.execute(&pool)
+			.await
+			.unwrap();
+			while pass(&pool, &fake).await.unwrap() != Outcome::default() {}
+			if silent {
+				hear_again(&pool, "m1").await;
+			}
+			for (about, at, puts) in [(App, "10:03", 2), (App, "10:04", 2), (This, "10:05", 3)] {
+				say(&pool, "n-1", about, &["2027-01-04T", at, ":00.000Z"].concat(), "now").await;
+				while pass(&pool, &fake).await.unwrap() != Outcome::default() {}
+				let last: serde_json::Value = serde_json::from_str(fake.put_bodies.lock().unwrap().last().unwrap()).unwrap();
+				assert_eq!(
+					(fake.puts.lock().unwrap().len(), last["text"].as_str(), last["about"].as_str()),
+					(puts, Some("a better made up thought"), Some(about.as_str())),
+					"{at}, {silent}"
+				);
+				assert_eq!(last["verdict"]["kind"], "garbled", "{at}, {silent}: it still says how they were heard");
+			}
+		}
+	}
+
+	/// Words heard since the last ones went carry what the owner says: the old
+	/// ones don't go again first.
+	#[tokio::test]
+	async fn a_word_said_as_new_words_wait_goes_with_those_alone() {
+		for again in [false, true] {
+			let (pool, fake) = (pool().await, Fake::default());
+			spoken(&pool, "n-1", "jobs").await;
+			while pass(&pool, &fake).await.unwrap() != Outcome::default() {}
+			if again {
+				hear_again(&pool, "m").await;
+			}
+			heard(&pool, "n-1", "m1", "a better made up thought").await;
+			say(&pool, "n-1", voice_repo::spoken::SaidAbout::App, "2027-01-04T10:03:00.000Z", "now").await;
+			while pass(&pool, &fake).await.unwrap() != Outcome::default() {}
+			let bodies = fake.put_bodies.lock().unwrap().clone();
+			let last: serde_json::Value = serde_json::from_str(&bodies[1]).unwrap();
+			assert_eq!(
+				(bodies.len(), last["text"].as_str(), last["about"].as_str()),
+				(2, Some("a better made up thought"), Some("app")),
+				"{again}"
+			);
+		}
+	}
+
+	/// New words the owner had home hear again before they were filed never go,
+	/// and hold nothing up: what the owner says goes with the words filed.
+	#[tokio::test]
+	async fn new_words_replaced_before_they_went_hold_up_no_word() {
+		let (pool, fake) = (pool().await, Fake::default());
+		spoken(&pool, "n-1", "jobs").await;
+		while pass(&pool, &fake).await.unwrap() != Outcome::default() {}
+		heard(&pool, "n-1", "m1", "a better made up thought").await;
+		hear_again(&pool, "m1").await;
+		say(&pool, "n-1", voice_repo::spoken::SaidAbout::App, "2027-01-04T10:03:00.000Z", "now").await;
+		while pass(&pool, &fake).await.unwrap() != Outcome::default() {}
+		let bodies = fake.put_bodies.lock().unwrap().clone();
+		let last: serde_json::Value = serde_json::from_str(&bodies[1]).unwrap();
+		assert_eq!((bodies.len(), last["text"].as_str(), last["about"].as_str()), (2, Some("a made up thought"), Some("app")));
+	}
+
+	/// Words still waiting when the file that takes them back went never follow
+	/// it, though the owner says again that they are about the app and other
+	/// notes fill the pass that would file them afresh.
+	#[tokio::test]
+	async fn words_never_reach_the_mailbox_after_the_file_that_takes_them_back() {
+		use voice_repo::spoken::SaidAbout::{App, This};
+		let (pool, fake) = (pool().await, Fake::default());
+		spoken(&pool, "n", "self").await;
+		say(&pool, "n", App, "2027-01-04T10:01:00.000Z", "now").await;
+		*fake.puts_fail.lock().unwrap() = true;
+		assert!(pass(&pool, &fake).await.is_err(), "the mailbox can't be reached");
+		*fake.puts_fail.lock().unwrap() = false;
+		fake.puts.lock().unwrap().clear();
+		say(&pool, "n", This, "2027-01-04T10:02:00.000Z", "now").await;
+		while pass(&pool, &fake).await.unwrap() != Outcome::default() {}
+		for note in 0..ITEMS_PER_PASS {
+			spoken(&pool, &(String::from("a") + &note.to_string()), "jobs").await;
+		}
+		say(&pool, "n", App, "2027-01-04T10:03:00.000Z", "now").await;
+		while pass(&pool, &fake).await.unwrap() != Outcome::default() {}
+		let puts = fake.puts.lock().unwrap().clone();
+		let of_note: Vec<&String> = puts.iter().filter(|put| put.contains("/spoken-n-")).collect();
+		assert_eq!(of_note, ["/v1/spoken/items/spoken-n-2.json", "/v1/spoken/items/spoken-n-3.json"]);
+		let due = mailbox_repo::pending_outgoing(&mut pool.acquire().await.unwrap(), OWNER, "", 9).await.unwrap();
+		assert!(due.is_empty(), "the one replaced takes no place in a later pass");
+	}
+
+	/// The same where the newer file is made while the one before is being put.
+	#[tokio::test]
+	async fn a_file_replaced_during_another_put_never_goes() {
+		let (pool, fake) = (pool().await, Fake::default());
+		for note in ["a", "b"] {
+			spoken(&pool, note, "jobs").await;
+		}
+		*fake.at_put.lock().unwrap() = Some((
+			pool.clone(),
+			"INSERT INTO mailbox_spoken (subject_id, note_id, n, about_seq, worded, filed_at) SELECT subject_id, note_id, 2, NULL, 0, 'now' FROM voice_note WHERE note_id = 'b'",
+		));
+		while pass(&pool, &fake).await.unwrap() != Outcome::default() {}
+		assert_eq!(*fake.puts.lock().unwrap(), ["/v1/spoken/items/spoken-a-1.json"]);
+	}
+
+	/// Home hears note `n-1` again, asked to after `model`, and finds it silent.
+	async fn hear_again(pool: &SqlitePool, model: &str) {
+		for sql in [
+			"INSERT INTO voice_note_attention (subject_id, note_id, n, act, model, attempt, rule, acted_at, asked_under, hears_under)
+			 VALUES (?1, 'n-1', 1, 'hear_again', ?2, 1, 'heard-1', 'now', ?2, 'again')",
+			"INSERT INTO voice_note_hear_again_supersedes (subject_id, note_id, model, n)
+			 SELECT subject_id, note_id, model, 1 FROM voice_transcript WHERE subject_id = ?1 AND note_id = 'n-1' AND ?2 <> ''",
+			"INSERT INTO voice_transcript (subject_id, note_id, model, engine, attempt, outcome, duration_ms, took_ms, heard_at)
+			 SELECT ?1, 'n-1', 'again', 'whisper.cpp', 1, 'silent', 4000, 10, '2027-01-04T10:02:00.000Z' WHERE ?2 <> ''",
+		] {
+			sqlx::query(sql).bind(OWNER).bind(model).execute(pool).await.unwrap();
+		}
+	}
+
+	/// Home sends nothing of what was said before it began to (C3206): those
+	/// notes go one by one, as the owner says what each is about.
+	#[tokio::test]
+	async fn notes_said_before_home_sends_any_wait_for_the_owners_word() {
+		use voice_repo::spoken::SaidAbout::This;
+		let (pool, fake) = (pool().await, Fake::default());
+		for note in 0..3 {
+			spoken(&pool, &(String::from("n") + &note.to_string()), "jobs").await;
+		}
+		sends_from(&pool, "2027-01-04T10:00:00.001Z").await;
+		assert_eq!(pass(&pool, &fake).await.unwrap(), Outcome::default());
+		say(&pool, "n1", This, "2027-01-20T10:00:00.000Z", "now").await;
+		while pass(&pool, &fake).await.unwrap() != Outcome::default() {}
+		assert_eq!(outgoing_transcripts(&pool).await, ["spoken-n1-1.json"]);
+		sends_from(&pool, "2027-01-04T10:00:00.000Z").await;
+		while pass(&pool, &fake).await.unwrap() != Outcome::default() {}
+		assert_eq!(outgoing_transcripts(&pool).await.len(), 3, "said at that very moment, each goes");
+	}
+
+	/// Home sends notes said from `since` on, whenever its migration ran.
+	async fn sends_from(pool: &SqlitePool, since: &str) {
+		sqlx::query("DROP TRIGGER IF EXISTS spoken_sent_from_never_moves").execute(pool).await.unwrap();
+		sqlx::query("UPDATE spoken_sent_from SET since = ?1").bind(since).execute(pool).await.unwrap();
+	}
+
+	/// One said with Speak that home found silent or couldn't hear is for
+	/// nobody: no run would ever say it read it, so it is never sent.
+	#[tokio::test]
+	async fn a_spoken_note_home_heard_nothing_in_is_never_sent() {
+		let (pool, fake) = (pool().await, Fake::default());
+		for (note, text) in [("blank", " \u{a0}"), ("said", "a made up thought")] {
+			sqlx::query(
+				"INSERT INTO voice_note (subject_id, note_id, of_kind, of_ref, recorded_at, content_type, size, sha256, stored_at)
+				 VALUES (?1, ?2, 'soundbite', 'jobs', '2027-01-04T10:00:00.000Z', 'audio/webm', 1, 's', 'now')",
+			)
+			.bind(OWNER)
+			.bind(note)
+			.execute(&pool)
+			.await
+			.unwrap();
+			heard(&pool, note, "m", text).await;
+		}
+		for (note, outcome, verdict) in [("silent", "silent", "nothing_said"), ("failed", "deadline", "failed")] {
+			for sql in [
+				"INSERT INTO voice_note (subject_id, note_id, of_kind, of_ref, recorded_at, content_type, size, sha256, stored_at)
+				 VALUES (?1, ?2, 'soundbite', 'jobs', '2027-01-04T10:00:00.000Z', 'audio/webm', 1, 's', 'now') RETURNING ?3 || ?4",
+				"INSERT INTO voice_transcript (subject_id, note_id, model, engine, attempt, outcome, duration_ms, took_ms, heard_at)
+				 VALUES (?1, ?2, 'm', 'whisper.cpp', 1, ?3, 4000, 10, '2027-01-04T10:01:00.000Z') RETURNING ?4",
+				"INSERT INTO voice_transcript_verdict (subject_id, note_id, model, attempt, rule, verdict, reasons, judged_at)
+				 VALUES (?1, ?2, 'm', 1, 'heard-1', ?4, '', 'now') RETURNING ?3",
+			] {
+				sqlx::query(sql).bind(OWNER).bind(note).bind(outcome).bind(verdict).execute(&pool).await.unwrap();
+			}
+		}
+		while pass(&pool, &fake).await.unwrap() != Outcome::default() {}
+		assert_eq!(outgoing_transcripts(&pool).await, ["spoken-said-1.json"]);
+	}
+
+	/// The words of one taken back stay home whoever asks for them, also when
+	/// the ask was open before the owner took it back; with none in it, or
+	/// said again to be about the app, it is put back.
+	#[tokio::test]
+	async fn a_note_taken_back_is_never_put_back_though_asked_before() {
+		use voice_repo::spoken::SaidAbout::{App, This};
+		let (pool, vault) = (pool().await, Vault::default());
+		let words = serde_json::json!({ "note": "n", "ref": "self", "text": "a made up thought" }).to_string();
+		let none = serde_json::json!({ "note": "n", "ref": "self", "text": "" }).to_string();
+		spoken(&pool, "n", "self").await;
+		say(&pool, "n", App, "2027-01-04T10:01:00.000Z", "now").await;
+		put_spoken(&pool, &vault, 1, "spoken-n-11.json", YOUNG).await;
+		put_spoken(&pool, &vault, 2, "spoken-n-12.json", YOUNG).await;
+		vault
+			.live
+			.lock()
+			.unwrap()
+			.iter_mut()
+			.filter(|(folder, ..)| folder == "spoken")
+			.for_each(|(_, seq, _, body, _)| {
+				*body = if *seq == 1 { words.clone() } else { none.clone() };
+			});
+		vault.read.lock().unwrap().extend([1, 2]);
+		assert_eq!(archive_pass(&pool, &vault).await.archived, ["archived", "archived"]);
+
+		for name in ["spoken-n-11.json", "spoken-n-12.json"] {
+			vault.wanted.lock().unwrap().push((String::from("spoken"), String::from(name)));
+		}
+		say(&pool, "n", This, "2027-01-04T10:02:00.000Z", "now").await;
+		vault.last_index.spoken_walked.lock().await.rang();
+		assert_eq!(archive_pass(&pool, &vault).await.restored, ["kept_home", "restored"]);
+		assert_eq!(super::unanswered(&["kept_home", "restored", "missing"]), 1, "one kept home is no failure");
+		assert!(!vault.names().contains(&String::from("spoken-n-11.json")));
+
+		say(&pool, "n", App, "2027-01-04T10:03:00.000Z", "now").await;
+		vault.last_index.spoken_walked.lock().await.rang();
+		assert_eq!(archive_pass(&pool, &vault).await.restored, ["restored"]);
+	}
+
+	/// Said again to be about the app, the words of one taken back aren't put
+	/// back before they are filed again, so none follow the file that took them
+	/// back with no newer one after it.
+	#[tokio::test]
+	async fn a_note_taken_back_is_put_back_only_once_its_words_are_filed_again() {
+		use voice_repo::spoken::SaidAbout::App;
+		let pool = pool().await;
+		let stays = || async {
+			let body = serde_json::json!({ "note": "n", "ref": "self", "text": "a made up thought" }).to_string();
+			super::stays_home(&pool, OWNER, body.as_bytes()).await.unwrap()
+		};
+		spoken(&pool, "n", "self").await;
+		say(&pool, "n", App, "2027-01-04T10:01:00.000Z", "now").await;
+		let mut went = vec![stays().await];
+		for (n, worded) in [(1, true), (2, false), (3, true)] {
+			let file = mailbox_repo::SpokenFile {
+				note_id: "n",
+				n,
+				about_seq: None,
+				worded,
+			};
+			mailbox_repo::keep_spoken(&mut pool.acquire().await.unwrap(), OWNER, file, "now").await.unwrap();
+			went.push(stays().await);
+		}
+		assert_eq!(went, [false, false, true, false]);
+	}
+
+	/// A `ref` no phone writes is filed for no one, and holds no one else up.
+	#[tokio::test]
+	async fn a_wing_named_in_other_letters_is_no_wing_and_starves_no_one() {
+		let (pool, fake) = (pool().await, Fake::default());
+		for note in 0..ITEMS_PER_PASS {
+			spoken(&pool, &(String::from("a") + &note.to_string()), "Jobs:x").await;
+		}
+		heard(&pool, "scene", "m", "a made up scene").await;
+		assert_eq!(pass(&pool, &fake).await.unwrap().filed, 1);
+		assert_eq!(pass(&pool, &fake).await.unwrap(), Outcome::default());
+	}
+
+	/// Filing what was read twice, by two passes at once, files it once.
+	#[tokio::test]
+	async fn a_transcript_read_twice_is_filed_once() {
+		use voice_repo::spoken::SaidAbout::App;
+		let pool = pool().await;
+		let lock = crate::auth::DeletionLock::default();
+		heard(&pool, "scene", "m", "a made up scene").await;
+		spoken(&pool, "said", "jobs").await;
+		say(&pool, "said", App, "2027-01-04T10:01:00.000Z", "now").await;
+		let read = mailbox_repo::unfiled_transcripts(&mut pool.acquire().await.unwrap(), OWNER, 10).await.unwrap();
+		assert_eq!(read.len(), 2);
+		for transcript in &read {
+			assert!(super::file_transcript(&pool, &lock, OWNER, transcript, "now").await.unwrap().is_some());
+			assert_eq!(super::file_transcript(&pool, &lock, OWNER, transcript, "now").await.unwrap(), None);
+		}
+		assert_eq!(outgoing_transcripts(&pool).await.len(), 2);
+	}
+
+	/// A word sent again after a later one, its first answer lost, changes
+	/// nothing and files nothing more.
+	#[tokio::test]
+	async fn a_word_sent_again_never_undoes_a_later_one() {
+		use voice_repo::spoken::SaidAbout::{App, This};
+		let (pool, fake) = (pool().await, Fake::default());
+		spoken(&pool, "n", "self").await;
+		say(&pool, "n", App, "2027-01-04T10:01:00.000Z", "now").await;
+		say(&pool, "n", This, "2027-01-04T10:02:00.000Z", "later").await;
+		say(&pool, "n", App, "2027-01-04T10:01:00.000Z", "later still").await;
+		pass(&pool, &fake).await.unwrap();
+		assert!(fake.puts.lock().unwrap().is_empty());
+		let words: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM voice_note_about").fetch_one(&pool).await.unwrap();
+		assert_eq!(words, 2);
+	}
+
+	/// Let go of after it was filed as about the app, it is taken back all the
+	/// same, whichever came first.
+	#[tokio::test]
+	async fn a_spoken_note_let_go_of_is_still_taken_back() {
+		use voice_repo::spoken::SaidAbout::{App, This};
+		for says_first in [true, false] {
+			let (pool, fake) = (pool().await, Fake::default());
+			spoken(&pool, "n", "clock").await;
+			say(&pool, "n", App, "2027-01-04T10:01:00.000Z", "now").await;
+			pass(&pool, &fake).await.unwrap();
+			assert_eq!(words_put(&fake), 1);
+			if says_first {
+				say(&pool, "n", This, "2027-01-04T10:02:00.000Z", "now").await;
+			}
+			voice_repo::set_aside::set_aside(&mut pool.acquire().await.unwrap(), OWNER, "n", "then", "now")
+				.await
+				.unwrap();
+			if !says_first {
+				say(&pool, "n", This, "2027-01-04T10:02:00.000Z", "now").await;
+			}
+			while pass(&pool, &fake).await.unwrap() != Outcome::default() {}
+			assert_eq!((words_put(&fake), fake.puts.lock().unwrap().len()), (1, 2));
+		}
+	}
+
+	/// The words of one filed as about the app are taken back once, whatever
+	/// took them home: said not to be after home heard it again and found it
+	/// silent, let go of, or deleted for good. One begun in Jobs has nothing to
+	/// take back.
+	#[tokio::test]
+	async fn words_the_mailbox_was_handed_are_taken_back_however_they_came_home() {
+		use voice_repo::spoken::SaidAbout::{App, This};
+		for how in ["heard again, silent", "let go", "deleted"] {
+			for of_ref in ["self", "jobs"] {
+				let (pool, fake) = (pool().await, Fake::default());
+				spoken(&pool, "n-1", of_ref).await;
+				sqlx::query(
+					"INSERT INTO voice_transcript_verdict (subject_id, note_id, model, attempt, rule, verdict, reasons, speech_ms, judged_at)
+					 VALUES (?1, 'n-1', 'm', 1, 'heard-1', 'heard', '', 900, 'now')",
+				)
+				.bind(OWNER)
+				.execute(&pool)
+				.await
+				.unwrap();
+				say(&pool, "n-1", App, "2027-01-04T10:01:00.000Z", "now").await;
+				while pass(&pool, &fake).await.unwrap() != Outcome::default() {}
+				assert!(fake.put_bodies.lock().unwrap()[0].contains("\"verdict\":{"), "{how}");
+				let lock = crate::auth::DeletionLock::default();
+				assert_eq!(super::take_back(&pool, &lock, OWNER, "n-1", "now").await.unwrap(), None, "about the app still");
+				match how {
+					"let go" => {
+						voice_repo::set_aside::set_aside(&mut pool.acquire().await.unwrap(), OWNER, "n-1", "then", "now")
+							.await
+							.unwrap();
+					}
+					"deleted" => {
+						sqlx::query("DELETE FROM voice_note WHERE note_id = 'n-1'").execute(&pool).await.unwrap();
+					}
+					_ => {
+						hear_again(&pool, "m").await;
+						say(&pool, "n-1", This, "2027-01-04T10:03:00.000Z", "now").await;
+					}
+				}
+				while pass(&pool, &fake).await.unwrap() != Outcome::default() {}
+				let last: serde_json::Value = serde_json::from_str(fake.put_bodies.lock().unwrap().last().unwrap()).unwrap();
+				let puts = fake.puts.lock().unwrap().len();
+				if of_ref == "self" {
+					assert_eq!(super::take_back(&pool, &lock, OWNER, "n-1", "now").await.unwrap(), None, "{how}: taken back once");
+					assert_eq!((puts, words_put(&fake)), (2, 1), "{how}");
+					assert_eq!(
+						(&last["text"], &last["about"], &last["words"], &last["verdict"]),
+						(&serde_json::json!(""), &serde_json::json!("this"), &serde_json::json!([]), &serde_json::Value::Null),
+						"{how}"
+					);
+				} else if how == "heard again, silent" {
+					assert_eq!((puts, &last["about"]), (2, &serde_json::json!("this")), "what they said last, with its words");
+				} else {
+					assert_eq!(puts, 1, "{how}: {last}");
+				}
+			}
+		}
+	}
+
+	/// Words waiting for the mailbox as the owner lets their note go or deletes
+	/// it never leave, and hold no other file up.
+	#[tokio::test]
+	async fn words_of_a_note_let_go_of_while_they_wait_never_go() {
+		let (pool, fake) = (pool().await, Fake::default());
+		*fake.puts_fail.lock().unwrap() = true;
+		for note in 0..=ITEMS_PER_PASS + 1 {
+			let note = String::from("n") + &note.to_string();
+			spoken(&pool, &note, "practice").await;
+		}
+		for _ in 0..3 {
+			assert!(pass(&pool, &fake).await.is_err(), "the mailbox can't be reached");
+		}
+		for note in 0..=ITEMS_PER_PASS + 1 {
+			let note = String::from("n") + &note.to_string();
+			if note == "n0" {
+				sqlx::query("DELETE FROM voice_note WHERE note_id = 'n0'").execute(&pool).await.unwrap();
+			} else {
+				voice_repo::set_aside::set_aside(&mut pool.acquire().await.unwrap(), OWNER, &note, "then", "now")
+					.await
+					.unwrap();
+			}
+		}
+		spoken(&pool, "kept", "practice").await;
+		*fake.puts_fail.lock().unwrap() = false;
+		fake.puts.lock().unwrap().clear();
+		pass(&pool, &fake).await.unwrap();
+		while pass(&pool, &fake).await.unwrap() != Outcome::default() {}
+		assert_eq!(*fake.puts.lock().unwrap(), ["/v1/spoken/items/spoken-kept-1.json"]);
+	}
+
+	/// A word said earlier that reaches home late, after one said later, moves
+	/// nothing: not what is filed, what waits nor what is taken back.
+	#[tokio::test]
+	async fn an_earlier_word_that_comes_late_moves_nothing() {
+		use voice_repo::spoken::SaidAbout::{App, This};
+		for (last, late, words) in [(App, This, 1), (This, App, 0)] {
+			let (pool, fake) = (pool().await, Fake::default());
+			spoken(&pool, "n", "clock").await;
+			say(&pool, "n", last, "2027-01-04T10:02:00.000Z", "now").await;
+			say(&pool, "n", late, "2027-01-04T10:01:00.000Z", "later").await;
+			while pass(&pool, &fake).await.unwrap() != Outcome::default() {}
+			assert_eq!((words_put(&fake), fake.puts.lock().unwrap().len()), (words, words));
+		}
+		// The same once the first word's file went: one begun in Jobs isn't told
+		// the earlier word, and one of Clock's is taken back for the later.
+		for (of_ref, later, late, puts) in [("jobs", App, This, 1), ("clock", This, App, 2)] {
+			let (pool, fake) = (pool().await, Fake::default());
+			spoken(&pool, "n", of_ref).await;
+			say(&pool, "n", App, "2027-01-04T10:01:00.000Z", "now").await;
+			while pass(&pool, &fake).await.unwrap() != Outcome::default() {}
+			say(&pool, "n", later, "2027-01-04T10:03:00.000Z", "now").await;
+			say(&pool, "n", late, "2027-01-04T10:02:00.000Z", "later").await;
+			while pass(&pool, &fake).await.unwrap() != Outcome::default() {}
+			assert_eq!((words_put(&fake), fake.puts.lock().unwrap().len()), (1, puts), "{of_ref}");
+			let waiting = mailbox_repo::unfiled_transcripts(&mut pool.acquire().await.unwrap(), OWNER, 9).await.unwrap();
+			assert!(waiting.is_empty(), "{of_ref}: no pass lists it again");
+		}
 	}
 
 	/// HEARD1 (paulgsc/server#908): a Rust Rounds take every attempt failed on,
@@ -3671,7 +4743,7 @@ mod tests {
 		assert!(puts.contains(&String::from("/v1/transcript/items/transcript-qm311-1.json")), "{puts:?}");
 		assert!(
 			!puts.iter().any(|put| put.contains("thought")),
-			"no routine reads a soundbite, so its failure stays home: {puts:?}"
+			"no routine reads a soundbite from before Speak, so its failure stays home: {puts:?}"
 		);
 		let at = puts.iter().position(|put| put.contains("qm311")).unwrap();
 		let body: serde_json::Value = serde_json::from_str(&fake.put_bodies.lock().unwrap()[at]).unwrap();
@@ -5396,6 +6468,8 @@ mod tests {
 		archived: Mutex<Vec<(String, String, String)>>,
 		/// (folder, name)
 		wanted: Mutex<Vec<(String, String)>>,
+		/// The live copies every run they are for has read, by `seq`.
+		read: Mutex<Vec<i64>>,
 		/// (path, If-Match) of each archive asked for
 		deletes: Mutex<Vec<(String, Option<String>)>>,
 		/// An archive asked for fails to reach the mailbox (`Reach::Never`),
@@ -5482,7 +6556,7 @@ mod tests {
 			if request.token.expose() == "home-token" {
 				// The index a pass puts once it holds a digest (`index`), and what
 				// home heard in a note.
-				if request.method == Method::Put && ["/v1/index/items/", "/v1/transcript/items/"].iter().any(|put| path.starts_with(put)) {
+				if request.method == Method::Put && ["/v1/index/items/", "/v1/transcript/items/", "/v1/spoken/items/"].iter().any(|put| path.starts_with(put)) {
 					return Ok(answer(201, r#"{"change":"added","seq":1}"#));
 				}
 				assert!(
@@ -5521,11 +6595,17 @@ mod tests {
 						.iter()
 						.filter(|(f, seq, ..)| *f == folder && *seq > after)
 						.take(usize::try_from(limit).unwrap())
-						.map(|(_, seq, name, body, since)| {
-							serde_json::json!({
+						.map(|(f, seq, name, body, since)| {
+							let mut item = serde_json::json!({
 								"seq": seq, "name": name, "size": body.len(), "sha256": sha(body),
 								"contentType": "application/json", "putAt": "2026-01-01T00:00:00.000Z", "liveSince": since
-							})
+							});
+							if f == "spoken" {
+								let read = self.read.lock().unwrap().contains(seq).then_some("2026-10-23T14:00:00.000Z");
+								item["readBy"] = serde_json::json!([]);
+								item["readAt"] = serde_json::json!(read);
+							}
+							item
 						})
 						.collect();
 					Ok(answer(200, &serde_json::json!({ "items": listed }).to_string()))
@@ -5601,6 +6681,144 @@ mod tests {
 			.fetch_all(pool)
 			.await
 			.unwrap()
+	}
+
+	/// Home put `name` in the mailbox's `spoken` folder at `at`, and it is live there.
+	async fn put_spoken(pool: &SqlitePool, vault: &Vault, seq: i64, name: &str, at: &str) {
+		for sql in [
+			"INSERT INTO mailbox_outgoing (subject_id, folder, name, sha256, body, filed_at) VALUES (?1, 'spoken', ?2, 's', x'7b7d', ?3)",
+			"INSERT INTO mailbox_handed (subject_id, folder, name, answer, handed_at) VALUES (?1, 'spoken', ?2, 'added', ?3)",
+		] {
+			sqlx::query(sql).bind(OWNER).bind(name).bind(at).execute(pool).await.unwrap();
+		}
+		vault.add("spoken", seq, name, "{}", at);
+	}
+
+	/// How many requests the passes since the last call made for `spoken`.
+	fn asked_of_spoken(vault: &Vault) -> usize {
+		std::mem::take(&mut *vault.seen.lock().unwrap()).iter().filter(|seen| seen.contains("/v1/spoken/")).count()
+	}
+
+	/// paulgsc/some-ui#4724, C3223: a note said with Speak leaves as soon as
+	/// every run it is for has read it, wherever it is in the folder; one
+	/// somebody hasn't read after its 30 days, and is counted apart.
+	#[tokio::test]
+	async fn a_spoken_note_goes_home_once_it_is_read_and_an_unread_one_at_its_age() {
+		let (pool, vault) = (pool().await, Vault::default());
+		put_spoken(&pool, &vault, 1, "spoken-a-1.json", FORTY_DAYS).await;
+		put_spoken(&pool, &vault, 2, "spoken-b-1.json", YOUNG).await;
+		put_spoken(&pool, &vault, 3, "spoken-c-1.json", YOUNG).await;
+		vault.read.lock().unwrap().push(3);
+		let outcome = archive_pass(&pool, &vault).await;
+		assert_eq!(outcome.archived, ["aged_unread", "archived"]);
+		assert_eq!(vault.names(), ["spoken-b-1.json"], "nobody has read it, and it is young");
+		let home: Vec<_> = archived_home(&pool).await.into_iter().map(|(_, name, _)| name).collect();
+		assert_eq!(home, ["spoken-a-1.json", "spoken-c-1.json"], "their bytes are home's first");
+	}
+
+	/// MI6: an idle pass asks nothing of the folder. A walk is owed when the
+	/// process starts and when the mailbox rings, once home has put a note
+	/// there; else once a day, and only while one may be there.
+	#[tokio::test]
+	async fn the_spoken_folder_is_listed_only_when_a_note_may_be_ready_to_leave() {
+		let (pool, vault) = (pool().await, Vault::default());
+		let at = |now: &'static str| vault_pass_at(&pool, &vault, now);
+		at("2026-10-23T15:00:00.000Z").await.unwrap();
+		assert_eq!(asked_of_spoken(&vault), 0, "home has put none");
+
+		put_spoken(&pool, &vault, 1, "spoken-a-1.json", "2026-10-23T15:10:00.000Z").await;
+		at("2026-10-23T15:15:00.000Z").await.unwrap();
+		assert_eq!(asked_of_spoken(&vault), 2, "its asks and its files");
+		at("2026-10-24T15:00:00.000Z").await.unwrap();
+		assert_eq!(asked_of_spoken(&vault), 0, "within a day, and nothing rang");
+		at("2026-10-20T15:00:00.000Z").await.unwrap();
+		assert_eq!(asked_of_spoken(&vault), 2, "the clock was set back: the last walk says nothing of now");
+
+		vault.last_index.spoken_walked.lock().await.rang();
+		at("2026-10-24T15:05:00.000Z").await.unwrap();
+		assert_eq!(asked_of_spoken(&vault), 2, "it rang, though nobody has read it");
+		vault.read.lock().unwrap().push(1);
+		at("2026-10-25T15:05:00.000Z").await.unwrap();
+		assert_eq!(asked_of_spoken(&vault), 4, "a day on it is found read, fetched and let go");
+		assert!(vault.names().is_empty());
+
+		at("2026-10-30T15:00:00.000Z").await.unwrap();
+		assert_eq!(asked_of_spoken(&vault), 0, "none is there, however long it has been");
+		put_spoken(&pool, &vault, 2, "spoken-b-1.json", "2026-10-30T15:10:00.000Z").await;
+		at("2026-10-30T15:15:00.000Z").await.unwrap();
+		assert_eq!(asked_of_spoken(&vault), 2, "one put since is");
+	}
+
+	/// What stays live at the head, a file home holds other bytes of among
+	/// it, never holds back a read note behind it, however many there are: a
+	/// walk goes on from where the last one stopped.
+	#[tokio::test]
+	async fn read_notes_behind_many_that_stay_all_leave_over_a_few_passes() {
+		let (pool, vault) = (pool().await, Vault::default());
+		put_spoken(&pool, &vault, 1, "spoken-other-1.json", YOUNG).await;
+		sqlx::query(
+			"INSERT INTO mailbox_archive (subject_id, folder, name, seq, sha256, size, put_at, body, kept_at)
+			 VALUES (?1, 'spoken', 'spoken-other-1.json', 9, 'other', 2, 'then', x'7b7d', 'then')",
+		)
+		.bind(OWNER)
+		.execute(&pool)
+		.await
+		.unwrap();
+		for seq in 2..=(i64::from(super::PAGE_LIMIT) + 12) {
+			put_spoken(&pool, &vault, seq, &["spoken-young-", &seq.to_string(), ".json"].concat(), YOUNG).await;
+		}
+		for seq in 100..145 {
+			put_spoken(&pool, &vault, seq, &["spoken-read-", &seq.to_string(), ".json"].concat(), YOUNG).await;
+		}
+		vault.read.lock().unwrap().extend(std::iter::once(1).chain(100..145));
+		let mut passes = Vec::new();
+		for _ in 0..4 {
+			let outcome = archive_pass(&pool, &vault).await;
+			passes.push((outcome.archived.iter().filter(|answer| **answer == "archived").count(), outcome.more));
+		}
+		assert_eq!(passes, [(20, true), (20, true), (5, false), (0, false)]);
+		assert!(vault.names().iter().all(|name| !name.contains("read")));
+		asked_of_spoken(&vault);
+		archive_pass(&pool, &vault).await;
+		assert_eq!(asked_of_spoken(&vault), 0, "the walk has ended");
+	}
+
+	/// An ask home can't answer stays counted as open on the passes that don't
+	/// list it, so the owner hears of it as of any other folder's.
+	#[tokio::test]
+	async fn a_spoken_ask_home_cannot_answer_stays_open_between_walks() {
+		let (pool, vault) = (pool().await, Vault::default());
+		put_spoken(&pool, &vault, 1, "spoken-a-1.json", YOUNG).await;
+		vault.wanted.lock().unwrap().push((String::from("spoken"), String::from("spoken-lost-1.json")));
+		assert_eq!(archive_pass(&pool, &vault).await.restored, ["missing"]);
+		assert!(archive_pass(&pool, &vault).await.restored.is_empty());
+		assert_eq!(vault.last_index.spoken_walked.lock().await.open, 1);
+		vault.wanted.lock().unwrap().clear();
+		vault.last_index.spoken_walked.lock().await.rang();
+		archive_pass(&pool, &vault).await;
+		assert_eq!(vault.last_index.spoken_walked.lock().await.open, 0);
+	}
+
+	/// A walk that breaks off is owed again, and one asked back stays until it
+	/// is read again.
+	#[tokio::test]
+	async fn a_spoken_note_asked_back_returns_and_a_walk_cut_short_is_made_again() {
+		let (pool, vault) = (pool().await, Vault::default());
+		put_spoken(&pool, &vault, 1, "spoken-a-1.json", YOUNG).await;
+		vault.read.lock().unwrap().push(1);
+		*vault.deletes_reach.lock().unwrap() = Some(Reach::Never);
+		assert!(archive_pass_ending(&pool, &vault).await.is_err());
+		*vault.deletes_reach.lock().unwrap() = None;
+		assert_eq!(archive_pass(&pool, &vault).await.archived, ["archived"]);
+
+		vault.wanted.lock().unwrap().push((String::from("spoken"), String::from("spoken-a-1.json")));
+		assert!(archive_pass(&pool, &vault).await.restored.is_empty(), "nothing rang");
+		vault.last_index.spoken_walked.lock().await.rang();
+		let outcome = archive_pass(&pool, &vault).await;
+		assert_eq!((outcome.restored, outcome.archived), (vec!["restored"], vec![]));
+		vault.read.lock().unwrap().push(99);
+		vault.last_index.spoken_walked.lock().await.rang();
+		assert_eq!(archive_pass(&pool, &vault).await.archived, ["archived"]);
 	}
 
 	#[tokio::test]
@@ -7294,6 +8512,7 @@ mod tests {
 	/// The index is a view, never archived or asked for (owner, #509), a snip
 	/// list is never archived (C946), and the deploy relay's folders are
 	/// envctl's, not `file_host`'s (RELAY, #787).
+	/// Notes said with Speak are archived by a walk of their own.
 	#[test]
 	fn archiving_walks_every_folder_but_the_index_and_what_is_never_archived() {
 		let unwalked = [
@@ -7304,7 +8523,12 @@ mod tests {
 			mailbox_kit::Folder::Deployed,
 		];
 		assert!(unwalked.iter().all(|folder| !ARCHIVES.contains(folder)));
-		let mut walked: Vec<&str> = ARCHIVES.iter().chain(&unwalked).map(|folder| folder.as_str()).collect();
+		let mut walked: Vec<&str> = ARCHIVES
+			.iter()
+			.chain(&unwalked)
+			.chain(&[mailbox_kit::Folder::Spoken])
+			.map(|folder| folder.as_str())
+			.collect();
 		walked.sort_unstable();
 		let mut every: Vec<&str> = mailbox_kit::Folder::ALL.iter().map(|folder| folder.as_str()).collect();
 		every.sort_unstable();

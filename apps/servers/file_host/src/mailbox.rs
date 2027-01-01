@@ -706,6 +706,10 @@ fn log_pickup(done: &Result<crate::snips::Picked, sqlx::Error>) {
 async fn tick(db: &SqlitePool, context: &MailboxContext, cause: bell::Cause) -> bool {
 	crate::metrics::mailbox::record_pass_started();
 	let started = tokio::time::Instant::now();
+	// Before anything can end the pass: the ring is taken, and comes once.
+	if cause == bell::Cause::Ring {
+		context.last_index.spoken_walked.lock().await.rang();
+	}
 	let subject = match pass_subject(db, context.subject.as_deref()).await {
 		Ok(Owner::Subject(subject)) => Some(subject),
 		Ok(owner @ (Owner::NoAccount | Owner::Several)) => {
@@ -841,6 +845,18 @@ mod tests {
 			--routine-schedule";
 		let config = Config::try_parse_from(args.split_whitespace().chain([schedule])).unwrap();
 		MailboxContext::from_config(&config, DeletionLock::default()).unwrap().unwrap()
+	}
+
+	/// A ring is taken once, so it owes a walk of the notes said with Speak
+	/// even when the pass ends before it knows whose they are.
+	#[tokio::test]
+	async fn a_ring_owes_a_walk_of_spoken_though_its_pass_fails_at_once() {
+		let pool = sqlx::sqlite::SqlitePoolOptions::new().max_connections(1).connect("sqlite::memory:").await.unwrap();
+		let context = unreachable("jobs 07:30 America/Los_Angeles");
+		for (cause, owed) in [(bell::Cause::Timer, false), (bell::Cause::Ring, true)] {
+			assert!(!tick(&pool, &context, cause).await, "no account table to read");
+			assert_eq!(context.last_index.spoken_walked.lock().await.is_rung(), owed);
+		}
 	}
 
 	/// How the mail checks went is said after a pass, one that failed too, and

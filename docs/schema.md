@@ -88,12 +88,12 @@ link and a let-go receipt are still written for an episode rendered before (`fee
    an `UPDATE`, a `DELETE FROM`, a `REPLACE INTO` (or `INSERT OR REPLACE`), or an upsert's
    `DO UPDATE` against an append-only table. The only way through is an entry in
    `APPEND_ONLY_REWRITES` that says why that row may change, the way a `Lifetime:` line does in
-   paulgsc/some-ui, and an entry that matches nothing fails too. Seven entries stand, all in
+   paulgsc/some-ui, and an entry that matches nothing fails too. Eight entries stand, all in
    `crates/db/voice/src/delete.rs`: My data's delete of a take (MD3) removes its `voice_note`,
-   audio, transcripts, words, set-aside mark, conveyor moves and fast-track marks, and `let_go_audio` drops an
+   audio, transcripts, words, set-aside mark, conveyor moves, fast-track marks and what the owner said it is about, and `let_go_audio` drops an
    interview retake's audio (IW8). Each is a site in some-ui's `docs/discard-sites.md` with the
    owner's ruling, and each leaves a receipt in `voice_note_deletion`; that list's row for the
-   take names `voice_note_fast_track` too (#1090, some-ui#3407). Test code is read out
+   take names `voice_note_fast_track` and `voice_note_about` too (#1090, some-ui#3407, some-ui#4724). Test code is read out
    lexically: `#[cfg(test)]`, `#[test]`, `#[tokio::test]` and `#[sqlx::test]` items, out-of-line
    test modules, `#![cfg(test)]` files, and `tests/`, `benches/` and `examples/` directories.
    *It does not see* SQL built at run time. Account deletion's sweep over
@@ -141,7 +141,7 @@ link and a let-go receipt are still written for an episode rendered before (`fee
    - `note_id` → `voice_note`, from `voice_note_audio`, `voice_transcript`,
      `voice_transcript_word`, `voice_transcript_verdict`, `voice_note_meaning`,
      `voice_note_set_aside`, `voice_note_attention`, `voice_note_hear_again_supersedes`,
-     `voice_note_fast_track`,
+     `voice_note_fast_track`, `voice_note_about`, `mailbox_spoken`,
      `studio_take_move`, `mailbox_transcript` and `game_bite`, and `stage_want.item_key` for
      the transcriber's stage;
    - `mailbox_leetype_log.session_id` → `leetype_session_event.session_id`;

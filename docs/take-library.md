@@ -57,7 +57,8 @@ is a take of the library, in one shape.
   also carries the game's name (`NE @ CHI`, from the newest summary home
   fetched of it), the bite as the phone described it and the reconciler's
   newest match, with the play's latest version or why there is none; an
-  interview answer's, the rung its week's standing send gives it.
+  interview answer's, the rung its week's standing send gives it; a
+  spoken note's, what the owner said it is about (`saidAbout`).
 - **Today's read is unchanged.** Without `kind`, the read is the one the
   phone before TAKES20 makes: Studio takes alone, never a take deleted for
   good (whose receipt keeps no `ref`, which that phone requires), with
