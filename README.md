@@ -65,6 +65,7 @@ crates/
 ├── push_kit/           Web Push (VAPID) actuation
 ├── intervention/, study_domain/
 │                       Domain logic for when and what the system intervenes on
+├── job_patterns/       Which kinds of job and request the owner acts on more, or less
 └── cursorium/, obs-websocket/
                         Supporting libraries
 

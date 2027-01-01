@@ -1,0 +1,21 @@
+[package]
+name = "job_patterns"
+description = "Finds which kinds of job and employer's request the owner acts on more, or less, than the rest"
+categories = ["algorithms"]
+keywords = ["jobs", "patterns", "statistics"]
+readme.workspace = true
+version.workspace = true
+authors.workspace = true
+repository.workspace = true
+homepage.workspace = true
+license.workspace = true
+edition.workspace = true
+
+[dependencies]
+chrono = { workspace = true }
+
+[lints]
+workspace = true
+
+[lib]
+doctest = false

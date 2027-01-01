@@ -67,6 +67,7 @@ members = [
   "crates/scenario_engine",
   "crates/playoff_delta",
   "crates/push_kit",
+  "crates/job_patterns",
   "crates/study_domain",
   "crates/db/session",
   "crates/db/voice",
