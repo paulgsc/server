@@ -262,9 +262,14 @@ pub(crate) const RUNS_PER_ANSWER: i64 = 7;
 
 /// `GET /jobs/runs`
 #[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub(crate) struct Runs {
 	/// Newest first.
 	pub runs: Vec<HeldRun>,
+	/// Whether an email that asks something of the owner couldn't be kept and
+	/// is still in their inbox (`mail_watch::asks_left`); left out when not.
+	#[serde(skip_serializing_if = "std::ops::Not::not")]
+	pub asks_left: bool,
 }
 
 #[derive(Debug, Serialize)]
@@ -279,7 +284,8 @@ pub(crate) struct HeldRun {
 ///
 /// The caller's, newest first, at most [`RUNS_PER_ANSWER`]: what each
 /// morning run found and added, and what it couldn't do, a stopped run
-/// included.
+/// included. And, from the mail check's records, which are served to no one,
+/// one yes ([`Runs::asks_left`]; docs/identity.md invariant 47).
 ///
 /// A held record that does not read back as JSON is left out and logged, so
 /// one bad record never hides the rest.
@@ -308,7 +314,9 @@ pub(crate) async fn get_runs(subject: SubjectId, State(db): State<SqlitePool>) -
 			}
 		})
 		.collect();
-	Ok(Json(Runs { runs }))
+	drop(conn);
+	let asks_left = crate::mail_watch::asks_left(&db, subject.as_str(), chrono::Utc::now()).await?;
+	Ok(Json(Runs { runs, asks_left }))
 }
 
 /// The longest FCM registration token taken: `jobs_notice_device`'s own
@@ -1068,6 +1076,56 @@ mod tests {
 			json!({ "runs": [] }),
 			"B reads none of A's"
 		);
+	}
+
+	/// paulgsc/some-ui C3221: one yes of the mail check's records, the
+	/// caller's own, and nothing else of them.
+	#[tokio::test]
+	async fn runs_say_an_ask_was_left_in_the_inbox_and_nothing_else_of_the_mail_check() {
+		let state = state().await;
+		let a = session(&state, A, Carrier::Bearer).await;
+		let b = session(&state, B, Carrier::Bearer).await;
+		let check = |ago: i64, asks_left: bool| {
+			let began = chrono::Utc::now() - chrono::Duration::minutes(ago);
+			let body = json!({
+				"schema": "some-ui.routine-run/1", "routine": "mail", "startedAt": began.format("%Y-%m-%dT%H:%M:%SZ").to_string(),
+				"finishedAt": began.format("%Y-%m-%dT%H:%M:%SZ").to_string(), "outcome": "done", "why": null, "found": 3, "reached": 3,
+				"classes": { "waits": 0, "nothing-to-do": 2 }, "unsettled": 1, "unreadSince": null,
+				"trash": { "planned": 0, "held": 0, "tried": 0, "seen": 0, "refused": 0, "unknown": 0 }, "asksLeft": asks_left
+			});
+			(began.format("run-mail-%Y%m%dT%H%M%SZ.json").to_string(), body.to_string())
+		};
+		let (name, body) = check(20, true);
+		hold_run(&state, A, &name, 1, body.as_bytes()).await;
+		let (next, later) = check(10, false);
+		// One that couldn't look since says nothing either way.
+		let began = (chrono::Utc::now() - chrono::Duration::minutes(15)).format("%Y-%m-%dT%H:%M:%SZ").to_string();
+		let stopped = json!({
+			"schema": "some-ui.routine-run/1", "routine": "mail", "startedAt": began, "finishedAt": began, "outcome": "stopped",
+			"why": "no-mail", "found": null, "reached": 0, "classes": { "waits": 0, "nothing-to-do": 0 }, "unsettled": 0, "unreadSince": null,
+			"trash": { "planned": 0, "held": 0, "tried": 0, "seen": 0, "refused": 0, "unknown": 0 }
+		});
+		let name = String::from("run-mail-") + &began.replace(['-', ':'], "") + ".json";
+		hold_run(&state, A, &name, 3, stopped.to_string().as_bytes()).await;
+		let pool = state.pool.clone();
+		let app = app(state);
+		assert_eq!(
+			call(&app, Method::GET, "/jobs/runs", Some(&a), &Value::Null).await.1,
+			json!({ "runs": [], "asksLeft": true })
+		);
+		assert_eq!(
+			call(&app, Method::GET, "/jobs/runs", Some(&b), &Value::Null).await.1,
+			json!({ "runs": [] }),
+			"A's is not B's"
+		);
+		sqlx::query("INSERT INTO mailbox_item (subject_id, folder, name, seq, sha256, size, body, pulled_at) VALUES (?1, 'run', ?2, 2, 's', 0, ?3, 'now')")
+			.bind(A)
+			.bind(next)
+			.bind(later.as_bytes())
+			.execute(&pool)
+			.await
+			.unwrap();
+		assert_eq!(call(&app, Method::GET, "/jobs/runs", Some(&a), &Value::Null).await.1, json!({ "runs": [] }));
 	}
 
 	#[tokio::test]

@@ -1196,7 +1196,8 @@ nowhere is marked as such and belongs to review.
       `GET /jobs/digests` and `GET /jobs/briefs` (`brief`'s digests, and its
       briefs and prep plans, the latter in the order they arrived after the
       one the phone last got, from the first without one), `GET /jobs/runs` (the jobs routine's
-      `run-jobs-*` records in `run`), `GET /routine/files` (`scene`,
+      `run-jobs-*` records in `run`, and one yes of its `run-mail-*` ones,
+      invariant 47), `GET /routine/files` (`scene`,
       `drama` and the reflections routine's `run-reflections-*` records in
       `run`; a run record of a routine home does not know is kept, served by
       no route and counted once, `mailbox_repo::Routine`) and `GET /leetype/session-files`
@@ -4044,8 +4045,15 @@ the way `CLAUDE.md`'s "Drift is loud" asks.
     beyond those as one it can't read. The owner's own phone may ask for the
     outcomes themselves (`GET /jobs`, whose app shows a rejection only on
     asking): this is about what is shown unasked. The records are served to no
-    one. The list of messages a check settled (`run-mailseen-<stamp>.json`: the
-    provider's ids, and what each was, a rejection as `nothing-to-do`) is kept
+    one, with **one exception**: `GET /jobs/runs` says `asksLeft` to the owner's
+    own phone when the newest check that read the mail, no older than a day, says
+    that an email it is sure asks something of them couldn't be kept and is still
+    in their inbox (paulgsc/some-ui C3221). It is a yes or nothing, never a count,
+    an instant, a sender or a word of the email, and no gauge, label or log line
+    says it. The check says it of nothing that may turn the owner down, since
+    this line sends them to their inbox; such mail stays untold. That it holds to this is the check's text, in paulgsc/some-ui. The list of messages a check settled (`run-mailseen-<stamp>.json`: the
+    provider's ids, and what each was, a rejection as `nothing-to-do`, with the
+    last day of an ask it couldn't keep) is kept
     and archived like every file of its folder and read by nothing at home. It
     rings as every file of `run` does, one for each 25 messages, which hints at
     how much mail came. It is not counted among the files kept, and neither is
@@ -4053,7 +4061,11 @@ the way `CLAUDE.md`'s "Drift is loud" asks.
     (`mailbox_kit::Request::tells_of_mail`). *Enforced by* `mail_watch`'s
     `the_gauges_are_whole_and_count_no_message` (every gauge and label there is,
     the same for one message as for twenty) and
-    `a_record_that_does_not_add_up_shows_nothing`, and `mailbox_repo`'s
+    `a_record_that_does_not_add_up_shows_nothing`,
+    `an_ask_left_in_the_inbox_is_a_yes_until_a_check_says_otherwise`,
+    `handlers::jobs`'s
+    `runs_say_an_ask_was_left_in_the_inbox_and_nothing_else_of_the_mail_check`,
+    and `mailbox_repo`'s
     `a_routines_runs_are_its_own_and_no_unknown_ones` and
     `what_a_mail_check_leaves_beside_its_record_is_no_run`. *Not enforced:* that
     no later figure undoes it, which a diff shows: one that counts messages,
