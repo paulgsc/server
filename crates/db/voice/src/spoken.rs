@@ -10,9 +10,10 @@
 //! for no routine.
 //!
 //! - **By wing** ([`goes`]; the call is C3205 in paulgsc/some-ui). Said in
-//!   Practice, Studio, Jobs or Cast, a note is for the routines. Said in Self,
-//!   in Clock, on the start page or in Settings, its words stay home until the
-//!   owner says the note is about the app. Home sends neither yet.
+//!   Practice, Studio, Jobs or Cast, its words are filed for the routines.
+//!   Said in Self, in Clock, on the start page or in Settings, they stay home
+//!   until the owner says the note is about the app. The mailbox's Worker
+//!   holds the same table (`SPOKEN_WINGS`) and refuses what it forbids.
 //! - **The owner's word, by one tap.** [`say_about`] keeps it, one row each
 //!   time, and the one said last stands ([`said_about`]): a phone away from
 //!   home may send an earlier word after a later one.
@@ -71,6 +72,33 @@ pub fn goes(of_ref: &str) -> Option<Goes> {
 		"self" | "clock" | "start" | "settings" => Some(Goes::OnlyAboutTheApp),
 		_ => None,
 	}
+}
+
+/// Whether the words of a note said with Speak may be filed for the routines,
+/// `said` being the owner's last word on it.
+#[must_use]
+pub fn is_for_a_routine(of_ref: &str, said: Option<SaidAbout>) -> bool {
+	match goes(of_ref) {
+		Some(Goes::ToARoutine) => true,
+		Some(Goes::OnlyAboutTheApp) => said == Some(SaidAbout::App),
+		None => false,
+	}
+}
+
+/// Whether the words of `subject`'s note `note_id`, said about `of_ref`, stay
+/// home now, whatever was filed before.
+///
+/// They do where no routine is to read them ([`is_for_a_routine`]), and where
+/// the owner has let the note go or deleted it.
+///
+/// # Errors
+/// As [`said_about`].
+pub async fn stays_home(conn: &mut SqliteConnection, subject: &str, note_id: &str, of_ref: &str) -> Result<bool, VoiceError> {
+	if !crate::holds(conn, subject, note_id).await? || crate::set_aside::set_aside_at(conn, subject, note_id).await?.is_some() {
+		return Ok(true);
+	}
+	let said = said_about(conn, subject, note_id).await?;
+	Ok(!is_for_a_routine(of_ref, said.map(|(_, about)| about)))
 }
 
 /// How far ahead of home's clock a phone's may run and its word still be

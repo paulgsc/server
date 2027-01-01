@@ -144,6 +144,7 @@ const NOT_SUBJECT_SCOPED: &[(&str, &str)] = &[
 		"rust_round_source",
 		"each distinct program a Rust Rounds round holds, once, by its SHA-256 — a tutor's code only, shared by every round holding it, nobody's record; see docs/identity.md invariant 28",
 	),
+	("spoken_sent_from", "when home began to send notes said with Speak to the routines: one moment, set by its migration (some-ui#4724)"),
 	(
 		"storage_sample",
 		"bytes per table, index and file, sampled daily (docs/storage.md) — the database's own size, nobody's record",

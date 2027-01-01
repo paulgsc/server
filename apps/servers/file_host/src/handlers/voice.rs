@@ -685,8 +685,10 @@ pub(crate) struct AboutQuery {
 /// The owner said what the caller's note `id`, said with Speak, is about:
 /// what was on the screen, or the app itself (paulgsc/some-ui#4724;
 /// `voice_repo::spoken`). The word said last stands, whatever order they
-/// reach home in; a repeat is a `204` that changes nothing. Home keeps
-/// it, and sends no such note anywhere yet. No body, in either direction.
+/// reach home in; a repeat is a `204` that changes nothing. It decides
+/// whether a note said in Self or Clock leaves home at all, and the routine
+/// is told it with the note's words (`mailbox_repo::unfiled_transcripts`).
+/// No body, in either direction.
 ///
 /// # Errors
 /// 401 without a session, 403 from an untrusted origin, 422 naming `is` or
@@ -696,7 +698,13 @@ pub(crate) struct AboutQuery {
 /// failure.
 #[axum::debug_handler(state = crate::AppState)]
 #[instrument(name = "voice_about_put", skip_all, fields(otel.kind = "server"))]
-pub(crate) async fn put_about(subject: SubjectId, State(db): State<SqlitePool>, Path(id): Path<String>, Query(query): Query<AboutQuery>) -> Result<StatusCode, FileHostError> {
+pub(crate) async fn put_about(
+	subject: SubjectId,
+	State(db): State<SqlitePool>,
+	State(outbox): State<crate::mailbox::Outbox>,
+	Path(id): Path<String>,
+	Query(query): Query<AboutQuery>,
+) -> Result<StatusCode, FileHostError> {
 	let Some(about) = query.is.as_deref().and_then(SaidAbout::named) else {
 		return Err(FileHostError::unprocessable_entity([("is", "neither this nor app")]));
 	};
@@ -710,7 +718,12 @@ pub(crate) async fn put_about(subject: SubjectId, State(db): State<SqlitePool>, 
 	let kept = voice_repo::spoken::say_about(&mut tx, subject.as_str(), &id, about, &at, &now()).await.map_err(refusal)?;
 	tx.commit().await?;
 	match kept {
-		voice_repo::spoken::Kept::Said => Ok(StatusCode::NO_CONTENT),
+		voice_repo::spoken::Kept::Said => {
+			// What may leave home, or is taken back, is the mailbox's next
+			// pass's: run it now, not at the backstop's hour.
+			outbox.filed();
+			Ok(StatusCode::NO_CONTENT)
+		}
 		voice_repo::spoken::Kept::NotHeld => Err(FileHostError::NotFound),
 	}
 }
@@ -2290,7 +2303,11 @@ mod tests {
 	/// a session.
 	#[tokio::test]
 	async fn the_phone_says_what_its_own_spoken_note_is_about() {
-		let state = state().await;
+		let wake = std::sync::Arc::new(crate::mailbox::bell::Wake::default());
+		let state = TestState {
+			outbox: crate::mailbox::Outbox::waking(std::sync::Arc::clone(&wake)),
+			..state().await
+		};
 		let phone = session(&state, A, Carrier::Bearer).await;
 		let other = session(&state, B, Carrier::Bearer).await;
 		let app = app(state);
@@ -2329,11 +2346,13 @@ mod tests {
 			StatusCode::NO_CONTENT,
 			"said before, sent after"
 		);
+		assert_eq!(wake.take(), Some(crate::mailbox::bell::Cause::Local), "the mailbox's next pass is now");
 		assert_eq!(
 			status(String::from("/voice-notes/said/about?is=this&at=2099-01-01T00:00:00Z"), Some(phone.clone())).await,
 			StatusCode::UNPROCESSABLE_ENTITY,
 			"from a clock far ahead: no later word could follow it"
 		);
+		assert_eq!(wake.take(), None);
 		let (status, library) = get(&app, "/voice-notes/takes?kind=soundbite", Some(&phone)).await;
 		assert_eq!(status, StatusCode::OK);
 		let said: std::collections::BTreeMap<&str, &Value> = library["takes"]

@@ -306,7 +306,8 @@ async fn remove(conn: &mut SqliteConnection, subject: &str, note_id: &str, answe
 		.execute(&mut *conn)
 		.await?
 		.rows_affected();
-	// What the owner said it is about goes with it too (paulgsc/some-ui#4724).
+	// What the owner said it is about goes with it too (paulgsc/some-ui#4724);
+	// that the mailbox was told stays, as the copy there does.
 	sqlx::query!("DELETE FROM voice_note_about WHERE subject_id = ?1 AND note_id = ?2", subject, note_id)
 		.execute(&mut *conn)
 		.await?;
@@ -635,6 +636,7 @@ mod tests {
 			"INSERT INTO mailbox_transcript (subject_id, note_id, model, n, filed_at) VALUES (?1, ?2, 'm', 1, 'now')",
 			"INSERT INTO studio_take_on_drive (subject_id, note_id, listed_at, list_name, kept_at) VALUES (?1, ?2, 'then', 'drive-takes-20261101T000000Z.json', 'now')",
 			"INSERT INTO voice_note_about (subject_id, note_id, about, said_at, stored_at) VALUES (?1, ?2, 'app', 'then', 'now')",
+			"INSERT INTO mailbox_spoken (subject_id, note_id, n, about_seq, worded, filed_at) VALUES (?1, ?2, 1, 1, 1, 'now')",
 		] {
 			run(pool, statement, subject, id).await;
 		}
@@ -981,7 +983,7 @@ mod tests {
 		}
 		// What home made of it stays, numbers and codes only (HEARD1, the
 		// owner's call on #911): it leaves with the account alone.
-		for table in ["mailbox_transcript", "studio_take_on_drive", "voice_transcript_verdict"] {
+		for table in ["mailbox_transcript", "mailbox_spoken", "studio_take_on_drive", "voice_transcript_verdict"] {
 			assert_eq!(rows(&pool, table, A, "take").await, 1, "{table}");
 		}
 		assert_eq!(gone(&pool, A, "take", ON).await, Deleted::Gone(first.clone()), "a repeat reads the receipt");

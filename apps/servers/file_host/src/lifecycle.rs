@@ -178,6 +178,8 @@ const TABLE_LIFECYCLE: &[(&str, Lifecycle, &str)] = &[
 	("mailbox_handed", AppendOnly, "each answer the mailbox gave a hand-off"),
 	("mailbox_item", AppendOnly, "every file home read from the Jobs mailbox"),
 	("mailbox_leetype_log", AppendOnly, "each decision on a finished LeetType session"),
+	("spoken_sent_from", AppendOnly, "when home began to send notes said with Speak to the routines, once (some-ui#4724)"),
+	("mailbox_spoken", AppendOnly, "each spoken note home filed for the mailbox, and which of the owner's words on it that told (some-ui#4724)"),
 	("mailbox_outgoing", AppendOnly, "every file filed with home for the mailbox"),
 	("mailbox_transcript", AppendOnly, "which transcripts home filed for the mailbox, those with nothing heard included"),
 	(

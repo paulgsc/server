@@ -206,7 +206,7 @@ above the button that deletes (invariant 22):
 | The Jobs record | `jobs_event` |
 | Telling the phone a morning run is in, or a reply waits | `jobs_notice_device`, `jobs_notice_sent` |
 | Mailbox files home holds | `mailbox_item`, `mailbox_archive`, `mailbox_archive_answer` |
-| Filed with home for the mailbox | `mailbox_outgoing`, `mailbox_handed`, `mailbox_transcript`, `mailbox_leetype_log` |
+| Filed with home for the mailbox | `mailbox_outgoing`, `mailbox_handed`, `mailbox_transcript`, `mailbox_spoken`, `mailbox_leetype_log` |
 | LeetType sessions | `leetype_session_event` |
 | Studio's time log and friction reports | `studio_sitting_event`, `studio_friction` |
 | Studio's ideas, their marks and the lists they pick from | `idea_revision`, `idea_answer`, `idea_furnishing`, `idea_set_aside`, `idea_list_mark` |
@@ -1160,7 +1160,8 @@ nowhere is marked as such and belongs to review.
     `mailbox::pass::READS`, and puts only to
     `decisions`, `scout`, `opened`, `transcript` (what home heard in a voice
     note, as text, for the routines to read instead of transcribing;
-    paulgsc/server#463), `leetype-log` (how each finished LeetType session
+    paulgsc/server#463), `spoken` (the same of a note said with Speak,
+    invariant 23; paulgsc/some-ui#4724), `leetype-log` (how each finished LeetType session
     went, invariant 18; paulgsc/some-ui#2027), `index` (home's bookkeeping
     for the Jobs routine and for the reflections routine, computed from
     these tables, with `voice_note`'s, and kept in none of them;
@@ -1306,9 +1307,11 @@ nowhere is marked as such and belongs to review.
       week's routine reads each answer and read; paulgsc/some-ui#2932) or
       `quickfire` (Quickfire's routine reads the reasons; paulgsc/some-ui#4472), the
       kinds a routine reads and
-      the mailbox's `transcript` folder takes (never a game bite, a soundbite, a
+      the mailbox's `transcript` folder takes (never a game bite, a
       grammar-lens take or a LeetType spoken answer; paulgsc/some-ui#2180; nor
-      a hunch, a day said for Clock or a reason for letting an ask pass),
+      a hunch, a day said for Clock or a reason for letting an ask pass;
+      a note said with Speak, a `soundbite`, by the wing it was begun in,
+      below),
       and never of a note but a Jobs note the owner set aside before it was
       filed (`voice_note_set_aside`, invariant 23, read again in the
       transaction that files it). Each carries home's verdict on it
@@ -1779,8 +1782,9 @@ nowhere is marked as such and belongs to review.
     and screen (`<file>:<screen>`). Each carries nothing beside it in these
     tables (`20261101000500_add_takes_to_voice_note`); what the phone wrote
     beside a soundbite or an answer is `study_note`'s (invariant 30). Each is
-    heard by the transcriber like every note, and none has its transcript
-    filed for the mailbox: no routine reads them (invariant 19). **A Rust
+    heard by the transcriber like every note, and none but a note said with
+    Speak has its transcript filed for the mailbox: no routine reads the
+    others (invariant 19). **A Rust
     Rounds note is a voice note** too (paulgsc/some-ui#2237, RR6, under
     HOME-FIRST's D1): said for `rust-round`, its `ref` the card as
     `<round>:<card>`, or on a refine card `<round>:<card>:<note>`, naming the
@@ -2299,17 +2303,42 @@ nowhere is marked as such and belongs to review.
     not unname it. The table holds no audio and nothing said.
 
     **What the owner said a note said with Speak is about is
-    `voice_note_about`, append-only** (paulgsc/some-ui#4724;
-    `voice_repo::spoken`). Such a note is a `soundbite` whose `ref` starts
-    with the wing it was begun in, or with Self or Clock where it was talked
-    on over one of them (`self:over:jobs:…`, C3206).
+    `voice_note_about`, append-only, and decides whether some notes leave
+    home** (paulgsc/some-ui#4724; `voice_repo::spoken`). Such a note is a
+    `soundbite` whose `ref` starts with the wing it was begun in, or with
+    Self or Clock where it was talked on over one of them
+    (`self:over:jobs:…`, C3206). Begun in
+    `practice`, `studio`, `jobs` or `cast`, its transcript is filed for the
+    routines, in the mailbox's `spoken` folder, unless home heard nothing in
+    it, since it is for nobody then, or the owner let it go first (the Jobs
+    exception above is a note of kind `jobs` alone). One said before home
+    began to send them (`spoken_sent_from`, set once by its migration) is
+    filed only once the owner has said what it is about, so none already
+    kept goes unasked. Begun in `self`, `clock`, `start` or `settings`, its words stay
+    home, unless the owner says it is about the app (the call is C3205 in
+    paulgsc/some-ui, and the mailbox's Worker refuses the same).
     `PUT /voice-notes/:id/about?is=this|app&at=` alone writes it, a row each
     time, for a note the caller's subject holds that was said with Speak
-    (any other is a `404`), and the one said last stands. A word over a minute
+    (any other is a `404`), and the one said last stands. Said after the
+    note was filed, its newest transcript is filed again with the new word,
+    under the note's next number (`mailbox_spoken` keeps each file made). One
+    of `self`'s kind filed with its words is filed once more with none, so
+    the routine drops it, when they are to stay home after all: said since not
+    to be about the app, let go of or deleted
+    (`voice_repo::spoken::stays_home`, `mailbox_repo::spoken_to_take_back`).
+    One begun in `jobs` or the like stays filed, as any other kind does: the
+    mailbox takes none of those without words. The filer reads the owner's word again in the transaction that
+    files, and the pass once more before each put, so words still waiting for
+    the mailbox as they are taken back never go. Nor does home put an
+    archived file of theirs back for a run that asks (`kept_home`, invariant
+    21). Both hold for the words of any note said with Speak that the owner
+    has let go of or deleted since. A word over a minute
     ahead of home's clock is a `422`, and the phone sends it again: kept, no
-    later one could take it back. Nothing of such a note leaves home yet.
-    *Enforced by* `handlers::voice`'s
-    `the_phone_says_what_its_own_spoken_note_is_about`.
+    later one could take it back. *Enforced by* `mailbox::pass`'s
+    `a_spoken_note_goes_by_its_wing_and_by_what_the_owner_said`,
+    `notes_said_before_home_sends_any_wait_for_the_owners_word` and
+    `a_note_taken_back_is_never_put_back_though_asked_before`, and
+    `voice_repo::spoken`'s tests.
 
     **What home heard in a note is `voice_transcript`, and when each word
     was said is `voice_transcript_word`, append-only too**

@@ -141,7 +141,7 @@ link and a let-go receipt are still written for an episode rendered before (`fee
    - `note_id` → `voice_note`, from `voice_note_audio`, `voice_transcript`,
      `voice_transcript_word`, `voice_transcript_verdict`, `voice_note_meaning`,
      `voice_note_set_aside`, `voice_note_attention`, `voice_note_hear_again_supersedes`,
-     `voice_note_fast_track`, `voice_note_about`,
+     `voice_note_fast_track`, `voice_note_about`, `mailbox_spoken`,
      `studio_take_move`, `mailbox_transcript` and `game_bite`, and `stage_want.item_key` for
      the transcriber's stage;
    - `mailbox_leetype_log.session_id` → `leetype_session_event.session_id`;

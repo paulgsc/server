@@ -150,6 +150,10 @@ pub const SUBJECT_SCOPED_TABLES: &[(&str, &str)] = &[
 		"the owner's Jobs decisions and scouts (voice notes named by id only), which of the reflections routine's lessons they opened (names only), what home heard in their voice notes (text only), how each of their finished LeetType sessions went (every event home holds of it, never what was said, typed or ticked), their written reflections (the typed line, its session and when), the drama prompts they asked for (the prompt's stamp and markdown), and their Rust Rounds asks (the ask's stamp, kind, due and the id of what it is about), filed with home for the mailbox: their bytes and hash, and when each was filed; see docs/identity.md invariant 19",
 	),
 	(
+		"mailbox_spoken",
+		"which of what the owner said a spoken note is about home told the mailbox (paulgsc/some-ui#4724): the note, the number of what they said, the number its file's name carries, and when; see docs/identity.md invariant 19",
+	),
+	(
 		"mailbox_transcript",
 		"which of what home heard in the owner's voice notes it filed for the mailbox: the note, the model that heard it, the number its file's name carries, and when; see docs/identity.md invariant 19",
 	),

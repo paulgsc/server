@@ -79,8 +79,9 @@ pub const ARCHIVE_ANSWERS: [&str; 10] = [
 ///
 /// Put back (or already live), the mailbox archived other bytes
 /// (`conflict`), it refused them (`refused`), or home holds nothing for the
-/// ask (`missing`).
-pub const RESTORE_ANSWERS: [&str; 5] = ["restored", "unchanged", "conflict", "refused", "missing"];
+/// ask (`missing`), or it is a note whose words the owner has taken back
+/// since, which home puts back for no one (`kept_home`).
+pub const RESTORE_ANSWERS: [&str; 6] = ["restored", "unchanged", "conflict", "refused", "missing", "kept_home"];
 
 /// Whether this deployment runs the poller, and whether it archives: 1 or 0
 /// each, set once at boot on both branches of `main.rs`'s mailbox gate, so

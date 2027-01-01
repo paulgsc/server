@@ -1830,6 +1830,7 @@ mod tests {
 		"INSERT INTO episode_note (subject_id, note_id, feed, episode_key, at_ms, categories, take_id, written_at, stored_at) VALUES (?1, 'n', 'call', '2026-10-30', 0, '[\"shallow\"]', NULL, 'then', 'now')",
 		"INSERT INTO studio_take_on_drive (subject_id, note_id, listed_at, list_name, kept_at) VALUES (?1, 't', 'then', 'drive-takes-20261101T000000Z.json', 'now')",
 		"INSERT INTO voice_note_about (subject_id, note_id, about, said_at, stored_at) VALUES (?1, 'n', 'app', 'then', 'now')",
+		"INSERT INTO mailbox_spoken (subject_id, note_id, n, about_seq, worded, filed_at) VALUES (?1, 'n', 1, 1, 1, 'now')",
 		"INSERT INTO voice_note_set_aside (subject_id, note_id, set_aside_at, stored_at) VALUES (?1, 'n', 'then', 'now')",
 		"INSERT INTO voice_note_meaning (subject_id, note_id, model, vector) VALUES (?1, 'n', 'm', zeroblob(1024))",
 		"INSERT INTO studio_take_move (subject_id, note_id, seq, from_station, to_station, moved_at, labels, comment, issue, stored_at) VALUES (?1, 'n', 1, 'in-the-oven', 'cooking', 'then', '[\"hook\"]', 'c', NULL, 'now')",
