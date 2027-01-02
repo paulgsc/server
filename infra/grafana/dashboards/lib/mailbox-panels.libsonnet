@@ -166,9 +166,9 @@ local series(title, description, targets, unit) = {
   // invariant 47). What is not known is NaN, so grey, never 0.
   mailLast: stat(
     'LAST MAIL CHECK',
-    'What became of the newest check of the job mail. PARTLY did some of it and the next goes on; STOPPED could not (no mail connection, no index, or files waiting); DIED started over two hours ago and has left no end; OFF is switched off and looked at nothing; UNREADABLE left a record home cannot read. LATE means none has started for over a day, whatever the newest was. No data means home holds no record of one.',
+    'What became of the newest check of the job mail. PARTLY did some of it and the next goes on; STOPPED could not (no mail connection, no index, or files waiting); DIED started over two hours ago and has left no end; OFF is switched off and looked at nothing; UNREADABLE left a record home cannot read. MISSED means no start of the last one due has reached home, half an hour past its time. LATE means none has started for over a day, whatever the newest was. No data means home holds no record of one.',
     // By number, so that one panel shows whichever it is; NaN while not known.
-    { expr: '1 * max(mail_run_state{state="done"}) + on () 2 * max(mail_run_state{state="partly"}) + on () 3 * max(mail_run_state{state="stopped"}) + on () 4 * max(mail_run_state{state="off"}) + on () 5 * max(mail_run_state{state="running"}) + on () 6 * max(mail_run_state{state="died"}) + on () 7 * max(mail_run_state{state="unreadable"}) + on () 8 * max(mail_run_state{state="late"})' },
+    { expr: '1 * max(mail_run_state{state="done"}) + on () 2 * max(mail_run_state{state="partly"}) + on () 3 * max(mail_run_state{state="stopped"}) + on () 4 * max(mail_run_state{state="off"}) + on () 5 * max(mail_run_state{state="running"}) + on () 6 * max(mail_run_state{state="died"}) + on () 7 * max(mail_run_state{state="unreadable"}) + on () 8 * max(mail_run_state{state="late"}) + on () (9 * max(mail_run_state{state="missed"}) or vector(0))' },
     'none',
     [{ color: '#8E8E8E', value: null }],
     [{ type: 'value', options: {
@@ -180,6 +180,7 @@ local series(title, description, targets, unit) = {
       '6': { text: 'DIED', color: 'red' },
       '7': { text: 'UNREADABLE', color: 'red' },
       '8': { text: 'LATE', color: 'red' },
+      '9': { text: 'MISSED', color: 'red' },
     } }],
   ),
 
@@ -203,7 +204,7 @@ local series(title, description, targets, unit) = {
 
   mailLeft: {
     title: 'What the last check left behind',
-    description: 'By the last check that read your mail, one that was stopped or switched off passed over: messages it never reached, messages it could not tell, read or keep, and messages Gmail refused to trash or that it cannot say went. Trash failing is each check that tried the trash, over two days, leaving some. YES or NO alone, never how many. Each check tries again what the last one left. A message you starred is kept out of the trash on purpose and is not here. Grey is not known: no check has read the mail for a day, or its record cannot be read. Trash failing keeps what the last checks to try it said, and is grey only when none did.',
+    description: 'By the last check that read your mail, one that was stopped or switched off passed over: messages it never reached, messages it could not tell, read or keep, and messages Gmail refused to trash or that it cannot say went. Trash failing is each check that tried the trash, over two days, leaving some. YES or NO alone, never how many. Each check tries again what the last one left. A message you starred is kept out of the trash on purpose and is not here. Grey is not known: no check has read the mail for a day, or its record cannot be read. Trash failing keeps what the last checks to try it said, and is grey only when none did. One never came is about the day, not the last check: YES when no start of a check due in the last day has reached home, though a later one may have; grey when none is expected, or home holds no record of any.',
     type: 'state-timeline',
     datasource: ds,
     targets: [
@@ -212,6 +213,7 @@ local series(title, description, targets, unit) = {
       { expr: 'max(mail_run_left{what="trash-refused"})', legendFormat: 'Trash refused', refId: 'C' },
       { expr: 'max(mail_run_left{what="trash-unknown"})', legendFormat: 'Trash not known', refId: 'D' },
       { expr: 'max(mail_trash_fails)', legendFormat: 'Trash failing', refId: 'E' },
+      { expr: 'max(mail_run_missed)', legendFormat: 'One never came', refId: 'F' },
     ],
     fieldConfig: {
       defaults: {

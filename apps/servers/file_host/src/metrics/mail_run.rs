@@ -21,6 +21,7 @@ pub(crate) fn record(said: &Said) {
 	metrics::gauge!("mail_run_finished_timestamp_seconds").set(known(said.finished));
 	metrics::gauge!("mail_unread_since_timestamp_seconds").set(known(said.unread_since));
 	metrics::gauge!("mail_trash_fails").set(known(said.trash_fails.map(i64::from)));
+	metrics::gauge!("mail_run_missed").set(known(said.missed.map(i64::from)));
 	for left in Left::ALL {
 		let is_left = said.left.as_ref().map(|all| i64::from(all.contains(&left)));
 		metrics::gauge!("mail_run_left", "what" => left.name()).set(known(is_left));
