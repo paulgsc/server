@@ -248,9 +248,9 @@ impl FromRef<AppState> for Outbox {
 }
 
 impl MailboxContext {
-	/// Whether home is told to expect runs of `routine` (`ROUTINE_SCHEDULE`).
-	fn expects(&self, routine: Routine) -> bool {
-		self.schedules.iter().any(|schedule| schedule.routine == routine)
+	/// When home is told to expect runs of `routine` (`ROUTINE_SCHEDULE`), if it is.
+	fn schedule(&self, routine: Routine) -> Option<&crate::routine_watch::Schedule> {
+		self.schedules.iter().find(|schedule| schedule.routine == routine)
 	}
 
 	/// Validate the mailbox's configuration once, at startup.
@@ -523,7 +523,7 @@ async fn watch(db: &SqlitePool, context: &MailboxContext) {
 		Ok(Owner::Subject(subject)) => {
 			crate::routine_watch::stamp(db, &subject, &context.schedules, chrono::Utc::now()).await;
 			crate::unanswered::stamp(db, &subject).await;
-			crate::mail_watch::stamp(db, &subject, context.expects(Routine::Mail), chrono::Utc::now()).await;
+			crate::mail_watch::stamp(db, &subject, context.schedule(Routine::Mail), chrono::Utc::now()).await;
 		}
 		Ok(Owner::NoAccount | Owner::Several) => {
 			crate::unanswered::nothing_waits();
@@ -774,7 +774,7 @@ async fn tick(db: &SqlitePool, context: &MailboxContext, cause: bell::Cause) -> 
 	};
 	crate::routine_watch::stamp(db, &subject, &context.schedules, chrono::Utc::now()).await;
 	crate::unanswered::after_pass(db, &subject, &result).await;
-	crate::mail_watch::stamp(db, &subject, context.expects(Routine::Mail), chrono::Utc::now()).await;
+	crate::mail_watch::stamp(db, &subject, context.schedule(Routine::Mail), chrono::Utc::now()).await;
 	// A pass that kept a file may have kept the on-call routine's answer to
 	// a Rust Rounds ask (`rust-answer-…` in `brief`), which takes the ask
 	// out of the ring marker (paulgsc/server#1584). Any file kept, not only
@@ -873,10 +873,11 @@ mod tests {
 			}
 			for (context, none_finished) in [(&due, Some(0.0)), (&not_due, None)] {
 				let said = if account { none_finished } else { None };
-				crate::mail_watch::stamp(&pool, "subject-other", !account, chrono::Utc::now()).await;
+				let other = if account { None } else { due.schedule(Routine::Mail) };
+				crate::mail_watch::stamp(&pool, "subject-other", other, chrono::Utc::now()).await;
 				watch(&pool, context).await;
 				assert_eq!(finished(), Some(said), "between passes, account: {account}");
-				crate::mail_watch::stamp(&pool, "subject-other", !account, chrono::Utc::now()).await;
+				crate::mail_watch::stamp(&pool, "subject-other", other, chrono::Utc::now()).await;
 				assert!(!tick(&pool, context, bell::Cause::Timer).await, "the mailbox can't be reached");
 				assert_eq!(finished(), Some(said), "after a pass, account: {account}");
 			}

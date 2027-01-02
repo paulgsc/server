@@ -4032,7 +4032,8 @@ the way `CLAUDE.md`'s "Drift is loud" asks.
     count of messages found, reached, needing nothing done or trashed is their
     number. So **no count leaves the records**, alone, as a sum or as a rate:
     home publishes from them, as `metrics::mail_run`'s gauges alone, what became
-    of the newest check, when the last that finished began, the day since when a
+    of the newest check, whether one due in the last day never started, when the
+    last that finished began, the day since when a
     message has gone unread, whether the trash has failed for two days, and a
     yes or a no for each thing a check can leave behind; and `routine_watch`
     publishes when the newest began. When one ended is not published, since a

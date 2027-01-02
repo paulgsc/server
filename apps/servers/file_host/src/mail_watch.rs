@@ -9,9 +9,14 @@
 //! sets the gauges of `metrics::mail_run`, whole each time:
 //!
 //! - **What became of the newest check** ([`State`]): done, partly done,
-//!   stopped, switched off, running, died, a record home can't read, or late,
-//!   when none has started for a day. An `off` one looked at nothing, so it is
-//!   no finished check.
+//!   stopped, switched off, running, died, a record home can't read, missed,
+//!   when the last one due never started, or late, when none has started for a
+//!   day. An `off` one looked at nothing, so it is no finished check.
+//! - **Whether one due in the last day never came** ([`missed`]), by the times
+//!   in `ROUTINE_SCHEDULE`, which still says so once a later one came
+//!   (paulgsc/some-ui#4778, its promise MC3). Home goes by what it holds: while
+//!   it can't read the mailbox, one that ran reads as missed until its start
+//!   arrives.
 //! - **What the newest check that read the mail left undone** ([`Left`]), one
 //!   stopped or `off` passed over: yes, no or not known, of each thing it can
 //!   leave. The trash includes what earlier checks left to retry. What it held
@@ -38,6 +43,7 @@ use serde::{Deserialize, Deserializer};
 use sqlx::SqlitePool;
 
 use crate::mailbox::index::JOBS_ZONE;
+use crate::routine_watch::{dues, Schedule};
 
 /// How long after it starts a check with no end is taken to have died.
 /// A check sets itself no limit, and its first, over a full inbox, may be
@@ -48,6 +54,15 @@ const RUN_AT_MOST: chrono::Duration = chrono::Duration::hours(2);
 /// How long after the newest check started the next is late, three a day
 /// being due: what the newest one said is then old news, and not shown.
 const LATE_AFTER: chrono::Duration = chrono::Duration::days(1);
+
+/// How long after a check was due it is missed, when none started for it: as
+/// long as `RoutineRunOverdue` waits for the other routines. A start is put
+/// before anything else, and reaches home within the 15-minute backstop.
+const MISSED_AFTER: chrono::Duration = chrono::Duration::minutes(30);
+
+/// How long before its time a check may start and still be the one due then,
+/// as `RoutineRunOverdue` has it.
+const EARLY_AT_MOST: chrono::Duration = chrono::Duration::hours(1);
 
 /// How long checks have been unable to trash something before it is said.
 const TRASH_FAILS_FOR: chrono::Duration = chrono::Duration::days(2);
@@ -70,12 +85,24 @@ pub(crate) enum State {
 	Died,
 	/// Its record is one home can't read.
 	Unreadable,
+	/// Home holds no start of the last one due, [`MISSED_AFTER`] on.
+	Missed,
 	/// None has started for [`LATE_AFTER`], whatever the newest was.
 	Late,
 }
 
 impl State {
-	pub(crate) const ALL: [Self; 8] = [Self::Done, Self::Partly, Self::Stopped, Self::Off, Self::Running, Self::Died, Self::Unreadable, Self::Late];
+	pub(crate) const ALL: [Self; 9] = [
+		Self::Done,
+		Self::Partly,
+		Self::Stopped,
+		Self::Off,
+		Self::Running,
+		Self::Died,
+		Self::Unreadable,
+		Self::Missed,
+		Self::Late,
+	];
 
 	pub(crate) const fn name(self) -> &'static str {
 		match self {
@@ -86,6 +113,7 @@ impl State {
 			Self::Running => "running",
 			Self::Died => "died",
 			Self::Unreadable => "unreadable",
+			Self::Missed => "missed",
 			Self::Late => "late",
 		}
 	}
@@ -134,6 +162,9 @@ pub(crate) struct Said {
 	/// Whether each check that tried the trash, over two days, left some;
 	/// not known when none tried it.
 	pub(crate) trash_fails: Option<bool>,
+	/// Whether home holds no start of a check due in the last day; not known where
+	/// none is expected, or home holds no record of one.
+	pub(crate) missed: Option<bool>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
@@ -346,7 +377,44 @@ fn read(ends: &[RoutineFile], starts: &[RoutineFile], due: bool, now: DateTime<U
 		unread_since: unread(&looked).filter(|since| *since > 0 || !late),
 		left: read.filter(|(at, _)| now - *at <= LATE_AFTER).and_then(|(_, record)| record.as_ref()).map(Record::left),
 		trash_fails: trash_fails(ended.iter().filter_map(|(_, record)| record.as_ref())),
+		missed: None,
 	}
+}
+
+/// What [`read`] says, with the checks `schedule` expects that never started.
+/// One that is missed leaves no record, so without it the one before reads as
+/// the newest, in good health, until the next starts.
+fn watched(ends: &[RoutineFile], starts: &[RoutineFile], schedule: Option<&Schedule>, now: DateTime<Utc>) -> Said {
+	let mut said = read(ends, starts, schedule.is_some(), now);
+	let began: Vec<DateTime<Utc>> = ends.iter().chain(starts).filter_map(|file| stamp_of(&file.name)).filter(|at| *at <= now).collect();
+	let missed = schedule.and_then(|schedule| missed(&began, schedule, now));
+	said.missed = missed.as_ref().map(|missed| !missed.is_empty());
+	// A later one that came is the newest: what it did is said, not the one before it that never was.
+	let is_last = missed.as_ref().and_then(|missed| missed.last()).is_some_and(|due| began.iter().all(|at| at < due));
+	if is_last && said.state != Some(State::Late) {
+		said.state = Some(State::Missed);
+	}
+	said
+}
+
+/// The times of the day up to [`MISSED_AFTER`] before `now`, oldest first,
+/// that a check was due and home holds no start of one for: none of `began`
+/// from [`EARLY_AT_MOST`] before it until as long before the next. So one that
+/// starts later than that is the next's, as `RoutineRunOverdue` has it.
+///
+/// None due before the oldest home knows of is among them, since checks may
+/// not have been expected yet; `None` when it knows of none. Home keeps no
+/// record of when it was told to expect a time, so one added to
+/// `ROUTINE_SCHEDULE` after a check had run reads as missed for the day before
+/// it was added.
+fn missed(began: &[DateTime<Utc>], schedule: &Schedule, now: DateTime<Utc>) -> Option<Vec<DateTime<Utc>>> {
+	let first = began.iter().min()?;
+	let since = now - MISSED_AFTER;
+	// On to the next day's, so the last one due has the next to end it.
+	let dues = dues(schedule, since - LATE_AFTER, now + LATE_AFTER + LATE_AFTER);
+	let came = |due: DateTime<Utc>, next: DateTime<Utc>| began.iter().any(|at| *at >= due - EARLY_AT_MOST && *at < next - EARLY_AT_MOST);
+	let asked = dues.iter().zip(dues.iter().skip(1)).filter(|(due, _)| **due <= since && *due >= first);
+	Some(asked.filter(|(due, next)| !came(**due, **next)).map(|(due, _)| *due).collect())
 }
 
 /// Whether each check of `records`, newest first, that tried the trash left
@@ -379,12 +447,12 @@ fn start_of(day: NaiveDate) -> Option<i64> {
 	JOBS_ZONE.from_local_datetime(&day.and_time(chrono::NaiveTime::MIN)).earliest().map(|at| at.timestamp())
 }
 
-/// Sets every gauge from what home holds of `subject`'s; `due` when
-/// `ROUTINE_SCHEDULE` names the mail check. A read that fails leaves them as
+/// Sets every gauge from what home holds of `subject`'s; `schedule` is the
+/// mail check's in `ROUTINE_SCHEDULE`, if it names one. A read that fails leaves them as
 /// they were and says so in the log.
-pub(crate) async fn stamp(db: &SqlitePool, subject: &str, due: bool, now: DateTime<Utc>) {
+pub(crate) async fn stamp(db: &SqlitePool, subject: &str, schedule: Option<&Schedule>, now: DateTime<Utc>) {
 	match held(db, subject).await {
-		Ok((ends, starts)) => crate::metrics::mail_run::record(&read(&ends, &starts, due, now)),
+		Ok((ends, starts)) => crate::metrics::mail_run::record(&watched(&ends, &starts, schedule, now)),
 		Err(err) => tracing::error!(error = %err, "could not read the mail check's records"),
 	}
 }
@@ -404,7 +472,8 @@ pub(crate) fn nothing_known() {
 
 #[cfg(test)]
 mod tests {
-	use super::{read, stamp_of, Left, Said, State};
+	use super::{read, stamp_of, watched, Left, Said, State};
+	use crate::routine_watch::{parse_schedules, Schedule};
 	use chrono::{DateTime, Utc};
 	use mailbox_repo::RoutineFile;
 	use metrics_util::debugging::{DebugValue, DebuggingRecorder, Snapshotter};
@@ -488,6 +557,7 @@ mod tests {
 				finished: Some(seconds(MORNING_BEGAN)),
 				unread_since: Some(0),
 				trash_fails: Some(false),
+				missed: None,
 				left: Some(vec![]),
 			}
 		);
@@ -745,6 +815,96 @@ mod tests {
 		assert_eq!(read(&[end(NOON, &json!({}))], &[], true, at("2026-12-29T21:03:59Z")).finished, Some(0));
 	}
 
+	/// As the owner's checks are due.
+	fn thrice() -> Schedule {
+		parse_schedules("mail 07:30,13:30,19:30 America/Los_Angeles").unwrap().remove(0)
+	}
+
+	/// The promise MC3 (paulgsc/some-ui's ledger; #4778): a check that never
+	/// started never reads as a quiet one. Each of the day's three missed in
+	/// turn, at each instant around it: nothing for half an hour, then missed
+	/// until the next starts, which still leaves the day saying one never came,
+	/// and nothing a day on.
+	#[test]
+	fn a_check_that_never_started_reads_as_missed_and_stays_told_for_a_day() {
+		// The checks of three days, four minutes after each time, as Gmail's are.
+		let dues = crate::routine_watch::dues(&thrice(), at("2026-12-27T08:00:00Z"), at("2026-12-30T08:00:00Z"));
+		assert_eq!(dues.len(), 9);
+		let stamp = |due: DateTime<Utc>| (due + chrono::Duration::minutes(4)).format("%Y%m%dT%H%M%SZ").to_string();
+		for gone in 3..6 {
+			let ends: Vec<RoutineFile> = (0..9).filter(|i| *i != gone).map(|i| end(&stamp(dues[i]), &json!({}))).collect();
+			let whole: Vec<RoutineFile> = dues.iter().map(|due| end(&stamp(*due), &json!({}))).collect();
+			let (due, next) = (dues[gone], dues[gone + 1]);
+			let after = |from: DateTime<Utc>, seconds: i64| from + chrono::Duration::seconds(seconds);
+			for (now, state, missed) in [
+				(after(due, -1), State::Done, false),
+				(after(due, 1799), State::Done, false),
+				(after(due, 1800), State::Missed, true),
+				(after(next, 239), State::Missed, true),
+				(after(next, 240 + 4 * 60), State::Done, true),
+				(after(due, 86_400 + 1799), State::Done, true),
+				(after(due, 86_400 + 1800), State::Done, false),
+			] {
+				let said = watched(&ends, &[], Some(&thrice()), now);
+				assert_eq!((said.state, said.missed), (Some(state), Some(missed)), "{due} missed, at {now}");
+				let all = watched(&whole, &[], Some(&thrice()), now);
+				assert_eq!(all.missed, Some(false), "none missed, at {now}");
+				assert_ne!(all.state, Some(State::Missed), "none missed, at {now}");
+				// Nothing but what was missed differs from the records' own word.
+				let alone = read(&ends, &[], true, now);
+				assert_eq!(
+					Said {
+						state: alone.state,
+						missed: None,
+						..said
+					},
+					alone
+				);
+			}
+		}
+	}
+
+	/// One that starts late or up to an hour early is the one due; one with no
+	/// end was there; none is missed before the first home knows of, nor where
+	/// none is expected; and a day with none is late, not missed.
+	#[test]
+	fn a_check_is_missed_only_when_none_started_for_its_time() {
+		let noon = "2026-12-29T21:30:00Z";
+		let said = |starts: &[RoutineFile], now: &str| {
+			let said = watched(&[end(MORNING, &json!({}))], starts, Some(&thrice()), at(now));
+			(said.state, said.missed)
+		};
+		assert_eq!(said(&[], "2026-12-29T22:00:00Z"), (Some(State::Missed), Some(true)), "{noon} missed");
+		for (stamp, now, state) in [
+			("20261229T203000Z", "2026-12-29T22:00:00Z", State::Running),
+			("20261229T234500Z", "2026-12-29T23:50:00Z", State::Running),
+			("20261229T213000Z", "2026-12-29T23:50:00Z", State::Died),
+		] {
+			assert_eq!(said(&[start(stamp)], now), (Some(state), Some(false)), "started at {stamp}");
+		}
+		// An hour and a second before, it was another run.
+		assert_eq!(said(&[start("20261229T202959Z")], "2026-12-29T22:00:00Z"), (Some(State::Missed), Some(true)));
+		assert_eq!(said(&[], "2026-12-30T15:30:01Z"), (Some(State::Late), Some(true)));
+
+		// The next one, early, is not the one missed before it.
+		let early = [start("20261230T023000Z")];
+		assert_eq!(said(&early, "2026-12-30T02:31:00Z"), (Some(State::Running), Some(true)));
+		assert_eq!(said(&[start("20261230T022959Z")], "2026-12-30T02:31:00Z"), (Some(State::Running), Some(false)));
+
+		// With one a day, over a day of 25 hours: late, and the day says one never came.
+		let daily = parse_schedules("mail 07:30 America/Los_Angeles").unwrap().remove(0);
+		let once = watched(&[end("20261030T143400Z", &json!({}))], &[], Some(&daily), at("2026-10-31T15:00:00Z"));
+		assert_eq!((once.state, once.missed), (Some(State::Late), Some(true)));
+
+		let ends = [end(MORNING, &json!({}))];
+		let first = watched(&ends, &[], Some(&thrice()), at("2026-12-29T16:30:00Z"));
+		assert_eq!((first.state, first.missed), (Some(State::Done), Some(false)), "none home knows of before it");
+		let unexpected = watched(&ends, &[], None, at(AFTER_NOON));
+		assert_eq!((unexpected.state, unexpected.missed), (Some(State::Done), None));
+		let none = watched(&[], &[], Some(&thrice()), at(AFTER_NOON));
+		assert_eq!((none.state, none.missed, none.finished), (None, None, Some(0)));
+	}
+
 	/// Every gauge set, by name and label.
 	fn gauges(snapshotter: &Snapshotter) -> Vec<(String, f64)> {
 		let mut gauges: Vec<(String, f64)> = snapshotter
@@ -765,7 +925,7 @@ mod tests {
 	}
 
 	/// What the gauges publish: every state and thing left by name, each 1, 0
-	/// or `NaN` for not known, whether the trash fails, and two instants. No
+	/// or `NaN` for not known, whether the trash fails and one due never came, and two instants. No
 	/// count of messages, and the same whether a check reached twenty in an
 	/// hour or one in a minute.
 	#[test]
@@ -783,9 +943,11 @@ mod tests {
 			("mail_run_left:trash-unknown", 0.0),
 			("mail_run_left:unreached", 0.0),
 			("mail_run_left:unsettled", 0.0),
+			("mail_run_missed", 0.0),
 			("mail_run_state:died", 0.0),
 			("mail_run_state:done", 1.0),
 			("mail_run_state:late", 0.0),
+			("mail_run_state:missed", 0.0),
 			("mail_run_state:off", 0.0),
 			("mail_run_state:partly", 0.0),
 			("mail_run_state:running", 0.0),
@@ -799,7 +961,7 @@ mod tests {
 			"trash": { "planned": 1, "held": 0, "tried": 1, "seen": 0, "refused": 1, "unknown": 0 } });
 		let twenty = json!({ "finishedAt": "2026-12-29T16:30:00Z", "trash": { "planned": 18, "held": 0, "tried": 18, "seen": 1, "refused": 17, "unknown": 0 } });
 		for record in [one, twenty] {
-			crate::metrics::mail_run::record(&read(&[end(MORNING, &record)], &[], true, at("2026-12-29T17:00:00Z")));
+			crate::metrics::mail_run::record(&watched(&[end(MORNING, &record)], &[], Some(&thrice()), at("2026-12-29T17:00:00Z")));
 			assert_eq!(gauges(&snapshotter), expected);
 		}
 		crate::metrics::mail_run::record(&Said {
@@ -845,11 +1007,13 @@ mod tests {
 			.await
 			.unwrap();
 		let now = at("2026-12-29T23:30:00Z");
+		// Due as the last of those, and not again that day.
+		let once = parse_schedules("mail 03:00 America/Los_Angeles").unwrap().remove(0);
 		let mut jobs = end("20261229T220000Z", &json!({}));
 		jobs.name = String::from("run-jobs-20261229T220000Z.json");
 		hold(&pool, 1, &jobs).await;
 		hold(&pool, 2, &file("run-mailseen-20261229T230000Z.json", &json!({}))).await;
-		super::stamp(&pool, ME, false, now).await;
+		super::stamp(&pool, ME, None, now).await;
 		assert_eq!(set(&snapshotter), [""; 0], "neither is a check's record");
 
 		hold(&pool, 3, &end("20261222T150000Z", &json!({}))).await;
@@ -858,7 +1022,7 @@ mod tests {
 			let stamp = String::from("202612") + &day.to_string() + "T1" + &(hour % 3).to_string() + "0000Z";
 			hold(&pool, seq, &stopped(&stamp, "off")).await;
 		}
-		super::stamp(&pool, ME, true, now).await;
+		super::stamp(&pool, ME, Some(&once), now).await;
 		assert_eq!(
 			set(&snapshotter),
 			["mail_run_finished_timestamp_seconds", "mail_run_state:off"],
@@ -866,7 +1030,7 @@ mod tests {
 		);
 
 		hold(&pool, 30, &start(NOON)).await;
-		super::stamp(&pool, ME, true, now).await;
+		super::stamp(&pool, ME, Some(&once), now).await;
 		assert!(set(&snapshotter).contains(&String::from("mail_run_state:died")), "a start home holds with no end");
 	}
 }

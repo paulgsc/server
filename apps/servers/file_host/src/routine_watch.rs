@@ -101,6 +101,20 @@ pub(crate) fn last_due(schedule: &Schedule, now: DateTime<Utc>) -> DateTime<Utc>
 		.unwrap_or(now - Duration::days(1))
 }
 
+/// Every scheduled start after `since` and at or before `until`, oldest first.
+#[must_use]
+pub(crate) fn dues(schedule: &Schedule, since: DateTime<Utc>, until: DateTime<Utc>) -> Vec<DateTime<Utc>> {
+	let day = |at: DateTime<Utc>| at.with_timezone(&schedule.zone).date_naive();
+	let mut dues: Vec<DateTime<Utc>> = day(since)
+		.iter_days()
+		.take_while(|on| *on <= day(until))
+		.flat_map(|on| schedule.at.iter().filter_map(move |at| due_on(schedule.zone, on, *at)))
+		.filter(|due| *due > since && *due <= until)
+		.collect();
+	dues.sort_unstable();
+	dues
+}
+
 fn due_on(zone: Tz, day: NaiveDate, at: NaiveTime) -> Option<DateTime<Utc>> {
 	let local = day.and_time(at);
 	match zone.from_local_datetime(&local) {
@@ -150,7 +164,7 @@ pub(crate) async fn stamp(db: &SqlitePool, subject: &str, schedules: &[Schedule]
 
 #[cfg(test)]
 mod tests {
-	use super::{last_due, last_started, parse_schedules, started_at, Routine, Schedule};
+	use super::{dues, last_due, last_started, parse_schedules, started_at, Routine, Schedule};
 	use chrono::{DateTime, NaiveTime, Utc};
 	use sqlx::sqlite::SqlitePoolOptions;
 	use sqlx::SqlitePool;
@@ -281,6 +295,31 @@ mod tests {
 			] {
 				assert_eq!(last_due(&thrice, utc(now)), utc(due), "{text} at {now}");
 			}
+		}
+	}
+
+	/// Each start of a stretch, oldest first, the first instant left out and
+	/// the last in, over midnight and a change of clocks.
+	#[test]
+	fn the_starts_of_a_stretch_are_each_there_once() {
+		let thrice = parse_schedules("mail 19:30,07:30,13:30 America/Los_Angeles").unwrap().remove(0);
+		for (since, until, expected) in [
+			(
+				"2026-12-29T15:30:00Z",
+				"2026-12-30T15:30:00Z",
+				vec!["2026-12-29T21:30:00Z", "2026-12-30T03:30:00Z", "2026-12-30T15:30:00Z"],
+			),
+			("2026-12-29T15:29:59Z", "2026-12-29T15:30:00Z", vec!["2026-12-29T15:30:00Z"]),
+			("2026-12-29T15:30:00Z", "2026-12-29T21:29:59Z", vec![]),
+			// 2027-03-14: an hour sooner by UTC from that day on.
+			(
+				"2027-03-13T22:00:00Z",
+				"2027-03-14T21:00:00Z",
+				vec!["2027-03-14T03:30:00Z", "2027-03-14T14:30:00Z", "2027-03-14T20:30:00Z"],
+			),
+		] {
+			let expected: Vec<DateTime<Utc>> = expected.into_iter().map(utc).collect();
+			assert_eq!(dues(&thrice, utc(since), utc(until)), expected, "{since} to {until}");
 		}
 	}
 
